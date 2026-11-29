@@ -937,3 +937,28 @@ def test_a_helper_answering_in_json_is_done_not_asked_again(work):
         "notes_01.md": {"owner": "Ada", "budget": 4200}
     }
     assert len(model.requests) <= 2, "it was not sent round again and again"
+
+
+def test_the_one_kind_on_offer_may_be_named_left_out_or_sent_empty(work):
+    parent = _parent(work)
+    model = _Model(_echo("fine"))
+    tasks = [
+        {"task": "a", "agent": "explore"},
+        {"task": "b", "agent": ""},
+        {"task": "c", "agent": None},
+        {"task": "d", "agent": " Explore "},
+    ]
+    result = _delegate(parent, model, {"tasks": tasks})
+    assert result["status"] == "success", result
+    assert len(result["helpers"]) == 4
+
+
+@pytest.mark.parametrize("kind", ["code", "review", 3, ["explore"]])
+def test_a_kind_that_is_not_offered_is_refused_never_swapped(work, kind):
+    parent = _parent(work)
+    model = _Model(_echo("fine"))
+    tasks = [{"task": "a"}, {"task": "b", "agent": kind}]
+    result = _delegate(parent, model, {"tasks": tasks})
+    assert result["status"] == "error" and result["executed"] is False
+    assert "Task 2" in result["error"] and "explore" in result["error"]
+    assert model.requests == [], "nothing ran, not even the task that was fine"

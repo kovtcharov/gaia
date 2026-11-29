@@ -34,6 +34,13 @@ from gaia.tool_cancellation import current_cancel_event
 
 logger = get_logger(__name__)
 
+# The values below are the sub-agent contract (docs/spec/sub-agents.mdx) that the native
+# agents follow too; tests/unit/test_subagents_contract_parity.py holds them together.
+DELEGATE_TOOL_NAME = "delegate_task"
+#: The kinds of helper this agent offers, the default first. A task picks one with
+#: "agent"; with one kind on offer the tool's schema does not name the field.
+HELPER_KINDS = ("explore",)
+DEFAULT_HELPER_KIND = "explore"
 #: Most tasks one call takes.
 MAX_HELPER_TASKS = 16
 #: Most helpers one call runs once the tool has shared a many-file task out.
@@ -43,8 +50,8 @@ MAX_SHARED_HELPERS = 64
 HELPER_SHARE_BYTES = 32768
 #: A task smaller than this (about 10,000 tokens) is not worth spreading.
 WORTH_SPREADING_BYTES = 40000
-#: Helpers at once on a cloud model.
-CLOUD_HELPER_WIDTH = 8
+#: Helpers at once on a cloud model, which serves far more requests than a local one.
+CLOUD_HELPER_WIDTH = 64
 #: A helper's step and time limits.
 HELPER_MAX_STEPS = 30
 HELPER_TIMEOUT_S = 600.0
@@ -605,6 +612,20 @@ class DelegateToolsMixin:
                 task = _Task(item)
             elif isinstance(item, dict) and isinstance(item.get("task"), str):
                 task = _Task(item["task"])
+                kind = item.get("agent")
+                # A small model sends "" for a field it means to leave out.
+                if kind is not None and not (
+                    isinstance(kind, str) and not kind.strip()
+                ):
+                    # A kind that is not offered is never swapped for one that is.
+                    if (
+                        not isinstance(kind, str)
+                        or kind.strip().lower() not in HELPER_KINDS
+                    ):
+                        return _refuse(
+                            f'{where}: "agent" must be one of: '
+                            f'{", ".join(HELPER_KINDS)}.'
+                        )
                 paths = item.get("paths")
                 if paths is not None:
                     if not isinstance(paths, list):
