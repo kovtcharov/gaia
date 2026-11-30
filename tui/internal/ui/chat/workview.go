@@ -765,7 +765,9 @@ func (m ChatModel) statusPhrase() string {
 		head, _ := headline(it)
 		if it.Progress != "" {
 			progress := helperProgress(it.Progress)
-			head += " · " + progress
+			// Shorten the title, not the count: the count is what changes.
+			room := max(m.width-displayWidth(progress)-16, 16)
+			head = truncateRunes(head, room) + " · " + progress
 		}
 		return head
 	}

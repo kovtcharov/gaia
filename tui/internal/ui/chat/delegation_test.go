@@ -531,6 +531,22 @@ func TestAResultAfterEscClosesTheSavedStepOnce(t *testing.T) {
 	}
 }
 
+// At 80 columns a long step title is shortened so the helper count still shows.
+func TestTheHelperCountSurvivesALongTitleAt80Columns(t *testing.T) {
+	m := modelAt(t, 80, false)
+	m = feed(t, m, event.CanonicalToolCallEvent{Type: "tool_call", Tool: "delegate_task",
+		Narration: "Run 8 delegate_task helpers over the 256 ticket files, each with a full brief and its own share",
+		Args:      json.RawMessage(`{"tasks":[{"task":"a"}]}`)},
+		helpersStatus("12 of 35 helpers done"))
+	got := m.statusPhrase()
+	if !strings.HasSuffix(got, "12 of 35 done") {
+		t.Fatalf("status = %q", got)
+	}
+	if w := displayWidth(got); w > 80 {
+		t.Fatalf("status is %d wide", w)
+	}
+}
+
 // Every helper stopped is not a failed step.
 func TestAllHelpersStoppedIsNotAFailedStep(t *testing.T) {
 	m := feed(t, modelAt(t, 100, true), delegateCall("Handing 4 tasks to helpers"),
