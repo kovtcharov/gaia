@@ -218,7 +218,7 @@ A call takes up to 16 tasks, each `{"task": "<the brief>", "paths": ["<file or f
 
 | Model | Helpers at once |
 |---|---|
-| A cloud model | 8 |
+| A cloud model | 64 |
 | A local model, on the GPU or the NPU | 1 |
 
 A local model gets one at a time because this agent sends one request at a time to a local model; the result says so in `width_note`. Tasks beyond that number wait their turn. `--max-helpers N` on `gaia -p` (or `GAIA_MAX_HELPERS`) sets the number yourself, and `0` removes the tool. Helpers on a local model use a separate server slot from the conversation, so the conversation's prompt cache stays in place.

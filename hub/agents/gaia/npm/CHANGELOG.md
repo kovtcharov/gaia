@@ -16,7 +16,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `read_tool_output`) inside the agent's folders, never asks for approval and
   inherits none of the agent's grants, and cannot start helpers of its own.
   Each helper reports `ok`, `partial` or `failed`, and a failed one is never
-  reported as done. A cloud model runs 8 at once, a local model 1. `gaia -p
+  reported as done. A cloud model runs up to 64 at once, a local model 1. `gaia -p
   --max-helpers N` and `GAIA_MAX_HELPERS` set the number, and `0` removes the
   tool; a compact model gets it only when the number is above 0. `gaia -p
   --output-format json` adds a `helpers` block when helpers ran, and their
