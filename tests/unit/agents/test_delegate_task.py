@@ -1056,6 +1056,31 @@ def test_a_shared_out_helper_is_told_which_files_are_its_part(work):
         assert "Your part is only the 1 file below" in brief
 
 
+def test_each_helper_sees_the_users_own_request_beside_its_brief(work):
+    """A small model's brief can drop the user's definitions; the helper still sees them."""
+    parent = _parent(work)
+    parent._current_query = (
+        "Sort each email into billing, shipping, defect, account or warranty, "
+        "where warranty means a repair under the guarantee."
+    )
+    model = _Model(_echo())
+    _delegate(parent, model, _tasks("Give each email's category"))
+    sent = next(
+        m["content"] for m in model.requests[0]["messages"] if m["role"] == "user"
+    )
+    assert sent.startswith("Give each email's category")
+    assert "warranty means a repair under the guarantee" in sent
+    assert "not as more work" in sent
+
+    parent._current_query = "Give each email's category"
+    model = _Model(_echo())
+    _delegate(parent, model, _tasks("Give each email's category"))
+    sent = next(
+        m["content"] for m in model.requests[0]["messages"] if m["role"] == "user"
+    )
+    assert "Background" not in sent, "a brief that is the request is not repeated"
+
+
 def test_a_long_helper_request_being_written_is_named_in_plain_words():
     from gaia.agents.base.tools import tool_call_progress_message
 

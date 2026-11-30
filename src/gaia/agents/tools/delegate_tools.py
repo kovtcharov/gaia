@@ -74,6 +74,8 @@ _RESULT_SIZES = (
     (80, 40),
 )
 
+#: Most characters of the user's request shown to each helper as background.
+REQUEST_ECHO_CHARS = 2000
 #: How often a call waiting on helpers checks whether the user stopped the turn.
 STOP_POLL_S = 0.5
 
@@ -413,6 +415,8 @@ class _Task:
     shared: bool = False
     #: Hidden or binary files and tool folders left out when its folders became files.
     hidden_left_out: int = 0
+    #: The user's own request, so the user's definitions survive the agent's rewording.
+    request: str = ""
 
     @property
     def label(self) -> str:
@@ -441,6 +445,13 @@ class _Task:
             )
         if self.paths:
             brief += "\n\nRead these:" + "".join(f"\n- {p}" for p in self.paths)
+        if self.request and self.request.strip() != self.text.strip():
+            brief += (
+                "\n\nBackground: the user's own request, which this task is part of. "
+                "Your task above is what to do; use this only for the user's own "
+                "definitions, rules and wording, not as more work:\n"
+                f"<<<\n{_clip(self.request.strip(), REQUEST_ECHO_CHARS)}\n>>>"
+            )
         return (
             f"{brief}\n\nKeep your whole answer under {self.answer_chars} "
             "characters; anything past that is cut off."
@@ -815,6 +826,9 @@ class DelegateToolsMixin:
         )
         left_out = sum(task.hidden_left_out for task in parsed)
         parsed, shared_out = _share_out(parsed, HELPER_SHARE_BYTES, width)
+        request = getattr(self, "_current_query", None)
+        for task in parsed:
+            task.request = request if isinstance(request, str) else ""
         at_once = min(len(parsed), width)
         parent_stopped = self._parent_stop_check()
         # What one conclusion can be so all of them reach the parent unclipped.
