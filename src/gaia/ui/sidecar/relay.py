@@ -503,7 +503,8 @@ def _dispatch_one(
         helpers = helpers_view(data) if tool == DELEGATE_TOOL else None
         if helpers is not None:
             data = helpers
-        success = _derive_success(data)
+        # A run the user stopped is not a failed step; the view says so.
+        success = helpers["success"] if helpers is not None else _derive_success(data)
         handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",

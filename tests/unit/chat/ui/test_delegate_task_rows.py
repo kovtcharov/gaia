@@ -331,3 +331,21 @@ async def test_relayed_helpers_are_saved_too(runtime):  # noqa: F811
 
     [step] = runtime.get_messages(sid)[-1]["agent_steps"]
     assert step["helpers"] == helpers_view(MIXED)
+
+
+ALL_STOPPED = _result(
+    [
+        _helper(1, "failed", reason="cancelled", conclusion=None),
+        _helper(2, "failed", reason="cancelled", conclusion=None),
+    ],
+    "error",
+    "0 of 2 helpers finished, 2 stopped.",
+)
+
+
+def test_a_run_the_user_stopped_is_not_a_failed_step():
+    view = helpers_view(ALL_STOPPED)
+    assert view["success"] is True
+    assert _in_process(ALL_STOPPED)["success"] is True
+    assert _relayed(ALL_STOPPED)["success"] is True
+    assert helpers_view(ALL_FAILED)["success"] is False

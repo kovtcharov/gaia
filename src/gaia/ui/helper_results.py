@@ -68,10 +68,14 @@ def helpers_view(data: Any) -> Optional[Dict[str, Any]]:
     helpers: List[Dict[str, Any]] = [
         item for item in map(_helper, data["helpers"]) if item is not None
     ]
+    # Every helper stopped by the user is not a failed step.
+    all_stopped = bool(helpers) and all(
+        h["status"] == "failed" and h.get("reason") == "cancelled" for h in helpers
+    )
     view: Dict[str, Any] = {
         "type": HELPERS_RESULT_TYPE,
         "status": status,
-        "success": status != "error",
+        "success": status != "error" or all_stopped,
         "summary": summary,
         "helpers": helpers[:MAX_SHOWN_HELPERS],
     }

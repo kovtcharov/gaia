@@ -1232,6 +1232,8 @@ class SSEOutputHandler(OutputHandler):
             # The summary a person reads; the error and advice are for the model.
             event["summary"] = helpers["summary"]
             event["result_data"] = helpers
+            # Helpers the user stopped are not a failed step.
+            event["success"] = helpers["success"]
 
         connect = connect_card_in(data)
         if connect is not None:

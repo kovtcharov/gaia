@@ -769,6 +769,12 @@ func (m ChatModel) statusPhrase() string {
 		}
 		return head
 	}
+	// A long tool call being written says so, even after a sentence of narration.
+	if m.phase.name == phaseToolCall {
+		if p := m.phasePhrase(); p != "" {
+			return p
+		}
+	}
 	if m.buffer != "" {
 		return "Writing your answer"
 	}

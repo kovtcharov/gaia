@@ -491,6 +491,70 @@ func TestEveryHelperOfASharedOutTaskIsListed(t *testing.T) {
 	}
 }
 
+// Esc saves the turn with the helper step open; the late count and result must
+// land on that step, not draw a stray status line and a second, failed step.
+func TestAResultAfterEscClosesTheSavedStepOnce(t *testing.T) {
+	m := modelAt(t, 100, true)
+	m.cancelFn = func() {}
+	m = feed(t, m, delegateCall("Handing 4 tasks to helpers"), helpersStatus("0 of 4 helpers done"))
+	updated, _ := m.requestCancel()
+	m = updated.(ChatModel)
+	m = feed(t, m, helpersStatus("1 of 4 helpers done"), delegateResult(t, "partial",
+		"1 of 4 helpers finished, 3 stopped.", []helperFixture{
+			{ID: 1, Task: "a", Status: "ok", Conclusion: "done"},
+			{ID: 2, Task: "b", Status: "failed", Reason: "cancelled"},
+			{ID: 3, Task: "c", Status: "failed", Reason: "cancelled"},
+			{ID: 4, Task: "d", Status: "failed", Reason: "cancelled"},
+		}))
+
+	steps, stray := 0, 0
+	for _, msg := range m.messages {
+		if msg.Role == RoleStatus && strings.Contains(msg.Content, "helpers done") {
+			stray++
+		}
+		for _, item := range msg.Work {
+			if item.Tool == "delegate_task" {
+				steps++
+				if !item.Done || len(item.Helpers) != 4 {
+					t.Errorf("saved step not closed with its helpers: done=%v helpers=%d", item.Done, len(item.Helpers))
+				}
+			}
+		}
+	}
+	for _, item := range m.activity {
+		if item.Tool == "delegate_task" {
+			steps++
+		}
+	}
+	if steps != 1 || stray != 0 {
+		t.Fatalf("want one helper step and no stray count, got %d steps, %d stray lines", steps, stray)
+	}
+}
+
+// Every helper stopped is not a failed step.
+func TestAllHelpersStoppedIsNotAFailedStep(t *testing.T) {
+	m := feed(t, modelAt(t, 100, true), delegateCall("Handing 4 tasks to helpers"),
+		delegateResult(t, "error", "0 of 2 helpers finished, 2 stopped.", []helperFixture{
+			{ID: 1, Task: "a", Status: "failed", Reason: "cancelled"},
+			{ID: 2, Task: "b", Status: "failed", Reason: "cancelled"},
+		}))
+	item := m.activity[len(m.activity)-1]
+	if item.Success == nil || !*item.Success || strings.Contains(item.Detail, "failed:") {
+		t.Fatalf("all-stopped step drawn as failed: success=%v detail=%q", item.Success, item.Detail)
+	}
+}
+
+// A sentence of narration before a long helper call must not hide "Preparing work for helpers".
+func TestPreparingTheCallOutranksNarration(t *testing.T) {
+	m := modelAt(t, 100, false)
+	m = feed(t, m, event.CanonicalTokenEvent{Type: "token", Delta: "Sending 32 helpers, four files each."},
+		event.CanonicalStatusEvent{Type: "status", Phase: "tool_call",
+			Message: "Preparing work for helpers — 3,025 characters so far"})
+	if got := m.statusPhrase(); !strings.Contains(got, "Preparing work for helpers") {
+		t.Fatalf("status = %q", got)
+	}
+}
+
 // A helper the user stopped is drawn as stopped, not as a red failure.
 func TestAStoppedHelperIsNotDrawnAsAFailure(t *testing.T) {
 	helpers := []helperFixture{

@@ -964,7 +964,7 @@ def test_a_task_naming_many_files_is_shared_among_helpers(work):
     folder = _delegate(
         parent,
         folder_model,
-        {"tasks": [{"task": "Read the folder", "paths": [str(work), paths[0]]}]},
+        {"tasks": [{"task": "Read the folder", "paths": [str(work)]}]},
     )
     assert "shared_out" in folder, "a folder is shared out as its files"
     briefs = {
@@ -1174,6 +1174,30 @@ def test_delegate_tells_the_model_about_hidden_files_it_left_out(work):
     )
     assert "shared_out" in result
     assert result["left_out"].startswith("1 hidden or binary file")
+
+
+def test_a_folder_named_beside_its_own_files_is_not_shared_out_again(work):
+    """16 tasks each naming 4 files plus their folder once became 48 helpers."""
+    folder = work / "tickets"
+    folder.mkdir()
+    for i in range(8):
+        (folder / f"t_{i}.md").write_text("x" * 12000)
+    mine = [str(folder / f"t_{i}.md") for i in range(2)]
+    task = _expand([folder, *mine])
+    assert sorted(task.paths) == sorted(mine), "the files are the task's share"
+
+    parent = _parent(work, max_helpers=8)
+    result = _delegate(
+        parent,
+        _Model(_echo()),
+        {
+            "tasks": [
+                {"task": "Read yours", "paths": [str(folder), *mine]},
+                {"task": "Read yours", "paths": [str(folder), str(folder / "t_5.md")]},
+            ]
+        },
+    )
+    assert len(result["helpers"]) <= 3, result["summary"]
 
 
 def test_binary_files_in_a_folder_go_to_no_helper(work):

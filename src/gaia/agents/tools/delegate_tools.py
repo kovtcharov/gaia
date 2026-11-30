@@ -1068,6 +1068,16 @@ def _folder_files(
     return files, held, hidden
 
 
+def _inside(path: str, folder: str) -> bool:
+    """Whether *path* lies under *folder* (both already resolved)."""
+    try:
+        return os.path.commonpath(
+            [os.path.normcase(path), os.path.normcase(folder)]
+        ) == (os.path.normcase(folder))
+    except ValueError:
+        return False
+
+
 def _expand_folders(tasks: List[_Task], readable: Callable[[str], bool]) -> List[_Task]:
     """Replace a folder in a task's paths with the files under it, when sharing
     them among helpers pays.
@@ -1080,7 +1090,14 @@ def _expand_folders(tasks: List[_Task], readable: Callable[[str], bool]) -> List
     """
     most_bytes = MAX_SHARED_HELPERS * HELPER_SHARE_BYTES * 2
     for task in tasks:
-        if not any(os.path.isdir(p) for p in task.paths):
+        folders = [p for p in task.paths if os.path.isdir(p)]
+        if not folders:
+            continue
+        files = [p for p in task.paths if p not in folders]
+        named = [d for d in folders if any(_inside(f, d) for f in files)]
+        if named:
+            # Files named inside a folder are this task's share; the folder is just where they live.
+            task.paths = [p for p in task.paths if p not in named]
             continue
         expanded: List[str] = []
         held = hidden = 0
