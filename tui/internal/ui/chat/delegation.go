@@ -23,9 +23,12 @@ import (
 // phaseHelpers is the status phase a running delegation reports progress on.
 const phaseHelpers = "helpers"
 
-// maxHelperRows is the most helpers one step lists; a shared-out task can run
-// more, and those are counted on a closing "… N more" line.
-const maxHelperRows = 16
+// phaseToolCall is the phase a long tool call reports while the model writes it.
+const phaseToolCall = "tool_call"
+
+// maxHelperRows is the most helpers one step lists: as many as a shared-out
+// task can run. Any past it are counted on a closing "… N more" line.
+const maxHelperRows = 64
 
 // foldedHelpersHint points at the per-helper lines; the status bar's wording.
 const foldedHelpersHint = " · Ctrl+O details"
@@ -40,6 +43,7 @@ const (
 	glyphHelperOK      = "✓"
 	glyphHelperPartial = "~"
 	glyphHelperFailed  = "✗"
+	glyphHelperStopped = "–"
 )
 
 var (
@@ -72,6 +76,8 @@ func delegationOf(data json.RawMessage) (delegation, bool) {
 	var raw struct {
 		Status  string `json:"status"`
 		Summary string `json:"summary"`
+		// Hidden counts helpers the sender left off its list.
+		Hidden  int `json:"hidden"`
 		Helpers *[]struct {
 			ID         int    `json:"id"`
 			Task       string `json:"task"`
@@ -102,8 +108,9 @@ func delegationOf(data json.RawMessage) (delegation, bool) {
 		})
 	}
 	sort.SliceStable(d.helpers, func(i, j int) bool { return d.helpers[i].ID < d.helpers[j].ID })
+	d.more = max(raw.Hidden, 0)
 	if len(d.helpers) > maxHelperRows {
-		d.more = len(d.helpers) - maxHelperRows
+		d.more += len(d.helpers) - maxHelperRows
 		d.helpers = d.helpers[:maxHelperRows]
 	}
 	return d, true
@@ -120,20 +127,78 @@ func firstTextLine(s string) string {
 }
 
 // closeDelegation ends the open step with a delegation's outcome and returns
-// its index. Only a result with nothing usable in it counts as a failed step.
+// its index in the live log, or -1 when it closed a step a stop had already
+// saved to the transcript. Only a result with nothing usable in it counts as a
+// failed step; helpers the user stopped are not a failure.
 func (m *ChatModel) closeDelegation(tool string, d delegation) int {
-	usable := d.status != "error"
+	usable := d.status != "error" || allHelpersStopped(d.helpers)
 	detail := d.summary
 	if !usable {
 		detail = markFailed(detail, true)
 	}
+	fill := func(item *ActivityItem) {
+		item.Progress = ""
+		item.Helpers = d.helpers
+		item.MoreHelpers = d.more
+		item.Partial = usable && (d.status == helperPartial || anyHelperShort(d.helpers))
+	}
+	if m.cancelPending && !m.hasOpenTool() {
+		// Esc saved the turn with this step still open; its result arrives after.
+		if m.closeSavedStep(tool, usable, detail, fill) {
+			return -1
+		}
+	}
 	at := m.setOpenToolOutcome(tool, usable, detail)
-	item := &m.activity[at]
-	item.Progress = ""
-	item.Helpers = d.helpers
-	item.MoreHelpers = d.more
-	item.Partial = usable && (d.status == helperPartial || anyHelperShort(d.helpers))
+	fill(&m.activity[at])
 	return at
+}
+
+// hasOpenTool reports whether the live log has a tool step still running.
+func (m *ChatModel) hasOpenTool() bool {
+	for _, item := range m.activity {
+		if item.Kind == "tool" && !item.Done {
+			return true
+		}
+	}
+	return false
+}
+
+// closeSavedStep closes the newest saved turn's open *tool* step in place.
+func (m *ChatModel) closeSavedStep(tool string, success bool, detail string, fill func(*ActivityItem)) bool {
+	for i := len(m.messages) - 1; i >= 0; i-- {
+		msg := &m.messages[i]
+		if msg.Role != RoleWork {
+			continue
+		}
+		for j := len(msg.Work) - 1; j >= 0; j-- {
+			item := &msg.Work[j]
+			if item.Kind != "tool" || item.Done || item.Tool != tool {
+				continue
+			}
+			item.Done = true
+			item.Success = &success
+			item.Detail = detail
+			fill(item)
+			msg.Content = workCopyText(msg.Work)
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func allHelpersStopped(helpers []helperOutcome) bool {
+	for _, h := range helpers {
+		if !helperStopped(h) {
+			return false
+		}
+	}
+	return len(helpers) > 0
+}
+
+// helperStopped is a helper that ended because the user stopped the turn: not a failure.
+func helperStopped(h helperOutcome) bool {
+	return h.Status == helperFailed && h.Reason == "cancelled"
 }
 
 func anyHelperShort(helpers []helperOutcome) bool {
@@ -181,7 +246,7 @@ func helperReason(reason string) string {
 	case "empty":
 		return "no answer"
 	case "error":
-		return "the model server failed"
+		return "ran into an error"
 	case "timeout":
 		return "no answer in time"
 	case "cancelled":
@@ -192,6 +257,9 @@ func helperReason(reason string) string {
 
 // helperOutcomeText is what a helper line says after the task.
 func helperOutcomeText(h helperOutcome) string {
+	if helperStopped(h) {
+		return "stopped"
+	}
 	why := helperReason(h.Reason)
 	switch h.Status {
 	case helperOK:
@@ -246,6 +314,9 @@ func (m ChatModel) renderHelperLines(item ActivityItem, maxRows int) []string {
 			glyph, glyphStyle, outcomeStyle = glyphHelperPartial, helperWarnStyle, helperWarnStyle
 		case helperFailed:
 			glyph, glyphStyle, outcomeStyle = glyphHelperFailed, failStyle, failStyle
+		}
+		if helperStopped(h) {
+			glyph, glyphStyle, outcomeStyle = glyphHelperStopped, activityStyle, activityStyle
 		}
 		id := strconv.Itoa(h.ID)
 		task := truncateRunes(h.Task, taskWidth)

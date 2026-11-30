@@ -16,7 +16,7 @@ import json
 import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -34,6 +34,13 @@ from gaia.tool_cancellation import current_cancel_event
 
 logger = get_logger(__name__)
 
+# The values below are the sub-agent contract (docs/spec/sub-agents.mdx) that the native
+# agents follow too; tests/unit/test_subagents_contract_parity.py holds them together.
+DELEGATE_TOOL_NAME = "delegate_task"
+#: The kinds of helper this agent offers, the default first. A task picks one with
+#: "agent"; with one kind on offer the tool's schema does not name the field.
+HELPER_KINDS = ("explore",)
+DEFAULT_HELPER_KIND = "explore"
 #: Most tasks one call takes.
 MAX_HELPER_TASKS = 16
 #: Most helpers one call runs once the tool has shared a many-file task out.
@@ -43,8 +50,8 @@ MAX_SHARED_HELPERS = 64
 HELPER_SHARE_BYTES = 32768
 #: A task smaller than this (about 10,000 tokens) is not worth spreading.
 WORTH_SPREADING_BYTES = 40000
-#: Helpers at once on a cloud model.
-CLOUD_HELPER_WIDTH = 8
+#: Helpers at once on a cloud model, which serves far more requests than a local one.
+CLOUD_HELPER_WIDTH = 64
 #: A helper's step and time limits.
 HELPER_MAX_STEPS = 30
 HELPER_TIMEOUT_S = 600.0
@@ -66,6 +73,11 @@ _RESULT_SIZES = (
     (120, 40),
     (80, 40),
 )
+
+#: Most characters of the user's request shown to each helper as background.
+REQUEST_ECHO_CHARS = 2000
+#: How often a call waiting on helpers checks whether the user stopped the turn.
+STOP_POLL_S = 0.5
 
 MAX_HELPERS_ENV = "GAIA_MAX_HELPERS"
 #: The status phase a UI shows on the running delegate_task row.
@@ -113,8 +125,9 @@ DELEGATION_PROMPT = (
     "independent pieces of reading or judgement, such as one per file or source, "
     "and above all when reading it all yourself would take more than about half "
     "your context window. When the same brief fits many files, send one task "
-    "that lists them all in paths: the tool shares them among helpers, so do not "
-    "write the brief again for each file. Otherwise give one task per piece. "
+    "whose paths name their folder, or the files: the tool shares the files "
+    "among helpers, so do not write the brief again for each file, and do not "
+    "list every file when one folder holds them. Otherwise give one task per piece. "
     "Make a brief complete: what to find and the exact answer format, kept "
     "short. Do the work yourself when one command or script covers it, when it "
     "is small, or when it writes. When helpers come back, answer from their "
@@ -400,6 +413,10 @@ class _Task:
     answer_chars: int = CONCLUSION_CHARS
     #: One group of a task that was shared out among helpers.
     shared: bool = False
+    #: Hidden or binary files and tool folders left out when its folders became files.
+    hidden_left_out: int = 0
+    #: The user's own request, so the user's definitions survive the agent's rewording.
+    request: str = ""
 
     @property
     def label(self) -> str:
@@ -418,12 +435,42 @@ class _Task:
     @property
     def brief(self) -> str:
         brief = self.text
+        if self.shared:
+            # The brief was written for every file; this helper has a few.
+            brief += (
+                "\n\nThis work is shared among several helpers. Your part is only "
+                f"the {len(self.paths)} file{'' if len(self.paths) == 1 else 's'} "
+                "below: answer for them alone, and read nothing else, even where "
+                "the task speaks of all the files."
+            )
         if self.paths:
             brief += "\n\nRead these:" + "".join(f"\n- {p}" for p in self.paths)
+        if self.request and self.request.strip() != self.text.strip():
+            brief += (
+                "\n\nBackground: the user's own request, which this task is part of. "
+                "Your task above is what to do; use this only for the user's own "
+                "definitions, rules and wording, not as more work:\n"
+                f"<<<\n{_clip(self.request.strip(), REQUEST_ECHO_CHARS)}\n>>>"
+            )
         return (
             f"{brief}\n\nKeep your whole answer under {self.answer_chars} "
             "characters; anything past that is cut off."
         )
+
+
+def _stopped_outcome(
+    number: int, task: _Task
+) -> Tuple[Dict[str, Any], Dict[str, int], None]:
+    """The record of a helper still running when the user stopped the turn."""
+    usage = {"input_tokens": 0, "cached_tokens": 0, "output_tokens": 0}
+    record = {
+        "id": number,
+        "task": _clip(task.label.strip(), TASK_ECHO_CHARS),
+        "status": "failed",
+        "reason": "cancelled",
+        **usage,
+    }
+    return record, usage, None
 
 
 def _tool_calls(result: Dict[str, Any]) -> int:
@@ -525,9 +572,9 @@ class DelegateToolsMixin:
             """Run read-only helpers side by side, each in its own context; returns
             each helper's conclusion and status. For independent reading or
             judgement over several files or sources. When one brief fits many
-            files, send ONE task listing them all in paths: the tool shares them
-            among helpers. Not for work one script can do, small tasks, or writes.
-            A helper sees only its task, so make the brief complete.
+            files, send ONE task with their folder in paths: the tool shares
+            them among helpers. Not for work one script can do, small tasks, or
+            writes. A helper sees only its task, so make the brief complete.
 
             Args:
                 tasks: 1 to 16 items, each {"task": "<complete brief and answer format>", "paths": ["<file or folder to read>"]}.
@@ -605,6 +652,20 @@ class DelegateToolsMixin:
                 task = _Task(item)
             elif isinstance(item, dict) and isinstance(item.get("task"), str):
                 task = _Task(item["task"])
+                kind = item.get("agent")
+                # A small model sends "" for a field it means to leave out.
+                if kind is not None and not (
+                    isinstance(kind, str) and not kind.strip()
+                ):
+                    # A kind that is not offered is never swapped for one that is.
+                    if (
+                        not isinstance(kind, str)
+                        or kind.strip().lower() not in HELPER_KINDS
+                    ):
+                        return _refuse(
+                            f'{where}: "agent" must be one of: '
+                            f'{", ".join(HELPER_KINDS)}.'
+                        )
                 paths = item.get("paths")
                 if paths is not None:
                     if not isinstance(paths, list):
@@ -625,6 +686,11 @@ class DelegateToolsMixin:
                         )
                         if not allowed:
                             return _refuse(f"{where}: {reason}")
+                        if not os.path.exists(full):
+                            return _refuse(
+                                f"{where}: {path} does not exist. Check the name "
+                                "with browse_directory, then call again."
+                            )
                         task.paths.append(full)
             else:
                 return _refuse(
@@ -754,7 +820,15 @@ class DelegateToolsMixin:
             self._max_helpers,
             use_claude=getattr(self, "_use_claude", False) is True,
         )
+        validator = path_validator_of(self)
+        parsed = _expand_folders(
+            parsed, lambda p: validator.validate_read(p, prompt_user=False)[0]
+        )
+        left_out = sum(task.hidden_left_out for task in parsed)
         parsed, shared_out = _share_out(parsed, HELPER_SHARE_BYTES, width)
+        request = getattr(self, "_current_query", None)
+        for task in parsed:
+            task.request = request if isinstance(request, str) else ""
         at_once = min(len(parsed), width)
         parent_stopped = self._parent_stop_check()
         # What one conclusion can be so all of them reach the parent unclipped.
@@ -771,24 +845,51 @@ class DelegateToolsMixin:
 
         began = time.monotonic()
         outcomes: List[Any] = [None] * len(parsed)
-        with ThreadPoolExecutor(
-            max_workers=at_once, thread_name_prefix="gaia-helper"
-        ) as pool:
-            futures = {
-                pool.submit(self._run_helper, i + 1, task, parent_stopped): i
-                for i, task in enumerate(parsed)
-            }
-            failed_so_far = 0
-            noun = "helper" if len(parsed) == 1 else "helpers"
-            for done, future in enumerate(as_completed(futures), 1):
-                index = futures[future]
-                outcomes[index] = future.result()
-                failed_so_far += outcomes[index][0]["status"] == "failed"
-                progress = f"{done} of {len(parsed)} {noun} done"
-                if failed_so_far:
-                    progress += f", {failed_so_far} failed"
-                # A phase puts the line on the running tool's row in the UI.
-                self.console.report_phase(HELPER_PROGRESS_PHASE, progress)
+        pool = ThreadPoolExecutor(max_workers=at_once, thread_name_prefix="gaia-helper")
+        futures = {
+            pool.submit(self._run_helper, i + 1, task, parent_stopped): i
+            for i, task in enumerate(parsed)
+        }
+        failed_so_far = 0
+        total = len(parsed)
+        noun = "helper" if total == 1 else "helpers"
+
+        def report(done: int) -> None:
+            progress = f"{done} of {total} {noun} done"
+            if failed_so_far:
+                progress += f", {failed_so_far} failed"
+            # A phase puts the line on the running tool's row in the UI.
+            self.console.report_phase(HELPER_PROGRESS_PHASE, progress)
+
+        # The count shows before the first helper ends, which on a local model takes a while.
+        report(0)
+        pending = set(futures)
+        done = 0
+        try:
+            while pending:
+                finished, pending = wait(
+                    pending, timeout=STOP_POLL_S, return_when=FIRST_COMPLETED
+                )
+                for future in finished:
+                    index = futures[future]
+                    outcomes[index] = future.result()
+                    record = outcomes[index][0]
+                    # A helper the user stopped did not fail.
+                    failed_so_far += (
+                        record["status"] == "failed"
+                        and record.get("reason") != "cancelled"
+                    )
+                    done += 1
+                    report(done)
+                if pending and parent_stopped():
+                    # Answer now with what finished: a local step can outlast the app's wait.
+                    for future in pending:
+                        outcomes[futures[future]] = _stopped_outcome(
+                            futures[future] + 1, parsed[futures[future]]
+                        )
+                    break
+        finally:
+            pool.shutdown(wait=not parent_stopped(), cancel_futures=True)
         wall = time.monotonic() - began
 
         records = []
@@ -812,12 +913,17 @@ class DelegateToolsMixin:
             self._helper_totals = totals
 
         n, ok, partial, failed = len(records), *counts.values()
+        stopped = sum(
+            r["status"] == "failed" and r.get("reason") == "cancelled" for r in records
+        )
         # summary is what a person reads; advice is for the model.
         summary = f"{ok} of {n} {'helper' if n == 1 else 'helpers'} finished"
         if partial:
             summary += f", {partial} stopped short"
-        if failed:
-            summary += f", {failed} failed"
+        if failed - stopped:
+            summary += f", {failed - stopped} failed"
+        if stopped:
+            summary += f", {stopped} stopped"
         summary += "."
         advice = []
         if ok:
@@ -857,6 +963,14 @@ class DelegateToolsMixin:
                 "the same brief and a group of the files; each helper's task starts "
                 "with the files it had."
             )
+        if left_out:
+            out["left_out"] = (
+                f"{left_out} hidden or binary file{'' if left_out == 1 else 's'} or "
+                "tool folders (names starting with a dot, .git, node_modules, "
+                "__pycache__, or files that are not text or a document) in the "
+                "named folders were not given to any helper. Read them yourself if "
+                "the task needs them."
+            )
         if ok + partial == 0:
             out["error"] = f"{summary} {out['advice']}"
         self._fit_conclusions(out, parsed, [answer for _, _, answer in outcomes])
@@ -894,6 +1008,124 @@ class DelegateToolsMixin:
         if not hasattr(self, "_output_reader_entry"):
             self._register_output_reader()
         return store_for(self).put_result(answer)
+
+
+#: Most files a folder named in a task is expanded into before it is shared out.
+MAX_EXPANDED_FILES = 1024
+#: Most entries looked at while expanding one task's folders.
+MAX_WALKED_ENTRIES = 4 * MAX_EXPANDED_FILES
+#: Tool folders never walked; they hold no documents, and the result says they were left.
+_SKIP_DIRS = frozenset({".git", "node_modules", "__pycache__"})
+
+
+def _is_binary(path: str) -> bool:
+    """Neither a document read_file extracts nor text: NUL bytes in its first 4 KB."""
+    from gaia.agents.tools.document_text import document_type
+
+    if document_type(path) is not None:
+        return False
+    with open(path, "rb") as f:
+        return b"\0" in f.read(4096)
+
+
+def _folder_files(
+    folder: str, readable: Callable[[str], bool], budget: List[int]
+) -> Optional[Tuple[List[str], int, int]]:
+    """``(files, bytes, hidden or binary left out)`` under *folder*, or None when it must stay
+    a folder: a file the helpers may not read, a subfolder that can't be opened,
+    or more than the walk budget (``budget[0]`` entries, shared across folders)."""
+    files: List[str] = []
+    held = hidden = 0
+    unreadable: List[OSError] = []
+    for root, dirs, names in os.walk(folder, onerror=unreadable.append):
+        kept = []
+        for d in sorted(dirs):
+            if d in _SKIP_DIRS or d.startswith("."):
+                hidden += 1
+            else:
+                kept.append(d)
+        dirs[:] = kept
+        for name in sorted(names):
+            budget[0] -= 1
+            if budget[0] < 0:
+                return None
+            if name.startswith("."):
+                hidden += 1
+                continue
+            full = os.path.join(root, name)
+            try:
+                if not os.path.isfile(full) or not readable(full):
+                    return None
+                if _is_binary(full):
+                    hidden += 1
+                    continue
+                held += os.path.getsize(full)
+            except OSError:
+                return None
+            files.append(full)
+    if unreadable:
+        return None
+    return files, held, hidden
+
+
+def _inside(path: str, folder: str) -> bool:
+    """Whether *path* lies under *folder* (both already resolved)."""
+    try:
+        return os.path.commonpath(
+            [os.path.normcase(path), os.path.normcase(folder)]
+        ) == (os.path.normcase(folder))
+    except ValueError:
+        return False
+
+
+def _expand_folders(tasks: List[_Task], readable: Callable[[str], bool]) -> List[_Task]:
+    """Replace a folder in a task's paths with the files under it, when sharing
+    them among helpers pays.
+
+    A model often names the folder rather than every file in it, and a folder
+    cannot be shared among helpers: one helper then reads it all. A folder stays
+    a folder, for one helper to search as before, when any file in it is off
+    limits or can't be read, when it is too big for every helper to read, or
+    when its files would all go to one helper anyway.
+    """
+    most_bytes = MAX_SHARED_HELPERS * HELPER_SHARE_BYTES * 2
+    for task in tasks:
+        folders = [p for p in task.paths if os.path.isdir(p)]
+        if not folders:
+            continue
+        files = [p for p in task.paths if p not in folders]
+        named = [d for d in folders if any(_inside(f, d) for f in files)]
+        if named:
+            # Files named inside a folder are this task's share; the folder is just where they live.
+            task.paths = [p for p in task.paths if p not in named]
+            continue
+        expanded: List[str] = []
+        held = hidden = 0
+        budget = [MAX_WALKED_ENTRIES]
+        for path in task.paths:
+            if not os.path.isdir(path):
+                try:
+                    held += os.path.getsize(path)
+                except OSError:
+                    # Gone since it was checked: its helper reports it.
+                    break
+                expanded.append(path)
+                continue
+            found = _folder_files(path, readable, budget)
+            if found is None:
+                break
+            expanded.extend(found[0])
+            held += found[1]
+            hidden += found[2]
+        else:
+            if (
+                expanded
+                and len(expanded) <= MAX_EXPANDED_FILES
+                and HELPER_SHARE_BYTES < held <= most_bytes
+            ):
+                task.paths = list(dict.fromkeys(expanded))
+                task.hidden_left_out = hidden
+    return tasks
 
 
 def _share_out(tasks: List[_Task], share: int, width: int) -> Tuple[List[_Task], int]:

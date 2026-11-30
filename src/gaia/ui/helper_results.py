@@ -15,8 +15,9 @@ from typing import Any, Dict, List, Optional
 DELEGATE_TOOL = "delegate_task"
 #: ``result_data["type"]`` of the view, beside ``file_list`` and ``search_results``.
 HELPERS_RESULT_TYPE = "helpers"
-#: Most helpers one call runs (``MAX_HELPER_TASKS`` in delegate_tools.py).
-MAX_SHOWN_HELPERS = 16
+#: Most helpers one call runs once a task is shared out (``MAX_SHARED_HELPERS``
+#: in delegate_tools.py).
+MAX_SHOWN_HELPERS = 64
 
 _RUN_STATUSES = frozenset({"success", "partial", "error"})
 _HELPER_STATUSES = frozenset({"ok", "partial", "failed"})
@@ -43,6 +44,12 @@ def _helper(raw: Any) -> Optional[Dict[str, Any]]:
         item["steps"] = raw["steps"]
     if _number(raw.get("wall_s")):
         item["wall_s"] = raw["wall_s"]
+    tokens = [raw.get(k) for k in ("input_tokens", "output_tokens")]
+    if all(isinstance(t, int) and not isinstance(t, bool) for t in tokens):
+        item["tokens"] = sum(tokens)
+    elif isinstance(raw.get("tokens"), int) and not isinstance(raw.get("tokens"), bool):
+        # A view already built, read again on its way to the browser or the database.
+        item["tokens"] = raw["tokens"]
     return item
 
 
@@ -61,10 +68,14 @@ def helpers_view(data: Any) -> Optional[Dict[str, Any]]:
     helpers: List[Dict[str, Any]] = [
         item for item in map(_helper, data["helpers"]) if item is not None
     ]
+    # Every helper stopped by the user is not a failed step.
+    all_stopped = bool(helpers) and all(
+        h["status"] == "failed" and h.get("reason") == "cancelled" for h in helpers
+    )
     view: Dict[str, Any] = {
         "type": HELPERS_RESULT_TYPE,
         "status": status,
-        "success": status != "error",
+        "success": status != "error" or all_stopped,
         "summary": summary,
         "helpers": helpers[:MAX_SHOWN_HELPERS],
     }

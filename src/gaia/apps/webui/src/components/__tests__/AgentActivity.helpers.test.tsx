@@ -91,6 +91,19 @@ describe('while helpers run', () => {
         expect(container.querySelector('.flow-tool-label')?.textContent).toBe('3 of 4 helpers done, 1 failed');
     });
 
+    it('says a long helper request is being written instead of only "Thinking"', () => {
+        const thinking: AgentStep = { id: 2, type: 'thinking', label: 'Thinking', detail: 'Now I will hand the notes out.', active: true, timestamp: Date.now() };
+        useChatStore.getState().setLiveStatus('Preparing work for helpers — 10,000 characters so far', 'tool_call');
+        try {
+            const { container } = render(<AgentActivity steps={[thinking]} isActive running />);
+            expect(container.querySelector('.flow-reasoning-toggle')?.textContent).toContain('Preparing work for helpers — 10,000 characters so far');
+        } finally {
+            useChatStore.getState().setLiveStatus(null);
+        }
+        const { container } = render(<AgentActivity steps={[thinking]} isActive running />);
+        expect(container.querySelector('.flow-reasoning-toggle')?.textContent).toContain('Thinking');
+    });
+
     it('says the progress in Arabic with the numbers kept whole', () => {
         const ar = translator('ar');
         expect(stripIsolates(localizeLiveStatus(ar, '3 of 4 helpers done, 1 failed')))
@@ -167,18 +180,30 @@ describe('the opened row', () => {
 
     it.each([
         ['step_limit', 'partial', 'Stopped short (out of steps)'],
-        ['error', 'partial', 'Stopped short (the model server failed)'],
+        ['error', 'partial', 'Stopped short (it ran into an error)'],
         ['loop', 'failed', 'Failed: kept repeating a step'],
         ['empty', 'failed', 'Failed: no answer'],
-        ['error', 'failed', 'Failed: the model server failed'],
+        ['error', 'failed', 'Failed: it ran into an error'],
         ['timeout', 'failed', 'Failed: no answer in time'],
-        ['cancelled', 'failed', 'Failed: stopped'],
+        ['cancelled', 'failed', 'Stopped'],
         ['quota', 'failed', 'Failed: quota'],
     ])('says reason %s in plain words (%s)', (reason, status, said) => {
         const run = fullResult([helper(1, status, { reason, conclusion: undefined })], 'partial', '0 of 1 helper finished.');
         const { container } = render(<AgentActivity steps={[finished(run)]} isActive={false} />);
         open(container);
         expect(container.querySelector('.helper-outcome')?.textContent).toBe(said);
+    });
+
+    it('counts helpers the user stopped as stopped, not failed, and shows them without the failure colour', () => {
+        const run = fullResult(
+            [helper(1, 'ok'), helper(2, 'failed', { reason: 'cancelled', conclusion: undefined }), helper(3, 'failed', { reason: 'cancelled', conclusion: undefined })],
+            'partial', '1 of 3 helpers finished, 2 stopped.',
+        );
+        const { container } = render(<AgentActivity steps={[finished(run)]} isActive={false} />);
+        open(container);
+        expect(container.querySelector('.helpers-summary')?.textContent).toBe('1 of 3 helpers finished, 2 stopped.');
+        expect(container.querySelectorAll('.helper-item.cancelled')).toHaveLength(2);
+        expect(container.querySelector('.helper-outcome.failed')).toBeNull();
     });
 
     it('shows a finished helper with no conclusion by its task alone', () => {
@@ -224,14 +249,28 @@ describe('the opened row', () => {
         expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
     });
 
-    it('shows at most 16 helpers and says how many more there are', () => {
-        const many = fullResult(Array.from({ length: 19 }, (_, i) => helper(i + 1, 'ok')), 'success', '19 of 19 helpers finished.');
+    it('shows every helper a shared-out task can run, up to 64, and says how many more there are', () => {
+        const all = fullResult(Array.from({ length: 37 }, (_, i) => helper(i + 1, 'ok')), 'success', '37 of 37 helpers finished.');
+        const shown = render(<AgentActivity steps={[finished(all)]} isActive={false} />);
+        open(shown.container);
+        expect(screen.getAllByRole('listitem')).toHaveLength(37);
+        expect(shown.container.querySelector('.helpers-hidden')).toBeNull();
+        shown.unmount();
+
+        const many = fullResult(Array.from({ length: 67 }, (_, i) => helper(i + 1, 'ok')), 'success', '67 of 67 helpers finished.');
         const { container } = render(<AgentActivity steps={[finished(many)]} isActive={false} />);
         open(container);
-        expect(screen.getAllByRole('listitem')).toHaveLength(16);
+        expect(screen.getAllByRole('listitem')).toHaveLength(64);
         expect(container.querySelector('.helpers-hidden')?.textContent).toBe('3 more helpers not shown');
         // The list is incomplete, so the backend's own count stands.
-        expect(container.querySelector('.helpers-summary')?.textContent).toBe('19 of 19 helpers finished.');
+        expect(container.querySelector('.helpers-summary')?.textContent).toBe('67 of 67 helpers finished.');
+    });
+
+    it("shows a helper's tokens beside its steps and time", () => {
+        const run = fullResult([helper(1, 'ok', { tokens: 12345 })], 'success', '1 of 1 helper finished.');
+        const { container } = render(<AgentActivity steps={[finished(run)]} isActive={false} />);
+        open(container);
+        expect(container.querySelector('.helper-meta')?.textContent).toContain('12,345 tokens');
     });
 
     it('lists 16 helpers in id order whatever order they arrived in', () => {

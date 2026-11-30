@@ -302,7 +302,9 @@
     color: var(--text-muted);
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
     flex: 1 1 0;
     min-width: 12ch;
 }
@@ -572,7 +574,10 @@
     max-width: 100%;
     white-space: nowrap;
     overflow: hidden;
-    text-overflow: ellipsis;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+    min-width: 0;
     color: var(--text-primary);
 }
 /* Sized to its words, so a short line in the other direction still sits at the row's start. */
@@ -598,6 +603,9 @@
 }
 .helper-outcome.partial { color: var(--accent-yellow); }
 .helper-outcome.failed { color: var(--danger); }
+/* Stopped by the user: not a failure, so no warning colour. */
+.helper-outcome.cancelled,
+.helper-icon-cancelled { color: var(--text-muted); }
 .helper-more-toggle {
     margin-top: 2px;
     margin-inline-start: -4px;

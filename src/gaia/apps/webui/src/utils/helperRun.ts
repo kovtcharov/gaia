@@ -10,8 +10,8 @@ import type { Translate } from '../i18n/useT';
 export const DELEGATE_TOOL = 'delegate_task';
 /** `result_data.type` of an in-process delegate_task result. */
 export const HELPERS_RESULT_TYPE = 'helpers';
-/** Most helpers one call runs; the list shows no more than this. */
-export const MAX_SHOWN_HELPERS = 16;
+/** Most helpers one call runs once a task is shared out; the list shows no more than this. */
+export const MAX_SHOWN_HELPERS = 64;
 
 export type HelperState = 'ok' | 'partial' | 'failed';
 export type HelperRunStatus = 'success' | 'partial' | 'error';
@@ -24,6 +24,7 @@ export interface HelperItem {
     conclusion?: string;
     steps?: number;
     wallS?: number;
+    tokens?: number;
 }
 
 export interface HelperRun {
@@ -57,6 +58,7 @@ function helperItem(raw: unknown): HelperItem | null {
         conclusion: typeof r.conclusion === 'string' && r.conclusion.trim() ? r.conclusion : undefined,
         steps: isCount(r.steps) ? r.steps : undefined,
         wallS: isCount(r.wall_s) ? r.wall_s : undefined,
+        tokens: isCount(r.tokens) ? r.tokens : undefined,
     };
 }
 
@@ -86,13 +88,21 @@ export function helperRunSummary(run: HelperRun, t: Translate): string {
     const count = (s: HelperState) => run.helpers.filter((h) => h.status === s).length;
     const ok = count('ok');
     const partial = count('partial');
-    const failed = count('failed');
+    // A helper the user stopped did not fail.
+    const cancelled = run.helpers.filter(isCancelled).length;
+    const failed = count('failed') - cancelled;
     return t.compose((say) => {
         let line = say(pluralKey('activity.helpers.finished', total), { ok: String(ok), total: String(total) });
         if (partial) line += say('activity.helpers.stoppedCount', { n: String(partial) });
         if (failed) line += say('activity.helpers.failedCount', { n: String(failed) });
+        if (cancelled) line += say('activity.helpers.cancelledCount', { n: String(cancelled) });
         return line + say('activity.helpers.end');
     });
+}
+
+/** A helper that ended because the user stopped the turn. */
+export function isCancelled(item: HelperItem): boolean {
+    return item.status === 'failed' && item.reason === 'cancelled';
 }
 
 const REASONS: Record<string, MessageKey> = {
@@ -112,6 +122,7 @@ export function helperReason(reason: string, t: Translate): string {
 /** "Stopped short (out of steps)" or "Failed: no answer"; empty for a helper that finished. */
 export function helperOutcome(item: HelperItem, t: Translate): string {
     if (item.status === 'ok') return '';
+    if (isCancelled(item)) return t.bare('activity.helpers.cancelled');
     const reason = item.reason ? helperReason(item.reason, t) : '';
     if (item.status === 'partial') {
         return reason ? t.bare('activity.helpers.stoppedShort', { reason }) : t.bare('activity.helpers.stoppedShortPlain');

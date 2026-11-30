@@ -829,7 +829,7 @@ export async function withMemory(page: Page, { enabled = true, empty = false, fa
 const NOTE_OWNERS = ['Ada Okonkwo', 'Bram Lindqvist', 'Chen Wei', 'Dara Haddad'];
 
 const helperRecord = (id: number, task: string, status: 'ok' | 'partial' | 'failed', over: Record<string, unknown> = {}) => ({
-    id, task, status, steps: 2, wall_s: 3.1, ...over,
+    id, task, status, steps: 2, wall_s: 3.1, tokens: 8_420 + id * 1_103, ...over,
 });
 
 const decisionTask = (n: number) => `Read notes_0${n}.md and list each decision with its owner, one per line`;
@@ -870,7 +870,7 @@ export const HELPER_RUNS = {
         ],
     },
     sixteen: {
-        type: 'helpers', status: 'partial', success: true, summary: '14 of 16 helpers finished, 1 stopped short, 1 failed.', width: 8,
+        type: 'helpers', status: 'partial', success: true, summary: '14 of 16 helpers finished, 1 stopped short, 1 stopped.', width: 8,
         helpers: Array.from({ length: 16 }, (_, i) => {
             const n = String(i + 1).padStart(2, '0');
             const task = `Summarize chapter_${n}.md in three bullet points and name every person it mentions`;

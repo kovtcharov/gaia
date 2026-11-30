@@ -765,9 +765,17 @@ func (m ChatModel) statusPhrase() string {
 		head, _ := headline(it)
 		if it.Progress != "" {
 			progress := helperProgress(it.Progress)
-			head += " · " + progress
+			// Shorten the title, not the count: the count is what changes.
+			room := max(m.width-displayWidth(progress)-16, 16)
+			head = truncateRunes(head, room) + " · " + progress
 		}
 		return head
+	}
+	// A long tool call being written says so, even after a sentence of narration.
+	if m.phase.name == phaseToolCall {
+		if p := m.phasePhrase(); p != "" {
+			return p
+		}
 	}
 	if m.buffer != "" {
 		return "Writing your answer"
