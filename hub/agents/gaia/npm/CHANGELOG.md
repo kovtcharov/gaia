@@ -20,7 +20,10 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   --max-helpers N` and `GAIA_MAX_HELPERS` set the number, and `0` removes the
   tool; a compact model gets it only when the number is above 0. `gaia -p
   --output-format json` adds a `helpers` block when helpers ran, and their
-  tokens count in the turn's totals once. The registered tool count is 107.
+  tokens count in the turn's totals once. A task that names a folder has its
+  files shared among helpers, each told which files are its part; a path that
+  does not exist is refused before any helper starts; and helpers you stop are
+  counted as stopped, not failed. The registered tool count is 107.
 
 ## [0.3.7]
 

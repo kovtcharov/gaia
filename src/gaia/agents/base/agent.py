@@ -14277,10 +14277,13 @@ Do NOT wrap conversational replies in JSON.
 
         # Relative paths resolve against the chat folder, as the file tools do.
         # Text handed over to translate names no source to inventory.
+        # An agent whose tool scope leaves the extraction tool out can't be held to it.
+        scope = getattr(self, "_tool_scope", None)
         self._extraction_ledger = ExtractionLedger(
             instruction_part(user_input),
             session_folder,
-            available=self._read_validator() is not None,
+            available=self._read_validator() is not None
+            and (scope is None or "extract_document_items" in scope),
         )
         # A test agent built via __new__ never ran Agent.__init__, so it has
         # no guard yet — create one rather than crash (mirrors _extraction_ledger).
