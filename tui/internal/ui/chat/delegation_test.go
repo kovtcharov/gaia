@@ -344,14 +344,19 @@ func TestHelperReasonsInPlainWords(t *testing.T) {
 		"step_limit": "out of steps",
 		"loop":       "kept repeating a step",
 		"empty":      "no answer",
-		"error":      "the model server failed",
+		"error":      "ran into an error",
 		"timeout":    "no answer in time",
 		"cancelled":  "stopped",
 		"new_reason": "new reason",
 	}
 	for reason, words := range reasons {
 		failed := helperOutcomeText(helperOutcome{Status: helperFailed, Reason: reason, Conclusion: "ignored"})
-		if failed != "failed: "+words {
+		want := "failed: " + words
+		if reason == "cancelled" {
+			// Stopped by the user is not a failure.
+			want = "stopped"
+		}
+		if failed != want {
 			t.Errorf("failed/%s: %q", reason, failed)
 		}
 		short := helperOutcomeText(helperOutcome{Status: helperPartial, Reason: reason, Conclusion: "Half an answer"})
@@ -474,14 +479,61 @@ func TestSixteenHelpersAreAllListed(t *testing.T) {
 	}
 }
 
+// A shared-out task's helpers are all listed, up to the 64 one call can run.
+func TestEveryHelperOfASharedOutTaskIsListed(t *testing.T) {
+	var helpers []helperFixture
+	for i := 1; i <= 38; i++ {
+		helpers = append(helpers, helperFixture{ID: i, Task: "t", Status: "ok", Conclusion: "c"})
+	}
+	_, rows := expandedRows(t, 100, delegateResult(t, "success", "38 of 38 helpers finished.", helpers))
+	if len(rows) != 40 || strings.Contains(strings.Join(rows, "\n"), "more") {
+		t.Errorf("got %d rows, last %q", len(rows), rows[len(rows)-1])
+	}
+}
+
+// A helper the user stopped is drawn as stopped, not as a red failure.
+func TestAStoppedHelperIsNotDrawnAsAFailure(t *testing.T) {
+	helpers := []helperFixture{
+		{ID: 1, Task: "Read a.md", Status: "ok", Conclusion: "Owner Ada"},
+		{ID: 2, Task: "Read b.md", Status: "failed", Reason: "cancelled"},
+	}
+	m, rows := expandedRows(t, 100, delegateResult(t, "partial", "1 of 2 helpers finished, 1 stopped.", helpers))
+	var stopped string
+	for _, row := range rows {
+		if strings.Contains(row, "Read b.md") {
+			stopped = row
+		}
+	}
+	if !strings.Contains(stopped, glyphHelperStopped+" 2") || strings.Contains(stopped, glyphHelperFailed) {
+		t.Fatalf("stopped row %q", stopped)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(stopped), "stopped") {
+		t.Errorf("stopped row %q should end with its outcome", stopped)
+	}
+	item := m.activity[len(m.activity)-1]
+	styled := strings.Join(m.renderHelperLines(item, 0), "\n")
+	if strings.Contains(styled, failStyle.Render(glyphHelperFailed)) {
+		t.Errorf("a stopped helper used the failure style:\n%s", styled)
+	}
+}
+
+// Helpers the sender left off its list are counted, as "hidden" says.
+func TestHelpersTheSenderLeftOutAreCounted(t *testing.T) {
+	d, ok := delegationOf(json.RawMessage(`{"status":"success","summary":"40 of 40 helpers finished.","hidden":24,"helpers":[` +
+		`{"id":1,"task":"t","status":"ok","conclusion":"c"}]}`))
+	if !ok || d.more != 24 || len(d.helpers) != 1 {
+		t.Fatalf("got ok=%v more=%d helpers=%d", ok, d.more, len(d.helpers))
+	}
+}
+
 // More helpers than the agent's own limit are counted, not dropped unsaid.
 func TestHelpersPastTheLimitAreCounted(t *testing.T) {
 	var helpers []helperFixture
-	for i := 1; i <= 20; i++ {
+	for i := 1; i <= 68; i++ {
 		helpers = append(helpers, helperFixture{ID: i, Task: "t", Status: "ok", Conclusion: "c"})
 	}
-	_, rows := expandedRows(t, 100, delegateResult(t, "success", "20 of 20 helpers finished.", helpers))
-	if len(rows) != 19 || strings.TrimSpace(rows[18]) != "… 4 more" {
+	_, rows := expandedRows(t, 100, delegateResult(t, "success", "68 of 68 helpers finished.", helpers))
+	if len(rows) != 67 || strings.TrimSpace(rows[66]) != "… 4 more" {
 		t.Errorf("got %d rows, last %q", len(rows), rows[len(rows)-1])
 	}
 }

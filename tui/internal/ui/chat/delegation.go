@@ -23,9 +23,9 @@ import (
 // phaseHelpers is the status phase a running delegation reports progress on.
 const phaseHelpers = "helpers"
 
-// maxHelperRows is the most helpers one step lists; a shared-out task can run
-// more, and those are counted on a closing "… N more" line.
-const maxHelperRows = 16
+// maxHelperRows is the most helpers one step lists: as many as a shared-out
+// task can run. Any past it are counted on a closing "… N more" line.
+const maxHelperRows = 64
 
 // foldedHelpersHint points at the per-helper lines; the status bar's wording.
 const foldedHelpersHint = " · Ctrl+O details"
@@ -40,6 +40,7 @@ const (
 	glyphHelperOK      = "✓"
 	glyphHelperPartial = "~"
 	glyphHelperFailed  = "✗"
+	glyphHelperStopped = "–"
 )
 
 var (
@@ -72,6 +73,8 @@ func delegationOf(data json.RawMessage) (delegation, bool) {
 	var raw struct {
 		Status  string `json:"status"`
 		Summary string `json:"summary"`
+		// Hidden counts helpers the sender left off its list.
+		Hidden  int `json:"hidden"`
 		Helpers *[]struct {
 			ID         int    `json:"id"`
 			Task       string `json:"task"`
@@ -102,8 +105,9 @@ func delegationOf(data json.RawMessage) (delegation, bool) {
 		})
 	}
 	sort.SliceStable(d.helpers, func(i, j int) bool { return d.helpers[i].ID < d.helpers[j].ID })
+	d.more = max(raw.Hidden, 0)
 	if len(d.helpers) > maxHelperRows {
-		d.more = len(d.helpers) - maxHelperRows
+		d.more += len(d.helpers) - maxHelperRows
 		d.helpers = d.helpers[:maxHelperRows]
 	}
 	return d, true
@@ -134,6 +138,11 @@ func (m *ChatModel) closeDelegation(tool string, d delegation) int {
 	item.MoreHelpers = d.more
 	item.Partial = usable && (d.status == helperPartial || anyHelperShort(d.helpers))
 	return at
+}
+
+// helperStopped is a helper that ended because the user stopped the turn: not a failure.
+func helperStopped(h helperOutcome) bool {
+	return h.Status == helperFailed && h.Reason == "cancelled"
 }
 
 func anyHelperShort(helpers []helperOutcome) bool {
@@ -181,7 +190,7 @@ func helperReason(reason string) string {
 	case "empty":
 		return "no answer"
 	case "error":
-		return "the model server failed"
+		return "ran into an error"
 	case "timeout":
 		return "no answer in time"
 	case "cancelled":
@@ -192,6 +201,9 @@ func helperReason(reason string) string {
 
 // helperOutcomeText is what a helper line says after the task.
 func helperOutcomeText(h helperOutcome) string {
+	if helperStopped(h) {
+		return "stopped"
+	}
 	why := helperReason(h.Reason)
 	switch h.Status {
 	case helperOK:
@@ -246,6 +258,9 @@ func (m ChatModel) renderHelperLines(item ActivityItem, maxRows int) []string {
 			glyph, glyphStyle, outcomeStyle = glyphHelperPartial, helperWarnStyle, helperWarnStyle
 		case helperFailed:
 			glyph, glyphStyle, outcomeStyle = glyphHelperFailed, failStyle, failStyle
+		}
+		if helperStopped(h) {
+			glyph, glyphStyle, outcomeStyle = glyphHelperStopped, activityStyle, activityStyle
 		}
 		id := strconv.Itoa(h.ID)
 		task := truncateRunes(h.Task, taskWidth)

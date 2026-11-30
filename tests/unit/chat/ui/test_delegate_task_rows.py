@@ -26,7 +26,16 @@ ADVICE = (
     "A FAILED helper returned nothing usable: do that work yourself or tell the "
     "user it is missing."
 )
-VIEW_HELPER_KEYS = {"id", "task", "status", "reason", "conclusion", "steps", "wall_s"}
+VIEW_HELPER_KEYS = {
+    "id",
+    "task",
+    "status",
+    "reason",
+    "conclusion",
+    "steps",
+    "wall_s",
+    "tokens",
+}
 
 
 def _helper(number, status, **over):
@@ -140,6 +149,7 @@ def test_the_view_keeps_what_a_person_reads_and_drops_the_rest():
         "conclusion": "Decision 2: keep the Friday review.",
         "steps": 2,
         "wall_s": 3.1,
+        "tokens": 980,
     }
     _assert_browser_safe(view)
 
