@@ -7857,7 +7857,8 @@ const HELPER_SUMMARY = {
     ok: { en: '4 of 4 helpers finished.', ar: 'أنهى المساعدون: 4 من 4.' },
     mixed: { en: '2 of 4 helpers finished, 1 stopped short, 1 failed.', ar: 'أنهى المساعدون: 2 من 4، توقف قبل الإتمام: 1، فشل: 1.' },
     failed: { en: '0 of 3 helpers finished, 3 failed.', ar: 'أنهى المساعدون: 0 من 3، فشل: 3.' },
-    sixteen: { en: '14 of 16 helpers finished, 1 stopped short, 1 failed.', ar: 'أنهى المساعدون: 14 من 16، توقف قبل الإتمام: 1، فشل: 1.' },
+    // One helper was stopped by the user: counted as stopped, not failed.
+    sixteen: { en: '14 of 16 helpers finished, 1 stopped short, 1 stopped.', ar: 'أنهى المساعدون: 14 من 16، توقف قبل الإتمام: 1، أُوقف: 1.' },
 } as const;
 
 /** The delegate_task row of the saved answer, with its run of steps opened. */
