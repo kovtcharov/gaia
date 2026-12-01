@@ -4098,6 +4098,8 @@ TEST(GaiaAgentTest, ASeparateVisionModelKeepsTheSmallerReplyLimit) {
     GaiaAgent agent(cfg, o);
     ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], 2048);
+}
+
 // A Docker Desktop container runs on WSL2's kernel; telling the model it is on WSL with Windows
 // drives under /mnt sent it looking for paths that aren't there (Terminal-Bench, every task).
 TEST(GaiaAgentTest, OnlyARealWslInstallIsCalledWsl) {
