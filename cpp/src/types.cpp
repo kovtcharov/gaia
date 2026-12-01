@@ -305,6 +305,8 @@ void AgentConfig::validate() const {
     if (!validReasoningEffort(reasoningEffort))
         throw std::invalid_argument("reasoningEffort must be a word such as low, medium or high, got \"" +
                                     reasoningEffort + "\"");
+    if (timeLimitSec < 0)
+        throw std::invalid_argument("timeLimitSec must be >= 0 (0 = no limit)");
     if (llmRetries < 0)
         throw std::invalid_argument("llmRetries must be >= 0");
     if (maxToolResultChars < 1000)
@@ -377,6 +379,8 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.temperature           = j.value("temperature",           c.temperature);
     c.cardSampling          = j.value("cardSampling",          c.cardSampling);
     c.reasoningBudget       = j.value("reasoningBudget",       c.reasoningBudget);
+    c.timeLimitSec          = j.value("timeLimitSec",          c.timeLimitSec);
+    c.finalCheck            = j.value("finalCheck",            c.finalCheck);
     c.headless              = j.value("headless",              c.headless);
     c.reasoningEffort       = j.value("reasoningEffort",       c.reasoningEffort);
     c.toolChoice            = j.value("toolChoice",            c.toolChoice);
@@ -436,6 +440,8 @@ json AgentConfig::toJson() const {
         {"temperature",           temperature},
         {"cardSampling",          cardSampling},
         {"reasoningBudget",       reasoningBudget},
+        {"timeLimitSec",          timeLimitSec},
+        {"finalCheck",            finalCheck},
         {"headless",              headless},
         {"reasoningEffort",       reasoningEffort},
         {"responseMode",          responseModeToString(responseMode)},

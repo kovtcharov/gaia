@@ -4062,4 +4062,16 @@ TEST(GaiaAgentTest, ASeparateVisionModelKeepsTheSmallerReplyLimit) {
     GaiaAgent agent(cfg, o);
     ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], 2048);
+// A Docker Desktop container runs on WSL2's kernel; telling the model it is on WSL with Windows
+// drives under /mnt sent it looking for paths that aren't there (Terminal-Bench, every task).
+TEST(GaiaAgentTest, OnlyARealWslInstallIsCalledWsl) {
+    const std::string wslKernel = "Linux version 6.6.87.2-microsoft-standard-WSL2 (root@x) #1 SMP";
+    EXPECT_TRUE(GaiaAgent::looksLikeWsl(wslKernel, false, true, true));
+    EXPECT_TRUE(GaiaAgent::looksLikeWsl(wslKernel, false, true, false)) << "a distro with automount off";
+    EXPECT_TRUE(GaiaAgent::looksLikeWsl(wslKernel, false, false, true));
+    EXPECT_FALSE(GaiaAgent::looksLikeWsl(wslKernel, true, false, false)) << "a Docker Desktop container";
+    EXPECT_TRUE(GaiaAgent::looksLikeWsl(wslKernel, true, true, true)) << "a distro imported from a Docker image";
+    EXPECT_FALSE(GaiaAgent::looksLikeWsl(wslKernel, true, false, true)) << "a container with a Windows folder mounted";
+    EXPECT_FALSE(GaiaAgent::looksLikeWsl(wslKernel, false, false, false)) << "no sign of WSL beyond the kernel";
+    EXPECT_FALSE(GaiaAgent::looksLikeWsl("Linux version 6.8.0-45-generic (buildd@lcy02)", false, true, true));
 }
