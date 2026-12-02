@@ -61,7 +61,7 @@ Remember:
 
 ### ✅ Before you open a pull request
 
-Run `python util/lint.py --all` and `python -m pytest tests/unit` first.
+Run `python util/lint.py --all --fix` and `python -m pytest tests/unit` first.
 
 ## 🌟 Thank You!
 
