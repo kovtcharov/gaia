@@ -649,10 +649,24 @@ _FACT_AFTER = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 #: "X. Please remember this." / "X, keep that in mind": X is before the request.
-_ONLY_A_POINTER = re.compile(r"^(?:it|this|that|them)\b\W*$", re.IGNORECASE)
+_ONLY_A_POINTER = re.compile(
+    r"^(?:it|them|(?:this|that)(?:\s+(?:preference|rule|fact|info(?:rmation)?|detail|"
+    r"one|note|setting))?)\b\W*$",
+    re.IGNORECASE,
+)
+#: A standing instruction said without "remember": small models dropped these
+#: where Gemma kept them ("Hard rule.", "quick note — …", "btw I prefer …").
+_STANDING = re.compile(
+    r"\b(?:from now on|going forward|in (?:the )?future|hard rule|as a rule|"
+    r"quick note|note to self|keep (?:this |that |it )?in mind|"
+    r"i (?:always|never) (?:want|like|need)|i (?:usually |generally |always )?prefer)\b",
+    re.IGNORECASE,
+)
 #: Where one sentence or instruction ends and the next begins. The whitespace
 #: after the stop keeps "192.168.1.1" and "v2.5" whole.
-_FACT_BOUNDARY = re.compile(r"(?<=[.!?])\s+|\n+")
+_FACT_BOUNDARY = re.compile(
+    r"(?<=[.!?])(?<!\besp\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\betc\.)(?<!\bvs\.)\s+|\n+"
+)
 _NEXT_INSTRUCTION = re.compile(r"[,;]?\s+(?:and\s+)?then\b|;\s*", re.IGNORECASE)
 
 
@@ -665,6 +679,33 @@ def _one_fact(text: str, last: bool = False) -> str:
     return _NEXT_INSTRUCTION.split(sentence, maxsplit=1)[0].strip()
 
 
+def states_standing_instruction(text: str) -> bool:
+    """True when *text* states a lasting preference or rule without asking a question."""
+    return bool(_standing_sentence(text))
+
+
+def wants_kept(text: str) -> bool:
+    """True when *text* asks GAIA to remember something, or states a standing rule."""
+    return asks_to_keep_in_memory(text) or states_standing_instruction(text)
+
+
+def _standing_sentence(text: str) -> str:
+    """The sentence of *text* that states a standing instruction, or "".
+
+    A marker that is a sentence of its own ("… No calls. Hard rule.") labels
+    what came before it, so the sentences before it are the instruction.
+    """
+    sentences = [s.strip() for s in _FACT_BOUNDARY.split(text or "") if s.strip()]
+    for index, sentence in enumerate(sentences):
+        if not _STANDING.search(sentence) or sentence.endswith("?"):
+            continue
+        if len(sentence.split()) <= 3 and index:
+            before = " ".join(sentences[:index])
+            return re.sub(r"^(?:also|and|ok|okay|btw)\W+", "", before, flags=re.I)
+        return sentence
+    return ""
+
+
 def fact_to_keep(request: str) -> str:
     """The fact in *request* the user asked to remember, in their words, or "".
 
@@ -672,7 +713,8 @@ def fact_to_keep(request: str) -> str:
     """
     text = (request or "").strip()
     if not asks_to_keep_in_memory(text):
-        return ""
+        fact = _standing_sentence(text).rstrip(".!")
+        return fact if len(fact.split()) >= 2 else ""
     after = _FACT_AFTER.search(text)
     fact = _one_fact(after.group(1)) if after else ""
     if not re.search(r"\w", fact) or _ONLY_A_POINTER.match(fact):
@@ -4858,7 +4900,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         if tools_called & {"remember", "update_memory"}:
             return None
         text = getattr(self, "_original_user_input", None) or ""
-        if not asks_to_keep_in_memory(text) or self._looks_like_credential(text):
+        if not wants_kept(text) or self._looks_like_credential(text):
             return None
         return SAVE_WHEN_ASKED_PROMPT
 
@@ -4891,7 +4933,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             return problems
         # Only a turn the user asked to remember: "saved" elsewhere is a file.
         request = getattr(self, "_original_user_input", None) or ""
-        if not asks_to_keep_in_memory(request):
+        if not wants_kept(request):
             return problems
         refused = [s for s in saves if s.get("status") == "skipped"]
         if refused and claims_memory_save(answer):

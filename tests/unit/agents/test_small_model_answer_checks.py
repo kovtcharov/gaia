@@ -253,3 +253,47 @@ def test_no_required_call_for_a_secret_or_after_a_save():
     assert _host("remember my wifi password is Tr0ub4dor&3").required_calls() == []
     host = _host("remember the router page is 10.0.0.1", [STORED])
     assert host.required_calls() == []
+
+
+@pytest.mark.parametrize(
+    "request_text, fact",
+    [
+        # Verbatim from the 2B's memory-lane failures, where Gemma saved them.
+        (
+            "Also: Tuesdays and Thursdays from 1pm to 3pm are blocked for focus "
+            "work. No meetings, no calls. Hard rule.",
+            "Tuesdays and Thursdays from 1pm to 3pm are blocked for focus work. "
+            "No meetings, no calls",
+        ),
+        (
+            "btw i prefer text over voice notes, esp. for anything with names or addresses",
+            "btw i prefer text over voice notes, esp. for anything with names or addresses",
+        ),
+        (
+            "I always want answers in bullet points, never in long paragraphs. "
+            "Please remember this preference.",
+            "I always want answers in bullet points, never in long paragraphs",
+        ),
+        ("From now on, reply in Spanish.", "From now on, reply in Spanish"),
+    ],
+)
+def test_a_standing_instruction_is_kept_without_the_word_remember(request_text, fact):
+    from gaia.agents.base.memory import wants_kept
+
+    assert wants_kept(request_text)
+    assert fact_to_keep(request_text) == fact
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "What do I prefer for short-distance travel?",
+        "Which one do you prefer?",
+        "Thanks, that helps.",
+        "Summarize the lease for me.",
+    ],
+)
+def test_questions_and_plain_requests_are_not_standing_instructions(request_text):
+    from gaia.agents.base.memory import wants_kept
+
+    assert not wants_kept(request_text)
