@@ -1,7 +1,7 @@
 name: Demo contributing check
 on:
-  pull_request:
-    paths: ["CONTRIBUTING.md", ".github/workflows/zz-demo-contributing-check.yml"]
+  push:
+    branches: ["docs-pr-checklist"]
 permissions:
   contents: read
 jobs:
