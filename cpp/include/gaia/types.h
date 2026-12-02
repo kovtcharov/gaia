@@ -494,6 +494,10 @@ struct AgentConfig {
     /// returned one (never otherwise). Dropped at the end of the turn, and oldest first when the
     /// context is full.
     bool resendReasoning = true;
+    /// With finalCheck, its last stage: the final change is copied, with only what git tracks, to a
+    /// clean folder; the tests that passed are run there again, and a reviewer that sees only the
+    /// task and the diff writes and runs tests from the task's words. What fails is sent back.
+    bool freshReview = true;
 
     /// A run nobody watches (gaiacpp -p): a reply that thought to a limit with no answer is asked
     /// again up to ten times instead of once, a streamed one included, and a stream that drops
