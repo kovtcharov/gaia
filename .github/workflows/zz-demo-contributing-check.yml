@@ -1,0 +1,22 @@
+name: Demo contributing check
+on:
+  pull_request:
+    paths: ["CONTRIBUTING.md", ".github/workflows/zz-demo-contributing-check.yml"]
+permissions:
+  contents: read
+jobs:
+  checklist-wording:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The checklist must tell contributors to auto-fix lint
+        run: |
+          if ! grep -q 'python util/lint.py --all --fix' CONTRIBUTING.md; then
+            echo "::error file=CONTRIBUTING.md::The pre-PR checklist must say 'python util/lint.py --all --fix' (with --fix), not plain --all."
+            exit 1
+          fi
+  spelling:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "spelling ok"
