@@ -810,6 +810,7 @@ def relay_query(
     changes_turn_id: Optional[str] = None,
     surface: Optional[str] = None,
     turns: Optional[List[List[Dict[str, Any]]]] = None,
+    turns_complete: bool = False,
     reasoning: bool = False,
     on_followup_taken: Optional[Callable[[str], None]] = None,
 ) -> None:
@@ -942,6 +943,8 @@ def relay_query(
     if turns is not None:
         body["turns"] = turns
         body["context"] = []
+        if turns_complete:
+            body["turns_complete"] = True
     if reasoning:
         body["reasoning"] = True
 
