@@ -59,6 +59,10 @@ Remember:
 - Ask questions if you're unsure about anything
 - Help others when you can
 
+### ✅ Before you open a pull request
+
+Run `python util/lint.py --all` and `python -m pytest tests/unit` first.
+
 ## 🌟 Thank You!
 
 Your interest in improving GAIA means a lot to us. Whether you're reporting bugs, suggesting features, or contributing code, you're helping make GAIA better for everyone.
