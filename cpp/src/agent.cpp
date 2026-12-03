@@ -26,6 +26,17 @@
 
 namespace gaia {
 
+namespace {
+// How much of each tool result the turn's record keeps for the checks that read it.
+constexpr size_t kRecordedOutputChars = 20000;
+
+// The time kept back for the closing answer under a time limit: 8% of it, at least 30 s, but never
+// more than a quarter, so a 30 s task still gets most of its time to work.
+double closingReserveSec(int limitSec) {
+    return (std::min)((std::max)(30.0, 0.08 * limitSec), limitSec / 4.0);
+}
+}  // namespace
+
 std::string textForChecks(const std::string& text, size_t maxBytes, size_t maxRun) {
     const auto continues = [&text](size_t at) {
         return at < text.size() && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80;
@@ -681,6 +692,12 @@ struct ReplyLimitReached : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// A model call kept failing and the time limit leaves no room for another try: the turn stops
+/// for time, as it would had the call succeeded, not as an error.
+struct TimeLimitReached : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 /// A streamed reply stopped because its reasoning passed cfg.reasoningBudget before any answer.
 struct ReasoningBudgetSpent : std::runtime_error {
     ReasoningBudgetSpent(const std::string& what, int tokens, std::string tail)
@@ -850,6 +867,8 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
                                 const AgentConfig& cfg, bool allowTools) {
+    lastReasoning_.clear();
+    lastReasoningField_.clear();
     // Two agents on the NPU at once each run several times slower than in turn, and taking
     // turns per request still makes each re-read its whole prompt. So the NPU is kept for
     // the turn. Taken before the load, so one agent can't swap the model under another's reply.
@@ -939,8 +958,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                   << std::endl;
     }
 
-    const int timeoutSec =
+    int timeoutSec =
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
+    // Under a time limit a model call ends with it: the run is stopped when the time is up.
+    if (turnDeadline_) {
+        const auto left = std::chrono::duration_cast<std::chrono::seconds>(*turnDeadline_ - turnClock()).count();
+        timeoutSec = std::clamp(static_cast<int>(left) + 1, 1, timeoutSec);
+    }
 
     // ---- Streaming path ----
     if (cfg.streaming) {
@@ -967,6 +991,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         lemonade_.setReasoningCallback([&](const std::string& piece) {
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             reasonedBytes += piece.size();
+            // Kept to send back with the reply; past 256 KB (a runaway), the latest part.
+            if (cfg.resendReasoning) {
+                lastReasoning_ += piece;
+                if (lastReasoning_.size() > 320 * 1024) lastReasoning_.erase(0, lastReasoning_.size() - 256 * 1024);
+            }
             if (budgetBytes > 0) {
                 reasonedText += piece;
                 // Cut with room to spare, so the tail taken from it still starts at a line or a character.
@@ -1048,6 +1077,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             throw ReasoningBudgetSpent("stopped after about " + std::to_string(reasonedBytes / 4) +
                                            " tokens of reasoning with no answer or tool call",
                                        static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes));
+        }
+
+        if (!lastReasoning_.empty()) {
+            lastReasoningField_ = rawResponse.find("\"reasoning_content\"") != std::string::npos ? "reasoning_content"
+                                  : rawResponse.find("\"reasoning\"") != std::string::npos   ? "reasoning"
+                                                                                           : "reasoning_content";
         }
 
         // Never consume tool_calls we did not ask for. Some servers volunteer
@@ -1135,6 +1170,17 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 
     if (responseJson.contains("choices") && !responseJson["choices"].empty()) {
         const auto& choice = responseJson["choices"][0];
+        if (cfg.resendReasoning && choice.is_object() && choice.contains("message") &&
+            choice["message"].is_object()) {
+            for (const char* key : {"reasoning_content", "reasoning"}) {
+                const auto r = choice["message"].find(key);
+                if (r != choice["message"].end() && r->is_string() && !r->get_ref<const std::string&>().empty()) {
+                    lastReasoning_ = r->get<std::string>();
+                    lastReasoningField_ = key;
+                    break;
+                }
+            }
+        }
         std::string finish;
         if (choice.is_object() && choice.contains("finish_reason") &&
             choice["finish_reason"].is_string()) {
@@ -1250,6 +1296,7 @@ size_t historyBytes(const std::vector<Message>& messages) {
     size_t bytes = 0;
     for (const auto& m : messages) {
         bytes += m.content.size() + 16;
+        if (m.reasoning) bytes += m.reasoning->size();
         for (const auto& call : m.toolCalls) bytes += call.name.size() + call.arguments.size();
     }
     return bytes;
@@ -1286,6 +1333,19 @@ int dropOldestTurns(std::vector<Message>& messages, size_t keepBytes) {
 long historyRoom(int window, int maxTokens) {
     const int reply = std::min(maxTokens > 0 ? maxTokens : window / 4, window / 4);
     return static_cast<long>(window - reply) * 9 / 10;
+}
+
+// Drop the reasoning sent back with earlier replies, all but the newest `keep` that carry one.
+size_t dropOldReasoning(std::vector<Message>& messages, size_t keep) {
+    size_t seen = 0, freed = 0;
+    for (size_t i = messages.size(); i-- > 0;) {
+        Message& m = messages[i];
+        if (!m.reasoning) continue;
+        if (seen++ < keep) continue;
+        freed += m.reasoning->size();
+        m.reasoning.reset();
+    }
+    return freed;
 }
 
 // Shorten the model's own long replies, oldest first, keeping the newest message whole.
@@ -1398,6 +1458,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
             LlmResult r = callLlm(messages, sysPrompt, cfg, allowTools);
+            if (cfg.resendReasoning && !reasoningRefused_ &&
+                lastReasoning_.find_first_not_of(" \t\r\n") != std::string::npos) {
+                r.reasoningText = std::move(lastReasoning_);
+                r.reasoningField = lastReasoningField_.empty() ? "reasoning_content" : lastReasoningField_;
+            }
+            lastReasoning_.clear();
             r.content = stripReasoning(r.content);
             if (isPlaceholderRun(r.content)) {
                 // Not retried: the same server returns the same noise until the model is reloaded.
@@ -1446,18 +1512,36 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 cut.cutOffReport = "the server reported it as HTTP 500: " + http->body().substr(0, 200);
                 return cut;
             }
+            // A request carrying reasoning that the server refuses (any 4xx but a timeout, a rate
+            // limit or a full context: 400, 422, a body that names only the message) is sent again
+            // without it, once.
+            if (const auto* http = dynamic_cast<const HttpError*>(&e);
+                http && http->status() >= 400 && http->status() < 500 && http->status() != 408 &&
+                http->status() != 429 && !isContextOverflow(e) && !reasoningRefused_ &&
+                std::any_of(messages.begin(), messages.end(), [](const Message& m) { return m.reasoning.has_value(); })) {
+                reasoningRefused_ = true;
+                dropOldReasoning(messages, 0);
+                console_->printWarning("The server turned away the reasoning sent back with earlier replies; "
+                                       "sending none from now on.");
+                continue;
+            }
             if (isContextOverflow(e)) {
                 // Free more each time: older tool output, then all of it, then long replies.
                 bool freed = false;
-                while (!freed && shrinkStage < 4) {
-                    const int stage = shrinkStage++;
-                    freed = (stage < 3 ? elideOldToolOutputs(messages, static_cast<size_t>(2 - stage))
-                                       : trimLongReplies(messages)) > 0;
+                // First the reasoning sent back with earlier replies (the newest kept, then none):
+                // the model can work it out again; then tool output and long replies, as before.
+                int stage = -1;
+                while (!freed && shrinkStage < 6) {
+                    stage = shrinkStage++;
+                    freed = (stage < 2   ? dropOldReasoning(messages, stage == 0 ? 1 : 0)
+                             : stage < 5 ? elideOldToolOutputs(messages, static_cast<size_t>(4 - stage))
+                                         : trimLongReplies(messages)) > 0;
                 }
                 if (freed) {
-                    console_->printWarning(
-                        "Context window full; shortened earlier tool output and replies, "
-                        "retrying.");
+                    console_->printWarning(stage < 2 ? "Context window full; dropped the reasoning sent back with "
+                                                       "earlier replies, retrying."
+                                                     : "Context window full; shortened earlier tool output and "
+                                                       "replies, retrying.");
                     continue;
                 }
                 throw std::runtime_error(
@@ -1474,7 +1558,17 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 isTransientLlmFailure(e) || (cfg.headless && dynamic_cast<const PartialStreamError*>(&e));
             if (attempt >= retries || !transient) throw;
             ++attempt;
-            const int waitSec = std::min(30, 2 << std::min(attempt - 1, 4));
+            int waitSec = std::min(30, 2 << std::min(attempt - 1, 4));
+            // Under a time limit the wait is cut to a quarter of the time left, and with under 3 s
+            // left no retry is made: the backoff alone (2, 4, 8, 16, 30 s) once ran a 45 s task to
+            // 106 s while its closing answer kept failing.
+            if (turnDeadline_) {
+                const double left = std::chrono::duration<double>(*turnDeadline_ - turnClock()).count();
+                if (left < 3.0) {
+                    throw TimeLimitReached(std::string(e.what()) + " (no time left to retry)");
+                }
+                waitSec = std::min(waitSec, std::max(1, static_cast<int>(left / 4)));
+            }
             console_->printWarning(std::string("Model call failed (") + e.what() +
                                    "); retry " + std::to_string(attempt) + "/" +
                                    std::to_string(retries) + " in " +
@@ -1631,7 +1725,38 @@ std::string clippedArgs(const json& args) {
 }
 } // namespace
 
-json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
+namespace {
+// A tool's own deadline cut to the time left, less the room kept for the closing answer. Only the
+// tools whose units are known: bash_execute's timeout_ms (default 30 s) and wait_for_condition's
+// timeout in seconds (default 120 s). A default counts as given, so a tool left at its default
+// can't run past the limit either. Any other tool's arguments are untouched.
+json withinTimeLimit(const std::string& tool, const json& args,
+                     std::optional<std::chrono::steady_clock::time_point> deadline, double reserveSec,
+                     std::chrono::steady_clock::time_point now) {
+    if (!deadline || !args.is_object()) return args;
+    const bool shell = tool == "bash_execute";
+    const bool wait = tool == "wait_for_condition";
+    if (!shell && !wait) return args;
+    const double left =
+        std::chrono::duration<double>(*deadline - now).count() - reserveSec;
+    const double leftSec = (std::max)(1.0, left);
+    json out = args;
+    if (shell) {
+        const json& given = out.contains("timeout_ms") ? out["timeout_ms"] : json(30000);
+        if (given.is_number() && given.get<double>() > leftSec * 1000) out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
+    } else {
+        const json& given = out.contains("timeout") ? out["timeout"] : json(120);
+        if (given.is_number() && given.get<double>() > leftSec) out["timeout"] = static_cast<long long>(leftSec);
+    }
+    return out;
+}
+}  // namespace
+
+json Agent::executeTool(const std::string& toolName, const json& rawToolArgs) {
+    const int limitSec = turnDeadline_ ? config().timeLimitSec : 0;
+    const std::string named = tools_.resolveName(toolName);
+    const json toolArgs = withinTimeLimit(named.empty() ? toolName : named, rawToolArgs, turnDeadline_,
+                                          closingReserveSec(limitSec) + 5.0, turnClock());
     const auto started = std::chrono::steady_clock::now();
     const auto startedOnDisk = std::filesystem::file_time_type::clock::now();
     toolApprovalWait_ = 0.0;
@@ -1650,7 +1775,13 @@ json Agent::executeTool(const std::string& toolName, const json& toolArgs) {
     result = redactToolResult(resolved.empty() ? toolName : resolved, std::move(result));
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
-    if (output.size() > 20000) output.resize(utf8Boundary(output, 20000));
+    // A long result keeps its head and its tail: a test runner's summary is at the end.
+    if (output.size() > kRecordedOutputChars) {
+        const size_t head = utf8Boundary(output, kRecordedOutputChars / 4);
+        size_t tail = output.size() - (kRecordedOutputChars - kRecordedOutputChars / 4);
+        while (tail < output.size() && (static_cast<unsigned char>(output[tail]) & 0xC0) == 0x80) ++tail;
+        output = output.substr(0, head) + "\n[...]\n" + output.substr(tail);
+    }
     turnToolCalls_.push_back({resolved.empty() ? toolName : resolved, toolArgs,
                               !toolFailure(result).has_value(), turnStep_, wall, startedOnDisk,
                               std::move(output), std::min(toolApprovalWait_, wall)});
@@ -2492,6 +2623,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::vector<std::string> budgetNotices;
     bool failed = false;
     bool incomplete = false;  // stopped short, but with an answer
+    bool caveated = false;      // the answer claims a result the turn never showed
+    bool stoppedShort = false;  // cut off at the reply limit, or out of steps, time or in a loop
+    bool unresolvedNoted = false;  // the answer claims what isn't there, or tests that didn't pass
     bool lastToolFailed = false;
     bool loopWarned = false;
     bool emptyNudged = false;
@@ -2499,6 +2633,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Progress since a nudge earns a fresh one; repeating the warned loop does not.
     int cutOffsInARow = 0;  // replies that thought to a limit with no answer, since the last tool that worked
     int cutOffsThisTurn = 0;  // the same, in all: one tool call between them doesn't reset it
+    int toolsWorked = 0;    // tools that worked this turn: a turn that did no work has nothing to check
     // A stopped think handed on to the next ask (unattended only): where it sits and what it says.
     // Once acted on, replaced by a stopped think after it, or the turn closes, it is retired to a
     // line, so its 2-16 KB don't ride along with every later step. Found by its index, which nothing
@@ -2506,6 +2641,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     static const std::string kNoteHead = "[My reasoning so far, stopped at the budget; its last part]\n";
     static const std::string kNoteRetired = "[My reasoning here was stopped at the budget; it is no longer needed.]";
     size_t noteAt = std::string::npos;
+    constexpr int kAfterHandBackBudget = 8192;  // the reasoning budget while a stopped think is handed back
+    constexpr int kAfterTwoStopsBudget = 16384;  // the reasoning budget from a turn's second budget stop on
+    int budgetStopsThisTurn = 0;
     std::string noteText;
     auto retireNote = [&] {
         if (noteAt < messages.size() && messages[noteAt].role == MessageRole::ASSISTANT &&
@@ -2516,6 +2654,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         noteText.clear();
     };
     auto toolSucceeded = [&](const std::string& name, const json& args) {
+        ++toolsWorked;
         emptyNudged = false;
         cutOffsInARow = 0;
         retireNote();
@@ -2550,6 +2689,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const auto markCutOff = [&](const std::string& finishReason) {
         if (finishReason != "length") return;
         incomplete = true;
+        stoppedShort = true;
         finalAnswer += "\n\n[This answer was cut off at the model's reply limit of " +
                        std::to_string(cfg.replyTokenLimit()) + " tokens.]";
     };
@@ -2560,7 +2700,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // One chance for the agent to send a final answer back (reviewFinalAnswer), and one
     // more push when the answer after it still claims work that isn't there.
     int announcePushes = 0;
-    auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
+    auto reviewCore = [&](const std::string& answer) -> std::optional<Message> {
         if (stepsTaken >= stepsLimit) return std::nullopt;
         // A small model narrates "next I will read X" between tool calls; that is not an answer.
         if (announcePushes < 3) {
@@ -2599,24 +2739,136 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         m.content = "[Check before answering] " + *note;
         return m;
     };
+    // Unattended, the first answer of a turn that did work goes back once to be checked against
+    // the task: in DeepSWE all five failures ended "success" with tests still failing, and in
+    // Terminal-Bench dna-insert the primers broke limits the task stated.
+    bool checkAsked = false;
+    bool wholeSuiteAsked = false;
+    std::string answerBeforeCheck;  // the answer sent back to be checked, kept in case the check runs out
+    auto reviewOnce = [&](const std::string& answer) -> std::optional<Message> {
+        // An answer sent back for review has acted on any handed-back think: it is retired, and the
+        // reply to the review gets the whole budget.
+        if (std::optional<Message> m = reviewCore(answer)) {
+            retireNote();
+            return m;
+        }
+        // Room to check and still answer: a few steps, and a quarter of the time (at least a minute).
+        // With less, the answer stands rather than risk a check that runs into the step or time limit.
+        if (!cfg.headless || !cfg.finalCheck || checkAsked || toolsWorked == 0 || cancelRequested() ||
+            stepsTaken + 5 > stepsLimit) {
+            return std::nullopt;
+        }
+        if (turnDeadline_ && turnClock() >
+                                 *turnDeadline_ - std::chrono::seconds((std::max)(60, cfg.timeLimitSec / 4))) {
+            return std::nullopt;
+        }
+        // The record, not the answer's word: tests that ran on part of a multi-package project are
+        // sent back once with the command for the whole of it (DeepSWE pest: `cargo test -p` a
+        // dozen times, never the workspace, and the one existing test it broke never ran).
+        if (!wholeSuiteAsked) {
+            wholeSuiteAsked = true;
+            if (const std::optional<std::string> note = partialSuiteNote()) {
+                answerBeforeCheck = answer;  // kept in case the run it asks for uses up the room
+                if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *note}});
+                console_->printAnswerRetracted("Answer sent back: " + *note);
+                Message m;
+                m.role = MessageRole::USER;
+                m.content = "[Check before finishing] " + *note;
+                return m;
+            }
+        }
+        checkAsked = true;
+        answerBeforeCheck = answer;
+        retireNote();
+        if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", "check before finishing"}});
+        console_->printAnswerRetracted("Answer sent back once to be checked against the task");
+        Message m;
+        m.role = MessageRole::USER;
+        m.content =
+            "[Check before finishing] Nobody can check this run's work after you, so check it once now. "
+            "1) Re-read the task and list every requirement, limit and expected output it states: names, "
+            "formats, numbers and ranges, files and where they go. 2) Check each one with a tool: run the "
+            "program, any checker or test the task names, and the project's whole existing test suite: every "
+            "package of a workspace or monorepo (cargo test --workspace, not -p one package), not only the "
+            "parts you changed or tests you wrote; confirm every output file the task names exists where it "
+            "says; time the commands "
+            "the task says will be run: meet any time limit it states with room to spare, and otherwise make "
+            "each finish within a few seconds (graders often allow little more), never by doing less of the "
+            "work, fewer iterations or samples, or a less exact result than the task asks for; compare every "
+            "stated limit "
+            "against the actual output. Hidden tests check what the task states, so test it from the task's "
+            "words, not from your code: each expected value written from the task's wording before you run the "
+            "code, never copied from what it returns, and every example the task gives as a test exactly as "
+            "given where its wording fixes the values (an illustrative or shortened one isn't exact); "
+            "one assertion for each exact format, field name, structure and order "
+            "it gives; one test for each case, type or value it names (each kind of conflict, error, state "
+            "or mode, in each situation it describes), and say in the answer which have none; the features it "
+            "lists used together, not only one at a time; each new function, field or option also in its default case (the option "
+            "off or unset, a plain setup, empty input, a single item), not only switched on; and, where it mentions "
+            "threads, concurrency, simultaneous use or two ends (a client and a server, two peers), both ends "
+            "running at once in threads: act from both sides at the same time, fill every buffer, window or "
+            "limit and drain it again, send a payload far larger than any buffer or window (hundreds of "
+            "KB) while the other side reads and compare the received bytes exactly, and close one side while the other is still busy, repeated. Where the "
+            "task "
+            "gives an exact command, tool, flags or formula for a measurement, run exactly that on the final "
+            "result and compare each number it prints with the stated limit: a requirement is checked only by "
+            "such output. Read what you measure from the final output files themselves, finding each part "
+            "the task defines (such as the part of a sequence that matches another) in them again, by the "
+            "task's own definition, command or tool for it where it gives one, not from your own design's "
+            "variables. A failure a check reports is real until the task's own wording shows "
+            "otherwise: don't explain a failing check away, change the work. 3) Fix whatever fails or is "
+            "missing. Test files you added only to check your work: remove them unless the task asks for "
+            "tests (hidden tests may replace files of the same name), and any you keep must build on their "
+            "own. Last, after any commit, rename or deletion, build and run the whole suite once more on "
+            "exactly what you leave. Then give your whole final answer again, with the result itself in it, "
+            "not only that it checks out.";
+        return m;
+    };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
     auto withUnresolved = [&](std::string answer) {
         std::string notes;
         if (answerSentBack) {
             const std::optional<std::string> still = unresolvedClaims(answer);
-            if (still && !still->empty()) notes = *still;
+            if (still && !still->empty()) {
+                notes = *still;
+                unresolvedNoted = true;  // claims work that isn't there: never a caveat only
+            }
         }
-        const std::optional<std::string> unconfirmed = unconfirmedClaims(answer);
-        if (unconfirmed && !unconfirmed->empty()) {
-            notes += (notes.empty() ? "" : "\n\n") + *unconfirmed;
+        const std::optional<ClaimGap> unconfirmed = unconfirmedClaims(answer);
+        if (unconfirmed && !unconfirmed->text.empty()) {
+            notes += (notes.empty() ? "" : "\n\n") + unconfirmed->text;
             // A result the turn never showed is not a finished task.
             incomplete = true;
+            // A failure only on a fact: a test run after the last change that failed. What is only
+            // inferred (no run seen, a result that can't be read, a run elsewhere or before the last
+            // change) is a caveat on a finished turn: a nonzero exit reads as a harness failure.
+            if (unconfirmed->kind == ClaimGap::Kind::Contradicted) {
+                caveated = false;
+                unresolvedNoted = true;
+            } else {
+                caveated = true;
+            }
         }
         if (notes.empty()) return answer;
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"unresolved", notes}});
         // Streamed text is already on screen; otherwise the note prints with the answer.
         if (cfg.streaming && !cfg.structuredEvents) console_->printWarning(notes);
         return answer + "\n\n" + notes;
+    };
+
+    // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
+    // stops for a closing answer shortly before it.
+    const auto turnStarted = turnClock();
+    turnDeadline_.reset();
+    if (cfg.timeLimitSec > 0) turnDeadline_ = turnStarted + std::chrono::seconds(cfg.timeLimitSec);
+    struct ClearDeadline {
+        std::optional<std::chrono::steady_clock::time_point>& d;
+        ~ClearDeadline() { d.reset(); }
+    } clearDeadline{turnDeadline_};
+    int timeLevelSent = 0;  // 1: half the time gone, 2: 80% gone
+    const auto minutes = [](double sec) {
+        if (sec < 120) return "about " + std::to_string(static_cast<long>(sec + 0.5)) + " seconds";
+        return "about " + std::to_string(static_cast<long>(sec / 60.0 + 0.5)) + " minutes";
     };
 
     while (stepsTaken < stepsLimit && finalAnswer.empty()) {
@@ -2683,18 +2935,61 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
         }
 
+        if (turnDeadline_) {
+            const double limit = cfg.timeLimitSec;
+            const double used = std::chrono::duration<double>(turnClock() - turnStarted).count();
+            const double left = limit - used;
+            if (left <= closingReserveSec(cfg.timeLimitSec)) {
+                stopReason = "time";
+                break;
+            }
+            const char* level = nullptr;
+            if (timeLevelSent < 2 && used >= 0.8 * limit) {
+                timeLevelSent = 2;
+                level = "Stop improving. Make sure what the task asks for is in place and valid now (files "
+                        "written where it says, the program runs, the stated checks pass), then finish.";
+            } else if (timeLevelSent < 1 && used >= 0.5 * limit) {
+                timeLevelSent = 1;
+                level = "If any file or output the task names isn't written yet, write each one now in its "
+                        "simplest working form (a valid result first, a good one later); if no complete, valid "
+                        "answer is in place yet, make one now from what you have. Then improve them while "
+                        "time remains.";
+            }
+            if (level) {
+                Message notice;
+                notice.role = MessageRole::USER;
+                notice.content = "[Time] " + minutes(left) + " left (this task's limit is " +
+                                 std::to_string(cfg.timeLimitSec) + " s). " + level;
+                budgetNotices.push_back(notice.content);
+                messages.push_back(notice);
+            }
+        }
+
         // Skip progress spinner when streaming — tokens serve as live progress.
         if (!cfg.streaming) console_->startProgress("Thinking");
         LlmResult llmResult;
         const auto llmStarted = std::chrono::steady_clock::now();
         try {
             AgentConfig stepCfg = shortNext ? shortCfg : cfg;
-            // Unattended, from the second runaway think in a row the budget drops to a quarter (at
-            // least 4096) until a tool works again: by then thinking longer has not helped, and the
-            // stopped reasoning is handed on, so the next think starts from its plan. In Terminal-Bench
-            // (adaptive-rejection-sampler) eight thinks of 8-16K tokens each drafted the same file.
-            if (cfg.headless && cfg.reasoningBudget > 0 && cutOffsInARow >= 2) {
-                stepCfg.reasoningBudget = (std::min)(cfg.reasoningBudget, (std::max)(4096, cfg.reasoningBudget / 4));
+            // The budget stays as set after stops: a derivation that needs 24K tokens can't finish in
+            // less, and the stopped reasoning is handed back. But one at or past the reply limit could
+            // never fire (the limit ends the reply first, and nothing is handed back): three quarters of it.
+            if (stepCfg.reasoningBudget > 0 && stepCfg.reasoningBudget >= stepCfg.replyTokenLimit()) {
+                stepCfg.reasoningBudget = (std::max)(1024, stepCfg.replyTokenLimit() / 4 * 3);
+            }
+            // With a stopped think handed back, the plan is there to act on: a reply that acts does so
+            // at once, and one that doesn't won't with more. In 10 Terminal-Bench runs, 12 of 20 replies
+            // after a hand-back acted within 4K tokens; the other 8 ran the whole 32K budget and acted
+            // in none. So until a tool works again, 8192 at most.
+            if (cfg.headless && noteAt != std::string::npos && stepCfg.reasoningBudget > kAfterHandBackBudget) {
+                stepCfg.reasoningBudget = kAfterHandBackBudget;
+            }
+            // From a turn's second budget stop on, every think gets 16384 at most, a working tool or
+            // not: in 17 Terminal-Bench runs that reached two stops (holdout tasks among them), the 181
+            // replies after it that acted used 9K tokens at most, and 17 more ran the whole 32K and acted
+            // in none, each after a small step had given the whole budget back.
+            if (cfg.headless && budgetStopsThisTurn >= 2 && stepCfg.reasoningBudget > kAfterTwoStopsBudget) {
+                stepCfg.reasoningBudget = kAfterTwoStopsBudget;
             }
             lastBudget = stepCfg.reasoningBudget;
             lastLimit = stepCfg.replyTokenLimit();
@@ -2705,6 +3000,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (cancelRequested()) {
                 console_->printWarning("Cancelled by user");
                 finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
+                break;
+            }
+            // Out of time while retrying: stop for time, so the closing answer, or the answer
+            // sent back to be checked, is kept.
+            if (dynamic_cast<const TimeLimitReached*>(&e)) {
+                console_->printWarning(std::string("Model call failed with no time left: ") + e.what());
+                stopReason = "time";
                 break;
             }
             console_->printError(std::string("LLM error: ") + e.what());
@@ -2820,6 +3122,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             nativeAssistantMsg.role = MessageRole::ASSISTANT;
             nativeAssistantMsg.content = response;
             nativeAssistantMsg.toolCalls = llmResult.toolCalls;
+            if (!llmResult.reasoningText.empty()) {
+                nativeAssistantMsg.reasoning = llmResult.reasoningText;
+                nativeAssistantMsg.reasoningField = llmResult.reasoningField;
+            }
             // Never replay arguments the server's chat template may fail to parse.
             if (!decodeError.empty()) {
                 for (auto& tc : nativeAssistantMsg.toolCalls) tc.arguments = "{}";
@@ -2918,6 +3224,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     lastError = *err;
                     executionState_ = AgentState::ERROR_RECOVERY;
                     lastToolFailed = true;
+                    retireNote();  // it acted: the hand-back has served
                 } else {
                     toolSucceeded(tc.name, toolArgs);
                 }
@@ -2953,6 +3260,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // An empty reply is usually a cut-off reasoning block; ask once more.
         if (response.find_first_not_of(" \t\r\n") == std::string::npos) {
             const bool capped = llmResult.reasoningCapped;  // stopped at the reasoning budget
+            if (capped) ++budgetStopsThisTurn;
             const bool atLimit = llmResult.finishReason == "length" && !capped;
             if (atLimit && !llmResult.cutOffReport.empty()) cutOffReport = llmResult.cutOffReport;
             const std::string reported =
@@ -3034,6 +3342,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         Message assistantMsg;
         assistantMsg.role = MessageRole::ASSISTANT;
         assistantMsg.content = response;
+        if (!llmResult.reasoningText.empty()) {
+            assistantMsg.reasoning = llmResult.reasoningText;
+            assistantMsg.reasoningField = llmResult.reasoningField;
+        }
         messages.push_back(assistantMsg);
 
         // Parse response
@@ -3198,6 +3510,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 lastError = *err;
                 executionState_ = AgentState::ERROR_RECOVERY;
                 lastToolFailed = true;
+                retireNote();  // it acted: the hand-back has served
             } else {
                 toolSucceeded(toolName, toolArgs);
             }
@@ -3239,6 +3552,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (finalAnswer.empty() && !cancelRequested()) {
         if (stopReason.empty()) stopReason = "cap";
         const char* why = stopReason == "loop"  ? "[Stopped: repeated tool calls]"
+                          : stopReason == "time"  ? "[Time limit nearly reached]"
                           : stopReason == "empty" ? "[Stopped: empty replies]"
                           : stopReason == "error" ? "[Stopped: your last reply could not be used]"
                                                   : "[Step limit reached]";
@@ -3290,15 +3604,26 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 console_->printError(std::string("Closing answer failed: ") + e.what());
             }
         }
+        if (finalAnswer.empty() && !answerBeforeCheck.empty()) {
+            finalAnswer = answerBeforeCheck;  // the check ran out of room; the answer it checked stands
+        }
         if (finalAnswer.empty()) {
             finalAnswer = stopReason == "loop"
                               ? "Task stopped due to repeated tool call loop."
                           : stopReason == "error"
                               ? llmFailure()
+                          : stopReason == "time"
+                              ? "Task stopped: its time limit of " + std::to_string(cfg.timeLimitSec) +
+                                    " s was nearly reached."
                           : stopReason == "empty"
                               ? (endedBy == "budget"
                                      ? "Task stopped: the model's reasoning ran past its budget of " +
-                                           std::to_string(lastBudget) + " tokens with no tool call or answer, " +
+                                           std::to_string(lastBudget) + " tokens" +
+                                           (lastBudget == kAfterHandBackBudget && cfg.reasoningBudget > kAfterHandBackBudget
+                                                ? " (the budget after a stopped think is handed back; a first think "
+                                                  "gets " + std::to_string(cfg.reasoningBudget) + ")"
+                                                : std::string()) +
+                                           " with no tool call or answer, " +
                                            (cutOffsInARow > 10 ? std::to_string(cutOffsInARow) + " times in a row"
                                                                : std::to_string(cutOffsThisTurn) + " times this turn") +
                                            ". Raise "
@@ -3320,6 +3645,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         } else if (stopReason != "loop" || lastToolFailed) {
             // A loop the model then answered from is a finished turn, as in the Python agent.
             incomplete = true;
+            stoppedShort = true;
+        } else {
+            stoppedShort = true;  // finished, but a caveat on a looped turn is not waved through
         }
     }
     if (finalAnswer.empty() && cancelRequested()) {
@@ -3370,7 +3698,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // matching assistant turn carrying tool_calls is in history alongside them.
     // Strip image parts (base64 data URIs) so they don't accumulate in
     // history across turns — text-only retention by contract.
+    const size_t bytesWithReasoning = historyBytes(messages);
     for (auto& msg : messages) {
+        msg.reasoning.reset();  // this turn's reasoning: a later turn starts from the answers
         if (msg.role == MessageRole::TOOL && !msg.toolCallId.has_value()) {
             std::string toolName = msg.name.value_or("tool");
             msg.role = MessageRole::USER;
@@ -3395,7 +3725,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!llmCallLog.empty()) {
             const json& last = llmCallLog.back();
             const long counted = last.value("input_tokens", 0) + last.value("output_tokens", 0);
-            if (counted > 0) tokens = counted;
+            // Counted with this turn's reasoning, which is no longer kept: scaled to what is.
+            if (counted > 0) {
+                tokens = bytesWithReasoning > bytes
+                             ? static_cast<long>(static_cast<double>(counted) * bytes / bytesWithReasoning)
+                             : counted;
+            }
         }
         int window = cfg.contextSize;
         // A hosted model has its provider's window, not a local one.
@@ -3430,6 +3765,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         {"steps_taken", stepsTaken},
         {"steps_limit", stepsLimit},
         {"status", stopped ? "cancelled" : failed ? "error" : incomplete ? "incomplete" : "success"},
+        // Incomplete only for a claim the turn didn't show (the note says which): the turn itself
+        // finished, so an unattended run exits 0.
+        {"caveats_only", !stopped && !failed && incomplete && caveated && !stoppedShort && !unresolvedNoted},
         {"tool_errors", errorCount},
         {"tool_calls", turnToolCalls_.size()},
         {"llm_calls", llmCallLog.size()}

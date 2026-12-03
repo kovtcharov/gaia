@@ -105,7 +105,7 @@ TEST_F(GaiacppCli, JsonOutputAndTurnLogCarryTheSameCounters) {
     mock.pushResponse(withUsage(finalAnswer("all done"), 1100, 900, 20));
     const fs::path log = dir_ / "turns.jsonl";
 
-    const gaia::ProcessResult r = run(mock, log.string());
+    const gaia::ProcessResult r = run(mock, log.string(), " --no-final-check");
     ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
 
     const json out = json::parse(r.stdout_output);
@@ -232,7 +232,7 @@ void pushReads(bench::MockLlmServer& mock, const fs::path& work, int steps) {
 TEST_F(GaiacppCli, TheDefaultStepLimitIsABackstopNotABudget) {
     bench::MockLlmServer mock;
     pushReads(mock, dir_ / "work", 60);
-    const gaia::ProcessResult r = run(mock, "");
+    const gaia::ProcessResult r = run(mock, "", " --no-final-check");
     ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
     const json out = json::parse(r.stdout_output);
     EXPECT_EQ(out["status"], "success") << "stopped short of the work: " << out.dump();
@@ -349,10 +349,14 @@ TEST_F(GaiacppCli, ATestsPassClaimNoTestRunBacksIsCaveatedAndTheRunIsIncomplete)
     mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"echo checked"})"), 100, 0, 5));
     mock.pushResponse(withUsage(finalAnswer("Fixed it. All 4 tests pass."), 120, 0, 9));
     mock.pushResponse(withUsage(finalAnswer("Fixed it. All 4 tests pass."), 140, 0, 9));
-    const gaia::ProcessResult r = run(mock, "", " --dangerously-skip-permissions");
-    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    const gaia::ProcessResult r = run(mock, "", " --dangerously-skip-permissions --no-final-check");
+    // The turn finished; only its claim is unconfirmed: the caveat stays, the run is not an error
+    // (a nonzero exit reads as a harness failure on a leaderboard).
+    EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
     const json out = json::parse(r.stdout_output);
     EXPECT_EQ(out["status"], "incomplete") << out.dump();
+    EXPECT_EQ(out["is_error"], false) << out.dump();
+    EXPECT_EQ(out["caveats_only"], true) << out.dump();
     EXPECT_EQ(out["result"], "Fixed it. All 4 tests pass.\n\nI couldn't confirm all of this:\n\n- No tests were run this turn.");
     ASSERT_EQ(mock.requestCount(), 3) << "sent back once, then caveated";
 }
@@ -578,7 +582,7 @@ TEST_F(GaiacppCli, AHelperRunShowsInTheJsonOutputAndTheStepLog) {
     mock.pushResponse(withUsage(finalAnswer("It says hello."), 1200, 900, 20));
     const fs::path steps = dir_ / "steps.jsonl";
 
-    const gaia::ProcessResult r = run(mock, "", " --max-helpers 1", {{"GAIA_STEP_LOG", steps.string()}});
+    const gaia::ProcessResult r = run(mock, "", " --max-helpers 1 --no-final-check", {{"GAIA_STEP_LOG", steps.string()}});
     ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
 
     const json out = json::parse(r.stdout_output);
@@ -1204,7 +1208,31 @@ TEST_F(GaiacppCli, AHeadlessRunRetriesAServerErrorSixTimes) {
 }
 
 
-// A headless run always streams, with a 16384-token reasoning budget unless told otherwise.
+// The core sends no reasoning back by default; -p does, unless told not to.
+TEST_F(GaiacppCli, APrintRunSendsReasoningBackUnlessToldNot) {
+    const auto resent = [this](const std::string& args, const std::map<std::string, std::string>& env) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(
+            "data: " + json({{"choices", json::array({{{"delta", {{"reasoning_content", "THOUGHT_ONE"}}}}})}}).dump() +
+            "\n\ndata: " +
+            json({{"choices", json::array({{{"delta", {{"tool_calls", json::array({{{"index", 0}, {"id", "c1"},
+                {"type", "function"}, {"function", {{"name", "file_read"}, {"arguments", R"({"path":"note.txt"})"}}}}})}}},
+                {"finish_reason", "tool_calls"}}})}}).dump() +
+            "\n\ndata: [DONE]\n\n");
+        mock.pushSseStream("data: " + json({{"choices", json::array({{{"delta", {{"content", "done"}}}, {"finish_reason", "stop"}}})}}).dump() +
+                           "\n\ndata: [DONE]\n\n");
+        const gaia::ProcessResult r = run(mock, "", args, env);
+        EXPECT_EQ(r.exitCode, 0) << args << r.stderr_output;
+        const auto bodies = mock.receivedBodies();
+        return bodies.size() >= 2 && bodies[1].find("THOUGHT_ONE") != std::string::npos;
+    };
+    EXPECT_TRUE(resent("", {}));
+    EXPECT_FALSE(resent(" --no-resend-reasoning", {}));
+    EXPECT_FALSE(resent("", {{"GAIA_RESEND_REASONING", "0"}}));
+}
+
+// A headless run always streams, with a 32768-token reasoning budget unless told otherwise.
 TEST_F(GaiacppCli, AHeadlessRunHasAReasoningBudgetAndStreams) {
     const auto sent = [this](const std::string& args, const std::map<std::string, std::string>& env) {
         bench::MockLlmServer mock;
@@ -1225,4 +1253,43 @@ TEST_F(GaiacppCli, AHeadlessRunHasAReasoningBudgetAndStreams) {
         EXPECT_NE(r.stderr_output.find("--reasoning-budget"), std::string::npos) << r.stderr_output;
     }
     EXPECT_EQ(mock.requestCount(), 0);
+}
+
+// The board knows each task's time limit; given it, the model is told.
+TEST_F(GaiacppCli, ATimeLimitIsToldToTheModel) {
+    const auto system = [this](const std::string& args, const std::map<std::string, std::string>& env) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", args, env);
+        EXPECT_EQ(r.exitCode, 0) << args << r.stderr_output;
+        return json::parse(mock.receivedBodies().back())["messages"][0]["content"].get<std::string>();
+    };
+    EXPECT_NE(system(" --time-limit 900", {}).find("time limit of 900 seconds"), std::string::npos);
+    EXPECT_NE(system("", {{"GAIA_TIME_LIMIT", "600"}}).find("time limit of 600 seconds"), std::string::npos);
+    EXPECT_EQ(system("", {}).find("time limit of"), std::string::npos) << "none unless given";
+    EXPECT_EQ(system(" --time-limit 0", {}).find("time limit of"), std::string::npos);
+    bench::MockLlmServer mock;
+    for (const char* bad : {" --time-limit -5", " --time-limit soon"}) {
+        const gaia::ProcessResult r = run(mock, "", bad);
+        EXPECT_EQ(r.exitCode, 2) << bad << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("--time-limit"), std::string::npos) << r.stderr_output;
+    }
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
+// A -p run that did work checks its answer once before it stands; --no-final-check and
+// GAIA_FINAL_CHECK=0 take the first answer as given.
+TEST_F(GaiacppCli, AHeadlessAnswerAfterWorkIsCheckedOnceUnlessTurnedOff) {
+    const auto calls = [this](const std::string& args, const std::map<std::string, std::string>& env) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("checked: all done"), 100, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", args, env);
+        EXPECT_EQ(r.exitCode, 0) << args << r.stderr_output;
+        return std::make_pair(mock.requestCount(), json::parse(r.stdout_output)["result"].get<std::string>());
+    };
+    EXPECT_EQ(calls("", {}), std::make_pair(3, std::string("checked: all done")));
+    EXPECT_EQ(calls(" --no-final-check", {}), std::make_pair(2, std::string("all done")));
+    EXPECT_EQ(calls("", {{"GAIA_FINAL_CHECK", "0"}}), std::make_pair(2, std::string("all done")));
 }
