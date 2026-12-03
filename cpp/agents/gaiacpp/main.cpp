@@ -119,8 +119,8 @@ struct Cli {
     int maxTokens = 0;
     int reasoningBudget = -1;  // -1 = not given
     int timeLimit = -1;        // -1 = not given
-    bool noFinalCheck = false;
     bool noResendReasoning = false;
+    std::string check;  // --check: off, basic or full ("" = as configured)
     int maxHelpers = -1;  // -1 = not given
     std::optional<double> temperature;
     bool skipPermissions = false;
@@ -184,9 +184,13 @@ void printUsage() {
         "                            at half and 80% of it, tools are cut to it, and the run\n"
         "                            stops for a closing answer just before (0 = none, the\n"
         "                            default; env GAIA_TIME_LIMIT)\n"
-        "  --no-final-check          With -p, take the first answer as given: don't send it\n"
-        "                            back once to be checked against the task (env\n"
-        "                            GAIA_FINAL_CHECK=0)\n"
+        "  --check off|basic|full    With -p, how an answer after changes is checked before\n"
+        "                            it stands. full (the default): against the task, then\n"
+        "                            the passing tests run again in a clean copy of the\n"
+        "                            change and a reviewer writes tests from the task alone.\n"
+        "                            basic: against the task only. off: the first answer\n"
+        "                            stands (env GAIA_CHECK; --no-final-check is off,\n"
+        "                            --no-fresh-review is basic)\n"
         "  --no-resend-reasoning     Don't send a reply's reasoning back with it for the rest\n"
         "                            of the turn (sent only when the server returned it; env\n"
         "                            GAIA_RESEND_REASONING=0)\n"
@@ -422,7 +426,9 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--ctx-size") cli.ctxSize = toPositiveInt(a, need(i, a));
         else if (a == "--max-tokens") cli.maxTokens = toPositiveInt(a, need(i, a));
         else if (a == "--temperature") cli.temperature = toTemperature(a, need(i, a));
-        else if (a == "--no-final-check") cli.noFinalCheck = true;
+        else if (a == "--check") cli.check = need(i, a);
+        else if (a == "--no-final-check") cli.check = "off";     // the older spellings
+        else if (a == "--no-fresh-review") cli.check = "basic";
         else if (a == "--no-resend-reasoning") cli.noResendReasoning = true;
         else if (a == "--time-limit") {
             const std::string v = need(i, a);
@@ -543,6 +549,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     }
     if (j.contains("finalCheck") && !j["finalCheck"].is_boolean()) fail("finalCheck", "true or false");
     if (j.contains("resendReasoning") && !j["resendReasoning"].is_boolean()) fail("resendReasoning", "true or false");
+    if (j.contains("freshReview") && !j["freshReview"].is_boolean()) fail("freshReview", "true or false");
     if (j.contains("timeLimitSec") &&
         !(j["timeLimitSec"].is_number_integer() && j["timeLimitSec"] >= 0 &&
           j["timeLimitSec"] <= (std::numeric_limits<int>::max)())) {
@@ -684,10 +691,23 @@ Settings buildSettings(const Cli& cli) {
         if (v != "0" && v != "1") usageError("GAIA_RESEND_REASONING needs 0 or 1, got '" + v + "'");
         merged["resendReasoning"] = v == "1";
     }
-    if (const std::string v = gaia::getEnvVar("GAIA_FINAL_CHECK"); !v.empty()) {
+    // How an answer is checked: one setting, off, basic or full.
+    const auto applyCheck = [&merged](const std::string& from, const std::string& level) {
+        if (level != "off" && level != "basic" && level != "full") {
+            usageError(from + " needs off, basic or full, got '" + level + "'");
+        }
+        merged["finalCheck"] = level != "off";
+        merged["freshReview"] = level == "full";
+    };
+    if (const std::string v = gaia::getEnvVar("GAIA_FINAL_CHECK"); !v.empty()) {  // the older spellings
         if (v != "0" && v != "1") usageError("GAIA_FINAL_CHECK needs 0 or 1, got '" + v + "'");
         merged["finalCheck"] = v == "1";
     }
+    if (const std::string v = gaia::getEnvVar("GAIA_FRESH_REVIEW"); !v.empty()) {
+        if (v != "0" && v != "1") usageError("GAIA_FRESH_REVIEW needs 0 or 1, got '" + v + "'");
+        merged["freshReview"] = v == "1";
+    }
+    if (const std::string v = gaia::getEnvVar("GAIA_CHECK"); !v.empty()) applyCheck("GAIA_CHECK", v);
     if (const std::string v = gaia::getEnvVar("GAIA_TIME_LIMIT"); !v.empty()) {
         const int n = toInt("GAIA_TIME_LIMIT", v);
         if (n < 0) usageError("GAIA_TIME_LIMIT needs a whole number of seconds, 0 for none, got '" + v + "'");
@@ -718,7 +738,7 @@ Settings buildSettings(const Cli& cli) {
     if (cli.maxTokens > 0) merged["maxTokens"] = cli.maxTokens;
     if (cli.reasoningBudget >= 0) merged["reasoningBudget"] = cli.reasoningBudget;
     if (cli.timeLimit >= 0) merged["timeLimitSec"] = cli.timeLimit;
-    if (cli.noFinalCheck) merged["finalCheck"] = false;
+    if (!cli.check.empty()) applyCheck("--check", cli.check);
     if (cli.noResendReasoning) merged["resendReasoning"] = false;
     if (cli.maxSteps > 0) merged["maxSteps"] = cli.maxSteps;
     if (!cli.effort.empty()) merged["reasoningEffort"] = cli.effort;
