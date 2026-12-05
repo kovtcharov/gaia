@@ -1227,6 +1227,8 @@ def _non_negative_int(value: str) -> int:
     if number < 0:
         raise argparse.ArgumentTypeError(f"must be 0 or more, got {number}")
     return number
+
+
 def _tool_patterns(value: str) -> list[str]:
     """argparse type: comma- or space-separated tool names or globs."""
     import argparse
