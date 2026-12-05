@@ -51,7 +51,7 @@ import { tEn, useT, type Translate } from '../i18n/useT';
 import { localizeLiveStatus, localizeNarration } from '../utils/liveStatus';
 import { useChatStore } from '../stores/chatStore';
 import { ensureModel } from '../stores/modelNeededStore';
-import { DELEGATE_TOOL, helperOutcome, helperRunSummary, isCancelled, parseHelperRun, type HelperItem, type HelperRun, type HelperState } from '../utils/helperRun';
+import { DELEGATE_TOOL, helperOutcome, helperRunSummary, helperTokens, isCancelled, parseHelperRun, parseLiveHelpers, type HelperItem, type HelperRun, type HelperState } from '../utils/helperRun';
 import './AgentActivity.css';
 import { visibleName, markStrayDirection } from './CalendarApproval';
 
@@ -976,6 +976,8 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
     const notRun = (!!step.declined || !!step.timedOut || !!step.refused || !!step.autoDeclined) && !step.active;
     const delegated = step.tool === DELEGATE_TOOL && !step.active;
     const run = delegated ? parseHelperRun(step.helpers) : null;
+    // While the call runs, each helper's row as last reported.
+    const liveHelpers = step.tool === DELEGATE_TOOL && step.active ? parseLiveHelpers(step.liveHelpers) : [];
     // Some helpers stopped short or failed, but some work came back: a warning, not a failure.
     const partial = run?.status === 'partial' && step.success !== false;
     // A missing vision model is said by the offer under the row, not by the tool's raw error.
@@ -1057,9 +1059,10 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                     </div>
                     {/* Helpers: the list already shows each task, so no arguments or raw result */}
                     {run && <HelpersView run={run} />}
+                    {liveHelpers.length > 0 && <HelpersList helpers={liveHelpers} />}
 
                     {/* Arguments (except for commands and helpers) */}
-                    {step.detail && !step.commandOutput && !run && (
+                    {step.detail && !step.commandOutput && !run && liveHelpers.length === 0 && (
                         <div className="step-detail-args">
                             <span className="detail-section-label">{t('activity.detail.arguments')}</span>
                             <div className="detail-args-content">
@@ -1112,6 +1115,8 @@ const HELPER_STATUS_LABEL: Record<HelperState, MessageKey> = {
     ok: 'activity.helpers.status.ok',
     partial: 'activity.helpers.status.partial',
     failed: 'activity.helpers.status.failed',
+    running: 'activity.helpers.status.running',
+    waiting: 'activity.helpers.status.waiting',
 };
 
 /** Token counts with the same separators whatever the browser's locale. */
@@ -1126,6 +1131,8 @@ function ltrNumbers(text: string): React.ReactNode {
 
 function HelperStatusIcon({ status, label, cancelled }: { status: HelperState; label: string; cancelled?: boolean }) {
     if (cancelled) return <Ban size={13} className="helper-icon-cancelled" role="img" aria-label={label} />;
+    if (status === 'running') return <Loader2 size={13} className="flow-tool-spinner" role="img" aria-label={label} />;
+    if (status === 'waiting') return <Circle size={13} className="helper-icon-waiting" role="img" aria-label={label} />;
     if (status === 'ok') return <CheckCircle2 size={13} className="plan-icon-done" role="img" aria-label={label} />;
     if (status === 'partial') return <AlertTriangle size={13} className="helper-icon-partial" role="img" aria-label={label} />;
     return <AlertCircle size={13} className="plan-icon-failed" role="img" aria-label={label} />;
@@ -1140,7 +1147,8 @@ function HelperRow({ item }: { item: HelperItem }) {
     const task = item.task.trim() || t.bare('activity.helpers.untitled', { n: item.id });
     const cancelled = isCancelled(item);
     const status = cancelled ? t.bare('activity.helpers.cancelled') : t.bare(HELPER_STATUS_LABEL[item.status]);
-    const outcome = helperOutcome(item, t);
+    // A helper at work or in line says so where a finished one says what went wrong.
+    const outcome = item.status === 'running' || item.status === 'waiting' ? status : helperOutcome(item, t);
     const conclusion = item.conclusion?.trim() ?? '';
     const said = [outcome, conclusion].filter(Boolean).join(' · ');
 
@@ -1156,9 +1164,9 @@ function HelperRow({ item }: { item: HelperItem }) {
     }, [conclusion, open]);
 
     const meta: React.ReactNode[] = [];
-    if (item.steps != null) meta.push(ltrNumbers(t.bare(pluralKey('activity.helpers.steps', item.steps), { n: item.steps })));
+    if (item.steps != null && item.steps > 0) meta.push(ltrNumbers(t.bare(pluralKey('activity.helpers.steps', item.steps), { n: item.steps })));
     // The unit stays with its number in either direction.
-    if (item.wallS != null) meta.push(<bdi dir="ltr">{formatToolLatency(item.wallS * 1000)}</bdi>);
+    if (item.wallS != null && item.status !== 'waiting') meta.push(<bdi dir="ltr">{formatToolLatency(item.wallS * 1000)}</bdi>);
     if (item.tokens != null && item.tokens > 0) {
         meta.push(ltrNumbers(t.bare(pluralKey('activity.helpers.tokens', item.tokens), { n: TOKEN_COUNT.format(item.tokens) })));
     }
@@ -1207,20 +1215,42 @@ function HelperRow({ item }: { item: HelperItem }) {
     );
 }
 
+/** One row per helper, in the order they were asked; a running call's list also totals the tokens so far. */
+function HelpersList({ helpers, bare = false }: { helpers: HelperItem[]; bare?: boolean }) {
+    const t = useT();
+    const tokens = bare ? 0 : helperTokens(helpers);
+    const list = (
+        <ol className="helpers-list" aria-label={t('activity.helpers.list')}>
+            {helpers.map((item, i) => <HelperRow key={`${item.id}-${i}`} item={item} />)}
+        </ol>
+    );
+    if (bare) return list;
+    return (
+        <div className="helpers-view live">
+            {tokens > 0 && (
+                <div className="helpers-head">
+                    <span className="helpers-total">{ltrNumbers(t.bare(pluralKey('activity.helpers.totalTokens', tokens), { n: TOKEN_COUNT.format(tokens) }))}</span>
+                </div>
+            )}
+            {list}
+        </div>
+    );
+}
+
 /** Each helper's task, how it went and what it found, in the order they were asked. */
 function HelpersView({ run }: { run: HelperRun }) {
     const t = useT();
+    const tokens = helperTokens(run.helpers);
     return (
         <div className="helpers-view">
             <div className="helpers-head">
                 <span className="helpers-summary" dir="auto">{helperRunSummary(run, t)}</span>
+                {tokens > 0 && (
+                    <span className="helpers-total">{ltrNumbers(t.bare(pluralKey('activity.helpers.totalTokens', tokens), { n: TOKEN_COUNT.format(tokens) }))}</span>
+                )}
                 {run.oneAtATime && <span className="helpers-width-note">{t('activity.helpers.oneAtATime')}</span>}
             </div>
-            {run.helpers.length > 0 && (
-                <ol className="helpers-list" aria-label={t('activity.helpers.list')}>
-                    {run.helpers.map((item, i) => <HelperRow key={`${item.id}-${i}`} item={item} />)}
-                </ol>
-            )}
+            {run.helpers.length > 0 && <HelpersList helpers={run.helpers} bare />}
             {run.hidden > 0 && (
                 <div className="helpers-hidden">{t.plural('activity.helpers.more', run.hidden)}</div>
             )}

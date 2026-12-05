@@ -662,3 +662,188 @@ func TestConsecutiveDelegationsDoNotFold(t *testing.T) {
 		t.Errorf("the running one lost its progress: %q", line)
 	}
 }
+
+func liveHelpersStatus(message string, rows ...event.HelperRow) event.CanonicalStatusEvent {
+	return event.CanonicalStatusEvent{Type: "status", Message: message, Phase: "helpers", Helpers: rows}
+}
+
+// While the helpers run, Ctrl+O lists each one: task, state, time and tokens.
+func TestARunningDelegationListsEachHelperLive(t *testing.T) {
+	m := feed(t, modelAt(t, 120, true), delegateCall("Handing 4 tasks to helpers"),
+		liveHelpersStatus("1 of 4 helpers done",
+			event.HelperRow{ID: 1, Task: "notes_01.md: who owns it?", Status: "ok", Steps: 2, WallS: 12.4, Tokens: 3180},
+			event.HelperRow{ID: 2, Task: "notes_02.md: who owns it?", Status: "running", Steps: 1, WallS: 3.2, Tokens: 950},
+			event.HelperRow{ID: 3, Task: "notes_03.md: who owns it?", Status: "running", WallS: 0.4},
+			event.HelperRow{ID: 4, Task: "notes_04.md: who owns it?", Status: "waiting"},
+		))
+	rows := liveRows(m)
+	want := []string{
+		"       ✓ 1  notes_01.md: who owns it?   12s · 3.2k tok",
+		"       ▸ 2  notes_02.md: who owns it?   3.2s · 950 tok   working, step 1",
+		"       ▸ 3  notes_03.md: who owns it?             0.4s   working",
+		"       ○ 4  notes_04.md: who owns it?                    waiting",
+	}
+	got := rows[len(rows)-len(want):]
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("row %d\n got %q\nwant %q", i, got[i], want[i])
+		}
+	}
+	noRowWider(t, rows, 120)
+	if line := ansi.Strip(m.statusLine(m.now())); !strings.Contains(line, "1 of 4 done, 2 working") {
+		t.Errorf("the status line reads %q, want the count and how many are working", line)
+	}
+
+	// Folded, the rows stay behind Ctrl+O.
+	folded := feed(t, modelAt(t, 120, false), delegateCall("Handing 4 tasks to helpers"),
+		liveHelpersStatus("0 of 1 helpers done", event.HelperRow{ID: 1, Task: "a", Status: "running"}))
+	if live := strings.Join(liveRows(folded), "\n"); strings.Contains(live, "working") {
+		t.Errorf("a folded log lists helper rows: %q", live)
+	}
+}
+
+// A live list too short for 64 helpers shows the ones at work, then counts the rest.
+func TestALongLiveHelperListLeadsWithTheOnesAtWork(t *testing.T) {
+	var sent []event.HelperRow
+	for i := 1; i <= 40; i++ {
+		status := "ok"
+		if i > 30 {
+			status = "waiting"
+		}
+		if i == 29 || i == 30 {
+			status = "running"
+		}
+		sent = append(sent, event.HelperRow{ID: i, Task: fmt.Sprintf("file_%02d.md", i), Status: status})
+	}
+	m := feed(t, modelAt(t, 100, true), delegateCall("Handing 40 files to helpers"),
+		liveHelpersStatus("28 of 40 helpers done", sent...))
+	rows := liveRows(m)
+	live := strings.Join(rows, "\n")
+	shown := strings.Count(live, "file_")
+	for _, must := range []string{"▸ 29  file_29.md", "▸ 30  file_30.md", fmt.Sprintf("… %d more", 40-shown)} {
+		if !strings.Contains(live, must) {
+			t.Errorf("the live list lacks %q:\n%s", must, live)
+		}
+	}
+	if shown < 2 || shown >= liveHelperRows {
+		t.Errorf("the live list shows %d helpers, want 2 to %d", shown, liveHelperRows-1)
+	}
+	if strings.Contains(live, "✓") {
+		t.Errorf("finished helpers took rows the ones at work or waiting need:\n%s", live)
+	}
+	noRowWider(t, rows, 100)
+}
+
+// A finished helper keeps its time and tokens, from a view (tokens) or an agent's own record.
+func TestAFinishedHelperShowsItsTimeAndTokens(t *testing.T) {
+	data := `{"status":"success","summary":"2 of 2 helpers finished.","helpers":[` +
+		`{"id":1,"task":"Read a.md","status":"ok","conclusion":"Owner: Ada","steps":2,"wall_s":14.2,"tokens":3180},` +
+		`{"id":2,"task":"Read b.md","status":"ok","conclusion":"Owner: Li","wall_s":65,"input_tokens":11000,"output_tokens":1400}]}`
+	m := feed(t, modelAt(t, 100, true), delegateCall("Handing 2 tasks to helpers"),
+		event.CanonicalToolResultEvent{Type: "tool_result", Tool: "delegate_task", Data: json.RawMessage(data)})
+	work := Message{Role: RoleWork, Work: m.activity}
+	rows := strings.Split(ansi.Strip(m.renderWork(&work)), "\n")
+	want := []string{
+		"       ✓ 1  Read a.md    14s · 3.2k tok   Owner: Ada",
+		"       ✓ 2  Read b.md   1m 5s · 12k tok   Owner: Li",
+	}
+	got := rows[len(rows)-len(want):]
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("row %d\n got %q\nwant %q", i, got[i], want[i])
+		}
+	}
+	// At 60 columns the task and outcome keep the row; the cost column gives way.
+	narrow := feed(t, modelAt(t, 60, true), delegateCall("Handing 2 tasks to helpers"),
+		event.CanonicalToolResultEvent{Type: "tool_result", Tool: "delegate_task", Data: json.RawMessage(data)})
+	work = Message{Role: RoleWork, Work: narrow.activity}
+	rows = strings.Split(ansi.Strip(narrow.renderWork(&work)), "\n")
+	noRowWider(t, rows, 60)
+	if joined := strings.Join(rows, "\n"); !strings.Contains(joined, "Owner: Ada") {
+		t.Errorf("a narrow row lost its outcome:\n%s", joined)
+	}
+}
+
+func TestCompactCount(t *testing.T) {
+	for n, want := range map[int]string{0: "0", 950: "950", 3180: "3.2k", 12400: "12k", 1_400_000: "1.4M"} {
+		if got := compactCount(n); got != want {
+			t.Errorf("compactCount(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+// A helper call that first asks for the folder is still the step running once
+// the answer is in: its count and its helpers stay on screen, not "Thinking".
+func TestADelegationThatAskedForAFolderIsStillTheRunningStep(t *testing.T) {
+	m := feed(t, modelAt(t, 120, true), delegateCall("Handing 1 task to helpers"),
+		event.CanonicalNeedsConfirmationEvent{
+			Type: "needs_confirmation", RunID: "r1", Action: "allow_path_access",
+			Summary: "Allow GAIA to use the folder C:\notes?",
+		})
+	m.recordApproval("allow_path_access", "approved", true)
+	m.confirmation = nil
+	m = feed(t, m, liveHelpersStatus("1 of 2 helpers done",
+		event.HelperRow{ID: 1, Task: "a.md: who owns it?", Status: "ok", WallS: 2, Tokens: 900},
+		event.HelperRow{ID: 2, Task: "b.md: who owns it?", Status: "running", Steps: 1, WallS: 1.2},
+	))
+	line := ansi.Strip(m.statusLine(m.now()))
+	if !strings.Contains(line, "Handing 1 task to helpers · 1 of 2 done, 1 working") {
+		t.Errorf("the status line reads %q, want the running delegation and its count", line)
+	}
+	live := strings.Join(liveRows(m), "\n")
+	if !strings.Contains(live, "▸ 2  b.md: who owns it?") {
+		t.Errorf("the live list lacks the helper at work:\n%s", live)
+	}
+	if strings.Contains(live, "● Handing 1 task to helpers") {
+		t.Errorf("the running step is in the work log as well as on the status line:\n%s", live)
+	}
+}
+
+// Hundreds of live updates for 64 helpers, at every width and both folds:
+// no row wider than the screen, no status row in the log, and the last update wins.
+func TestLiveHelperUpdatesUnderLoad(t *testing.T) {
+	states := []string{"waiting", "running", "ok", "partial", "failed", "exploded"}
+	for _, width := range []int{20, 40, 60, 80, 120, 200} {
+		for _, expanded := range []bool{false, true} {
+			m := feed(t, modelAt(t, width, expanded), delegateCall("Handing 128 files to helpers"))
+			for tick := 0; tick < 300; tick++ {
+				rows := make([]event.HelperRow, 0, 70)
+				for id := 70; id >= 1; id-- {
+					rows = append(rows, event.HelperRow{
+						ID:     id,
+						Task:   strings.Repeat("ملف notes ", (id+tick)%9) + fmt.Sprintf("file_%03d.md", id),
+						Status: states[(id*7+tick)%len(states)],
+						Reason: []string{"", "cancelled", "rate_limit", "timeout"}[(id+tick)%4],
+						Steps:  (id + tick) % 31,
+						WallS:  float64((id*tick)%7000) / 10,
+						Tokens: (id * tick * 977) % 3_000_000,
+					})
+				}
+				m = feed(t, m, liveHelpersStatus(fmt.Sprintf("%d of 70 helpers done", tick%71), rows...))
+				if tick%50 == 0 {
+					noRowWider(t, liveRows(m), width)
+					_ = m.statusLine(m.now())
+				}
+			}
+			if n := statusItems(m); n != 0 {
+				t.Fatalf("width %d: %d status rows reached the log", width, n)
+			}
+			it, ok := m.liveItem()
+			if !ok || len(it.Helpers) != maxHelperRows || it.MoreHelpers != 70-maxHelperRows {
+				t.Fatalf("width %d: live step holds %d helpers and %d more", width, len(it.Helpers), it.MoreHelpers)
+			}
+			// Tick 299's figures for helpers 1 and 64, not an earlier tick's.
+			for _, id := range []int{1, 64} {
+				h := it.Helpers[id-1]
+				want := states[(id*7+299)%len(states)]
+				if want == "exploded" {
+					want = helperFailed
+				}
+				if h.ID != id || h.Steps != (id+299)%31 || h.Status != want || h.Tokens != (id*299*977)%3_000_000 {
+					t.Fatalf("width %d: helper %d shows %+v, not the last update", width, id, h)
+				}
+			}
+			noRowWider(t, liveRows(m), width)
+		}
+	}
+}

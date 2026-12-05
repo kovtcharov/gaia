@@ -65,6 +65,8 @@ export interface StreamEvent {
     phase?: string;
     /** On a `reasoning` phase: words of reasoning streamed so far. */
     words?: number;
+    /** On a `helpers` phase: each helper's row while the call runs; read it with parseLiveHelpers. */
+    helpers?: unknown;
     /** On a `model_queue` phase: where the turn stands in line for the model. */
     queue?: { event?: string; scope?: string; position?: number; queue_length?: number; holder?: string | null; waited_s?: number };
     /** On a `recording` phase: which stage, and how it stands. */

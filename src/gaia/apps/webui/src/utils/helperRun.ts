@@ -13,7 +13,8 @@ export const HELPERS_RESULT_TYPE = 'helpers';
 /** Most helpers one call runs once a task is shared out; the list shows no more than this. */
 export const MAX_SHOWN_HELPERS = 64;
 
-export type HelperState = 'ok' | 'partial' | 'failed';
+/** `running` and `waiting` are a helper's states while its call still runs. */
+export type HelperState = 'ok' | 'partial' | 'failed' | 'running' | 'waiting';
 export type HelperRunStatus = 'success' | 'partial' | 'error';
 
 export interface HelperItem {
@@ -42,13 +43,14 @@ export interface HelperRun {
 
 const RUN_STATUSES = new Set<string>(['success', 'partial', 'error']);
 const HELPER_STATES = new Set<string>(['ok', 'partial', 'failed']);
+const LIVE_STATES = new Set<string>([...HELPER_STATES, 'running', 'waiting']);
 
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 
-function helperItem(raw: unknown): HelperItem | null {
+function helperItem(raw: unknown, states: Set<string> = HELPER_STATES): HelperItem | null {
     if (!raw || typeof raw !== 'object') return null;
     const r = raw as Record<string, unknown>;
-    if (typeof r.status !== 'string' || !HELPER_STATES.has(r.status)) return null;
+    if (typeof r.status !== 'string' || !states.has(r.status)) return null;
     if (typeof r.id !== 'number' || !Number.isFinite(r.id)) return null;
     return {
         id: r.id,
@@ -68,7 +70,7 @@ export function parseHelperRun(raw: unknown): HelperRun | null {
     const r = raw as Record<string, unknown>;
     if (typeof r.status !== 'string' || !RUN_STATUSES.has(r.status)) return null;
     if (typeof r.summary !== 'string' || !Array.isArray(r.helpers)) return null;
-    const items = r.helpers.map(helperItem).filter((h): h is HelperItem => h !== null).sort((a, b) => a.id - b.id);
+    const items = r.helpers.map((h) => helperItem(h)).filter((h): h is HelperItem => h !== null).sort((a, b) => a.id - b.id);
     const sentHidden = isCount(r.hidden) ? Math.floor(r.hidden) : 0;
     const over = Math.max(0, items.length - MAX_SHOWN_HELPERS);
     return {
@@ -79,6 +81,23 @@ export function parseHelperRun(raw: unknown): HelperRun | null {
         complete: items.length === r.helpers.length && items.length > 0 && sentHidden + over === 0,
         oneAtATime: typeof r.width_note === 'string' && r.width_note.trim() !== '',
     };
+}
+
+/** A running call's helpers from a step's `liveHelpers`, in id order; empty when there are none. */
+export function parseLiveHelpers(raw: unknown): HelperItem[] {
+    if (!Array.isArray(raw)) return [];
+    return raw
+        .map((h) => helperItem(h, LIVE_STATES))
+        .filter((h): h is HelperItem => h !== null)
+        // A conclusion is read once the call ends, with the whole result.
+        .map((h) => ({ ...h, conclusion: undefined }))
+        .sort((a, b) => a.id - b.id)
+        .slice(0, MAX_SHOWN_HELPERS);
+}
+
+/** Tokens every listed helper has used; 0 when none reported any. */
+export function helperTokens(helpers: HelperItem[]): number {
+    return helpers.reduce((sum, h) => sum + (h.tokens ?? 0), 0);
 }
 
 /** "3 of 4 helpers finished, 1 failed." in the UI's language, or the backend's line when the list is partial. */
@@ -107,6 +126,7 @@ export function isCancelled(item: HelperItem): boolean {
 
 const REASONS: Record<string, MessageKey> = {
     step_limit: 'activity.helpers.reason.step_limit',
+    rate_limit: 'activity.helpers.reason.rate_limit',
     loop: 'activity.helpers.reason.loop',
     empty: 'activity.helpers.reason.empty',
     error: 'activity.helpers.reason.error',
@@ -121,7 +141,7 @@ export function helperReason(reason: string, t: Translate): string {
 
 /** "Stopped short (out of steps)" or "Failed: no answer"; empty for a helper that finished. */
 export function helperOutcome(item: HelperItem, t: Translate): string {
-    if (item.status === 'ok') return '';
+    if (item.status === 'ok' || item.status === 'running' || item.status === 'waiting') return '';
     if (isCancelled(item)) return t.bare('activity.helpers.cancelled');
     const reason = item.reason ? helperReason(item.reason, t) : '';
     if (item.status === 'partial') {

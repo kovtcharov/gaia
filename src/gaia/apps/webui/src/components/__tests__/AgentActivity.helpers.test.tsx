@@ -9,7 +9,8 @@ import { AgentActivity } from '../AgentActivity';
 import { toolResultUpdates } from '../../utils/toolEvents';
 import { fromApiMessages } from '../../utils/chatStream';
 import { localizeLiveStatus } from '../../utils/liveStatus';
-import { helperRunSummary, parseHelperRun } from '../../utils/helperRun';
+import { helperRunSummary, parseHelperRun, parseLiveHelpers } from '../../utils/helperRun';
+import { applyStatusEvent } from '../../utils/statusEvents';
 import { stripIsolates } from '../../i18n/registry';
 import { tEn, translator } from '../../i18n/useT';
 import { useChatStore } from '../../stores/chatStore';
@@ -110,6 +111,64 @@ describe('while helpers run', () => {
             .toBe('أنهى المساعدون: 3 من 4، فشل منهم: 1 (3 of 4 helpers done, 1 failed)');
         expect(stripIsolates(localizeLiveStatus(ar, '1 of 1 helper done'))).toBe('أنهى المساعدون: 1 من 1 (1 of 1 helper done)');
         expect(localizeLiveStatus(tEn, '1 of 1 helper done')).toBe('1 of 1 helper done');
+    });
+});
+
+describe('each helper while the call runs', () => {
+    const LIVE = [
+        { id: 1, task: 'notes_01.md: list each decision', status: 'ok', steps: 2, wall_s: 12.4, tokens: 3180 },
+        { id: 2, task: 'notes_02.md: list each decision', status: 'running', steps: 1, wall_s: 3.2, tokens: 950 },
+        { id: 3, task: 'notes_03.md: list each decision', status: 'waiting' },
+        { id: 4, task: 'no such state', status: 'exploded' },
+    ];
+    const running: AgentStep = {
+        id: 1, type: 'tool', label: 'Using tool', tool: 'delegate_task', narration: 'Handing 3 files to helpers',
+        active: true, timestamp: Date.now(), liveHelpers: LIVE, detail: 'tasks: [{"task": "list each decision"}]',
+    };
+
+    it('lists every helper with its state, steps, time and tokens once the row is opened', () => {
+        const { container } = render(<AgentActivity steps={[running]} isActive running toolStatus="1 of 3 helpers done" />);
+        expect(screen.queryByRole('list', { name: 'Helpers' })).toBeNull();
+        open(container);
+        const items = within(screen.getByRole('list', { name: 'Helpers' })).getAllByRole('listitem');
+        expect(items.map((li) => li.querySelector('.helper-task')?.textContent)).toEqual([1, 2, 3].map((i) => `notes_0${i}.md: list each decision`));
+        expect(items[0].querySelector('.helper-meta')?.textContent).toBe('2 steps · 12.4s · 3,180 tokens');
+        expect(items[1].querySelector('.helper-outcome')?.textContent).toBe('Working');
+        expect(items[1].querySelector('.helper-meta')?.textContent).toBe('1 step · 3.2s · 950 tokens');
+        expect(items[2].querySelector('.helper-outcome')?.textContent).toBe('Waiting');
+        expect(items[2].querySelector('.helper-meta')).toBeNull();
+        expect(within(items[1]).getByRole('img', { name: 'Working' })).toBeInTheDocument();
+        expect(within(items[2]).getByRole('img', { name: 'Waiting' })).toBeInTheDocument();
+        expect(container.querySelector('.helpers-total')?.textContent).toBe('4,130 tokens in all');
+        // The list stands in for the call's arguments, as it does once the call ends.
+        expect(container.textContent).not.toContain('"task": "list each decision"');
+    });
+
+    it('puts the rows a helpers status carries on the running step, and nothing in the timeline', () => {
+        const store = useChatStore.getState();
+        store.clearAgentSteps();
+        store.addAgentStep({ ...running, liveHelpers: undefined });
+        const stepId = { current: 1 };
+        applyStatusEvent({ type: 'status', status: 'working', phase: 'helpers', message: '1 of 3 helpers done', helpers: LIVE } as StreamEvent, stepId);
+        const steps = useChatStore.getState().agentSteps;
+        expect(steps).toHaveLength(1);
+        expect(parseLiveHelpers(steps[0].liveHelpers).map((h) => h.status)).toEqual(['ok', 'running', 'waiting']);
+        store.clearAgentSteps();
+    });
+
+    it('shows no live rows once the call has ended', () => {
+        const { container } = render(<AgentActivity steps={[{ ...running, active: false, success: true }]} isActive={false} />);
+        open(container);
+        expect(screen.queryByRole('list', { name: 'Helpers' })).toBeNull();
+    });
+
+    it('says the states in Arabic', () => {
+        act(() => useChatStore.getState().setLocale('ar'));
+        const { container } = render(<AgentActivity steps={[running]} isActive running />);
+        open(container);
+        const outcomes = [...container.querySelectorAll('.helper-outcome')].map((el) => stripIsolates(el.textContent!));
+        expect(outcomes).toEqual(['يعمل', 'ينتظر']);
+        expect(stripIsolates(container.querySelector('.helpers-total')!.textContent!)).toBe('إجمالي الرموز: 4,130');
     });
 });
 
@@ -361,5 +420,42 @@ describe('in Arabic', () => {
         open(container);
         expect(stripIsolates(container.querySelectorAll('.helper-outcome')[0].textContent!)).toBe('توقف قبل الإتمام (نفدت خطواته)');
         expect(container.querySelector('.helper-meta')?.textContent).toBe('الخطوات: 2 · 3.1s');
+    });
+});
+
+describe('live helper rows under load', () => {
+    it('takes hundreds of 70-row updates, keeps one step, and shows the last update', () => {
+        const states = ['waiting', 'running', 'ok', 'partial', 'failed', 'exploded'];
+        const store = useChatStore.getState();
+        store.clearAgentSteps();
+        store.addAgentStep({ id: 1, type: 'tool', label: 'Using tool', tool: 'delegate_task', narration: 'Handing 128 files to helpers', active: true, timestamp: Date.now() });
+        const stepId = { current: 1 };
+        const rowsAt = (tick: number) => Array.from({ length: 70 }, (_, i) => {
+            const id = 70 - i;
+            return {
+                id, task: `${'ملف notes '.repeat((id + tick) % 9)}file_${id}.md`, status: states[(id * 7 + tick) % states.length],
+                reason: ['', 'cancelled', 'rate_limit', 'timeout'][(id + tick) % 4], steps: (id + tick) % 31,
+                wall_s: ((id * tick) % 7000) / 10, tokens: (id * tick * 977) % 3_000_000, conclusion: 'never shown while running',
+            };
+        });
+        const t0 = performance.now();
+        const { container, rerender } = render(<AgentActivity steps={useChatStore.getState().agentSteps} isActive running />);
+        open(container);
+        for (let tick = 0; tick < 300; tick++) {
+            act(() => applyStatusEvent({ type: 'status', status: 'working', phase: 'helpers', message: `${tick % 71} of 70 helpers done`, helpers: rowsAt(tick) } as StreamEvent, stepId));
+            if (tick % 25 === 0) rerender(<AgentActivity steps={useChatStore.getState().agentSteps} isActive running toolStatus={`${tick % 71} of 70 helpers done`} />);
+        }
+        rerender(<AgentActivity steps={useChatStore.getState().agentSteps} isActive running />);
+        expect(useChatStore.getState().agentSteps).toHaveLength(1);
+        const shown = parseLiveHelpers(rowsAt(299));
+        const items = [...container.querySelectorAll('.helper-item')];
+        expect(items).toHaveLength(shown.length);
+        expect(shown.length).toBeLessThanOrEqual(64);
+        expect(items.map((li) => li.className.replace('helper-item ', ''))).toEqual(
+            shown.map((h) => (h.status === 'failed' && h.reason === 'cancelled' ? 'cancelled' : h.status)),
+        );
+        expect(container.textContent).not.toContain('never shown while running');
+        expect(performance.now() - t0).toBeLessThan(15000);
+        useChatStore.getState().clearAgentSteps();
     });
 });

@@ -56,7 +56,12 @@ from gaia.ui.event_narration import (
     sanitize_memory_args,
     sanitize_memory_result,
 )
-from gaia.ui.helper_results import DELEGATE_TOOL, helpers_view
+from gaia.ui.helper_results import (
+    DELEGATE_TOOL,
+    HELPERS_PHASE,
+    helpers_view,
+    live_helpers_view,
+)
 from gaia.ui.sidecar.native_tools import (
     NATIVE_TOOL_LABELS,
     as_flagship_call,
@@ -400,6 +405,11 @@ def _dispatch_one(
                 status[key] = event[key]
         if event.get("retracts_answer"):
             status["retracts_answer"] = True
+        if event.get("phase") == HELPERS_PHASE:
+            # Each helper's row while the call runs.
+            rows = live_helpers_view(event.get("helpers"))
+            if rows is not None:
+                status["helpers"] = rows
         handler._emit(status)
 
     elif etype == "draft":

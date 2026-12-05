@@ -928,8 +928,8 @@ export async function withChat(page: Page, chat: unknown): Promise<void> {
 }
 
 /** POST /api/chat/send starts delegate_task, reports *progress* on the helpers phase, then holds the turn open. */
-export async function holdOnHelperProgress(page: Page, progress: string | null): Promise<void> {
-    await page.addInitScript((message) => {
+export async function holdOnHelperProgress(page: Page, progress: string | null, rows: unknown[] | null = null): Promise<void> {
+    await page.addInitScript(({ message, helpers }) => {
         const realFetch = window.fetch.bind(window);
         window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
             const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -938,7 +938,7 @@ export async function holdOnHelperProgress(page: Page, progress: string | null):
                 { type: 'tool_start', tool: 'delegate_task', detail: '', narration: 'Handing work to helpers' },
                 { type: 'tool_args', tool: 'delegate_task', args: { tasks: [1, 2, 3, 4].map((n) => ({ task: `notes_0${n}.md` })) }, detail: 'tasks: 4 briefs', narration: 'Handing 4 tasks to helpers' },
             ];
-            if (message) events.push({ type: 'status', status: 'working', phase: 'helpers', message });
+            if (message) events.push({ type: 'status', status: 'working', phase: 'helpers', message, ...(helpers ? { helpers } : {}) });
             const body = new ReadableStream<Uint8Array>({
                 start(controller) {
                     for (const e of events) controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`));
@@ -946,5 +946,15 @@ export async function holdOnHelperProgress(page: Page, progress: string | null):
             });
             return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
         };
-    }, progress);
+    }, { message: progress, helpers: rows });
 }
+
+/** Each helper of a running call, as the helpers phase carries them: done, working, waiting and failed. */
+export const LIVE_HELPER_ROWS = [
+    { id: 1, task: 'notes_01.md: who owns the launch and when is it due?', status: 'ok', steps: 2, wall_s: 12.4, tokens: 3180 },
+    { id: 2, task: 'notes_02.md: who owns the launch and when is it due?', status: 'running', steps: 3, wall_s: 41.2, tokens: 12840 },
+    { id: 3, task: 'ملاحظات_03.md: من يملك الإطلاق ومتى موعده؟', status: 'running', steps: 1, wall_s: 3.2, tokens: 950 },
+    { id: 4, task: 'notes_04.md: who owns the launch and when is it due?', status: 'failed', reason: 'timeout', steps: 4, wall_s: 600, tokens: 20110 },
+    { id: 5, task: 'notes_05.md: who owns the launch and when is it due?', status: 'waiting' },
+    { id: 6, task: 'notes_06.md: who owns the launch and when is it due?', status: 'waiting' },
+];

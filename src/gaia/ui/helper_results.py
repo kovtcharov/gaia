@@ -21,14 +21,20 @@ MAX_SHOWN_HELPERS = 64
 
 _RUN_STATUSES = frozenset({"success", "partial", "error"})
 _HELPER_STATUSES = frozenset({"ok", "partial", "failed"})
+#: The status phase a running call reports on (``HELPER_PROGRESS_PHASE``).
+HELPERS_PHASE = "helpers"
+#: A helper's states while its call still runs.
+_LIVE_STATUSES = _HELPER_STATUSES | {"waiting", "running"}
 
 
 def _number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _helper(raw: Any) -> Optional[Dict[str, Any]]:
-    if not isinstance(raw, dict) or raw.get("status") not in _HELPER_STATUSES:
+def _helper(
+    raw: Any, statuses: frozenset = _HELPER_STATUSES
+) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict) or raw.get("status") not in statuses:
         return None
     if not isinstance(raw.get("id"), int) or isinstance(raw.get("id"), bool):
         return None
@@ -51,6 +57,24 @@ def _helper(raw: Any) -> Optional[Dict[str, Any]]:
         # A view already built, read again on its way to the browser or the database.
         item["tokens"] = raw["tokens"]
     return item
+
+
+def live_helpers_view(rows: Any) -> Optional[List[Dict[str, Any]]]:
+    """Each helper of a call still running: task, state, steps, seconds, tokens.
+
+    ``None`` when *rows* is not a list of helpers, so the status goes out without it.
+    """
+    if not isinstance(rows, list):
+        return None
+    live = [
+        item
+        for item in (_helper(row, _LIVE_STATUSES) for row in rows)
+        if item is not None
+    ]
+    for item in live:
+        # A conclusion is read once the call ends, with the whole result.
+        item.pop("conclusion", None)
+    return live[:MAX_SHOWN_HELPERS] or None
 
 
 def helpers_view(data: Any) -> Optional[Dict[str, Any]]:
