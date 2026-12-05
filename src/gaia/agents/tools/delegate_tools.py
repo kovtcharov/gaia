@@ -34,8 +34,8 @@ from gaia.tool_cancellation import current_cancel_event
 
 logger = get_logger(__name__)
 
-# The values below are the sub-agent contract (docs/spec/sub-agents.mdx) that the native
-# agents follow too; tests/unit/test_subagents_contract_parity.py holds them together.
+# The values below are the sub-agent contract the native agents follow too
+# (cpp/agents/gaiacpp/delegation.h); change one side and the other must follow.
 DELEGATE_TOOL_NAME = "delegate_task"
 #: The kinds of helper this agent offers, the default first. A task picks one with
 #: "agent"; with one kind on offer the tool's schema does not name the field.
@@ -79,7 +79,20 @@ REQUEST_ECHO_CHARS = 2000
 #: How often a call waiting on helpers checks whether the user stopped the turn.
 STOP_POLL_S = 0.5
 
+#: How often a running call sends its helpers' rows again while none of them ends.
+LIVE_ROWS_EVERY_S = 2.0
+#: Most characters of a task in a row sent while the helpers run.
+LIVE_TASK_CHARS = 120
+#: A helper's states while its call runs; after it ends they are ok, partial or failed.
+HELPER_WAITING = "waiting"
+HELPER_RUNNING = "running"
+#: Why a helper failed when the model service turned its requests away for now.
+RATE_LIMIT_REASON = "rate_limit"
+
 MAX_HELPERS_ENV = "GAIA_MAX_HELPERS"
+#: Helpers are built one at a time: each build reads config.json under its file
+#: lock, and 64 at once queue on that lock until some give up.
+_BUILD_LOCK = threading.Lock()
 #: The status phase a UI shows on the running delegate_task row.
 HELPER_PROGRESS_PHASE = "helpers"
 
@@ -458,18 +471,77 @@ class _Task:
         )
 
 
+@dataclass
+class _LiveHelper:
+    """One helper as the running call sees it.
+
+    The call's thread reads it; ``spent`` looks at state the helper's own
+    thread is writing, and only ever reads it.
+    """
+
+    number: int
+    task: str
+    started: Optional[float] = None
+    agent: Optional["HelperAgent"] = None
+    #: Its record once it ended.
+    record: Optional[Dict[str, Any]] = None
+    #: Tokens an earlier go at this task used, before it was run again.
+    earlier_tokens: int = 0
+
+    def spent(self) -> Tuple[int, Dict[str, int]]:
+        """Steps and tokens so far: every model call that has come back."""
+        usage = {"input_tokens": 0, "cached_tokens": 0, "output_tokens": 0}
+        agent = self.agent
+        if agent is None:
+            return 0, usage
+        so_far = agent.time_limit_abandoned_result("")
+        for key in ("input_tokens", "output_tokens"):
+            usage[key] = int(so_far.get(key) or 0)
+        return int(so_far.get("steps_taken") or 0), usage
+
+    def row(self, now: float) -> Dict[str, Any]:
+        """What a person watching sees: task, state, steps, seconds and tokens."""
+        row: Dict[str, Any] = {
+            "id": self.number,
+            "task": _clip(self.task, LIVE_TASK_CHARS),
+        }
+        record = self.record
+        if record is not None:
+            row["status"] = record["status"]
+            for key in ("reason", "steps", "wall_s"):
+                if key in record:
+                    row[key] = record[key]
+            row["tokens"] = record["input_tokens"] + record["output_tokens"]
+        elif self.started is None:
+            row["status"] = HELPER_WAITING
+            if self.earlier_tokens:
+                row["tokens"] = self.earlier_tokens
+        else:
+            steps, usage = self.spent()
+            row["status"] = HELPER_RUNNING
+            row["steps"] = steps
+            row["wall_s"] = round(now - self.started, 1)
+            row["tokens"] = (
+                usage["input_tokens"] + usage["output_tokens"] + self.earlier_tokens
+            )
+        return row
+
+
 def _stopped_outcome(
-    number: int, task: _Task
+    live: _LiveHelper, task: _Task
 ) -> Tuple[Dict[str, Any], Dict[str, int], None]:
     """The record of a helper still running when the user stopped the turn."""
-    usage = {"input_tokens": 0, "cached_tokens": 0, "output_tokens": 0}
-    record = {
-        "id": number,
+    steps, usage = live.spent()
+    record: Dict[str, Any] = {
+        "id": live.number,
         "task": _clip(task.label.strip(), TASK_ECHO_CHARS),
         "status": "failed",
         "reason": "cancelled",
-        **usage,
     }
+    if live.started is not None:
+        record["steps"] = steps
+        record["wall_s"] = round(time.monotonic() - live.started, 1)
+    record.update(usage)
     return record, usage, None
 
 
@@ -491,6 +563,12 @@ def _turn_errors(result: Dict[str, Any]) -> List[str]:
 def _only_empty_replies(result: Dict[str, Any]) -> bool:
     errors = _turn_errors(result)
     return bool(errors) and all("empty llm response" in e.lower() for e in errors)
+
+
+def _rate_limited(detail: str) -> bool:
+    """Whether a failure's text is the provider refusing requests for now."""
+    low = detail.lower()
+    return "http 429" in low or "rate limit reached" in low
 
 
 def _turn_error(result: Dict[str, Any]) -> str:
@@ -559,8 +637,8 @@ class DelegateToolsMixin:
         if getattr(self, "_tool_overrides", None) is None:
             self._tool_overrides = {}
 
-        # The helpers' own deadlines bound it; this is the backstop.
-        backstop = self._helper_timeout_s * MAX_HELPER_TASKS + 60
+        # The helpers' own deadlines bound it; this backstop covers a second go too.
+        backstop = self._helper_timeout_s * MAX_SHARED_HELPERS * 2 + 60
 
         @tool(
             atomic=True,
@@ -646,6 +724,7 @@ class DelegateToolsMixin:
         validator = path_validator_of(self)
         workspace = _workspace_default(self)
         parsed: List[_Task] = []
+        named: List[Tuple[str, str, str, _Task]] = []
         for number, item in enumerate(tasks, 1):
             where = f"Nothing ran. Task {number}"
             if isinstance(item, str):
@@ -681,17 +760,7 @@ class DelegateToolsMixin:
                             return _refuse(
                                 f"{where}: {path} is not a usable path ({e})."
                             )
-                        allowed, reason = validator.validate_read(
-                            full, prompt_user=False
-                        )
-                        if not allowed:
-                            return _refuse(f"{where}: {reason}")
-                        if not os.path.exists(full):
-                            return _refuse(
-                                f"{where}: {path} does not exist. Check the name "
-                                "with browse_directory, then call again."
-                            )
-                        task.paths.append(full)
+                        named.append((where, path, full, task))
             else:
                 return _refuse(
                     f'{where} must be {{"task": "..."}} with the brief as text.'
@@ -699,6 +768,18 @@ class DelegateToolsMixin:
             if not task.text.strip():
                 return _refuse(f"{where} has no text. Say what the helper should find.")
             parsed.append(task)
+        # Asked only once every task is well formed. The agent asks for a path the
+        # chat can't reach yet, as its own file tools do; a helper never asks.
+        for where, path, full, task in named:
+            allowed, reason = validator.validate_read(full)
+            if not allowed:
+                return _refuse(f"{where}: {reason}")
+            if not os.path.exists(full):
+                return _refuse(
+                    f"{where}: {path} does not exist. Check the name with "
+                    "browse_directory, then call again."
+                )
+            task.paths.append(full)
         return parsed
 
     def _build_helper(self) -> HelperAgent:
@@ -734,9 +815,11 @@ class DelegateToolsMixin:
         number: int,
         task: _Task,
         parent_stopped: Callable[[], bool],
+        live: Optional[_LiveHelper] = None,
     ) -> Tuple[Dict[str, Any], Dict[str, int], Optional[str]]:
         """One helper's record, its usage, and its whole answer."""
         started = time.monotonic()
+        live = live or _LiveHelper(number, task.label.strip())
         record: Dict[str, Any] = {
             "id": number,
             "task": _clip(task.label.strip(), TASK_ECHO_CHARS),
@@ -745,13 +828,23 @@ class DelegateToolsMixin:
         answer: Optional[str] = None
 
         def fail(reason: str, detail: str = "") -> None:
+            if reason == "error" and _rate_limited(detail):
+                reason = RATE_LIMIT_REASON
             record["status"] = "failed"
             record["reason"] = reason
             if detail:
                 record["error"] = _clip(detail, ERROR_CHARS)
 
         try:
-            if parent_stopped():
+            helper = None
+            if not parent_stopped():
+                with _BUILD_LOCK:
+                    # A helper that waited its turn through a Stop is not built.
+                    if not parent_stopped():
+                        helper = self._build_helper()
+                        # Its time limit runs from here, not from the wait.
+                        started = time.monotonic()
+            if helper is None:
                 fail("cancelled")
             else:
                 stop = _HelperStop(
@@ -759,8 +852,15 @@ class DelegateToolsMixin:
                     started + self._helper_timeout_s,
                     self._helper_timeout_s,
                 )
-                helper = self._build_helper()
                 helper._cancel_event = stop
+                live.agent = helper
+                live.started = started
+                logger.info(
+                    "[helpers] %d started: %d path(s), %s",
+                    number,
+                    len(task.paths),
+                    _clip(" ".join(task.label.split()), LIVE_TASK_CHARS),
+                )
                 with AgentSDK.side_request():
                     result = (
                         helper.process_query(
@@ -806,7 +906,26 @@ class DelegateToolsMixin:
             logger.warning("Helper %d failed: %s", number, e, exc_info=True)
             fail("error", f"{type(e).__name__}: {e}")
         record.update(usage)
+        if live.started is None and record.get("reason") == "cancelled":
+            # Stopped before it began: no time to report, nothing to tell.
+            return record, usage, answer
         record["wall_s"] = round(time.monotonic() - started, 1)
+        logger.info(
+            "[helpers] %d %s%s: %s step(s), %s tool call(s), %d in + %d out tokens, %.1fs%s",
+            number,
+            record["status"],
+            f" ({record['reason']})" if record.get("reason") else "",
+            record.get("steps", 0),
+            record.get("tool_calls", 0),
+            usage["input_tokens"],
+            usage["output_tokens"],
+            record["wall_s"],
+            (
+                f": {_clip(' '.join(record['error'].split()), 300)}"
+                if record.get("error")
+                else ""
+            ),
+        )
         return record, usage, answer
 
     def _delegate_tasks(self, tasks: Any) -> Dict[str, Any]:
@@ -826,7 +945,10 @@ class DelegateToolsMixin:
         )
         left_out = sum(task.hidden_left_out for task in parsed)
         parsed, shared_out = _share_out(parsed, HELPER_SHARE_BYTES, width)
-        request = getattr(self, "_current_query", None)
+        # The user's own words: _current_query also holds recalled memory text.
+        request = getattr(self, "_original_user_input", None) or getattr(
+            self, "_current_query", None
+        )
         for task in parsed:
             task.request = request if isinstance(request, str) else ""
         at_once = min(len(parsed), width)
@@ -845,51 +967,141 @@ class DelegateToolsMixin:
 
         began = time.monotonic()
         outcomes: List[Any] = [None] * len(parsed)
-        pool = ThreadPoolExecutor(max_workers=at_once, thread_name_prefix="gaia-helper")
-        futures = {
-            pool.submit(self._run_helper, i + 1, task, parent_stopped): i
-            for i, task in enumerate(parsed)
-        }
+        lives = [
+            _LiveHelper(i + 1, task.label.strip()) for i, task in enumerate(parsed)
+        ]
+        logger.info(
+            "[helpers] run of %d helper(s), %d at once (%s)%s%s",
+            len(parsed),
+            at_once,
+            source,
+            f"; {shared_out} task(s) shared out by file" if shared_out else "",
+            f"; {left_out} hidden or binary file(s) left out" if left_out else "",
+        )
         failed_so_far = 0
+        done = 0
         total = len(parsed)
         noun = "helper" if total == 1 else "helpers"
+        last_rows = [0.0, None]
 
-        def report(done: int) -> None:
+        def report(only_if_changed: bool = False) -> None:
+            now = time.monotonic()
+            rows = [live.row(now) for live in lives]
+            states = [row["status"] for row in rows]
+            if only_if_changed and (
+                states == last_rows[1] and now - last_rows[0] < LIVE_ROWS_EVERY_S
+            ):
+                return
+            last_rows[:] = [now, states]
             progress = f"{done} of {total} {noun} done"
             if failed_so_far:
                 progress += f", {failed_so_far} failed"
-            # A phase puts the line on the running tool's row in the UI.
-            self.console.report_phase(HELPER_PROGRESS_PHASE, progress)
+            # A phase puts the line on the running tool's row in the UI; the
+            # rows are each helper's task, state, steps, seconds and tokens.
+            self.console.report_phase(HELPER_PROGRESS_PHASE, progress, helpers=rows)
+
+        #: What an earlier go at a task used, added to the go that replaced it.
+        spent_before: Dict[int, Dict[str, int]] = {}
+
+        def settle(index: int, outcome: Any) -> None:
+            """Keep one helper's outcome, with what an earlier go at it used."""
+            record, usage, _answer = outcome
+            for key, value in spent_before.get(index, {}).items():
+                usage[key] += value
+                record[key] = usage[key]
+            outcomes[index] = outcome
+            lives[index].record = record
+
+        def run(indices: List[int], workers: int) -> None:
+            """Run these helpers, *workers* at once, until they end or the user stops."""
+            pool = ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix="gaia-helper"
+            )
+            futures = {
+                pool.submit(
+                    self._run_helper, i + 1, parsed[i], parent_stopped, lives[i]
+                ): i
+                for i in indices
+            }
+
+            def collect(future: Any) -> None:
+                nonlocal failed_so_far, done
+                settle(futures[future], future.result())
+                record = outcomes[futures[future]][0]
+                # A helper the user stopped did not fail.
+                failed_so_far += (
+                    record["status"] == "failed" and record.get("reason") != "cancelled"
+                )
+                done += 1
+
+            pending = set(futures)
+            try:
+                while pending:
+                    finished, pending = wait(
+                        pending, timeout=STOP_POLL_S, return_when=FIRST_COMPLETED
+                    )
+                    for future in finished:
+                        collect(future)
+                        report()
+                    if pending and parent_stopped():
+                        # Answer now with what finished: a local step can outlast the app's wait.
+                        for future in pending:
+                            if future.done() and not future.cancelled():
+                                # It ended while this loop was looking elsewhere.
+                                collect(future)
+                                continue
+                            index = futures[future]
+                            stopped_at = _stopped_outcome(lives[index], parsed[index])
+                            # Its own count, before an earlier go's is added.
+                            counted = dict(stopped_at[1])
+                            settle(index, stopped_at)
+                            future.add_done_callback(
+                                self._count_late_usage(index + 1, counted)
+                            )
+                        logger.info(
+                            "[helpers] stopped by the user: %d had ended, %d "
+                            "still running or waiting",
+                            done,
+                            total - done,
+                        )
+                        report()
+                        break
+                    if pending:
+                        report(only_if_changed=True)
+            finally:
+                pool.shutdown(wait=not parent_stopped(), cancel_futures=True)
 
         # The count shows before the first helper ends, which on a local model takes a while.
-        report(0)
-        pending = set(futures)
-        done = 0
-        try:
-            while pending:
-                finished, pending = wait(
-                    pending, timeout=STOP_POLL_S, return_when=FIRST_COMPLETED
+        report()
+        run(list(range(len(parsed))), at_once)
+        # A provider that turned requests away took fewer at once than were sent.
+        turned_away = (
+            []
+            if at_once == 1 or parent_stopped()
+            else [
+                i
+                for i, outcome in enumerate(outcomes)
+                if outcome[0].get("reason") == RATE_LIMIT_REASON
+            ]
+        )
+        if turned_away:
+            logger.info(
+                "[helpers] %d helper(s) were rate-limited; running them again one "
+                "at a time",
+                len(turned_away),
+            )
+            done -= len(turned_away)
+            failed_so_far -= len(turned_away)
+            for i in turned_away:
+                spent_before[i] = dict(outcomes[i][1])
+                lives[i] = _LiveHelper(
+                    i + 1,
+                    parsed[i].label.strip(),
+                    earlier_tokens=outcomes[i][1]["input_tokens"]
+                    + outcomes[i][1]["output_tokens"],
                 )
-                for future in finished:
-                    index = futures[future]
-                    outcomes[index] = future.result()
-                    record = outcomes[index][0]
-                    # A helper the user stopped did not fail.
-                    failed_so_far += (
-                        record["status"] == "failed"
-                        and record.get("reason") != "cancelled"
-                    )
-                    done += 1
-                    report(done)
-                if pending and parent_stopped():
-                    # Answer now with what finished: a local step can outlast the app's wait.
-                    for future in pending:
-                        outcomes[futures[future]] = _stopped_outcome(
-                            futures[future] + 1, parsed[futures[future]]
-                        )
-                    break
-        finally:
-            pool.shutdown(wait=not parent_stopped(), cancel_futures=True)
+            report()
+            run(turned_away, 1)
         wall = time.monotonic() - began
 
         records = []
@@ -915,6 +1127,18 @@ class DelegateToolsMixin:
         n, ok, partial, failed = len(records), *counts.values()
         stopped = sum(
             r["status"] == "failed" and r.get("reason") == "cancelled" for r in records
+        )
+        logger.info(
+            "[helpers] run ended: %d ok, %d partial, %d failed, %d stopped of %d; "
+            "%d in + %d out tokens; %.1fs",
+            ok,
+            partial,
+            failed - stopped,
+            stopped,
+            n,
+            total["input_tokens"],
+            total["output_tokens"],
+            wall,
         )
         # summary is what a person reads; advice is for the model.
         summary = f"{ok} of {n} {'helper' if n == 1 else 'helpers'} finished"
@@ -942,6 +1166,11 @@ class DelegateToolsMixin:
             advice.append(
                 "A helper that stopped short gave a partial answer: check what "
                 "it left out."
+            )
+        if any(r.get("reason") == RATE_LIMIT_REASON for r in records):
+            advice.append(
+                "The model service is limiting requests: wait before handing "
+                "that work to helpers again, and send fewer tasks at a time."
             )
         out: Dict[str, Any] = {
             "status": (
@@ -975,6 +1204,36 @@ class DelegateToolsMixin:
             out["error"] = f"{summary} {out['advice']}"
         self._fit_conclusions(out, parsed, [answer for _, _, answer in outcomes])
         return out
+
+    def _count_late_usage(
+        self, number: int, counted: Dict[str, int]
+    ) -> Callable[[Any], None]:
+        """Add what a stopped helper spent after its call answered to the totals.
+
+        A helper ends at its next step, so a request in flight at Stop still
+        comes back and is paid for.
+        """
+
+        def settle(future: Any) -> None:
+            if future.cancelled() or future.exception() is not None:
+                return
+            usage = future.result()[1]
+            late = {key: max(usage[key] - counted[key], 0) for key in usage}
+            if not any(late.values()):
+                return
+            with self._delegation_lock():
+                totals = self._helper_totals or _empty_totals()
+                for key, value in late.items():
+                    totals[key] += value
+                self._helper_totals = totals
+            logger.info(
+                "[helpers] %d ended after Stop: %d in + %d out more tokens counted",
+                number,
+                late["input_tokens"],
+                late["output_tokens"],
+            )
+
+        return settle
 
     def _fit_conclusions(
         self, out: Dict[str, Any], tasks: List[_Task], answers: List[Optional[str]]
@@ -1098,7 +1357,8 @@ def _expand_folders(tasks: List[_Task], readable: Callable[[str], bool]) -> List
         if named:
             # Files named inside a folder are this task's share; the folder is just where they live.
             task.paths = [p for p in task.paths if p not in named]
-            continue
+            if len(named) == len(folders):
+                continue
         expanded: List[str] = []
         held = hidden = 0
         budget = [MAX_WALKED_ENTRIES]

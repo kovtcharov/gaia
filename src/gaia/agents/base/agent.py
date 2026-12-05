@@ -65,6 +65,7 @@ from gaia.agents.base.completion import (
     incomplete_answer,
     mentioned_paths,
     saved_before_error,
+    scope_can_save,
 )
 from gaia.agents.base.console import (
     AgentConsole,
@@ -14468,6 +14469,7 @@ Do NOT wrap conversational replies in JSON.
             scratch=getattr(self._read_validator(), "scratch_dir", None),
             validator=self._read_validator(),
             backups=self._session_backups,
+            can_save=scope_can_save(scope),
         )
         # Files edited this turn, so an empty response can name what it left
         # behind. Per-turn: an instance persists across queries.
