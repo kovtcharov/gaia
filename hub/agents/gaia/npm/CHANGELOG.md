@@ -24,7 +24,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   files shared among helpers, each told which files are its part; each helper
   sees the user's own request beside its brief; a path that
   does not exist is refused before any helper starts; and helpers you stop are
-  counted as stopped, not failed. The registered tool count is 107.
+  counted as stopped, not failed, and keep the steps and tokens they had used.
+  While helpers run, each `helpers` status carries one row per helper (task,
+  state, steps, seconds, tokens), so an app can list them as they work.
+  Helpers the model service turned away for too many requests at once run
+  again one at a time, and one still refused reports `rate_limit`. The log
+  tells a run's story under `[helpers]`. A folder the chat can't reach yet is
+  asked for before the helpers start, instead of the call failing first.
+  Helpers start one at a time, so 64 no longer queue on the config file's
+  lock, and a helper is no longer marked as stopped short for a file it has no
+  tool to save. The
+  registered tool count is 107.
 
 ## [0.3.7]
 
