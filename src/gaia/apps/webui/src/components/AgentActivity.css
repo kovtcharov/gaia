@@ -607,8 +607,8 @@
     -webkit-line-clamp: 2;
     overflow: hidden;
 }
-/* English in an Arabic row still hugs the row's start. */
-:root[dir="rtl"] .helper-note { text-align: right; }
+/* An opened English note in an Arabic row still hugs the row's start. */
+:root[dir="rtl"] .helper-note.is-open { text-align: right; }
 .helper-note.is-open {
     display: block;
     -webkit-line-clamp: unset;
