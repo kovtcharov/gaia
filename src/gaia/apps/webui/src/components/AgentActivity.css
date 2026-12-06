@@ -601,6 +601,8 @@
     color: var(--text-secondary);
     white-space: pre-line;
     overflow-wrap: anywhere;
+    /* English in an Arabic row still hugs the row's start. */
+    text-align: match-parent;
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;

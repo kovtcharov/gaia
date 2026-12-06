@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import pytest
 
+from gaia.ui.helper_results import MAX_SHOWN_HELPERS, helpers_view
 from gaia.ui.sidecar import relay
 from gaia.ui.sidecar.profiles import GAIA_PROFILE
-from gaia.ui.helper_results import MAX_SHOWN_HELPERS, helpers_view
 from gaia.ui.sse_handler import SSEOutputHandler
 from gaia.ui.sse_translation import CanonicalTranslator
 from gaia.ui.utils import message_to_response
