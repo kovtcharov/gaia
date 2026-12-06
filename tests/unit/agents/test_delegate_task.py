@@ -505,6 +505,17 @@ def test_a_helper_is_built_with_the_read_tools_only(work):
     assert len(helper.system_prompt) < 6000
 
 
+def test_a_tool_withheld_from_the_agent_is_withheld_from_its_helpers(work):
+    parent = _parent(work)
+    parent._denied_tool_patterns = ("read_file", "run_shell_command", "web_*")
+    helper = _helper(parent)
+    assert not helper._tool_permitted("read_file")
+    assert helper._tool_permitted("search_file_content")
+    # Only the patterns a helper's tools match carry over.
+    assert helper._denied_tool_patterns == ("read_file",)
+    assert "read_file" not in helper._format_tools_for_prompt()
+
+
 def test_a_helper_has_no_delegate_task_so_helpers_go_one_level_deep(work):
     def respond(messages, system, _kwargs):
         if "call_delegate_task" not in _text(messages):

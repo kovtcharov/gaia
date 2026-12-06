@@ -20,7 +20,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from gaia.agents.base.agent import Agent, TurnCancel
+from gaia.agents.base.agent import Agent, TurnCancel, _tool_name_matches
 from gaia.agents.base.console import SilentConsole
 from gaia.agents.base.tools import private_tool_registry, tool
 from gaia.agents.tools.file_io_tools import FileIOToolsMixin
@@ -786,7 +786,7 @@ class DelegateToolsMixin:
         config = getattr(getattr(self, "chat", None), "config", None)
         base_url = getattr(config, "base_url", None)
         claude_model = getattr(config, "claude_model", None)
-        return HelperAgent(
+        helper = HelperAgent(
             parent_validator=path_validator_of(self),
             working_directory=_workspace_default(self),
             model_id=getattr(self, "model_id", None),
@@ -799,6 +799,15 @@ class DelegateToolsMixin:
             max_steps=self._helper_max_steps,
             max_output_tokens=getattr(self, "max_output_tokens", None),
         )
+        # A tool the user withheld from the agent stays withheld in its helpers.
+        denied = [
+            pattern
+            for pattern in getattr(self, "_denied_tool_patterns", ())
+            if any(_tool_name_matches(name, (pattern,)) for name in HELPER_TOOL_NAMES)
+        ]
+        if denied:
+            helper.deny_tools(denied)
+        return helper
 
     def _parent_stop_check(self) -> Callable[[], bool]:
         """True once the parent's turn is stopped, from any thread."""
