@@ -602,13 +602,13 @@
     color: var(--text-secondary);
     white-space: pre-line;
     overflow-wrap: anywhere;
-    /* English in an Arabic row still hugs the row's start. */
-    text-align: match-parent;
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     overflow: hidden;
 }
+/* English in an Arabic row still hugs the row's start. */
+:root[dir="rtl"] .helper-note { text-align: right; }
 .helper-note.is-open {
     display: block;
     -webkit-line-clamp: unset;
