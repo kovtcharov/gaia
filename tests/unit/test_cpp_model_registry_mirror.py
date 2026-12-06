@@ -75,6 +75,8 @@ def test_the_cpp_thinking_levels_match_python():
     ), "MODELS lists no thinking levels; the C++ table has nothing to mirror"
     assert cpp == python, (
         "kThinkingLevels in cpp/src/model_registry.cpp and MODELS' thinking_levels "
+        "differ; mirror the change in the same commit"
+    )
 
 
 def test_the_cpp_smallest_windows_match_python():
