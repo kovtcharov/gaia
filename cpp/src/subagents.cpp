@@ -9,6 +9,8 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <stdexcept>
 #include <thread>
 
@@ -56,7 +58,252 @@ HelperType plainReader() {
     t.summary = "reads and searches files";
     return t;
 }
+
+// ---- The evidence check ----
+
+// Words a helper uses to say something is not there. Matched in lower case, with ’ read as '.
+const char* const kAbsencePhrases[] = {
+    "not found",       "no mention",      "not mentioned", "does not contain", "does not mention",
+    "doesn't contain", "doesn't mention", "could not find", "couldn't find",  "cannot find",
+    "can't find",      "no such",         "is absent",     "are absent",      "nothing about"};
+
+// A file is read up to this much for the check; a quote past it counts as not found.
+constexpr std::uintmax_t kEvidenceFileBytes = 4u << 20;
+
+// How a quote and a file are compared: each run of white space is one space, ASCII letters are
+// lower case, and nothing leads or trails.
+std::string folded(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    bool space = false;
+    for (const unsigned char c : text) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v') {
+            space = true;
+            continue;
+        }
+        if (space && !out.empty()) out.push_back(' ');
+        space = false;
+        out.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
+    }
+    return out;
+}
+
+// The text between "...", “...” or `...` on one line, in order.
+std::vector<std::string> quotesIn(const std::string& line) {
+    static const std::string kOpenCurly = "\xE2\x80\x9C", kCloseCurly = "\xE2\x80\x9D";
+    std::vector<std::string> out;
+    size_t i = 0;
+    while (i < line.size()) {
+        std::string close;
+        size_t open = 0;
+        if (line[i] == '"' || line[i] == '`') {
+            close = std::string(1, line[i]);
+            open = 1;
+        } else if (line.compare(i, kOpenCurly.size(), kOpenCurly) == 0) {
+            close = kCloseCurly;
+            open = kOpenCurly.size();
+        }
+        if (open == 0) {
+            ++i;
+            continue;
+        }
+        const size_t end = line.find(close, i + open);
+        if (end == std::string::npos) break;
+        out.push_back(line.substr(i + open, end - i - open));
+        i = end + close.size();
+    }
+    return out;
+}
+
+void stringsIn(const json& value, std::vector<std::string>& out) {
+    if (value.is_string()) {
+        out.push_back(value.get<std::string>());
+    } else if (value.is_structured()) {
+        for (const auto& item : value) stringsIn(item, out);
+    }
+}
+
+// The lines a quote and the file it is about must share. An answer that is JSON gives its strings.
+std::vector<std::string> evidenceLines(const std::string& answer) {
+    std::vector<std::string> lines;
+    const std::string text = trimmed(answer);
+    if (!text.empty() && (text[0] == '{' || text[0] == '[')) {
+        const json parsed = json::parse(text, nullptr, false);
+        if (!parsed.is_discarded()) {
+            stringsIn(parsed, lines);
+            return lines;
+        }
+    }
+    size_t start = 0;
+    while (start <= text.size()) {
+        const size_t end = text.find('\n', start);
+        lines.push_back(text.substr(start, end == std::string::npos ? std::string::npos : end - start));
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return lines;
+}
+
+bool nameChar(unsigned char c) { return std::isalnum(c) || c == '_' || c == '-'; }
+
+// `name` stands on its own in `line`: "a.txt" in "src/a.txt:3", never in "data.txt".
+bool namesFile(const std::string& line, const std::string& name) {
+    for (size_t at = line.find(name); at != std::string::npos; at = line.find(name, at + 1)) {
+        const bool before = at == 0 || !(nameChar(static_cast<unsigned char>(line[at - 1])) || line[at - 1] == '.');
+        const size_t after = at + name.size();
+        if (before && (after >= line.size() || !nameChar(static_cast<unsigned char>(line[after])))) return true;
+    }
+    return false;
+}
+
+// `path` is `root` or lies inside it.
+bool within(const std::string& path, const std::string& root) {
+    if (path == root) return true;
+    std::string prefix = root;
+    if (!prefix.empty() && prefix.back() != '/' && prefix.back() != static_cast<char>(fs::path::preferred_separator)) {
+        prefix += static_cast<char>(fs::path::preferred_separator);
+    }
+    return path.size() > prefix.size() && path.compare(0, prefix.size(), prefix) == 0;
+}
+
+std::string fullPath(const std::string& path) {
+    std::error_code ec;
+    const fs::path full = fs::absolute(fs::u8path(path), ec).lexically_normal();
+    return ec ? std::string() : full.u8string();
+}
+
+// The quote's pieces between "..." or "…", each long enough to look up.
+std::vector<std::string> piecesOf(const std::string& quote) {
+    std::vector<std::string> pieces;
+    std::string rest = quote;
+    for (const char* gap : {"...", "\xE2\x80\xA6"}) {
+        const size_t len = std::char_traits<char>::length(gap);
+        size_t at;
+        while ((at = rest.find(gap)) != std::string::npos) rest.replace(at, len, "\n");
+    }
+    size_t start = 0;
+    while (start <= rest.size()) {
+        const size_t end = rest.find('\n', start);
+        const std::string piece = trimmed(rest.substr(start, end == std::string::npos ? std::string::npos : end - start));
+        if (piece.size() >= 4) pieces.push_back(piece);
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return pieces;
+}
 }  // namespace
+
+json checkHelperEvidence(const std::string& answer, const std::vector<std::string>& assigned,
+                         const std::vector<HelperCall>& calls) {
+    // What the helper's own calls show it opened (read) and looked through (read or searched).
+    std::vector<std::string> read, searched;
+    for (const auto& c : calls) {
+        if (!c.succeeded || !c.args.is_object()) continue;
+        if (c.name == "file_read" && c.args.contains("path") && c.args["path"].is_string()) {
+            const std::string p = fullPath(c.args["path"].get<std::string>());
+            if (!p.empty()) read.push_back(p);
+        } else if (c.name == "file_search") {
+            const std::string root =
+                c.args.contains("path") && c.args["path"].is_string() ? c.args["path"].get<std::string>() : ".";
+            const std::string p = fullPath(root);
+            if (!p.empty()) searched.push_back(p);
+        }
+    }
+
+    // Each path given and never looked at: no read inside it, no search that reached it.
+    json unread = json::array();
+    int notLooked = 0;
+    for (const auto& path : assigned) {
+        std::error_code ec;
+        const fs::path p = fs::u8path(path);
+        const bool folder = fs::is_directory(p, ec);
+        if (!folder && !fs::is_regular_file(p, ec)) continue;
+        bool looked = std::any_of(read.begin(), read.end(), [&](const std::string& r) {
+            return folder ? within(r, path) : r == path;
+        });
+        looked = looked || std::any_of(searched.begin(), searched.end(), [&](const std::string& s) {
+                     return within(path, s) || (folder && within(s, path));
+                 });
+        if (looked) continue;
+        if (++notLooked <= kEvidenceListed) unread.push_back(path);
+    }
+    if (notLooked > kEvidenceListed) unread.push_back("and " + std::to_string(notLooked - kEvidenceListed) + " more");
+
+    // The files a line can name: those the helper read and those it was given.
+    std::map<std::string, std::vector<std::string>> byName;
+    auto known = [&byName](const std::string& path) {
+        std::error_code ec;
+        if (!fs::is_regular_file(fs::u8path(path), ec)) return;
+        auto& paths = byName[fs::u8path(path).filename().u8string()];
+        if (std::find(paths.begin(), paths.end(), path) == paths.end()) paths.push_back(path);
+    };
+    for (const auto& p : read) known(p);
+    for (const auto& p : assigned) known(p);
+
+    std::map<std::string, std::string> texts;  // folded, read once
+    auto textOf = [&texts](const std::string& path) -> const std::string& {
+        auto it = texts.find(path);
+        if (it != texts.end()) return it->second;
+        std::string raw;
+        std::ifstream in(fs::u8path(path), std::ios::binary);
+        if (in) {
+            raw.resize(static_cast<size_t>(kEvidenceFileBytes));
+            in.read(&raw[0], static_cast<std::streamsize>(raw.size()));
+            raw.resize(static_cast<size_t>(in.gcount()));
+        }
+        return texts.emplace(path, folded(raw)).first->second;
+    };
+
+    int quotes = 0, matched = 0;
+    json unmatched = json::array();
+    for (const auto& line : evidenceLines(answer)) {
+        if (quotes >= kEvidenceQuotes) break;
+        std::vector<std::string> files;
+        std::vector<std::string> names;
+        for (const auto& [name, paths] : byName) {
+            if (!namesFile(line, name)) continue;
+            names.push_back(folded(name));
+            files.insert(files.end(), paths.begin(), paths.end());
+        }
+        // A quote only counts as evidence when its line says which file it is from.
+        if (files.empty()) continue;
+        for (const auto& raw : quotesIn(line)) {
+            if (quotes >= kEvidenceQuotes) break;
+            const std::string quote = folded(raw);
+            if (quote.size() < static_cast<size_t>(kEvidenceMinChars)) continue;
+            // A file's own name or path in quotes is not a quote from it.
+            if (std::any_of(names.begin(), names.end(), [&](const std::string& n) { return quote.find(n) != std::string::npos; }))
+                continue;
+            if (quote.find(' ') == std::string::npos &&
+                (quote.find('/') != std::string::npos || quote.find('\\') != std::string::npos))
+                continue;
+            const std::vector<std::string> pieces = piecesOf(quote);
+            if (pieces.empty()) continue;
+            ++quotes;
+            const bool found = std::any_of(files.begin(), files.end(), [&](const std::string& f) {
+                const std::string& body = textOf(f);
+                return std::all_of(pieces.begin(), pieces.end(),
+                                   [&](const std::string& piece) { return body.find(piece) != std::string::npos; });
+            });
+            if (found) {
+                ++matched;
+            } else if (unmatched.size() < static_cast<size_t>(kEvidenceListed)) {
+                unmatched.push_back(clipped(trimmed(raw), 120));
+            }
+        }
+    }
+
+    std::string said = lowered(answer);
+    for (size_t at; (at = said.find("\xE2\x80\x99")) != std::string::npos;) said.replace(at, 3, "'");
+    const bool absence = std::any_of(std::begin(kAbsencePhrases), std::end(kAbsencePhrases),
+                                     [&](const char* phrase) { return said.find(phrase) != std::string::npos; });
+
+    json out = {{"quotes", quotes}, {"matched", matched}};
+    if (!unmatched.empty()) out["unmatched"] = unmatched;
+    if (!unread.empty()) out["unread"] = unread;
+    if (absence && ((read.empty() && searched.empty()) || notLooked > 0)) out["unlooked_absence"] = true;
+    return out;
+}
 
 bool isHostedModel(const std::string& modelId, const std::string& baseUrl) {
     for (const char* prefix : {"fireworks.", "amd.", "accounts/fireworks/"}) {
@@ -531,6 +778,10 @@ json SubAgents::run(const json& args) {
                     brief += type.writes ? "\n\nFiles and folders this is about:" : "\n\nRead these:";
                     for (const auto& p : tasks[i].paths) brief += "\n- " + p;
                 }
+                if (!type.writes) {
+                    brief += "\n\nYour quotes are checked against the files: copy each one exactly, in "
+                             "double quotes, on the same line as the name of the file it is from.";
+                }
                 brief += "\n\nKeep your whole answer under " + std::to_string(answerChars) +
                          " characters; anything past that is cut off.";
                 const json r = helper->processQuery(brief, maxSteps);
@@ -566,6 +817,18 @@ json SubAgents::run(const json& args) {
                     rec["status"] = status == "success" ? "ok" : "partial";
                     if (status != "success") rec["reason"] = stopped;
                     answers[i] = answer;
+                    // Only a reading helper's answer is evidence about files it was given; a check that
+                    // cannot run leaves the record as the helper made it.
+                    if (!type.writes) {
+                        try {
+                            std::vector<HelperCall> seen;
+                            for (const auto& c : helper->turnToolCalls()) {
+                                seen.push_back({c.name, c.args, c.output, c.succeeded});
+                            }
+                            rec["evidence"] = checkHelperEvidence(answer, tasks[i].paths, seen);
+                        } catch (...) {
+                        }
+                    }
                 }
             }
         } catch (const std::exception& e) {
@@ -594,6 +857,7 @@ json SubAgents::run(const json& args) {
                          {"task", clipped(trimmed(tasks[i].label()), 120)},
                          {"conclusion", clipped(answers[i], 300)}};
             if (kinds) line["agent"] = type.name;
+            if (records[i].contains("evidence")) line["evidence"] = records[i]["evidence"];
             parent_.logStep(line);
             ++finished;
             if (status == "failed") ++failedSoFar;
@@ -630,12 +894,16 @@ json SubAgents::run(const json& args) {
         worker();
     }
 
-    int ok = 0, partial = 0, failed = 0;
+    int ok = 0, partial = 0, failed = 0, unconfirmed = 0;
     bool wrote = false;
     UsageStats total;
     for (size_t i = 0; i < records.size(); ++i) {
         const std::string s = records[i].value("status", "failed");
         (s == "ok" ? ok : s == "partial" ? partial : failed)++;
+        if (records[i].contains("evidence")) {
+            const json& e = records[i]["evidence"];
+            if (e.contains("unmatched") || e.contains("unread") || e.contains("unlooked_absence")) ++unconfirmed;
+        }
         if (tasks[i].type->writes && records[i].value("tool_calls", 0) > 0) wrote = true;
         total += usages[i];
     }
@@ -657,11 +925,19 @@ json SubAgents::run(const json& args) {
                           " finished";
     if (partial > 0) summary += ", " + std::to_string(partial) + " stopped short";
     if (failed > 0) summary += ", " + std::to_string(failed) + " failed";
+    if (unconfirmed > 0) summary += ", " + std::to_string(unconfirmed) + " with unconfirmed evidence";
     summary += ".";
     // Without this a capable model reads everything again itself, which costs far more than the helpers did.
     std::string advice = ok > 0 ? "The helpers read this material: answer from their conclusions and do not read it "
                                   "again yourself. Check one claim only if it looks wrong or two helpers disagree."
                                 : "";
+    if (unconfirmed > 0) {
+        advice += std::string(advice.empty() ? "" : " ") +
+                  "The evidence check could not confirm part of what a helper said: a quote in evidence.unmatched is "
+                  "not in the file named beside it, a path in evidence.unread was never read or searched, and "
+                  "evidence.unlooked_absence is a claim that something is absent made without looking. Do not rely "
+                  "on those parts: check them yourself or tell the user they are unconfirmed.";
+    }
     if (wrote) {
         advice += std::string(advice.empty() ? "" : " ") +
                   "A helper that writes may have changed files, even one that failed or stopped short: tell the "
