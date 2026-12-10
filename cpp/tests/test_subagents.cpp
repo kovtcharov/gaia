@@ -1127,3 +1127,151 @@ TEST(GaiacodeHelpers, AFailedHelperIsReportedAsFailed) {
     EXPECT_FALSE(r["helpers"][1].contains("conclusion"));
     EXPECT_EQ(agent->helperStats()["failed"], 1);
 }
+
+// ---- The evidence check ----
+
+namespace {
+
+HelperCall readCall(const std::string& path) { return {"file_read", {{"path", path}}, "", true}; }
+HelperCall searchCall(const std::string& root) { return {"file_search", {{"pattern", "*"}, {"path", root}}, "", true}; }
+
+}  // namespace
+
+TEST(HelperEvidence, AQuoteBesideItsFileIsLookedUpThere) {
+    Folder w;
+    w.write("a.txt", "line one\nThe owner of the parser is Ada Lovelace.\nline three\n");
+    const std::vector<HelperCall> calls = {readCall(w.str("a.txt"))};
+    const json e = checkHelperEvidence(
+        "Owner: Ada.\n- a.txt:2 \"The owner of the parser is Ada Lovelace.\"\n"
+        "- a.txt:3 \"The owner of the parser is Grace Hopper.\"",
+        {w.str("a.txt")}, calls);
+    EXPECT_EQ(e["quotes"], 2) << e.dump();
+    EXPECT_EQ(e["matched"], 1);
+    ASSERT_EQ(e["unmatched"].size(), 1u);
+    EXPECT_EQ(e["unmatched"][0], "The owner of the parser is Grace Hopper.");
+    EXPECT_FALSE(e.contains("unread"));
+    EXPECT_FALSE(e.contains("unlooked_absence"));
+}
+
+TEST(HelperEvidence, SpacingCaseAndLeftOutMiddlesStillMatch) {
+    Folder w;
+    w.write("notes.md", "Retries:   three times,\n  then the request FAILS with a timeout.\n");
+    const json e = checkHelperEvidence(
+        "notes.md says “retries: three times, then the request fails” and `then the request ... with a timeout`",
+        {w.str("notes.md")}, {readCall(w.str("notes.md"))});
+    EXPECT_EQ(e["quotes"], 2) << e.dump();
+    EXPECT_EQ(e["matched"], 2);
+    EXPECT_FALSE(e.contains("unmatched"));
+}
+
+TEST(HelperEvidence, OnlyAQuoteOnALineThatNamesItsFileCounts) {
+    Folder w;
+    w.write("a.txt", "alpha beta gamma delta");
+    w.write("data.txt", "something else entirely");
+    const std::vector<HelperCall> calls = {readCall(w.str("a.txt")), readCall(w.str("data.txt"))};
+    // No file on the line, a file named only inside a longer name, and quotes too short or of a path.
+    const json e = checkHelperEvidence(
+        "The gist is \"a made-up sentence that is nowhere\".\n"
+        "data.txt: \"alpha beta gamma delta\"\n"
+        "a.txt: \"tiny\" and `" + w.str("a.txt") + "` and \"a.txt line 1\"",
+        {}, calls);
+    EXPECT_EQ(e["quotes"], 1) << e.dump();
+    EXPECT_EQ(e["matched"], 0);
+    EXPECT_EQ(e["unmatched"][0], "alpha beta gamma delta");
+}
+
+TEST(HelperEvidence, AJsonAnswerIsCheckedStringByString) {
+    Folder w;
+    w.write("cfg.yaml", "timeout_seconds: 30\nretries: 5\n");
+    const json e = checkHelperEvidence(
+        R"({"timeout": 30, "summary": "Requests give up after half a minute.",)"
+        R"( "evidence": ["cfg.yaml:1 \"timeout_seconds: 30\"", "cfg.yaml:2 \"retries: 7 for every call\""]})",
+        {w.str("cfg.yaml")}, {readCall(w.str("cfg.yaml"))});
+    EXPECT_EQ(e["quotes"], 2) << e.dump();
+    EXPECT_EQ(e["matched"], 1);
+    EXPECT_EQ(e["unmatched"][0], "retries: 7 for every call");
+}
+
+TEST(HelperEvidence, AGivenPathNeverReadOrSearchedIsUnread) {
+    Folder w;
+    w.write("a.txt", "a");
+    w.write("b.txt", "b");
+    fs::create_directories(w.path / "sub");
+    w.write("sub/c.txt", "c");
+    fs::create_directories(w.path / "other");
+    const std::vector<std::string> given = {w.str("a.txt"), w.str("b.txt"), w.str("sub"), w.str("other")};
+    const json e = checkHelperEvidence("All fine.", given, {readCall(w.str("a.txt")), readCall(w.str("sub/c.txt"))});
+    EXPECT_EQ(e["unread"], json::array({w.str("b.txt"), w.str("other")})) << e.dump();
+
+    // A search over the folder looked at every file in it; a failed read looked at nothing.
+    HelperCall failedRead = readCall(w.str("a.txt"));
+    failedRead.succeeded = false;
+    const json searched = checkHelperEvidence("All fine.", given, {failedRead, searchCall(w.path.u8string())});
+    EXPECT_FALSE(searched.contains("unread")) << searched.dump();
+}
+
+TEST(HelperEvidence, ALongUnreadListEndsWithHowManyMore) {
+    Folder w;
+    std::vector<std::string> given;
+    for (int i = 0; i < kEvidenceListed + 2; ++i) {
+        w.write("f" + std::to_string(i) + ".txt", "x");
+        given.push_back(w.str("f" + std::to_string(i) + ".txt"));
+    }
+    const json e = checkHelperEvidence("Done.", given, {});
+    ASSERT_EQ(e["unread"].size(), static_cast<size_t>(kEvidenceListed + 1)) << e.dump();
+    EXPECT_EQ(e["unread"].back(), "and 2 more");
+}
+
+TEST(HelperEvidence, SayingSomethingIsAbsentNeedsALookFirst) {
+    Folder w;
+    w.write("a.txt", "nothing to see");
+    EXPECT_EQ(checkHelperEvidence("The license is not found.", {}, {}).value("unlooked_absence", false), true);
+    EXPECT_EQ(checkHelperEvidence("a.txt doesn’t mention a license.", {w.str("a.txt")}, {}).value("unlooked_absence", false),
+              true);
+    EXPECT_FALSE(checkHelperEvidence("a.txt doesn't mention a license.", {w.str("a.txt")}, {readCall(w.str("a.txt"))})
+                     .contains("unlooked_absence"));
+    EXPECT_FALSE(checkHelperEvidence("The license is MIT.", {}, {}).contains("unlooked_absence"));
+}
+
+TEST(HelperEvidence, EachReadingHelperIsChecked) {
+    Folder w;
+    w.write("a.txt", "The owner of the parser is Ada Lovelace.\n");
+    std::atomic<bool> toldToQuote{false};
+    RoutedServer server([&](const json& req) {
+        const std::string t = text(req);
+        if (has(t, "Your quotes are checked against the files")) toldToQuote = true;
+        if (!has(t, "owner of the parser")) return RoutedServer::Reply{call("file_read", {{"path", "a.txt"}})};
+        return RoutedServer::Reply{answer("Grace.\na.txt:1 \"The owner of the parser is Grace Hopper.\"")};
+    });
+    WorkIn in(w.path);
+    SubAgents::Options o;
+    o.workspace = w.workspace();
+    Parent agent(cfgFor(server.lemonadeUrl()), o);
+    const json r = agent.delegate(tasks({json{{"task", "Who owns the parser?"}, {"paths", {"a.txt"}}}}));
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump(2);
+    EXPECT_TRUE(toldToQuote.load());
+    const json& e = r["helpers"][0]["evidence"];
+    EXPECT_EQ(e["quotes"], 1) << r.dump(2);
+    EXPECT_EQ(e["matched"], 0);
+    EXPECT_EQ(e["unmatched"][0], "The owner of the parser is Grace Hopper.");
+    EXPECT_EQ(r["helpers"][0]["status"], "ok");
+    EXPECT_EQ(r["summary"], "1 of 1 helper finished, 1 with unconfirmed evidence.");
+    EXPECT_TRUE(has(r.value("advice", ""), "evidence.unmatched")) << r["advice"];
+}
+
+TEST(HelperEvidence, ConfirmedEvidenceLeavesSummaryAndAdviceAsTheyWere) {
+    Folder w;
+    w.write("a.txt", "Ada wrote it, long ago.\n");
+    RoutedServer server([](const json& req) {
+        if (!has(text(req), "Ada wrote it")) return RoutedServer::Reply{call("file_read", {{"path", "a.txt"}})};
+        return RoutedServer::Reply{answer("Ada. a.txt:1 \"Ada wrote it, long ago.\"")};
+    });
+    WorkIn in(w.path);
+    SubAgents::Options o;
+    o.workspace = w.workspace();
+    Parent agent(cfgFor(server.lemonadeUrl()), o);
+    const json r = agent.delegate(tasks({json{{"task", "Who wrote it?"}, {"paths", {"a.txt"}}}}));
+    EXPECT_EQ(r["helpers"][0]["evidence"], (json{{"quotes", 1}, {"matched", 1}})) << r.dump(2);
+    EXPECT_EQ(r["summary"], "1 of 1 helper finished.");
+    EXPECT_FALSE(has(r.value("advice", ""), "evidence"));
+}

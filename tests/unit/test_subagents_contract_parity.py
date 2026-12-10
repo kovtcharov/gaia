@@ -84,6 +84,9 @@ CPP_NAMES = {
     "error_chars": "kHelperErrorChars",
     "share_bytes": "kHelperShareBytes",
     "worth_spreading_bytes": "kWorthSpreadingBytes",
+    "evidence_quotes": "kEvidenceQuotes",
+    "evidence_min_chars": "kEvidenceMinChars",
+    "evidence_listed": "kEvidenceListed",
 }
 
 # local_width_cap has no Python value: that agent runs local helpers one at a time.
@@ -102,6 +105,9 @@ PYTHON_NAMES = {
     "share_bytes": "HELPER_SHARE_BYTES",
     "worth_spreading_bytes": "WORTH_SPREADING_BYTES",
     "max_helpers_env": "MAX_HELPERS_ENV",
+    "evidence_quotes": "EVIDENCE_QUOTES",
+    "evidence_min_chars": "EVIDENCE_MIN_CHARS",
+    "evidence_listed": "EVIDENCE_LISTED",
 }
 
 
@@ -167,6 +173,15 @@ def test_the_native_agents_report_no_reason_outside_the_contract():
     assert own | passed_through == reasons
 
 
+def test_the_native_agents_check_evidence_in_the_contracts_words():
+    source = _SOURCE.read_text(encoding="utf-8")
+    contract = _contract()
+    for field in contract["evidence_fields"]:
+        assert f'"{field}"' in source, field
+    for phrase in contract["absence_phrases"]:
+        assert f'"{phrase}"' in source, phrase
+
+
 def _python_or_skip():
     if not _PYTHON.exists():
         pytest.skip(
@@ -199,3 +214,12 @@ def test_the_python_agent_offers_the_contracts_kinds_and_words():
             ), f"{word} is reported now: drop it from reasons_gaiapy_lacks"
         else:
             assert f'"{word}"' in text, word
+
+
+def test_the_python_agent_checks_evidence_in_the_contracts_words():
+    python = _python_or_skip()
+    contract = _contract()
+    assert list(python["ABSENCE_PHRASES"]) == contract["absence_phrases"]
+    text = _PYTHON.read_text(encoding="utf-8")
+    for field in contract["evidence_fields"]:
+        assert f'"{field}"' in text, field

@@ -90,6 +90,7 @@ its `conclusion`. With several kinds on offer the record names its `agent`.
 - Nothing a helper's own tools returned reaches the agent.
 - The result carries `summary`, one line for a person ("3 of 4 helpers finished, 1 failed."),
   `advice` for the model, `width` and `width_source`, and the helpers' token `usage`.
+- A reading helper's record also carries `evidence` (see [Checking the evidence](#checking-the-evidence)).
 
 | Helper `status` | Meaning |
 |---|---|
@@ -103,6 +104,28 @@ yet, and reports both as `error`. A helper that
 fails, times out or returns no text is reported as failed, never as an empty success. The result's
 own `status` is `success` only when every helper is `ok`, `partial` when some are not, and `error`
 when none returned anything.
+
+## Checking the evidence
+
+Always on, like the agent's other claim checks: it costs no model call, the tool reads the
+helper's answer against the files and the helper's own tool calls. A helper that writes is not
+checked.
+
+Each reading helper is told that its quotes are checked, and each record of a reading helper
+that answered gets `evidence`:
+
+- `quotes` and `matched`: the quotes looked up and how many were found. A quote is text in `"..."`,
+  `“...”` or `` `...` `` on a line (or, in an answer that is JSON, a string) that names a file the
+  helper read or was given; it must be in one of the files that line names. Case and runs of white
+  space do not count, and `...` or `…` stands for a left-out middle. A quote of fewer than 12
+  characters, or of a file's own name or path, is not looked up; at most 12 are.
+- `unmatched`: up to 3 quotes that were not found.
+- `unread`: up to 3 of the task's paths the helper neither read nor searched, then how many more.
+- `unlooked_absence`: `true` when the answer says something is absent ("not found", "no mention",
+  ...) and the helper looked at nothing, or left a path it was given unread.
+
+A record with any of the last three counts in `summary` ("1 with unconfirmed evidence"), and
+`advice` tells the agent not to rely on those parts. The helper's `status` does not change.
 
 ## How many run at once
 
@@ -167,6 +190,15 @@ sources, so none of the three can drift from the others.
   "reasons": ["step_limit", "loop", "reply_limit", "empty", "error", "timeout", "cancelled"],
   "reasons_gaiapy_lacks": ["loop", "reply_limit"],
   "progress_phase": "helpers",
-  "max_helpers_env": "GAIA_MAX_HELPERS"
+  "max_helpers_env": "GAIA_MAX_HELPERS",
+  "evidence_quotes": 12,
+  "evidence_min_chars": 12,
+  "evidence_listed": 3,
+  "evidence_fields": ["quotes", "matched", "unmatched", "unread", "unlooked_absence"],
+  "absence_phrases": [
+    "not found", "no mention", "not mentioned", "does not contain", "does not mention",
+    "doesn't contain", "doesn't mention", "could not find", "couldn't find", "cannot find",
+    "can't find", "no such", "is absent", "are absent", "nothing about"
+  ]
 }
 ```

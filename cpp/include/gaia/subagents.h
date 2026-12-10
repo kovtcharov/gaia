@@ -50,6 +50,12 @@ inline constexpr int kHelperErrorChars = 600;
 inline constexpr int kHelperShareBytes = 32768;
 /// A task smaller than this (about 10,000 tokens) is not worth spreading across helpers.
 inline constexpr int kWorthSpreadingBytes = 40000;
+/// Most quotes the evidence check looks up in one helper's answer.
+inline constexpr int kEvidenceQuotes = 12;
+/// The shortest quote it looks up, in bytes once each run of white space is one space.
+inline constexpr int kEvidenceMinChars = 12;
+/// Most unconfirmed quotes, and most unopened paths, one record lists.
+inline constexpr int kEvidenceListed = 3;
 
 /// True when modelId at baseUrl is served by a hosted provider, read off the names alone.
 GAIA_API bool isHostedModel(const std::string& modelId, const std::string& baseUrl);
@@ -69,6 +75,14 @@ struct HelperCall {
     /// How many tool calls the parent had made this turn when the helper was started.
     size_t at = 0;
 };
+
+/// The evidence check: what a reading helper's answer claims, held against the files and its own
+/// calls, without asking a model. A quote on a line that names a file must be in that file; each
+/// path the helper was given must have been read or searched; "not found" needs a look first.
+/// Returns {"quotes", "matched"}, and "unmatched", "unread" and "unlooked_absence" for what
+/// it could not confirm. `assigned` are the task's paths, absolute.
+GAIA_API json checkHelperEvidence(const std::string& answer, const std::vector<std::string>& assigned,
+                                  const std::vector<HelperCall>& calls);
 
 /// What a helper is built from besides the model settings.
 struct HelperEnv {
