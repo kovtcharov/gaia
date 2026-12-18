@@ -140,7 +140,8 @@ GAIA_API bool modelIdsMatch(const std::string& a, const std::string& b);
 /// it was not read. Nothing from it may run: the calls past the limit are cut off part-way.
 struct GAIA_API ToolCallFlood : std::runtime_error {
     ToolCallFlood(const std::string& what, size_t limit) : std::runtime_error(what), limit(limit) {}
-    size_t limit;  // the cap that was passed
+    size_t limit;      // the cap that was passed
+    UsageStats usage;  // what the cut-off reply cost, when the caller worked it out (zero from the client)
 };
 
 /// HTTP client for the Lemonade inference server.

@@ -1274,10 +1274,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                                            static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes),
                                            stoppedUsage(UsageStats{}));
             }
-            // A flood of tool calls is a discarded reply, whatever text came with it.
-            if (dynamic_cast<const ToolCallFlood*>(&e)) {
+            // A flood of tool calls is a discarded reply, whatever text came with it. It still cost
+            // its prompt and what it streamed, so that is carried along.
+            if (const auto* flood = dynamic_cast<const ToolCallFlood*>(&e)) {
                 if (!accumulated.empty()) console_->printStreamEnd();
-                throw;
+                ToolCallFlood costed(e.what(), flood->limit);
+                costed.usage = stoppedUsage(UsageStats{});
+                throw costed;
             }
             if (accumulated.empty() || cancelRequested()) throw;
             console_->printStreamEnd();
@@ -4386,6 +4389,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         return atReplyLimit || modelNotListed ? llmError : "Unable to complete task due to LLM error: " + llmError;
     };
     int malformedStreak = 0;
+    int floodStreak = 0;  // streamed replies in a row cut off for repeating tool calls
     std::string stopReason;  // why the loop ended without an answer: loop | empty | tool_call_format
     std::string malformedReport;  // why the turn gave up, when a closing answer is asked for instead
     // With a result in hand, the closing answer uses it rather than discarding the turn.
@@ -4801,7 +4805,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // again, told the cap, like a batch cut off at the length limit; three in a row end the
             // turn.
             if (const auto* flood = dynamic_cast<const ToolCallFlood*>(&e)) {
-                if (++malformedStreak > 2) {
+                totalUsage += flood->usage;
+                if (++floodStreak > 2) {
                     finalAnswer = "Unable to complete task: three replies in a row each began more than " +
                                   std::to_string(flood->limit) +
                                   " tool calls, so the model is repeating itself. Ask for a smaller step.";
@@ -5007,6 +5012,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 continue;
             }
             malformedStreak = 0;
+            floodStreak = 0;
 
             // structuredEvents consumers (TUI/WebUI) expect a thought per step;
             // a native turn's reasoning is whatever prose came with the calls.
@@ -5378,6 +5384,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (toolArgs.is_null()) toolArgs = json::object();
             if (parsed.toolArgsAreText) toolArgs = typeTextArgs(tools_, toolName, std::move(toolArgs));
             malformedStreak = 0;
+            floodStreak = 0;
 
             const std::string key = readKey(toolName, toolArgs);
             if (auto seen = readsSeen.find(key); !key.empty() && seen != readsSeen.end()) {
