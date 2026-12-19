@@ -10,6 +10,7 @@
  * - main-thread time (script, style, layout) from the DevTools Performance domain
  *
  * Run with `npm run perf`; config in perf.playwright.config.ts.
+ * Set PERF_SOAK=1 and PERF_CPU=1 to also sample retained memory over 40 chat switches.
  */
 
 import * as fs from 'node:fs';
@@ -156,7 +157,10 @@ const results: Scenario[] = [];
 async function metrics(cdp: CDPSession): Promise<Sample> {
     const { metrics: list } = await cdp.send('Performance.getMetrics');
     const pick = (n: string) => (list.find((m) => m.name === n)?.value ?? 0) * 1000;
-    return { script: pick('ScriptDuration'), style: pick('RecalcStyleDuration'), layout: pick('LayoutDuration'), task: pick('TaskDuration') };
+    return {
+        elapsed: pick('Timestamp'), script: pick('ScriptDuration'), style: pick('RecalcStyleDuration'),
+        layout: pick('LayoutDuration'), task: pick('TaskDuration'),
+    };
 }
 
 /** With PERF_PROFILE set, record a CPU profile of `fn` to perf-results/<label>-<name>.cpuprofile. */
@@ -443,10 +447,48 @@ test('a reply streaming into a long chat', async ({ page }) => {
             requestAnimationFrame(tick);
         })));
         const m = diff(before, await metrics(cdp));
-        samples.push({ latency: frames.worstFrame, fps: frames.fps, busyPct: Math.round((m.task / 4000) * 1000) / 10, ...m, ...(await inputStats(page)) });
+        // A slow frame can overshoot four seconds. Use the same CDP interval for both counters.
+        expect(m.elapsed).toBeGreaterThan(0);
+        const busyPct = Math.round((m.task / m.elapsed) * 1000) / 10;
+        expect(busyPct).toBeGreaterThanOrEqual(0);
+        expect(busyPct).toBeLessThanOrEqual(100);
+        samples.push({ latency: frames.worstFrame, fps: frames.fps, busyPct, ...m, ...(await inputStats(page)) });
     }
     results.push({ name: 'Streaming reply', what: 'A reply streams at ~65 chunks/s for 4 s; latency is the longest frame, busyPct the share of main-thread time used', samples });
 });
+
+if (process.env.PERF_SOAK === '1') {
+    test('retained memory after switching chats and closing settings', async ({ page }) => {
+        test.setTimeout(600_000);
+        const errors: string[] = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        const cdp = await openApp(page, HEAVY_A);
+        const samples: Sample[] = [];
+        const snapshot = async (switches: number) => {
+            // Sample the same chat with the dialog closed and transient objects collected.
+            await page.waitForTimeout(800);
+            await cdp.send('HeapProfiler.collectGarbage');
+            const heap = await cdp.send('Runtime.getHeapUsage');
+            const dom = await cdp.send('Memory.getDOMCounters');
+            samples.push({ switches, jsHeapBytes: heap.usedSize, ...dom });
+        };
+        await snapshot(0);
+        for (let i = 1; i <= 40; i++) {
+            const target = i % 2 ? 2 : 1;
+            await page.locator(`.sb-row-main[title="${session(target).title}"]`).click();
+            await expect(page.locator('.messages-scroll [data-message-id="1"]')).toContainText(
+                target === 1 ? 'kestrel trail season' : 'Q3 board deck', { timeout: 30_000 },
+            );
+            await page.locator('.sb-icon-btn[aria-label^="Settings"]').click();
+            await expect(page.locator('[role="dialog"]').first()).toBeVisible();
+            await page.keyboard.press('Escape');
+            await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+            if (i % 10 === 0) await snapshot(i);
+        }
+        expect(errors).toEqual([]);
+        results.push({ name: 'Retained memory', what: 'JS heap and DOM counts after collection every ten switches', samples });
+    });
+}
 
 test.afterAll(() => {
     fs.mkdirSync(OUT_DIR, { recursive: true });
