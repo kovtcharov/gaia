@@ -60,15 +60,18 @@ export function startAgentTerminal() {
     if (mirroring || !api?.agentRuns) return;
     mirroring = true;
     const enabled = agentTerminalEnabled();
-    // Loaded before the first command starts, so the tab shows its first output.
-    const runs = enabled ? import('./agentRuns') : null;
-    api.onAgent((event) => {
-        (runs ?? import('./agentRuns')).then((m) => m.onAgentEvent(event)).catch(report);
-    });
-    api.agentRuns(enabled).then((existing) => {
-        if (existing.length > 0) return (runs ?? import('./agentRuns')).then((m) => m.restore(existing));
-        return undefined;
-    }).catch(report);
+    const connect = async () => {
+        // Data arrives on a separate channel. Create the tab synchronously on
+        // start so even the first chunk of a fast command has a listener.
+        const runs = enabled ? await import('./agentRuns') : null;
+        api.onAgent((event) => {
+            if (runs) runs.onAgentEvent(event);
+            else import('./agentRuns').then((m) => m.onAgentEvent(event)).catch(report);
+        });
+        const existing = await api.agentRuns(enabled);
+        if (existing.length > 0) (runs ?? await import('./agentRuns')).restore(existing);
+    };
+    connect().catch(report);
 }
 
 /** Stop the command running in GAIA tab `key`. */

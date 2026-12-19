@@ -81,6 +81,32 @@ afterEach(() => {
 });
 
 describe('a command GAIA offers', () => {
+    it('shows output arriving immediately after an agent command starts', async () => {
+        const { bridge, prompt } = await load();
+        const { Terminal } = await import('@xterm/xterm');
+        const write = vi.spyOn(Terminal.prototype, 'write');
+        const { startAgentTerminal } = await import('../terminalActions');
+        let start!: () => void;
+        bridge.onAgent = (notify) => {
+            start = () => notify({ kind: 'start', sessionId: 'chat', id: 'g1', display: 'echo ready' });
+            return () => {};
+        };
+        bridge.agentRuns = async () => {
+            start();
+            prompt('g1');
+            return [];
+        };
+        localStorage.setItem('gaia.terminal.agentRuns', '1');
+        try {
+            startAgentTerminal();
+            await vi.dynamicImportSettled();
+            expect(write).toHaveBeenCalledWith(PROMPT);
+        } finally {
+            localStorage.removeItem('gaia.terminal.agentRuns');
+            write.mockRestore();
+        }
+    });
+
     it('is typed at the first prompt and never followed by Enter', async () => {
         const { sessions, written, prompt } = await load();
         sessions.offerCommand('git status');
