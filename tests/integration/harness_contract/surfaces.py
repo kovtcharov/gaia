@@ -135,11 +135,15 @@ def ask_ui(
     decide: Optional[Decide] = None,
     session: Optional[str] = None,
     timeout: float = TURN_TIMEOUT_S,
+    *,
+    voice: bool = False,
 ) -> Turn:
     """One message through ``/api/chat/send``; *world* needs only its ``api``."""
     turn = Turn()
     session = session or ui_session(world)
     body = {"session_id": session, "message": text, "stream": True}
+    if voice:
+        body["reply_style"] = "voice"
     with world.api(
         "POST", "/api/chat/send", json=body, stream=True, timeout=timeout
     ) as reply:

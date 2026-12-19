@@ -91,15 +91,11 @@ HARNESS_UNAVAILABLE_MESSAGE = (
     "Choose another in Settings › Agent & model, then send your message again."
 )
 
-#: Voice mode on Fast and light: spoken replies are Full-featured's alone, so
-#: updating doesn't help. The Agent UI matches this text to translate it.
-VOICE_NEEDS_FULL_FEATURED_MESSAGE = (
-    "Voice mode needs the Full-featured agent: Fast and light doesn't give "
-    "spoken replies yet. Switch to Full-featured in Settings › Agent & model, "
-    "then try again."
+#: The Agent UI translates both voice readiness messages.
+VOICE_NEEDS_LOCAL_MODEL_MESSAGE = (
+    "Voice mode needs a local chat model. Choose one in Settings › Agent & model."
 )
 
-#: Voice mode on a Full-featured agent older than ``reply_style``.
 VOICE_NEEDS_NEWER_AGENT_MESSAGE = (
     "Voice mode needs a newer GAIA agent. Update GAIA to the latest version, "
     "then try again."

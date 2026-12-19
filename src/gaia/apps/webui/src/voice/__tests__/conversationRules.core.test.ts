@@ -5,6 +5,9 @@ import { describe, expect, it } from 'vitest';
 import { isBackchannel, yesOrNo } from '../conversationRules.core';
 
 describe('yesOrNo', () => {
+    it.each(['please wait', 'not sure', 'is that okay?', 'yes but only after I check', 'please', 'yes?'])(
+        'does not approve an ambiguous reply (%s)', (reply) => expect(yesOrNo(reply)).toBeNull(),
+    );
     it('reads a yes, a no and neither', () => {
         expect(yesOrNo('yeah go ahead')).toBe(true);
         expect(yesOrNo('no, cancel that')).toBe(false);

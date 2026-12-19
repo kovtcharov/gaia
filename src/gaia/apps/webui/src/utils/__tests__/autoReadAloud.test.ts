@@ -20,6 +20,10 @@ const errorStep = (detail: string): AgentStep => ({
 } as AgentStep);
 
 describe('readsAloudWhenDone', () => {
+    it('does not start a second reading after a voice turn', () => {
+        expect(readsAloudWhenDone(reply(), true)).toBe(false);
+    });
+
     it('reads a finished answer', () => {
         expect(readsAloudWhenDone(reply())).toBe(true);
     });

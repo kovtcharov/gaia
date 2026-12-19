@@ -1,6 +1,8 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { createElement } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VoiceStatus } from '../../services/voiceApi';
 import { useVoiceStore } from '../../stores/voiceStore';
@@ -69,7 +71,7 @@ vi.mock('../../services/voiceApi', () => ({
     updateVoiceSettings: vi.fn(async (change: object) => { saved.value = { ...saved.value, ...change }; return saved.value; }),
 }));
 
-import { afterName, afterStopWord, asksForQuiet, closeVoice, FOLLOW_UP_MS, imageIn, toggleMute, openVoice, primaryAction, type VoiceHost } from '../controller';
+import { cancelHold, holdStart, holdEnd, afterName, afterStopWord, asksForQuiet, closeVoice, FOLLOW_UP_MS, imageIn, toggleMute, openVoice, primaryAction, type VoiceHost } from '../controller';
 
 const state = () => useVoiceStore.getState();
 const socket = () => fx.sockets[fx.sockets.length - 1];
@@ -246,15 +248,36 @@ describe('voice mode turn loop', () => {
         expect(h.sendTurn).toHaveBeenCalledWith('and the total?', expect.anything());
     });
 
+    it('drops an interrupted hold without committing it to the recognizer', async () => {
+        const h = await open(host(), { ...READY, turn_taking: 'push_to_talk' });
+        serve({ type: 'ready', speech: true });
+        holdStart();
+        expect(state().holding).toBe(true);
+        cancelHold();
+        holdEnd();
+        expect(socket().close).toHaveBeenCalledOnce();
+        expect(socket().commit).not.toHaveBeenCalled();
+        expect(h.sendTurn).not.toHaveBeenCalled();
+    });
+
+    it('keeps permission prompts without a confirmation id on screen', async () => {
+        const h = await open();
+        serve({ type: 'ready', speech: true });
+        serve({ type: 'final', text: 'clean up my downloads' });
+        tap!.agentEvent({ type: 'permission_request', tool: 'run_shell_command' } as StreamEvent);
+        serve({ type: 'final', text: 'Yes' });
+        expect(h.answerPermission).not.toHaveBeenCalled();
+    });
+
     it('asks for a permission out loud, and "yes" allows it without stopping the turn', async () => {
         const h = await open(host({ answerPermission: vi.fn(() => true) }));
         serve({ type: 'ready', speech: true });
         serve({ type: 'final', text: 'clean up my downloads' });
-        tap!.agentEvent({ type: 'permission_request', tool: 'run_shell_command' } as StreamEvent);
+        tap!.agentEvent({ type: 'permission_request', confirm_id: 'approval-1', tool: 'run_shell_command' } as StreamEvent);
         expect(socket().speak).toHaveBeenCalledWith('I need your OK for that. Yes or no?', 'status');
         expect(socket().expect).toHaveBeenLastCalledWith(true);
         serve({ type: 'final', text: 'Yes, go ahead.' });
-        expect(h.answerPermission).toHaveBeenCalledWith(true);
+        expect(h.answerPermission).toHaveBeenCalledWith(true, 'approval-1');
         expect(h.stopTurn).not.toHaveBeenCalled();
         expect(socket().expect).toHaveBeenLastCalledWith(false);
         expect(state().turnRunning).toBe(true);
@@ -264,9 +287,9 @@ describe('voice mode turn loop', () => {
         const h = await open(host({ answerPermission: vi.fn(() => true) }));
         serve({ type: 'ready', speech: true });
         serve({ type: 'final', text: 'clean up my downloads' });
-        tap!.agentEvent({ type: 'permission_request', tool: 'run_shell_command' } as StreamEvent);
+        tap!.agentEvent({ type: 'permission_request', confirm_id: 'approval-1', tool: 'run_shell_command' } as StreamEvent);
         serve({ type: 'final', text: "No, don't." });
-        expect(h.answerPermission).toHaveBeenCalledWith(false);
+        expect(h.answerPermission).toHaveBeenCalledWith(false, 'approval-1');
         expect(h.stopTurn).not.toHaveBeenCalled();
     });
 
@@ -274,7 +297,7 @@ describe('voice mode turn loop', () => {
         const h = await open(host({ answerPermission: vi.fn(() => true) }));
         serve({ type: 'ready', speech: true });
         serve({ type: 'final', text: 'clean up my downloads' });
-        tap!.agentEvent({ type: 'permission_request', tool: 'run_shell_command' } as StreamEvent);
+        tap!.agentEvent({ type: 'permission_request', confirm_id: 'approval-1', tool: 'run_shell_command' } as StreamEvent);
         serve({ type: 'final', text: 'what was that' });
         expect(h.answerPermission).not.toHaveBeenCalled();
         expect(h.stopTurn).not.toHaveBeenCalled();
@@ -582,3 +605,66 @@ describe('voice mode failures', () => {
         expect(fx.mics[fx.mics.length - 1].stop).toHaveBeenCalled();
     });
 });
+
+
+// Run against the compiled native agent with tests.integration.harness_contract.voice_ui.
+// The standard component suite supplies the same response without launching a backend.
+it('speaks one summary through the rendered Agent UI and retains its detailed answer', async () => {
+    const { ChatView } = await import('../../components/ChatView');
+    const { useChatStore } = await import('../../stores/chatStore');
+    const { useReadAloudStore } = await import('../../stores/readAloudStore');
+    const base = process.env.GAIA_TEST_VOICE_UI;
+    const id = process.env.GAIA_TEST_VOICE_SESSION || 'test-voice';
+    const session = {
+        id, title: 'Voice', model: 'Qwen3.5-4B-GGUF', agent_type: 'gaia',
+        created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z',
+        system_prompt: null, message_count: 0, document_ids: [],
+    };
+    status.value = READY;
+    const fetchReal = globalThis.fetch;
+    const requests: string[] = [];
+    const read = vi.spyOn(useReadAloudStore.getState(), 'read');
+    const answer = '<spoken>Blue sky.</spoken> Additional detail.';
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+        const path = new URL(url, 'http://localhost').pathname;
+        if (path === '/api/chat/send') {
+            requests.push(JSON.parse(String(init?.body)).reply_style);
+            if (base) {
+                return fetchReal(base + path, { ...init, headers: {
+                    ...init?.headers,
+                    Authorization: 'Bearer ' + process.env.GAIA_TEST_VOICE_TOKEN,
+                } });
+            }
+            return new Response(['answer', 'done'].map(type =>
+                'data: ' + JSON.stringify({ type, content: answer }) + '\n\n').join(''),
+                { headers: { 'content-type': 'text/event-stream' } });
+        }
+        if (path === '/api/chat/active') return Response.json({ session_ids: [], queued: [], awaiting_user: {} });
+        if (path.endsWith('/messages')) return Response.json({ messages: [], total: 0 });
+        if (path === '/api/speech/settings') return Response.json({ auto: true, available: true, voices: [], speed: 100 });
+        if (path === '/api/documents') return Response.json({ documents: [], total: 0 });
+        return Response.json({ needed: false, mode: 'ask', grants: [], session_id: id, turns: [] });
+    });
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    useChatStore.setState({ sessions: [session], currentSessionId: id, messages: [], documents: [],
+        isStreaming: false, streamingContent: '', agentSteps: [], isLoadingMessages: false, runningSessionIds: [] });
+    const view = render(createElement(ChatView, { sessionId: id }));
+    try {
+        fireEvent.click(await screen.findByRole('button', { name: 'Voice mode' }));
+        await waitFor(() => expect(socket()?.purpose).toBe('voice'));
+        act(() => serve({ type: 'ready', speech: true }));
+        act(() => serve({ type: 'final', text: 'what color is the sky' }));
+        await waitFor(() => expect(socket().speakEnd).toHaveBeenCalledOnce(), { timeout: 20000 });
+        const pieces = (socket().speak as ReturnType<typeof vi.fn>).mock.calls;
+        expect(pieces.filter(([, kind]) => kind === 'spoken').map(([text]) => text).join('')).toBe('Blue sky.');
+        await waitFor(() => expect(useChatStore.getState().isStreaming).toBe(false));
+        expect(requests).toEqual(['voice']);
+        const messages = useChatStore.getState().messages;
+        expect(messages[messages.length - 1]?.content).toContain('Additional detail.');
+        expect(read).not.toHaveBeenCalled();
+    } finally {
+        view.unmount();
+        read.mockRestore();
+        vi.unstubAllGlobals();
+    }
+}, 30000);

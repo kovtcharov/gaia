@@ -657,6 +657,7 @@ def build(onefile: bool = False, clean: bool = True) -> Path:
     add_data.append((tiktoken_cache, tiktoken_bundle.BUNDLE_DIR))
     # gaia.harness_modes reads its table from beside the module.
     add_data.append((REPO_ROOT / "src" / "gaia" / "harness_modes.json", "gaia"))
+    add_data.append((REPO_ROOT / "src" / "gaia" / "voice" / "turn_note.txt", "gaia/voice"))
 
     args = [
         str(ENTRY),

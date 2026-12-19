@@ -201,6 +201,7 @@ void printUsage() {
         "  gaiacpp serve [options]              OpenAI-compatible server\n"
         "  gaiacpp --mcp [options]              MCP server on stdin/stdout: the tools,\n"
         "                                        for another program's agent to call\n"
+        "  gaiacpp --stdio-capabilities         Print terminal protocol capabilities as JSON and exit\n"
         "  gaiacpp --stdio [options]            Agent child of the GAIA terminal UI:\n"
         "                                        queries in, JSON Lines events out\n"
         "  gaiacpp skills list|install DIR|NAME[@VER] [--allow-experimental]|remove NAME\n"
@@ -532,6 +533,10 @@ Cli parseArgs(int argc, char** argv) {
             break;
         }
         if (a == "-h" || a == "--help") { printUsage(); std::exit(0); }
+        else if (a == "--stdio-capabilities") {
+            std::cout << R"({"reply_style":true})" << '\n';
+            std::exit(0);
+        }
         else if (a == "-v" || a == "--version") { std::cout << "gaiacpp " GAIACPP_VERSION "\n"; std::exit(0); }
         else if (a == "serve" && i == 1) setMode(Cli::Mode::Serve, a);
         else if (a == "-p" || a == "--print") {

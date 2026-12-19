@@ -49,6 +49,7 @@ interface Run {
     socket: VoiceSocket;
     finals: string[];
     partial: string;
+    pendingAudio: boolean;
     startedAt: number;
     waiting: ReturnType<typeof setTimeout> | null;
 }
@@ -64,6 +65,7 @@ export function useDictation(onText: (text: string) => void): Dictation {
     const [downloadError, setDownloadError] = useState<string | null>(null);
     const [limited, setLimited] = useState(false);
     const run = useRef<Run | null>(null);
+    const mounted = useRef(false);
     const onTextRef = useRef(onText);
     onTextRef.current = onText;
 
@@ -104,17 +106,20 @@ export function useDictation(onText: (text: string) => void): Dictation {
         }
     }, [teardown]);
 
-    const stop = useCallback(() => {
+    const finishRecording = useCallback((alreadyCommitted: boolean) => {
         const r = run.current;
-        if (!r) return;
-        if (!r.partial) {
+        if (!r || r.waiting) return;
+        r.mic.pause();
+        if (!r.partial && !r.pendingAudio && !alreadyCommitted) {
             finish(r, false);
             return;
         }
         setState('finishing');
-        r.socket.commit();
         r.waiting = setTimeout(() => finish(r, true), FINAL_WAIT_MS);
+        if (!alreadyCommitted) r.socket.commit();
     }, [finish]);
+
+    const stop = useCallback(() => finishRecording(false), [finishRecording]);
 
     const start = useCallback(() => {
         if (run.current) return;
@@ -128,7 +133,11 @@ export function useDictation(onText: (text: string) => void): Dictation {
         }
         const ctx = createVoiceContext();
         let r: Run | null = null;
-        const mic = new MicCapture(ctx, (frame) => r?.socket.sendAudio(frame));
+        const mic = new MicCapture(ctx, (frame) => {
+            if (!r || r.waiting || !r.socket.isOpen) return;
+            r.pendingAudio = true;
+            r.socket.sendAudio(frame);
+        });
         const socket = new VoiceSocket('dictation', useChatStore.getState().locale, {
             onEvent: (event) => {
                 if (!r || run.current !== r) return;
@@ -139,27 +148,25 @@ export function useDictation(onText: (text: string) => void): Dictation {
                     const text = event.text.trim();
                     if (text) r.finals.push(text);
                     r.partial = '';
+                    r.pendingAudio = false;
                     setCommitted(r.finals.join(' '));
                     setPartial('');
                     if (r.waiting) finish(r, false);
                 } else if (event.type === 'limit') {
                     setLimited(true);
-                    stopRef.current();
+                    finishRecording(true); // The server commits at the recording limit.
                 }
             },
             onAudio: () => {},
             onFailure: (failure) => { if (r) failRun(r, failure); },
         });
-        r = { ctx, mic, socket, finals: [], partial: '', startedAt: Date.now(), waiting: null };
+        r = { ctx, mic, socket, finals: [], partial: '', pendingAudio: false, startedAt: Date.now(), waiting: null };
         run.current = r;
         setState('recording');
         setElapsed(0);
         const mine = r;
         mic.start().catch((err: unknown) => failRun(mine, { code: micErrorCode(err), detail: err instanceof Error ? err.message : String(err) }));
-    }, [failRun, finish]);
-
-    const stopRef = useRef(stop);
-    stopRef.current = stop;
+    }, [failRun, finish, finishRecording]);
 
     useEffect(() => {
         if (state !== 'recording') return;
@@ -170,7 +177,13 @@ export function useDictation(onText: (text: string) => void): Dictation {
     }, [state]);
 
     // Leaving the chat ends the recording.
-    useEffect(() => () => { if (run.current) teardown(run.current); }, [teardown]);
+    useEffect(() => {
+        mounted.current = true;
+        return () => {
+            mounted.current = false;
+            if (run.current) teardown(run.current);
+        };
+    }, [teardown]);
 
     const download = useCallback(() => {
         if (!missingModel || downloading) return;
@@ -178,6 +191,7 @@ export function useDictation(onText: (text: string) => void): Dictation {
         setDownloadError(null);
         downloadVoiceModel(missingModel.id)
             .then(() => {
+                if (!mounted.current) return;
                 setDownloading(false);
                 setMissingModel(null);
                 setError(null);

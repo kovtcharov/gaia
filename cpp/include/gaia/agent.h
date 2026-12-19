@@ -553,6 +553,9 @@ protected:
     /// so the system prompt stays the same from turn to turn. Empty adds nothing.
     virtual std::string turnContext() const { return ""; }
 
+    /// Host-supplied directions for a single text turn, omitted from replayed history.
+    json processWithInstruction(const std::string& text, int maxSteps, const std::string& instruction);
+
     /// Called before userMessages are appended to conversation history and before
     /// onTurnStart(). Override to rewrite slash commands (such as /research) into
     /// their clean user message and per-turn prompt state.
@@ -621,7 +624,7 @@ private:
     /// history write (text-only; image parts stripped).
     /// `taken`: events this turn already holds (processEvents), put back if it isn't answered.
     json processQueryInternal(const std::vector<Message>& userMessages, int maxSteps,
-                              std::vector<AgentEvent> taken = {});
+                              std::vector<AgentEvent> taken = {}, const std::string& instruction = {});
 
     void applyFollowups(const std::deque<std::string>& batch, std::vector<Message>& messages,
                         bool replacingDraft = false);

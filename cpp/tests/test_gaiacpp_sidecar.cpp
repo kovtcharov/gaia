@@ -659,6 +659,35 @@ TEST_F(GaiacppSidecar, AnAgentUiChatSpeaksWithGaiasVoice) {
         << system.substr(0, 400);
 }
 
+TEST_F(GaiacppSidecar, VoiceStyleIsOnlyForTheRequestedTurn) {
+    mock().pushResponse(answerReply("<spoken>Done.</spoken> Detail."));
+    mock().pushResponse(answerReply("Plain answer."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    json body = {{"session_id", "spoken"}, {"turns", json::array()}, {"reply_style", "voice"}};
+    Turn first(port_, queryBody("spoken-1", "Tell me about the sky", body));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    const auto events = first.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
+    const auto& final = events.back();
+    EXPECT_EQ(final.at("answer"), "<spoken>Done.</spoken> Detail.");
+    const auto& history = final.at("model_messages");
+    EXPECT_EQ(history.dump().find("[Voice turn:"), std::string::npos);
+    body["turns"].push_back(history);
+    body["reply_style"] = "text";
+    Turn second(port_, queryBody("spoken-2", "Tell me more", body));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(second.events(), "final"));
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 2u);
+    const auto& messages = requests[0].at("messages");
+    EXPECT_EQ(messages[0], requests[1].at("messages")[0]);
+    const std::string user = messages.back().at("content");
+    EXPECT_NE(user.find("[Voice turn:"), std::string::npos);
+    EXPECT_NE(user.find("<spoken>"), std::string::npos);
+    EXPECT_EQ(user.find("set_voice_setting"), std::string::npos);
+    EXPECT_EQ(requests[1].dump().find("[Voice turn:"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, PlainQueryStreamsTokensThenFinalWithUsage) {
     mock().enableSseStreaming(true);  // the model streams "Hello" + " world"
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -3595,6 +3624,9 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
         {R"({"query":"hi","run_id":"r1","context":[],"vision_model":7})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"vision_unavailable":""})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"vision_model":"m","vision_unavailable":"none"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reply_style":"sung"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reply_style":true})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"reply_style":null})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":""})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":3})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":512})", 422},
@@ -3662,6 +3694,7 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["reasoning_effort"], true) << path;
         EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
         EXPECT_EQ(v["capabilities"]["turns_complete"], true) << path;
+        EXPECT_EQ(v["capabilities"]["reply_style"], true) << path;
     }
 }
 

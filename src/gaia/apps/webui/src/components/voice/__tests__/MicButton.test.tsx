@@ -10,6 +10,8 @@ import { useAttachments } from '../../../hooks/useAttachments';
 vi.mock('../../../services/api');
 
 const fx = vi.hoisted(() => ({
+    frame: (_pcm: ArrayBuffer) => {},
+    pause: vi.fn(),
     sockets: [] as Array<Record<string, any>>,
     micError: null as unknown,
     status: null as unknown,
@@ -17,7 +19,7 @@ const fx = vi.hoisted(() => ({
 
 vi.mock('../../../voice/socket', () => ({
     VoiceSocket: vi.fn(function (purpose: string, language: string, handlers: unknown) {
-        const s = { purpose, language, handlers, commit: vi.fn(), close: vi.fn(), sendAudio: vi.fn() };
+        const s = { purpose, language, handlers, isOpen: true, commit: vi.fn(), close: vi.fn(), sendAudio: vi.fn() };
         fx.sockets.push(s);
         return s;
     }),
@@ -27,8 +29,9 @@ vi.mock('../../../voice/audio', async (orig) => ({
     ...(await orig<typeof import('../../../voice/audio')>()),
     micSupported: () => true,
     createVoiceContext: () => ({ resume: vi.fn(), close: vi.fn(async () => undefined) }),
-    MicCapture: vi.fn(function () {
-        return { start: vi.fn(async () => { if (fx.micError) throw fx.micError; }), stop: vi.fn(), level: () => 0.4 };
+    MicCapture: vi.fn(function (_ctx, frame) {
+        fx.frame = frame;
+        return { start: vi.fn(async () => { if (fx.micError) throw fx.micError; }), pause: fx.pause, stop: vi.fn(), level: () => 0.4 };
     }),
 }));
 
@@ -47,6 +50,7 @@ const socket = () => fx.sockets[fx.sockets.length - 1];
 const serve = (event: object) => act(() => (socket().handlers as { onEvent: (e: object) => void }).onEvent(event));
 
 beforeEach(() => {
+    fx.pause.mockClear();
     fx.sockets.length = 0;
     fx.micError = null;
     fx.status = null;
@@ -76,6 +80,18 @@ describe('the voice button', () => {
 });
 
 describe('dictation', () => {
+    it.each(['manual', 'limit'])('keeps a final after %s stop before any partial arrives', (reason) => {
+        render(<Harness />);
+        fireEvent.click(screen.getByRole('button', { name: 'Dictate' }));
+        fx.frame(new ArrayBuffer(32));
+        if (reason === 'limit') serve({ type: 'limit', seconds: 300 });
+        else fireEvent.click(screen.getByRole('button', { name: 'Stop dictation' }));
+        expect(fx.pause).toHaveBeenCalledOnce();
+        expect(socket().commit).toHaveBeenCalledTimes(reason === 'limit' ? 0 : 1);
+        serve({ type: 'final', text: 'last words' });
+        expect(screen.getByLabelText('Message')).toHaveValue('last words');
+    });
+
     it('idle: a mic button after attach', () => {
         render(<Harness />);
         const mic = screen.getByRole('button', { name: 'Dictate' });

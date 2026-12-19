@@ -33,7 +33,7 @@ export interface VoiceHost {
     /** Stop the running turn, as the Stop button does. */
     stopTurn: () => void;
     /** Answer this chat's open permission prompt. False when there is none. */
-    answerPermission: (allow: boolean) => boolean;
+    answerPermission: (allow: boolean, confirmId: string) => boolean;
 }
 
 /** Everything that lives only while the screen is open. */
@@ -52,7 +52,7 @@ interface Live {
     /** The running turn is being stopped because the user said something new. */
     replacing: boolean;
     /** GAIA asked for a yes or no and is waiting to hear it. */
-    asking: boolean;
+    asking: string | null;
     /** GAIA's speech is still playing here, as last told to the server. */
     playing: boolean;
     /** Runs out when the user's hold on GAIA's attention does. */
@@ -209,10 +209,10 @@ export function toggleMute(): void {
     }
 }
 
-function setAsking(on: boolean): void {
-    if (!live || live.asking === on) return;
-    live.asking = on;
-    live.socket?.expect(on);
+function setAsking(id: string | null): void {
+    if (!live || live.asking === id) return;
+    live.asking = id;
+    live.socket?.expect(Boolean(id));
 }
 
 /** Say a fixed line out loud, or caption it when this language has no voice. */
@@ -260,15 +260,16 @@ function startTurn(text: string): void {
             addRow({ kind: 'tool', text: '', tool: step.tool, label: toolRowText(step, getT()), done: false });
             set((s) => ({ tools: s.tools + 1 }));
         }),
-        needsYou: own((kind) => {
+        needsYou: own((kind, confirmId) => {
             // A permission can be answered out loud; a question card is answered on screen.
-            const key = kind === 'permission' ? 'voice.askYesNo' : 'voice.needsYou';
-            if (kind === 'permission') setAsking(true);
+            const id = kind === 'permission' && confirmId ? confirmId : null;
+            const key = id ? 'voice.askYesNo' : 'voice.needsYou';
+            setAsking(id);
             note(key);
             say(key);
         }),
         toolFinished: own((result, ok) => {
-            setAsking(false);
+            setAsking(null);
             // A setting GAIA just changed is heard in this very reply.
             if (ok) refreshSettings();
             const row = [...get().log].reverse().find((r) => r.kind === 'tool' && !r.done);
@@ -298,7 +299,7 @@ function startTurn(text: string): void {
 
 function endTurn(outcome: TurnOutcome): void {
     if (!live) return;
-    setAsking(false);
+    setAsking(null);
     // GAIA may have changed her own settings during the turn.
     refreshSettings();
     set({ turnRunning: false });
@@ -384,12 +385,12 @@ function onEvent(event: ServerEvent): void {
             if (get().turnRunning && live.asking) {
                 addRow({ kind: 'user', text });
                 const answer = yesOrNo(text);
-                if (answer === null || !live.host.answerPermission(answer)) {
+                if (answer === null || !live.host.answerPermission(answer, live.asking)) {
                     if (answer === null) say('voice.yesOrNo');
-                    else setAsking(false);
+                    else setAsking(null);
                     return;
                 }
-                setAsking(false);
+                setAsking(null);
                 note(answer ? 'voice.allowed' : 'voice.denied');
                 set({ phase: 'thinking' });
                 return;
@@ -597,7 +598,7 @@ export function openVoice(sessionId: string, host: VoiceHost, { phone = false } 
     const player = new SpeechPlayer(ctx);
     const mic = new MicCapture(ctx, (frame) => live?.socket?.sendAudio(frame));
     live = {
-        ctx, mic, player, socket: null, host, status: null, userPaused: false, speechSent: false, pending: [], replacing: false, asking: false, attention: null, playing: false,
+        ctx, mic, player, socket: null, host, status: null, userPaused: false, speechSent: false, pending: [], replacing: false, asking: null, attention: null, playing: false,
         pieces: [], spokenSoFar: '', spokeThisTurn: false, answerRow: null, ticker: null, wakeLock: null, phone,
     };
     player.onIdle = () => {
@@ -661,11 +662,16 @@ export function primaryAction(): void {
 
 /** Push-to-talk: hold. */
 export function holdStart(): void {
-    if (!live || !get().pushToTalk || get().holding || get().error) return;
+    if (!live || !get().pushToTalk || get().holding || get().error || get().phase === 'warming') return;
     if (get().phase === 'speaking') bargeIn();
     live.userPaused = false; set({ muted: false });
     live.mic.resume();
     set({ holding: true, phase: 'listening', heard: '', heardPartial: true });
+}
+
+/** Losing capture is not a release. Close the session to discard any buffered speech. */
+export function cancelHold(): void {
+    if (get().holding) closeVoice();
 }
 
 /** Push-to-talk: release ends the utterance now. */

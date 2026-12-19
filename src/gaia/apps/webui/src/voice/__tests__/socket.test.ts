@@ -24,6 +24,16 @@ class FakeSocket {
     json() { return this.sent.filter((m): m is string => typeof m === 'string').map((m) => JSON.parse(m)); }
 }
 
+it.each(['closed', 'failed'])('ignores late speech and transcripts on a %s socket', (state) => {
+    const { socket, ws, h } = connect();
+    if (state === 'closed') socket.close();
+    else ws.drop();
+    ws.serve({ type: 'final', text: 'old chat' });
+    ws.onmessage?.({ data: new ArrayBuffer(16) });
+    expect(h.onEvent).not.toHaveBeenCalled();
+    expect(h.onAudio).not.toHaveBeenCalled();
+});
+
 function handlers(): VoiceSocketHandlers & { [K in keyof VoiceSocketHandlers]: ReturnType<typeof vi.fn> } {
     return { onEvent: vi.fn(), onAudio: vi.fn(), onFailure: vi.fn() } as never;
 }

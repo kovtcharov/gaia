@@ -15,7 +15,7 @@ import { dominantDirection } from '../../i18n/textDirection.core';
 import { VoiceQuickSettings } from './VoiceQuickSettings';
 import { useVoiceStore, type VoiceLogRow, type VoicePhase } from '../../stores/voiceStore';
 import {
-    closeVoice, holdEnd, holdStart, primaryAction, setCaptions, toggleMute, voiceLevels,
+    cancelHold, closeVoice, holdEnd, holdStart, primaryAction, setCaptions, toggleMute, voiceLevels,
 } from '../../voice/controller';
 import { RenderedContent } from '../MessageBubble';
 import { VoiceErrorCard } from './VoiceErrorCard';
@@ -152,9 +152,11 @@ export function VoiceScreen({ phone, prompt }: { phone: boolean; prompt?: ReactN
         };
         window.addEventListener('keydown', down);
         window.addEventListener('keyup', up);
+        window.addEventListener('blur', cancelHold);
         return () => {
             window.removeEventListener('keydown', down);
             window.removeEventListener('keyup', up);
+            window.removeEventListener('blur', cancelHold);
         };
     }, [pushToTalk]);
 
@@ -179,7 +181,8 @@ export function VoiceScreen({ phone, prompt }: { phone: boolean; prompt?: ReactN
             onClick={holdable ? undefined : primaryAction}
             onPointerDown={holdable ? (e) => { e.currentTarget.setPointerCapture?.(e.pointerId); holdStart(); } : undefined}
             onPointerUp={holdable ? holdEnd : undefined}
-            onPointerCancel={holdable ? holdEnd : undefined}
+            onPointerCancel={pushToTalk ? cancelHold : undefined}
+            onLostPointerCapture={pushToTalk ? cancelHold : undefined}
         >
             <BigIcon phase={holdable ? 'ptt_idle' : shownPhase} />
         </button>

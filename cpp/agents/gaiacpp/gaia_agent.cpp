@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia_agent.h"
+#include "voice_turn.h"
 
 #include <cctype>
 #include <chrono>
@@ -1732,6 +1733,10 @@ std::tm GaiaAgent::turnLocalTime() const {
     localtime_r(&now, &local);
 #endif
     return local;
+}
+
+json GaiaAgent::processVoiceQuery(const std::string& text, int maxSteps) {
+    return processWithInstruction(text, maxSteps, kVoiceTurnNote);
 }
 
 std::string GaiaAgent::turnContext() const {

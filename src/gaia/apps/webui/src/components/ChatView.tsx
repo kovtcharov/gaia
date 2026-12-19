@@ -1189,7 +1189,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     if (!event.failed) useChatStore.getState().setGaiaMood(replyMood(cleanToolCallContent(content)));
                     addMessage(assistantMsg);
                     const readAloud = useReadAloudStore.getState();
-                    if (readAloud.settings?.auto && readAloud.settings.available !== false && readsAloudWhenDone(assistantMsg)) {
+                    if (readAloud.settings?.auto && readAloud.settings.available !== false && readsAloudWhenDone(assistantMsg, Boolean(voiceTap))) {
                         void readAloud.read(`${sessionId}:${assistantMsg.id}`, cleanToolCallContent(content));
                     }
                 }
@@ -1408,14 +1408,17 @@ export function ChatView({ sessionId }: ChatViewProps) {
             return true;
         },
         stopTurn: () => handleStopRef.current(),
-        answerPermission: (allow) => {
+        answerPermission: (allow, confirmId) => {
             const prompt = selectSessionPermissionPrompt(sessionId)(useNotificationStore.getState());
-            if (!prompt) return false;
+            if (!prompt || prompt.id !== confirmId) return false;
             void useNotificationStore.getState().respondToPermission(prompt.id, allow ? 'allow' : 'deny');
             return true;
         },
     }), [sessionId]);
-    const openVoiceMode = useCallback(() => openVoice(sessionId, voiceHost, { phone }), [sessionId, voiceHost, phone]);
+    const openVoiceMode = useCallback(() => {
+        useReadAloudStore.getState().stop();
+        openVoice(sessionId, voiceHost, { phone });
+    }, [sessionId, voiceHost, phone]);
     useEffect(() => () => { if (useVoiceStore.getState().sessionId === sessionId) closeVoice(); }, [sessionId]);
     useEffect(() => { if (!isStreaming) chatIdle(); }, [isStreaming]);
 

@@ -116,6 +116,7 @@ setup(
     ],
     package_data={
         "gaia": ["harness_modes.json"],
+        "gaia.voice": ["turn_note.txt"],
         "gaia.ui": ["release_highlights.json"],
         "gaia.eval.memory": ["scenarios/*.yaml"],
         "gaia.eval.bench": ["swebench_verified_ids.json"],

@@ -786,6 +786,34 @@ TEST_F(GaiacppStdio, AReplyThatRunsOutWhileReasoningIsNotBlamedOnTheModelServer)
     EXPECT_TRUE(progress) << "no reasoning progress was reported";
 }
 
+TEST_F(GaiacppStdio, VoiceAppliesOnlyToOneQueuedTurn) {
+    mock_.setModelsList(R"({"data":[{"id":"mock-model","recipe":"llamacpp","downloaded":true}]})");
+    mock_.pushResponse(answer("<spoken>Blue.</spoken> More detail."));
+    mock_.pushResponse(answer("Hello."));
+    start();
+    askRaw(R"({"gaia_query":"sky color","reply_style":"voice"})");
+    ask("greet me");
+    askRaw(R"({"gaia_query":"hello","reply_style":"unknown"})");
+    EXPECT_EQ(waitTerminal(1).value("answer", ""), "<spoken>Blue.</spoken> More detail.");
+    EXPECT_EQ(waitTerminal(2).value("answer", ""), "Hello.");
+    EXPECT_EQ(waitTerminal(3).value("type", ""), "error");
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_NE(bodies.front().find("[Voice turn:"), std::string::npos);
+    EXPECT_EQ(bodies.back().find("[Voice turn:"), std::string::npos);
+    EXPECT_NE(bodies.back().find("sky color"), std::string::npos);
+}
+
+TEST_F(GaiacppStdio, VoiceRequiresALocalModelEvenWhenCloudChatIsAllowed) {
+    mock_.setModelsList(R"({"data":[{"id":"mock-model","recipe":"cloud"}]})");
+    start();
+    askRaw(R"({"gaia_query":"hello","reply_style":"voice"})");
+    const auto terminal = waitTerminal(1);
+    EXPECT_EQ(terminal.value("type", ""), "error");
+    EXPECT_NE(terminal.value("detail", "").find("local chat model"), std::string::npos);
+    EXPECT_TRUE(mock_.receivedBodies().empty());
+}
+
 TEST_F(GaiacppStdio, APlainLineAndAJsonLookingLineAreBothQueries) {
     mock_.pushResponse(answer("one"));
     mock_.pushResponse(answer("two"));

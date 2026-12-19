@@ -2916,10 +2916,14 @@ void Agent::registerMcpPromptTools() {
 // No partial delegation. No direct conversationHistory_ writes outside internal.
 
 json Agent::processQuery(const std::string& userInput, int maxSteps) {
+    return processWithInstruction(userInput, maxSteps, {});
+}
+
+json Agent::processWithInstruction(const std::string& text, int maxSteps, const std::string& instruction) {
     Message m;
     m.role = MessageRole::USER;
-    m.content = userInput;
-    return processQueryInternal({m}, maxSteps);
+    m.content = text;
+    return processQueryInternal({m}, maxSteps, {}, instruction);
 }
 
 json Agent::processQuery(const std::string& userInput,
@@ -3476,7 +3480,7 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
 }
 
 json Agent::processQueryInternal(const std::vector<Message>& userMessages, int maxSteps,
-                                 std::vector<AgentEvent> taken) {
+                                 std::vector<AgentEvent> taken, const std::string& instruction) {
     // Opened before anything can throw, so events taken are never lost, and before the
     // guard, so no post in between wakes the host. Closed after the guard is released.
     struct EventTurn {
@@ -3671,6 +3675,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     turnRequest_ = textForChecks(userInput);
     onTurnStart();
     frameTurnContext(messages, turnStart, turnContext());
+    // Add the instruction after command handling and request checks. Keep the
+    // original message intact for the history the next turn will replay.
+    const std::string prefix = instruction.empty() ? "" : instruction + "\n\n";
+    if (!prefix.empty()) messages.back().content.insert(0, prefix);
 
     console_->printProcessingStart(userInput, stepsLimit, cfg.modelId);
     // Judge the limit against the window the model is loaded with, as replyTokenLimit() does.
@@ -5096,6 +5104,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     }
 
+    if (!prefix.empty()) {
+        for (size_t i = turnStart; i < messages.size(); ++i) {
+            auto& msg = messages[i];
+            if (msg.role == MessageRole::USER && msg.content.compare(0, prefix.size(), prefix) == 0) {
+                msg.content.erase(0, prefix.size());
+                break;
+            }
+        }
+    }
     // Store conversation history for session persistence.
     // Prompt-JSON tool results are converted to USER messages so the LLM server
     // can replay them without tool_call_id / tool_calls pairing. Native tool

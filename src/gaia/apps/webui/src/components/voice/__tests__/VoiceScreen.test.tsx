@@ -8,7 +8,7 @@ import { useVoiceStore, VOICE_IDLE, type VoiceState } from '../../../stores/voic
 import { VOICE_ERROR_CODES } from '../../../voice/protocol';
 
 const controller = vi.hoisted(() => ({
-    closeVoice: vi.fn(), primaryAction: vi.fn(), holdStart: vi.fn(), holdEnd: vi.fn(), setCaptions: vi.fn(),
+    cancelHold: vi.fn(), closeVoice: vi.fn(), primaryAction: vi.fn(), holdStart: vi.fn(), holdEnd: vi.fn(), setCaptions: vi.fn(),
     retryVoice: vi.fn(), downloadModel: vi.fn(async () => undefined),
     toggleMute: vi.fn(), setVolume: vi.fn(), setWakeWord: vi.fn(), setChime: vi.fn(), voiceVolume: vi.fn(() => 0.6),
 }));
@@ -181,10 +181,21 @@ describe('VoiceScreen states', () => {
     it('push-to-talk: holding the button talks, releasing ends the turn', () => {
         show({ phase: 'ptt_idle', pushToTalk: true });
         const big = screen.getByRole('button', { name: 'Hold to talk' });
+        // Synthetic pointer events do not register an active pointer in jsdom.
+        Object.defineProperty(big, 'setPointerCapture', { value: vi.fn() });
         fireEvent.pointerDown(big);
+        expect(big.setPointerCapture).toHaveBeenCalledOnce();
         expect(controller.holdStart).toHaveBeenCalledOnce();
         fireEvent.pointerUp(big);
         expect(controller.holdEnd).toHaveBeenCalledOnce();
+    });
+
+    it('losing focus or pointer capture cancels rather than submitting speech', () => {
+        show({ phase: 'listening', pushToTalk: true, holding: true });
+        fireEvent.pointerCancel(screen.getByRole('button', { name: 'Hold to talk' }));
+        fireEvent.blur(window);
+        expect(controller.cancelHold).toHaveBeenCalledTimes(2);
+        expect(controller.holdEnd).not.toHaveBeenCalled();
     });
 
     it('phone: the work log is a sheet behind a "What GAIA did" bar', () => {

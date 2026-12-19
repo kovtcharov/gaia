@@ -23,6 +23,7 @@
 #include <gaia/json_event_handler.h>
 #include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
+#include <gaia/local_only.h>
 #include <gaia/memory_store.h>
 #include <gaia/shell_guard.h>
 #include <gaia/workspace.h>
@@ -463,6 +464,7 @@ void StdioServer::pumpStdin() {
         const size_t first = line.find_first_not_of(" \t\r");
         if (first == std::string::npos) continue;
         line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
+        bool voice = false;
         if (line.front() == '{') {
             const json msg = parseBoundedJsonOrDiscarded(line);
             if (msg.is_discarded()) {
@@ -489,11 +491,19 @@ void StdioServer::pumpStdin() {
                 continue;
             }
             if (msg.is_object() && msg.contains(kQueryKey) && msg[kQueryKey].is_string()) {
+                const auto style = msg.find("reply_style");
+                if (style != msg.end() && *style != "voice" && *style != "text") {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    queue_.push_back({Item::Reject, "reply_style must be text or voice"});
+                    queueCv_.notify_all();
+                    continue;
+                }
+                voice = style != msg.end() && *style == "voice";
                 line = msg[kQueryKey].get<std::string>();
             }
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        queue_.push_back({Item::Query, line});
+        queue_.push_back({Item::Query, line, false, voice});
         queueCv_.notify_all();
     }
     // Queries already read still run while stdout has a reader (a one-line
@@ -748,7 +758,7 @@ void StdioServer::clearConversation() {
     grants_->clearAll();
 }
 
-void StdioServer::runQuery(const std::string& query, bool events) {
+void StdioServer::runQuery(const std::string& query, bool events, bool voice) {
     json terminal;
     std::optional<json> turn;  // an agent turn's result: the library writes its terminal event
     try {
@@ -758,22 +768,32 @@ void StdioServer::runQuery(const std::string& query, bool events) {
             if (!turn) terminal = inboxStatus("empty", "No events are waiting, so no turn was started.");
         } else if (cancelled_) {
             terminal = {{"type", "final"}, {"answer", ""}};
-        } else if (query == kClearQuery) {
+        } else if (!voice && query == kClearQuery) {
             clearConversation();
             terminal = {{"type", "final"}, {"answer", "conversation_cleared"}};
-        } else if (query == kMemoryDumpQuery) {
+        } else if (!voice && query == kMemoryDumpQuery) {
             terminal = {{"type", "final"}, {"answer", dumps(memoryDump())}};
-        } else if (query == kWarmUpQuery) {
+        } else if (!voice && query == kWarmUpQuery) {
             terminal = warmUp();
         } else {
             const size_t first = query.find_first_not_of(" \t\r\n");
             const size_t last = query.find_last_not_of(" \t\r\n");
             const std::string trimmed = first == std::string::npos ? "" : query.substr(first, last - first + 1);
-            if (trimmed == "/model" || trimmed.rfind("/model ", 0) == 0) {
+            if (!voice && (trimmed == "/model" || trimmed.rfind("/model ", 0) == 0)) {
                 const size_t at = trimmed.find_first_not_of(' ', 6);
                 terminal = runModelCommand(at == std::string::npos ? "" : trimmed.substr(at));
             } else {
                 declinedPaths_.clear();
+                if (voice) {
+                    auto& server = agent_.lemonade();
+                    if (!isLoopbackUrl(server.baseUrl())) {
+                        throw std::runtime_error("Voice mode needs a Lemonade server on this PC.");
+                    }
+                    const auto recipes = recipesInCatalog(agent_.config().modelId, server.listModels(true).dump());
+                    if (recipes.empty() || !std::all_of(recipes.begin(), recipes.end(), isLocalRecipe)) {
+                        throw std::runtime_error("Voice mode needs a confirmed local chat model. Choose one with /model.");
+                    }
+                }
                 // One turn's level never carries into the next: with none at launch, the level
                 // saved for this model in Settings.
                 if (options_.launchEffort.empty()) {
@@ -790,7 +810,7 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                     agent_.setConfig(cfg);
                 }
                 const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
-                turn = agent_.processQuery(query);
+                turn = voice ? agent_.processVoiceQuery(query) : agent_.processQuery(query);
             }
         }
     } catch (const std::exception& e) {
@@ -882,7 +902,7 @@ int StdioServer::run() {
                 write({{"type", "error"}, {"detail", item.text}});
                 continue;
             }
-            runQuery(item.text, item.kind == Item::Events);
+            runQuery(item.text, item.kind == Item::Events, item.voice);
         }
     } catch (const std::exception& e) {
         failure = e.what();

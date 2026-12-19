@@ -37,7 +37,7 @@ export interface TurnTapOutput {
     toolStarted: (step: AgentStep) => void;
     toolFinished: (result: string, ok: boolean) => void;
     /** The turn is waiting on a permission prompt or a question card. */
-    needsYou: (kind: 'permission' | 'question') => void;
+    needsYou: (kind: 'permission' | 'question', confirmId?: string) => void;
     /** The answer's detail so far, without the spoken block. */
     detail: (text: string) => void;
     finished: (outcome: TurnOutcome) => void;
@@ -129,7 +129,7 @@ export class VoiceTurnTap {
             return;
         }
         if (event.type === 'permission_request' || event.type === 'needs_input') {
-            this.out.needsYou(event.type === 'permission_request' ? 'permission' : 'question');
+            this.out.needsYou(event.type === 'permission_request' ? 'permission' : 'question', event.confirm_id);
             return;
         }
         if (event.retracts_answer) this.restart();

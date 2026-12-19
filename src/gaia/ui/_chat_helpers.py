@@ -69,7 +69,7 @@ from gaia.ui.security import FLAGSHIP_AGENT_ID
 from gaia.ui.sidecar.profiles import (
     _NO_PROFILE,
     SIDECAR_AGENT_IDS,
-    VOICE_NEEDS_FULL_FEATURED_MESSAGE,
+    VOICE_NEEDS_LOCAL_MODEL_MESSAGE,
     VOICE_NEEDS_NEWER_AGENT_MESSAGE,
     api_version_supported,
     changes_supported,
@@ -3667,25 +3667,33 @@ def _dispatch_sidecar_query(
         )
         return
 
+    proxy = handle.proxy()
     relayed_reply_style = None
     if getattr(request, "reply_style", "text") == "voice":
-        if not reply_style_supported(profile, handle.api_version):
+        program = harness(handle.program) if handle.program else None
+        # Native agents advertise individual extensions to their older contract.
+        if program is not None and program.native:
+            try:
+                supported = proxy.capabilities().get("reply_style") is True
+            except SidecarError as exc:
+                logger.warning("Voice capability check failed: %s", exc)
+                sse_handler._emit(
+                    {"type": "agent_error", "content": profile.start_failed_text()}
+                )
+                return
+        else:
+            supported = reply_style_supported(profile, handle.api_version)
+        if not supported:
             logger.warning(
-                "%s agent (%s) at contract %s can't take reply_style (needs %s)",
+                "%s agent (%s) at contract %s does not support voice replies",
                 agent_type,
                 handle.program,
                 handle.api_version,
-                profile.min_reply_style_api_version,
             )
-            program = harness(handle.program) if handle.program else None
             sse_handler._emit(
                 {
                     "type": "agent_error",
-                    "content": (
-                        VOICE_NEEDS_FULL_FEATURED_MESSAGE
-                        if program is not None and program.native
-                        else VOICE_NEEDS_NEWER_AGENT_MESSAGE
-                    ),
+                    "content": VOICE_NEEDS_NEWER_AGENT_MESSAGE,
                 }
             )
             return
@@ -3702,10 +3710,8 @@ def _dispatch_sidecar_query(
         profile.min_internet_api_version is not None and relayed_internet_off is None
     )
 
-    proxy = handle.proxy()
-
     # Before /init: a cloud model whose key Lemonade forgot reads as "not present".
-    if not _replay_cloud_key_for_relay(sse_handler, model_id):
+    if not relayed_reply_style and not _replay_cloud_key_for_relay(sse_handler, model_id):
         return
 
     # First-turn-per-session readiness check (#2101 lesson): a 503 from
@@ -3788,6 +3794,31 @@ def _dispatch_sidecar_query(
 
     if sse_handler.cancelled.is_set():
         return
+
+    if relayed_reply_style:
+        # The voice socket checks ASR and TTS. The chat model is selected
+        # independently, and a loopback Lemonade can also serve cloud models.
+        from gaia.voice.errors import VoiceError
+        from gaia.voice.lemonade import resolve_target
+
+        probe = init_body or {}
+        selected = model_id or (probe.get("model") or {}).get("id")
+        try:
+            resolve_target((probe.get("lemonade") or {}).get("base_url"))
+            local = _runs_on_this_pc(selected)
+        except (LemonadeClientError, VoiceError) as exc:
+            logger.warning("Could not verify the local voice model: %s", exc)
+            local = False
+        if not local:
+            sse_handler._emit(
+                {
+                    "type": "agent_error",
+                    "content": VOICE_NEEDS_LOCAL_MODEL_MESSAGE,
+                    "fatal": True,
+                    "failure": MODEL_UNAVAILABLE,
+                }
+            )
+            return
 
     # A sidecar that takes recorded turns sees earlier tool calls; an older
     # one gets the text pairs. Both are fitted here, and the sidecar re-fits.

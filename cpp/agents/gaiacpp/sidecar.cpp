@@ -1564,7 +1564,7 @@ private:
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
                                          {"reasoning_effort", true}, {"ctx_size", true},
-                                         {"turns_complete", true}}; }
+                                         {"turns_complete", true}, {"reply_style", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -1749,6 +1749,11 @@ private:
         if (hasTurns && !body["turns"].is_array()) throw BadRequest(422, "turns must be a list of turns");
         if (hasTurns && !body["context"].empty()) throw BadRequest(422, "send turns or context, not both");
         const bool turnsComplete = flagField(body, "turns_complete");
+        const auto style = body.find("reply_style");
+        if (style != body.end() && *style != "text" && *style != "voice") {
+            throw BadRequest(422, "reply_style must be text or voice");
+        }
+        const bool voice = style != body.end() && *style == "voice";
         const std::string provider = body.value("provider", "");
         if (!provider.empty() && provider != "lemonade" && provider != "local") {
             throw BadRequest(400, "gaiacpp runs models through Lemonade only; provider '" + provider + "' isn't supported");
@@ -1976,7 +1981,7 @@ private:
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents, hasDocuments, attachedFiles,
-                     reasoning, undoRequested, hasTurns, turnsComplete, workdir]() mutable {
+                     reasoning, undoRequested, hasTurns, turnsComplete, voice, workdir]() mutable {
             // One chat works at a time: the working folder is process-wide. A
             // chat waiting on its user lets go of it (see confirm()).
             std::unique_lock<std::timed_mutex> turnLock(turnsMu_, std::defer_lock);
@@ -2188,7 +2193,8 @@ private:
                         }
                     }
                 } clearFollowupHook{*run, liveAgent};
-                json r = s->agent->processQuery(text, maxSteps);
+                json r = voice ? s->agent->processVoiceQuery(text, maxSteps)
+                               : s->agent->processQuery(text, maxSteps);
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.
                 if (r.value("stop_reason", "") == "time_limit_reached") run->timedOut = true;
                 const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

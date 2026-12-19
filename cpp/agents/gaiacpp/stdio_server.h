@@ -111,6 +111,7 @@ private:
         enum Kind { Query, Clear, Stop, Reject, Events } kind;
         std::string text;
         bool cancelled = false;
+        bool voice = false;
     };
 
     /// Write one event line (thread-safe). The library's events come through here too.
@@ -126,7 +127,7 @@ private:
     void clearConversation();
     /// Exactly one terminal event per query, whatever fails. `events`: a turn on
     /// the waiting events instead, or one status when none wait.
-    void runQuery(const std::string& query, bool events = false);
+    void runQuery(const std::string& query, bool events, bool voice);
     /// post_event: hand the agent the event and write one status, queued or refused.
     void postEvent(const json& message);
     /// Tell the host that events wait with no turn to take them; after the terminal event while a query runs.

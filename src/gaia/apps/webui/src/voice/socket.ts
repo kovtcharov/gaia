@@ -92,6 +92,8 @@ export class VoiceSocket {
     }
 
     private receive(data: unknown): void {
+        // A final or audio frame can already be queued when the user changes chats.
+        if (this.ended || this.failed) return;
         if (data instanceof ArrayBuffer) {
             this.handlers.onAudio(data);
             return;

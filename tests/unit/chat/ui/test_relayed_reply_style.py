@@ -14,7 +14,6 @@ from gaia.ui.models import ChatRequest
 from gaia.ui.sidecar import daemon_client
 from gaia.ui.sidecar.profiles import (
     GAIA_PROFILE,
-    VOICE_NEEDS_FULL_FEATURED_MESSAGE,
     VOICE_NEEDS_NEWER_AGENT_MESSAGE,
     reply_style_supported,
 )
@@ -28,7 +27,7 @@ class _Proxy:
         self.bodies: list = []
 
     def init(self):
-        return 200, {}
+        return 200, {"model": {"id": "test-model"}, "lemonade": {"base_url": self.url}}
 
     def query_stream(self, body, read_timeout, on_response):
         self.bodies.append(body)
@@ -41,8 +40,23 @@ class _Proxy:
         pass
 
 
-def _dispatch(monkeypatch, version, reply_style, program="gaiapy"):
+def _dispatch(
+    monkeypatch,
+    version,
+    reply_style,
+    program="gaiapy",
+    capability=None,
+    *,
+    local=True,
+    url="http://127.0.0.1:8000",
+    model=None,
+):
     proxy = _Proxy()
+    proxy.url = url
+    monkeypatch.setattr(
+        helpers, "_runs_on_this_pc", lambda name: local and name == "test-model"
+    )
+    proxy.capabilities = lambda: {"reply_style": capability}
     handle = SimpleNamespace(api_version=version, program=program, proxy=lambda: proxy)
     monkeypatch.setattr(daemon_client, "acquire_handle", lambda _id: handle)
     monkeypatch.setattr(helpers, "_replay_cloud_key_for_relay", lambda *_a: True)
@@ -56,7 +70,7 @@ def _dispatch(monkeypatch, version, reply_style, program="gaiapy"):
             reply_style=reply_style,
         ),
         [],
-        None,
+        model,
         "gaia",
     )
     events = []
@@ -95,14 +109,38 @@ def test_a_voice_turn_stops_before_an_old_flagship(monkeypatch):
     assert error["content"] == VOICE_NEEDS_NEWER_AGENT_MESSAGE
 
 
-def test_a_voice_turn_on_fast_and_light_names_full_featured(monkeypatch):
-    # Updating never helps here, so the refusal must not say to update.
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"local": False},
+        {"model": "cloud-model"},
+        {"url": "https://remote.example.com"},
+    ],
+)
+def test_native_voice_refuses_unconfirmed_chat_routes(monkeypatch, options):
+    bodies, events = _dispatch(monkeypatch, "2.27", "voice", "gaiacpp", True, **options)
+    assert not bodies
+    assert any("local chat model" in e.get("content", "") for e in events)
+
+
+def test_native_voice_support_is_independent_of_contract_version(monkeypatch):
+    bodies, events = _dispatch(monkeypatch, "2.27", "voice", "gaiacpp", True)
+    assert [body["reply_style"] for body in bodies] == ["voice"]
+    assert not [e for e in events if e["type"] == "agent_error"]
+
+
+@pytest.mark.parametrize("value", [None, False, "true"])
+def test_native_requires_a_boolean_capability(monkeypatch, value):
+    bodies, events = _dispatch(monkeypatch, "2.36", "voice", "gaiacpp", value)
+    assert not bodies
+    assert any(e["type"] == "agent_error" for e in events)
+
+
+def test_older_native_agent_asks_for_an_update(monkeypatch):
     bodies, events = _dispatch(monkeypatch, "2.27", "voice", program="gaiacpp")
     assert bodies == []
     [error] = [e for e in events if e["type"] == "agent_error"]
-    assert error["content"] == VOICE_NEEDS_FULL_FEATURED_MESSAGE
-    assert "Settings › Agent & model" in error["content"]
-    assert "Update" not in error["content"]
+    assert error["content"] == VOICE_NEEDS_NEWER_AGENT_MESSAGE
 
 
 def test_chat_request_refuses_unknown_style():

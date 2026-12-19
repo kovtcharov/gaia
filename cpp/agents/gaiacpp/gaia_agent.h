@@ -212,6 +212,9 @@ public:
 
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);
+
+    /// Desktop and terminal voice share the same per-turn prompt.
+    json processVoiceQuery(const std::string& text, int maxSteps = 0);
     ~GaiaAgent() override;
 
     /// Every answer is reviewed before it is accepted.

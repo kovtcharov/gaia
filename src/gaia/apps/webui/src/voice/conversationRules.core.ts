@@ -4,7 +4,8 @@
 /** The voice loop's text rules: wake word, quiet, stop words, yes/no and backchannels. No DOM, no stores. */
 
 const NO = /\b(no|nope|don'?t|do not|stop|cancel|deny|never ?mind)\b/i;
-const YES = /\b(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|go for it|allow|approve|please)\b/i;
+// Require an entire affirmative utterance. "Please wait" and "is that okay?" are not consent.
+const YES = /^\s*(?:(?:yes|yeah|yep|yup|sure|ok|okay)(?:[,\s]+(?:go ahead|do it|go for it|please))?|go ahead|do it|go for it|allow|approve)[.!]?\s*$/i;
 
 /** A spoken answer to "yes or no?": true, false, or null when it was neither. */
 export function yesOrNo(text: string): boolean | null {

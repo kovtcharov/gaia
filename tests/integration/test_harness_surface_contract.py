@@ -232,6 +232,23 @@ def backend(world):
     return world
 
 
+def test_desktop_voice_then_typed_turn(backend):
+    """Only a voice turn gets the spoken-reply instruction on either sidecar."""
+    session = ui_session(backend)
+    backend.play([{"when": "[Voice turn:", "then": "<spoken>Blue sky.</spoken> Detail."}])
+    try:
+        spoken = ask_ui(backend, "What color is the sky?", session=session, voice=True)
+        assert "Blue sky." in spoken.answer, spoken.said
+        # The dev Python agent can run in-process. The native selection must
+        # reach the actual sidecar and never switch to Python.
+        if backend.harness == "gaiacpp":
+            assert backend.agent_program() == "gaiacpp"
+        typed = ask_ui(backend, "Say hello.", session=session)
+        assert ANSWER in typed.answer, typed.said
+    finally:
+        backend.play([])
+
+
 @pytest.fixture(scope="module")
 def _children(world):
     return {}

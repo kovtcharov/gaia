@@ -219,7 +219,8 @@ type SubprocessClient struct {
 	canonical bool
 	// native marks the C++ agent, which has no Claude provider and reads the
 	// model server's address and key from its environment only.
-	native bool
+	native     bool
+	voiceReady atomic.Bool
 	// trace records every event line this client reads, verbatim. Nil means
 	// tracing is off (--trace not passed).
 	trace *event.TraceWriter
@@ -324,6 +325,32 @@ func NewNativeSubprocessClient(path string, args []string, debug bool) *Subproce
 // Native reports whether the child is the C++ agent, so the UI can name it and
 // refuse what it cannot do before asking.
 func (s *SubprocessClient) Native() bool { return s.native }
+
+// CheckVoiceReplies probes the native binary before opening the microphone.
+// Older agents silently ignore unknown query fields, so require positive evidence.
+func (s *SubprocessClient) CheckVoiceReplies(ctx context.Context) error {
+	if !s.native {
+		return errors.New("voice mode requires a GAIA agent with spoken replies")
+	}
+	if s.voiceReady.Load() {
+		return nil
+	}
+	out, err := exec.CommandContext(ctx, s.path, "--stdio-capabilities").Output()
+	if err != nil {
+		return fmt.Errorf("could not check gaiacpp voice support. Update GAIA and try again: %w", err)
+	}
+	var caps struct {
+		ReplyStyle bool `json:"reply_style"`
+	}
+	if err := json.Unmarshal(out, &caps); err != nil {
+		return fmt.Errorf("could not read gaiacpp voice capabilities: %w", err)
+	}
+	if !caps.ReplyStyle {
+		return errors.New("voice mode needs a newer gaiacpp. Update GAIA and try again")
+	}
+	s.voiceReady.Store(true)
+	return nil
+}
 
 // processName is the child's program name, for a message that asks the user to
 // find it among their running processes.
@@ -493,6 +520,16 @@ func (s *SubprocessClient) awaitAbandonedTurn() {
 
 // Send writes a query to stdin and returns a channel of parsed events.
 func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan interface{}, error) {
+	body := map[string]string{queryKey: query}
+	if style := ReplyStyleFrom(ctx); style != "" {
+		if style != ReplyStyleVoice {
+			return nil, fmt.Errorf("unknown reply style %q", style)
+		}
+		if err := s.CheckVoiceReplies(ctx); err != nil {
+			return nil, err
+		}
+		body["reply_style"] = style
+	}
 	s.awaitAbandonedTurn()
 	s.mu.Lock()
 	st, err := s.startLocked()
@@ -508,7 +545,7 @@ func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan inter
 	// query written verbatim is split at every newline and each fragment
 	// becomes its own turn. A five-line paste asked five questions, and the
 	// agent answered the first one insisting it was all it had been sent.
-	line, err := json.Marshal(map[string]string{queryKey: query})
+	line, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode query: %w", err)
 	}

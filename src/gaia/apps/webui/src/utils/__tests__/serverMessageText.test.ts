@@ -28,8 +28,9 @@ describe("the backend's model-server outage sentences in chat", () => {
             .toBe(`${ar('server.serverDown')} ${ar('server.otherServerDownHint')}`);
     });
 
-    it("translate voice mode's refusal on Fast and light", () => {
-        expect(serverMessageText(ar, en('server.voiceNeedsFullFeatured'))).toBe(ar('server.voiceNeedsFullFeatured'));
+    it("translate voice mode readiness messages", () => {
+        expect(serverMessageText(ar, en('server.voiceNeedsNewerAgent'))).toBe(ar('server.voiceNeedsNewerAgent'));
+        expect(serverMessageText(ar, en('server.voiceNeedsLocalModel'))).toBe(ar('server.voiceNeedsLocalModel'));
     });
 
     it('stay as written when any part is not one of them', () => {

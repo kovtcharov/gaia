@@ -92,6 +92,7 @@ export class MicCapture {
     private analyser: AnalyserNode;
     private buf: Float32Array<ArrayBuffer>;
     private paused = false;
+    private stopped = false;
 
     constructor(private ctx: AudioContext, private onFrame: (frame: ArrayBuffer) => void) {
         this.analyser = ctx.createAnalyser();
@@ -103,11 +104,26 @@ export class MicCapture {
     async start(deviceId = savedMicId()): Promise<void> {
         const audio: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
         if (deviceId) audio.deviceId = { exact: deviceId };
-        const [stream] = await Promise.all([navigator.mediaDevices.getUserMedia({ audio }), loadWorklets(this.ctx)]);
-        this.stream = stream;
+        // Either operation can finish after the chat closes or the other one rejects.
+        const capture = navigator.mediaDevices.getUserMedia({ audio }).then((stream) => {
+            if (this.stopped) stream.getTracks().forEach((track) => track.stop());
+            else this.stream = stream;
+        });
+        try {
+            await Promise.all([capture, loadWorklets(this.ctx)]);
+            if (this.stream && !this.stopped) this.attach(this.stream);
+        } catch (error) {
+            this.stop();
+            throw error;
+        }
+    }
+
+    private attach(stream: MediaStream): void {
         this.source = this.ctx.createMediaStreamSource(stream);
         this.node = new AudioWorkletNode(this.ctx, 'gaia-mic-frames', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, processorOptions: { rate: MIC_RATE, frameSamples: FRAME_SAMPLES } });
-        this.node.port.onmessage = (e: MessageEvent<ArrayBuffer>) => this.onFrame(e.data);
+        this.node.port.onmessage = (e: MessageEvent<ArrayBuffer>) => {
+            if (!this.stopped && !this.paused) this.onFrame(e.data);
+        };
         // Pulled through a silent gain so the worklet runs without being heard.
         this.sink = this.ctx.createGain();
         this.sink.gain.value = 0;
@@ -135,6 +151,7 @@ export class MicCapture {
     }
 
     stop(): void {
+        this.stopped = true;
         this.node?.port.postMessage('pause');
         this.source?.disconnect();
         this.node?.disconnect();
