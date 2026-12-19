@@ -141,15 +141,23 @@ test("a quoted, escaped Exec= or a TryExec= still matches this AppImage", () => 
 test("an entry that runs the AppImage through a symlink counts as the same app", () => {
   fs.mkdirSync(path.dirname(appImage), { recursive: true });
   fs.writeFileSync(appImage, "");
-  const link = path.join(home, "gaia.AppImage");
-  fs.symlinkSync(appImage, link);
-  writeOther("gaia.desktop", `[Desktop Entry]\nExec=${link}\n`);
+  let link;
+  if (process.platform === "win32") {
+    // A directory junction exercises realpath without the file-symlink privilege.
+    const alias = path.join(home, "linked-apps");
+    fs.symlinkSync(path.dirname(appImage), alias, "junction");
+    link = path.join(alias, path.basename(appImage));
+  } else {
+    link = path.join(home, "gaia.AppImage");
+    fs.symlinkSync(appImage, link);
+  }
+  writeOther("gaia.desktop", `[Desktop Entry]\nExec=${desktopExecArg(link)}\n`);
   expect(installAppImageLauncher(deps).status).toBe("kept-existing");
 });
 
 test("GAIA's own launcher is removed once another entry for the AppImage appears", () => {
   installAppImageLauncher(deps);
-  const theirs = writeOther("gearlever_gaia.desktop", `[Desktop Entry]\nExec="${appImage}"\n`);
+  const theirs = writeOther("gearlever_gaia.desktop", `[Desktop Entry]\nExec=${desktopExecArg(appImage)}\n`);
   expect(installAppImageLauncher(deps)).toEqual({ status: "kept-existing", entry: theirs });
   expect(fs.existsSync(entryPath())).toBe(false);
   expect(fs.existsSync(theirs)).toBe(true);
@@ -158,7 +166,11 @@ test("GAIA's own launcher is removed once another entry for the AppImage appears
 test("entries for other apps, or another GAIA build, don't stop the launcher", () => {
   writeOther("firefox.desktop", "[Desktop Entry]\nExec=firefox %u\n");
   writeOther("old-gaia.desktop", `[Desktop Entry]\nExec=${path.join(home, "Apps", "gaia-agent-ui-0.9.0-x86_64.AppImage")}\n`);
-  fs.symlinkSync(path.join(home, "missing"), path.join(path.dirname(entryPath()), "dangling.desktop"));
+  fs.symlinkSync(
+    path.join(home, "missing"),
+    path.join(path.dirname(entryPath()), "dangling.desktop"),
+    process.platform === "win32" ? "junction" : "file"
+  );
   expect(installAppImageLauncher(deps).status).toBe("written");
 });
 
