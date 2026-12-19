@@ -659,6 +659,45 @@ TEST_F(GaiacppSidecar, AnAgentUiChatSpeaksWithGaiasVoice) {
         << system.substr(0, 400);
 }
 
+TEST_F(GaiacppSidecar, PrimeOnlyUsesALoadedLocalModel) {
+    mock().setModelsList(R"({"data":[{"id":"mock-model","recipe":"llamacpp"}]})");
+    mock().pushResponse(answerReply("discard"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    auto denied = client().Post("/v1/gaia/prime", "{}", "application/json");
+    ASSERT_TRUE(denied);
+    EXPECT_EQ(denied->status, 401);
+    auto bad = client().Post("/v1/gaia/prime", bearer(), "{}", "application/json");
+    ASSERT_TRUE(bad);
+    EXPECT_EQ(bad->status, 422);
+    auto post = [&](const std::string& model) {
+        return client().Post("/v1/gaia/prime", bearer(), json{{"model", model}}.dump(), "application/json");
+    };
+    auto skipped = post("other");
+    ASSERT_TRUE(skipped);
+    EXPECT_EQ(json::parse(skipped->body).at("primed"), false);
+    auto ok = post("mock-model");
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(json::parse(ok->body).at("primed"), true);
+    mock().pushResponse(answerReply("<spoken>Blue.</spoken>"));
+    Turn turn(port_, queryBody("after-prime", "sky color",
+                               {{"session_id", "new-chat"}, {"reply_style", "voice"}}));
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(turn.events(), "final"));
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_EQ(requests.front().value("tools", json::array()), requests.back().value("tools", json::array()));
+    EXPECT_EQ(requests.back().at("messages").size(), 2u);
+    EXPECT_NE(requests.back().at("messages").back().dump().find("[Voice turn:"), std::string::npos);
+    EXPECT_EQ(requests.front().at("max_tokens"), 1);
+    EXPECT_EQ(requests.front().at("messages").back().at("content"), ".");
+    const auto prefix = requests.front().at("messages").front().at("content").get<std::string>();
+    const auto actual = requests.back().at("messages").front().at("content").get<std::string>();
+    EXPECT_FALSE(prefix.empty());
+    EXPECT_EQ(actual.find(prefix), 0u);
+    EXPECT_EQ(prefix.find("## Environment"), std::string::npos);
+    EXPECT_NE(actual.find("## Environment"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, VoiceStyleIsOnlyForTheRequestedTurn) {
     mock().pushResponse(answerReply("<spoken>Done.</spoken> Detail."));
     mock().pushResponse(answerReply("Plain answer."));

@@ -213,6 +213,9 @@ public:
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);
 
+    /// Seed a loaded local llama.cpp model without dispatching a turn or running tools.
+    bool primeLocalPrefix();
+
     /// Desktop and terminal voice share the same per-turn prompt.
     json processVoiceQuery(const std::string& text, int maxSteps = 0);
     ~GaiaAgent() override;
@@ -437,6 +440,7 @@ public:
                                                          const std::string& saved);
 
 private:
+    void refreshPromptTools();
     /// The answer checks. With factsOnly, just what can be read off the disk (a saved file
     /// that isn't there, figures the saved file lacks), worded for the user.
     std::optional<std::string> reviewAnswer(const std::string& answer, bool factsOnly);

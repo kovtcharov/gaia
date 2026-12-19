@@ -148,6 +148,10 @@ class SidecarProxy:
         found = self._get(f"{self.prefix}/version").get("capabilities")
         return found if isinstance(found, dict) else {}
 
+    def prime_prefix(self, model: str) -> bool:
+        """Prime the local model through a sidecar that advertises prime_prefix."""
+        return self._post(f"{self.prefix}/prime", {"model": model}).get("primed") is True
+
     def init(self) -> tuple:
         """Readiness preflight — returns ``(status_code, body)``, never raises on 503.
 

@@ -178,7 +178,11 @@ class PrefixWarmer:
         if result is None:
             self._finish(SKIPPED, {}, None)
             return
-        if result.get("primed") is False:
+        if result.get("primed") is True:
+            logger.info(
+                "Warm-up (%s) primed the native prefix in %ss", reason, result.get("seconds")
+            )
+        elif result.get("primed") is False:
             logger.info(
                 "Warm-up (%s) done in %ss: the model is loaded; the agent's "
                 "sidecar reads its own prompt",
@@ -336,7 +340,7 @@ def _warm_new_chat_prefix(
     no flagship registered, or a PC small enough to load on demand. Also None
     once *cancel* is set: a turn on another model started, and loading this
     one would evict it. A flagship that runs in its daemon sidecar gets its
-    model loaded and nothing primed (:func:`_load_for_relayed_chat`).
+    model loaded and may prime its own prefix (:func:`_load_for_relayed_chat`).
     """
     from gaia.chat.sdk import LLMCallCancelled
     from gaia.llm.lemonade_client import LemonadeClient
@@ -445,6 +449,26 @@ def _warm_new_chat_prefix(
                 close()
 
 
+def _prime_native_prefix(model: str, cancel: Optional[threading.Event]) -> bool:
+    from gaia.daemon.sidecars.fetch import pinned_flagship, saved_flagship
+    from gaia.ui.sidecar import daemon_client
+
+    if cancel is not None and cancel.is_set():
+        return False
+    if (pinned_flagship() or saved_flagship()) != "gaiacpp":
+        return False
+    handle = daemon_client.acquire_handle(NEW_CHAT_AGENT)
+    if handle.program != "gaiacpp":
+        return False
+    proxy = handle.proxy(timeout=40)
+    if proxy.capabilities().get("prime_prefix") is not True:
+        return False
+    if cancel is not None and cancel.is_set():
+        return False
+    _set_phase("priming")
+    return proxy.prime_prefix(model)
+
+
 def _load_for_relayed_chat(
     client,
     model_id: Optional[str],
@@ -453,9 +477,7 @@ def _load_for_relayed_chat(
 ) -> Optional[Dict[str, Any]]:
     """Load the model a new chat runs when the flagship runs in its daemon sidecar.
 
-    The sidecar can't be built here, so its prompt is not primed: its first
-    turn reads it. The load still has to happen, or a model picked in the app
-    stays unloaded, and the last one resident, until the next message. A model
+    A capable native sidecar composes its own prefix. A model
     already loaded is left alone at whatever window it has: that is the
     sidecar's to choose, and reloading it here would cut its turn off.
     """
@@ -477,10 +499,11 @@ def _load_for_relayed_chat(
     resident = status.running and client._find_loaded_entry(status, model_id)
     if not resident:
         chat._maybe_load_expected_model(model_id, cancel_event=cancel, loads=loads)
+    primed = _prime_native_prefix(model_id, cancel)
     return {
         "seconds": round(time.monotonic() - started, 1),
         "loaded": bool(loads),
-        "primed": False,
+        "primed": primed,
     }
 
 

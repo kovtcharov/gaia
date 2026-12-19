@@ -537,6 +537,10 @@ A hub-style install is separate from that choice and only applies when the Pytho
 
 ## Running as the agent of the GAIA terminal UI
 
+**First-turn warm-up.** The terminal's existing warm-up request and Agent UI's new-chat warm-up can prime a loaded llama.cpp model on this PC. The sidecar advertises `capabilities.prime_prefix` and accepts an authenticated `POST /v1/gaia/prime` with `{"model":"Qwen3.5-4B-GGUF"}`. A response of `{"primed":true}` means the model processed the prefix. Actual reuse depends on the next request and whether the server still holds it.
+
+Warm-up requests one token and discards it. It adds nothing to the conversation and executes no tools. The desktop warm-up leaves external MCP servers disconnected. When you ask a question, GAIA builds the full request with current tools, permissions, and conversation context. Only matching tokens can be reused. Starting a chat immediately can still incur the cost of reading the prompt.
+
 **Voice turns.** Run `gaiacpp --stdio-capabilities` to check for `{"reply_style":true}` before opening voice mode. Send `{"gaia_query":"What is on my calendar?","reply_style":"voice"}` for a short spoken summary followed by on-screen detail. Omit `reply_style` for ordinary text. The terminal agent checks that Lemonade and the selected chat model run locally. The desktop sidecar advertises the same option in `capabilities.reply_style` on its version response. Both paths use the current chat and scope the voice instruction to one turn.
 
 `gaiacpp --stdio` speaks the protocol the terminal UI uses with its agent child process: one line per message on stdin, one JSON event per line on stdout, and logs on stderr. The process stays up for the whole session, so the conversation, "always" answers and a switched model carry from one turn to the next. Clearing the conversation drops its "always" answers too. The wire names are pinned by `tests/fixtures/stdio/gaia_stdio_wire.json`, which the Python flagship and the terminal UI are tested against too.

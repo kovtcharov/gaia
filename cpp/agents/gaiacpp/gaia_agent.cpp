@@ -20,6 +20,7 @@
 #include <sstream>
 
 #include <gaia/file_tools.h>
+#include <gaia/local_only.h>
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
 #include <gaia/json_utils.h>
@@ -1624,26 +1625,7 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
     }
 }
 
-void GaiaAgent::onTurnStart() {
-    {
-        std::lock_guard<std::mutex> lock(egressMu_);
-        egress_.reset();
-        egressNoted_ = 0;
-    }
-    if (!mcpNotice_.empty() && mcpNotice_ != mcpNoticeShown_) {
-        console().printWarning(mcpNotice_);
-        mcpNoticeShown_ = mcpNotice_;
-    }
-    turnEraseCount_.reset();
-    if (memory_ && !memoryOff() && !memoryPrivate()) {
-        try {
-            turnEraseCount_ = memory_->eraseCount();
-        } catch (const std::exception& e) {
-            std::cerr << "gaiacpp: could not read memory erase_count: " << e.what() << std::endl;
-        }
-    }
-    // A page read last turn may have changed, and fetching it again is the user's call.
-    webPages_->clear();
+void GaiaAgent::refreshPromptTools() {
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();
@@ -1689,6 +1671,29 @@ void GaiaAgent::onTurnStart() {
         const bool offer = !compact || options_.maxHelpers > 0;
         if (toolRegistry().isEnabled("delegate_task") != offer) toolRegistry().setEnabled("delegate_task", offer);
     }
+}
+
+void GaiaAgent::onTurnStart() {
+    {
+        std::lock_guard<std::mutex> lock(egressMu_);
+        egress_.reset();
+        egressNoted_ = 0;
+    }
+    if (!mcpNotice_.empty() && mcpNotice_ != mcpNoticeShown_) {
+        console().printWarning(mcpNotice_);
+        mcpNoticeShown_ = mcpNotice_;
+    }
+    turnEraseCount_.reset();
+    if (memory_ && !memoryOff() && !memoryPrivate()) {
+        try {
+            turnEraseCount_ = memory_->eraseCount();
+        } catch (const std::exception& e) {
+            std::cerr << "gaiacpp: could not read memory erase_count: " << e.what() << std::endl;
+        }
+    }
+    // A page read last turn may have changed, and fetching it again is the user's call.
+    webPages_->clear();
+    refreshPromptTools();
     {
         std::lock_guard<std::mutex> lock(helperMu_);
         helperTotals_ = HelperTotals{};
@@ -1733,6 +1738,33 @@ std::tm GaiaAgent::turnLocalTime() const {
     localtime_r(&now, &local);
 #endif
     return local;
+}
+
+bool GaiaAgent::primeLocalPrefix() {
+    const auto cfg = config();
+    auto& server = lemonade();
+    if (!isLoopbackUrl(server.baseUrl()) || cfg.modelId.empty()) return false;
+    const auto recipes = recipesInCatalog(cfg.modelId, server.listModels(true).dump());
+    if (recipes.empty() || !std::all_of(recipes.begin(), recipes.end(),
+            [](const std::string& recipe) { return recipe == "llamacpp"; })) return false;
+    if (!server.checkModelLoaded(cfg.modelId)) return false;
+
+    refreshPromptTools();
+    rebuildSystemPrompt();
+    // llama.cpp reuses only the matching token prefix. The real turn still builds its
+    // entire prompt, including current tools, permissions, history and voice instructions.
+    json body = {{"model", cfg.modelId}, {"max_tokens", 1}, {"cache_prompt", true},
+                 {"messages", json::array({{{"role", "system"}, {"content", systemPrompt()}},
+                                          {{"role", "user"}, {"content", "."}}})}};
+    if (cfg.useNativeToolCalls()) {
+        auto schemas = toolRegistry().buildOpenAiToolSchemas();
+        if (!schemas.empty()) {
+            body["tools"] = std::move(schemas);
+            body["tool_choice"] = cfg.toolChoice;
+        }
+    }
+    server.chatCompletions(body, 30);
+    return true;
 }
 
 json GaiaAgent::processVoiceQuery(const std::string& text, int maxSteps) {

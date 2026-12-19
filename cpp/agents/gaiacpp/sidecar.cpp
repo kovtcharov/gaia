@@ -837,7 +837,7 @@ private:
 
     // Build (or rebuild, when the chat's folders or attached documents changed) the session's agent.
     // Only called while the session holds its busy flag.
-    void ensureAgent(Session& s, const ModelServer& server) {
+    void ensureAgent(Session& s, const ModelServer& server, bool priming = false) {
         const std::set<std::string> roots = s.effectiveRoots();
         // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
         if (s.agent && s.builtWith == roots && !s.agent->mcpSettingsChanged()) {
@@ -904,7 +904,15 @@ private:
         if (!s.shell) s.shell = BashTools::newSession();
         o.shell = s.shell;
         Session* raw = &s;
-        auto agent = std::make_unique<GaiaAgent>(cfg, o);
+        // A new chat chooses its folders later. End the cached prefix before the
+        // environment so a recurrent model need not rewind past a different folder list.
+        struct PrefixAgent final : GaiaAgent {
+            using GaiaAgent::GaiaAgent;
+            std::string getSystemPromptTail() const override { return {}; }
+        };
+        std::unique_ptr<GaiaAgent> agent;
+        if (priming) agent = std::make_unique<PrefixAgent>(cfg, o);
+        else agent = std::make_unique<GaiaAgent>(cfg, o);
         agent->setMemorySessionId(s.temporary ? "" : s.id);
         s.launchEffort = agent->config().reasoningEffort;  // GAIA_REASONING_EFFORT, read by the constructor
         // The constructor applies GAIA_BASE_URL and GAIA_CONTEXT_SIZE; the launch flags beat them.
@@ -917,7 +925,7 @@ private:
             agent->setConfig(pinned);
         }
         s.launchCtx = agent->config().contextSize;
-        agent->connectUserMcpServers();
+        if (!priming) agent->connectUserMcpServers();
         agent->setPathAccessPrompt([this, raw](const std::string& path) { return askForPath(*raw, path); });
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
@@ -1284,6 +1292,31 @@ private:
             if (!admit(req, res, true)) return;
             skillsList(res);
         });
+        server_.Post("/v1/gaia/prime", [this](const httplib::Request& req, httplib::Response& res) {
+            if (!admit(req, res, true)) return;
+            const auto body = json::parse(req.body, nullptr, false);
+            if (!body.is_object() || !body.contains("model") || !body["model"].is_string() ||
+                body["model"].get_ref<const std::string&>().empty()) {
+                return sendDetail(res, 422, "Expected a model name.");
+            }
+            std::unique_lock<std::timed_mutex> lock(turnsMu_, std::try_to_lock);
+            if (!lock) return sendJson(res, 200, {{"primed", false}});
+            try {
+                const auto server = modelServer();
+                if (!isLoopbackUrl(server.baseUrl)) return sendJson(res, 200, {{"primed", false}});
+                Session scratch;
+                scratch.temporary = true;
+                ensureAgent(scratch, server, true);
+                auto cfg = scratch.agent->config();
+                cfg.modelId = body["model"].get<std::string>();
+                cfg.nativeToolCalls = NativeToolCalls::Auto;
+                scratch.agent->setConfig(cfg);
+                sendJson(res, 200, {{"primed", scratch.agent->primeLocalPrefix()}});
+            } catch (const std::exception& e) {
+                std::cerr << "gaiacpp prefix warm-up failed: " << e.what() << "\n";
+                sendDetail(res, 503, "Could not prime the local model.");
+            }
+        });
         server_.Post("/v1/gaia/query", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             try {
@@ -1564,7 +1597,7 @@ private:
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
                                          {"reasoning_effort", true}, {"ctx_size", true},
-                                         {"turns_complete", true}, {"reply_style", true}}; }
+                                         {"turns_complete", true}, {"reply_style", true}, {"prime_prefix", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {

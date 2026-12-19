@@ -380,6 +380,7 @@ struct Start {
     std::string baseUrl;  // empty = the fixture's mock
     std::string model = "mock-model";
     bool streaming = false;
+    std::string featureTier;
     bool fullAccess = false;
     bool acceptEdits = false;
     bool preApproveTools = false;
@@ -428,6 +429,7 @@ protected:
         c.maxSteps = 6;
         c.llmRetries = 0;
         c.nativeToolCalls = s.nativeTools;
+        if (!s.featureTier.empty()) c.featureTier = s.featureTier;
         GaiaAgent::Options o;
         o.skills = false;
         o.webTools = s.webTools;
@@ -2281,6 +2283,31 @@ TEST_F(GaiacppStdio, MemoryDumpSaysWhenMemoryIsOff) {
     const json dump = json::parse(final["answer"].get<std::string>());
     EXPECT_EQ(dump["available"], false);
     EXPECT_FALSE(dump["reason"].get<std::string>().empty());
+}
+
+TEST_F(GaiacppStdio, WarmUpPrimesTheLocalPrefixWithoutAddingHistory) {
+    mock_.setModelsList(R"({"data":[{"id":"mock-model","recipe":"llamacpp"}]})");
+    mock_.pushResponse(answer("PRIME_SENTINEL_10623"));
+    mock_.pushResponse(answer("<spoken>Blue.</spoken>"));
+    Start compact;
+    compact.featureTier = "compact";
+    compact.memory = true;
+    start(compact);
+    ask(std::string("\0gaia:warm_up\0", 14));
+    EXPECT_EQ(waitTerminal(1).value("answer", ""), "warmed_up");
+    askRaw(R"({"gaia_query":"sky color","reply_style":"voice"})");
+    EXPECT_EQ(waitTerminal(2).value("answer", ""), "<spoken>Blue.</spoken>");
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const auto warm = json::parse(bodies.front());
+    const auto real = json::parse(bodies.back());
+    EXPECT_EQ(warm.at("max_tokens"), 1);
+    EXPECT_EQ(warm.at("cache_prompt"), true);
+    EXPECT_EQ(warm.at("messages").at(0), real.at("messages").at(0));
+    EXPECT_EQ(warm.at("tools"), real.at("tools"));
+    EXPECT_EQ(real.at("messages").size(), 2u);
+    EXPECT_EQ(bodies.back().find("PRIME_SENTINEL_10623"), std::string::npos);
+    finish();
 }
 
 TEST_F(GaiacppStdio, WarmUpLoadsALocalModel) {

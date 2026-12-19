@@ -148,3 +148,20 @@ Use a timestamped audio fixture with known last voiced sample. Correlate events 
 | Confirmed barge-in to audible stop | Proposed p95 under 150 ms. Also measure speech onset to confirmation so slow detection stays visible. |
 
 **Rollout** — Enable via negotiated support after the shared stack and native tests pass. Roll back by withdrawing the native capability while retaining typed chat, dictation where available and manual Read aloud. Update the agent comparison, chat guide and C++ sidecar limitations with verified behavior. Attach the matrix, latency results and remaining gaps to #702 when authorized. Complete the repository review chain and independent release journey before shipping.
+
+## Native first-turn cache benchmark
+
+Windows, local Qwen3.5-4B-GGUF through Lemonade and Vulkan llama.cpp, Moonshine streaming recognition, and Kokoro. Compare the Release binary at `517006b6cf` with the same build after prefix priming. Use a fresh chat and unload the chat model between trials to clear the prompt cache. Both binaries get the same startup warm-up opportunity before voice input. Each pair uses the same audio, model, tool configuration, and permissions.
+
+- Run the built Agent UI in headless Edge against the native sidecar. Use the existing new-chat warm-up, then open Voice mode and supply “What is twelve plus seven?” via a Chromium file microphone. The isolated profile marks setup complete and the test supplies the setup-ready response because an unrelated embedding model is missing.
+- Run the Bubble Tea startup warm-up and `/talk` loop with the native stdio client and daemon voice socket. Feed “What color is the sky on a clear day?” as timed PCM frames. Interrupt with Space after playback begins.
+- Record the voice session's `timing.total_ms` from detected speech end to first generated reply audio. Exclude the chime. Read first-token time and prompt reuse separately from the server log. Neither metric includes acoustic output delay. Warm-up durations come from each host and can include different parts of model loading.
+
+| Surface | Baseline first audio (s) | Primed first audio (s) | Mean reduction | Baseline warm-up (s) | Primed warm-up (s) |
+|---|---|---|---:|---|---|
+| Agent UI | 8.297, 8.984 | 3.047, 2.844 | 66% | 2.5, 2.8 | 8.9, 9.5 |
+| TUI | 8.359, 7.094 | 1.734, 1.781 | 77% | 3.73, 4.61 | 10.71, 9.85 |
+
+The server reported 91.7% prefix similarity for Agent UI and 94.0% for TUI. First-token times fell from 6.33–6.65 s to 1.06–1.07 s for Agent UI and from 6.34–6.44 s to 0.51–0.53 s for TUI. Priming shifts roughly six seconds of work into startup. These gains apply when that work finishes ahead of the question. The results do not establish faster cold launches.
+
+All four primed responses answered correctly, and both TUI interruptions stopped playback. One baseline TUI run used the generic spoken line instead of answering aloud. Both primed desktop replies included unnecessary filler and an emoji after the correct answer. The model sampled freely. These small samples check the path and cache behavior but cannot establish quality equivalence or p95 latency. Repeat with a wider task set, packaged desktop, real microphone, external connectors, and competing model loads before release.

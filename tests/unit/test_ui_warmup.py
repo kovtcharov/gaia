@@ -452,6 +452,33 @@ def test_a_catalog_cloud_model_is_never_warmed(monkeypatch):
     assert warmup._warm_new_chat_prefix(_EmptyDb()) is None
 
 
+def test_native_prefix_requires_capability_and_respects_cancellation(monkeypatch):
+    from types import SimpleNamespace
+
+    from gaia.daemon.sidecars import fetch
+    from gaia.ui.sidecar import daemon_client
+
+    cancel = threading.Event()
+    requests = []
+    features = {}
+    proxy = SimpleNamespace(
+        capabilities=lambda: features,
+        prime_prefix=lambda model: requests.append(model) or True,
+    )
+    handle = SimpleNamespace(program="gaiacpp", proxy=lambda **kwargs: proxy)
+    monkeypatch.setattr(fetch, "pinned_flagship", lambda: "gaiacpp")
+    monkeypatch.setattr(daemon_client, "acquire_handle", lambda agent: handle)
+    assert not warmup._prime_native_prefix("local", cancel)
+    features["prime_prefix"] = True
+    assert warmup._prime_native_prefix("local", cancel)
+    handle.program = "gaiapy"
+    assert not warmup._prime_native_prefix("local", cancel)
+    handle.program = "gaiacpp"
+    cancel.set()
+    assert not warmup._prime_native_prefix("local", cancel)
+    assert requests == ["local"]
+
+
 def test_a_sidecar_flagship_is_loaded_but_never_built(monkeypatch, caplog):
     """The Hub-installed flagship runs in its daemon sidecar; chat relays to it.
 

@@ -708,6 +708,7 @@ json StdioServer::warmUp() {
     try {
         write({{"type", "status"}, {"message", "Getting " + cfg.modelId + " ready"}});
         agent_.lemonade().ensureModelLoaded();
+        agent_.primeLocalPrefix();
     } catch (const std::exception& e) {
         return {{"type", "error"},
                 {"detail", std::string("Could not get the model ready ahead of time. Chat still works, but the "
