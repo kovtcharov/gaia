@@ -677,10 +677,13 @@ async def serve_voice_socket(websocket: WebSocket) -> None:
         await run_voice_socket(
             receive, send_json, make_session, accepts_mic_frames=False
         )
+    except WebSocketDisconnect as e:
+        # The TUI can close before the final event reaches the wire.
+        logger.debug("voice client disconnected during send: %s", e)
     finally:
         try:
             await websocket.close()
-        except RuntimeError as e:
+        except (RuntimeError, WebSocketDisconnect) as e:
             logger.debug("voice socket already closed: %s", e)
 
 

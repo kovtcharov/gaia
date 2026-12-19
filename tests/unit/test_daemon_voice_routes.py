@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""``/daemon/v1/voice/*`` — the TUI's voice host: mic, speaker, socket, auth.
+"""``/daemon/v1/voice/*`` â€” the TUI's voice host: mic, speaker, socket, auth.
 
 sounddevice and the Lemonade recognizer are faked: the tests pin the contract
 the TUI depends on (token auth, stable error codes, capture held while GAIA
@@ -17,7 +17,7 @@ import types
 
 import numpy as np
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocketDisconnect
 from fastapi.testclient import TestClient
 from starlette.testclient import WebSocketDenialResponse
 
@@ -605,3 +605,22 @@ def test_a_listed_mic_with_no_default_is_not_available():
     with pytest.raises(VoiceError) as e:
         voice_routes.require_microphone(sd)
     assert e.value.code == "mic_missing" and "default microphone" in str(e.value)
+
+
+def test_client_disconnect_during_final_send():
+    sent = []
+
+    class DepartedClient:
+        async def receive(self):
+            return {"type": "websocket.disconnect"}
+
+        async def send_json(self, event):
+            sent.append(event["type"])
+            raise WebSocketDisconnect(1006)
+
+        async def close(self):
+            sent.append("close")
+            raise WebSocketDisconnect(1006)
+
+    asyncio.run(voice_routes.serve_voice_socket(DepartedClient()))
+    assert sent == ["error", "closed", "close"]
