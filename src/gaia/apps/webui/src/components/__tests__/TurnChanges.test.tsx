@@ -4,12 +4,12 @@
 /** "Undo this turn" / "Review changes" under an answer (#5225). */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { TurnChanges } from '../TurnChanges';
 import { ChangesReview } from '../ChangesReview';
 import { DiffCard } from '../render/DiffCard';
 import { UndoHistorySettings } from '../settings/UndoHistorySettings';
-import { resetTurnChangesCache } from '../../hooks/useTurnChanges';
+import { refreshTurnChanges, resetTurnChangesCache } from '../../hooks/useTurnChanges';
 import { stripIsolates } from '../../i18n/registry';
 import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
@@ -40,6 +40,41 @@ afterEach(() => {
 });
 
 describe('TurnChanges', () => {
+    it('drops the previous undo confirmation when switching chats with matching message IDs', async () => {
+        vi.spyOn(api, 'listTurnChanges').mockImplementation(async (id) => ({
+            turns: [turn({ session_id: id, turn_id: id })],
+        }));
+        const view = render(<TurnChanges sessionId="first" messageId={7} />);
+        fireEvent.click(await screen.findByRole('button', { name: /Undo this turn/ }));
+        view.rerender(<TurnChanges sessionId="second" messageId={7} />);
+        expect(view.container).toBeEmptyDOMElement();
+        expect(await screen.findByRole('button', { name: /Undo this turn/ })).toBeInTheDocument();
+    });
+
+    it('reports a shared listing failure even when the first reader unmounted', async () => {
+        let fail!: (reason: Error) => void;
+        const pending = new Promise<never>((_, reject) => { fail = reject; });
+        const list = vi.spyOn(api, 'listTurnChanges').mockReturnValue(pending);
+        render(<TurnChanges sessionId="s1" messageId={7} />).unmount();
+        render(<TurnChanges sessionId="s1" messageId={7} />);
+        await act(async () => fail(new Error('offline')));
+        expect(screen.getByRole('note')).toBeInTheDocument();
+        expect(list).toHaveBeenCalledTimes(1);
+    });
+
+    it('evicts old listings under pressure while keeping mounted readers subscribed', async () => {
+        const list = vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [turn()] });
+        render(<TurnChanges sessionId="active" messageId={7} />);
+        await screen.findByText('Changed 2 files');
+        for (let i = 0; i < 100; i++) await refreshTurnChanges(String(i));
+        list.mockResolvedValue({ turns: [] });
+        await act(async () => { await refreshTurnChanges('active'); });
+        expect(screen.queryByText('Changed 2 files')).toBeNull();
+        list.mockClear();
+        render(<TurnChanges sessionId="0" messageId={7} />);
+        await waitFor(() => expect(list).toHaveBeenCalledWith('0'));
+    });
+
     it('renders nothing for a turn that changed no files', async () => {
         const list = vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [] });
         const { container } = render(<TurnChanges sessionId="s1" messageId={7} />);
