@@ -47,7 +47,11 @@ function load(sessionId: string): Promise<void> {
             const checked = expectShape(env, (r) => Array.isArray(r.folders), "chat's environment");
             if (entry.version === started) publish(sessionId, checked, null);
         })
-        .catch((err: unknown) => publish(sessionId, null, err instanceof Error ? err.message : String(err)))
+        .catch((err: unknown) => {
+            if (entry.version === started) {
+                publish(sessionId, null, err instanceof Error ? err.message : String(err));
+            }
+        })
         .finally(() => { entry.inFlight = null; });
     return entry.inFlight;
 }
