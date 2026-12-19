@@ -20,13 +20,24 @@ interface SessionEntry {
 }
 
 const cache = new Map<string, SessionEntry>();
+const MAX_CACHED_CHATS = 16;
+
+function trimCache() {
+    if (cache.size <= MAX_CACHED_CHATS) return;
+    for (const [id, entry] of cache) {
+        if (!entry.inFlight && !entry.listeners.size) cache.delete(id);
+        if (cache.size <= MAX_CACHED_CHATS) break;
+    }
+}
 
 function entryFor(sessionId: string): SessionEntry {
     let entry = cache.get(sessionId);
     if (!entry) {
         entry = { byMessage: new Map(), checked: new Set(), inFlight: null, listeners: new Set() };
-        cache.set(sessionId, entry);
+    } else {
+        cache.delete(sessionId);
     }
+    cache.set(sessionId, entry);
     return entry;
 }
 
@@ -45,7 +56,10 @@ function load(sessionId: string): Promise<void> {
             );
             entry.listeners.forEach((fn) => fn());
         })
-        .finally(() => { entry.inFlight = null; });
+        .finally(() => {
+            entry.inFlight = null;
+            trimCache();
+        });
     return entry.inFlight;
 }
 
@@ -74,24 +88,33 @@ export function useTurnChanges(sessionId: string, messageId: number) {
         let live = true;
         const read = () => { if (live) setChecked(true); };
         const entry = entryFor(sessionId);
-        const sync = () => setTurn(entry.byMessage.get(messageId) ?? null);
+        const sync = () => {
+            setTurn(entry.byMessage.get(messageId) ?? null);
+            setError(null);
+        };
         entry.listeners.add(sync);
         if (!entry.byMessage.has(messageId) && !entry.checked.has(messageId)) {
             entry.checked.add(messageId);
             load(sessionId).then(
-                () => { setError(null); read(); },
+                read,
                 (err: unknown) => {
                     // Let a later mount of this message try again.
                     entry.checked.delete(messageId);
-                    setError(requestErrorParam(err));
+                    if (live) setError(requestErrorParam(err));
                 },
             );
         } else {
             sync();
             // A remount can land while the listing it shares is still on its way.
-            (entry.inFlight ?? Promise.resolve()).then(read, () => undefined);
+            (entry.inFlight ?? Promise.resolve()).then(read, (err: unknown) => {
+                if (live) setError(requestErrorParam(err));
+            });
         }
-        return () => { live = false; entry.listeners.delete(sync); };
+        return () => {
+            live = false;
+            entry.listeners.delete(sync);
+            trimCache();
+        };
     }, [sessionId, messageId]);
 
     const refresh = useCallback(() => load(sessionId), [sessionId]);
