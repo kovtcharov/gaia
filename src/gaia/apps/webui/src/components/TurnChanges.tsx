@@ -23,7 +23,12 @@ interface TurnChangesProps {
 }
 
 /** "Undo this turn" and "Review changes" under an answer whose turn changed files. */
-export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
+export function TurnChanges(props: TurnChangesProps) {
+    // A reused message row must never carry an undo confirmation into another turn.
+    return <TurnActions key={`${props.sessionId}:${props.messageId}`} {...props} />;
+}
+
+function TurnActions({ sessionId, messageId }: TurnChangesProps) {
     const t = useT();
     const { turn, error: loadError, refresh } = useTurnChanges(sessionId, messageId);
     // An agent that keeps no record of a turn's changes (gaiacpp) simply shows nothing here.
