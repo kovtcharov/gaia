@@ -412,7 +412,10 @@ export class Journey {
         const sidecars = readJson(join(this.home, '.gaia', 'host', 'sidecars.json'));
         for (const entry of Array.isArray(sidecars) ? (sidecars as Array<{ agent_id?: string; pid?: number; argv?: string[] }>) : []) {
             if (entry.agent_id !== 'gaia' || typeof entry.pid !== 'number' || !alive(entry.pid)) continue;
-            return /(^|[\\/])gaiacpp(\.exe)?$/i.test(entry.argv?.[0] ?? '') ? 'gaiacpp' : 'gaiapy';
+            const program = entry.argv?.[0] ?? '';
+            // Release downloads carry a platform suffix (e.g. gaiacpp-windows-x64.exe).
+            if (GAIACPP && program === resolve(GAIACPP)) return 'gaiacpp';
+            return /(^|[\\/])gaiacpp(\.exe)?$/i.test(program) ? 'gaiacpp' : 'gaiapy';
         }
         return null;
     }
