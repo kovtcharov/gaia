@@ -155,6 +155,7 @@ for (const locale of ['en', 'ar']) {
         await expect.poll(() => distFromBottom(page), { timeout: 3_000 }).toBeLessThan(2);
         // The middle of the thumb, on a column of the list's own scrollbar that nothing else covers.
         const grip = await list(page).evaluate((el) => {
+            if (!(el instanceof HTMLElement)) throw new Error('Expected an HTML message list');
             const box = el.getBoundingClientRect();
             const gutter = el.offsetWidth - el.clientWidth;
             const rtl = getComputedStyle(el).direction === 'rtl';
