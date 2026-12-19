@@ -15,7 +15,7 @@ export function useTweened(value: number, ms = 150): number {
     const [shown, setShown] = useState(value);
     const from = useRef(value);
     useEffect(() => {
-        if (reduced || typeof requestAnimationFrame !== 'function') {
+        if (reduced || ms <= 0 || typeof requestAnimationFrame !== 'function') {
             from.current = value;
             setShown(value);
             return;
@@ -23,8 +23,9 @@ export function useTweened(value: number, ms = 150): number {
         const start = from.current;
         const began = performance.now();
         let frame = 0;
-        const step = (now: number) => {
-            const k = Math.min(1, (now - began) / ms);
+        const step = () => {
+            // The frame timestamp can predate this effect. Sample the same clock at both ends.
+            const k = Math.min(1, (performance.now() - began) / ms);
             const eased = 1 - (1 - k) ** 3;
             const next = start + (value - start) * eased;
             from.current = next;
