@@ -447,9 +447,11 @@ describe('Internet', () => {
         await waitFor(() => expect(screen.queryByText(/Offline: internet is off/)).not.toBeInTheDocument());
     });
 
-    it("keeps the user's change when an earlier read answers after it", async () => {
-        let answerLateRead: (env: typeof ENV) => void = () => {};
-        mocked.getEnvironment.mockReturnValueOnce(new Promise((resolve) => { answerLateRead = resolve; }));
+    it.each(['succeeds', 'fails'])("keeps the user's change when an earlier read %s after it", async (outcome) => {
+        let settle!: () => void;
+        mocked.getEnvironment.mockReturnValueOnce(new Promise((resolve, reject) => {
+            settle = () => outcome === 'fails' ? reject(new Error('stale read failed')) : resolve(ENV);
+        }));
         mocked.setInternet.mockResolvedValue({ ...ENV, internet: false });
         render(<EnvironmentSection sessionId={SID} busy={false} />);
         await waitFor(() => expect(mocked.getEnvironment).toHaveBeenCalled());
@@ -459,7 +461,8 @@ describe('Internet', () => {
         function Grab() { change = useSessionEnvironment(SID).change; return null; }
         render(<Grab />);
         await act(async () => { await change!(() => mocked.setInternet(SID, false)); });
-        await act(async () => { answerLateRead(ENV); });
+        await act(async () => { settle(); });
+        expect(screen.queryByText(/stale read failed/)).not.toBeInTheDocument();
         expect(screen.getByRole('switch', { name: 'Internet for this chat' })).toHaveAttribute('aria-checked', 'false');
     });
 
