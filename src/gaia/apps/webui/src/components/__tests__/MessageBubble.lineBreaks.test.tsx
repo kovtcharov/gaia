@@ -13,6 +13,28 @@ function breaks(content: string) {
 }
 
 describe('line breaks in an answer', () => {
+    it.each([
+        'First **bold** paragraph.\n\nSecond line\nwrapped.\n\nآخر فقرة',
+        'Intro\n\n1. one\n\n2. two',
+        'Intro\n\n```txt\nfirst\n\nlast\n```',
+        'Intro\n\n[Read more][guide]\n\n[guide]: https://example.org/',
+        'Intro\n\n> quote\n>\n> continues',
+        'First\n\n    indented\n\n    still code',
+    ])('preserves paragraph structure while streaming %s', (text) => {
+        const { container, rerender } = render(<RenderedContent content={text} isStreaming />);
+        const streaming = container.innerHTML;
+        rerender(<RenderedContent content={text} />);
+        expect(streaming).toBe(container.innerHTML);
+    });
+
+    it('handles a revised paragraph and a partial answer reset', () => {
+        const { container, rerender } = render(<RenderedContent content={'First\n\nLast'} isStreaming />);
+        rerender(<RenderedContent content={'Corrected\n\nLast word'} isStreaming />);
+        expect(container.textContent).toBe('Corrected\nLast word');
+        rerender(<RenderedContent content="" isStreaming />);
+        expect(container).toBeEmptyDOMElement();
+    });
+
     it('keeps "one item per line" on separate lines', () => {
         const c = breaks('1\n2\n3');
         expect(c.querySelectorAll('p.md-p')).toHaveLength(1);
