@@ -644,6 +644,7 @@ private:
     Options options_;
     bool dynamicTools_ = true;
     std::atomic<bool> desktopLookup_{false};
+    std::atomic<bool> settingsLookup_{false};
     std::atomic<bool> desktopLesson_{false};
     std::atomic<bool> flightLookup_{false};
     std::string completedToolAnswer() const override;

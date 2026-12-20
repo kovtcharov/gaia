@@ -71,6 +71,9 @@ const char* computerUseNeedsLargerModel();
 /// The system prompt's section while the tools are connected.
 const char* computerUsePrompt();
 
+/// Select the context only. The model chooses every read and change.
+bool desktopSettingsRequest(const std::string& request);
+
 /// True only for the managed comparison button with an issued reference format.
 bool gridButton(const std::string& ref);
 bool needsGridObservation(const json& args, const std::string& request);
