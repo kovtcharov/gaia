@@ -1892,15 +1892,23 @@ std::int64_t MemoryStore::saveDesktopWorkflow(const DesktopWorkflow& workflow, s
 std::optional<DesktopWorkflow> MemoryStore::desktopWorkflow(const std::string& app, const std::string& name) {
     const auto key = workflowKey(name);
     std::lock_guard<std::mutex> lock(mutex_);
+    auto owner = app;
+    if (owner.empty()) {
+        auto apps = db_->prepare("SELECT DISTINCT app FROM desktop_workflows WHERE name_key = ? LIMIT 2");
+        apps.bindAll(key);
+        if (!apps.step()) return std::nullopt;
+        owner = apps.columnText(0);
+        if (apps.step()) throw std::invalid_argument("Several apps have this workflow. Choose the app first.");
+    }
     auto q = db_->prepare("SELECT revision, name, format, steps FROM desktop_workflows "
                           "WHERE app = ? AND name_key = ? ORDER BY revision DESC LIMIT 1");
-    q.bindAll(app, key);
+    q.bindAll(owner, key);
     if (!q.step()) return std::nullopt;
     if (q.columnInt64(2) != kDesktopFormat || workflowKey(q.columnText(1)) != key)
         throw std::runtime_error("Invalid desktop workflow or unsupported version");
     auto steps = json::parse(q.columnText(3), nullptr, false);
-    checkDesktopSteps(app, steps);
-    return DesktopWorkflow{app, q.columnText(1), std::move(steps), q.columnInt64(0)};
+    checkDesktopSteps(owner, steps);
+    return DesktopWorkflow{owner, q.columnText(1), std::move(steps), q.columnInt64(0)};
 }
 
 bool MemoryStore::forgetDesktopWorkflow(const std::string& app, const std::string& name, std::int64_t revision) {

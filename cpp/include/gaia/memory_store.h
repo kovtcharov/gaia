@@ -150,6 +150,7 @@ public:
     /// Append a revision only if both the reviewed revision and the erase
     /// counter are current. A stale edit throws rather than replacing a newer one.
     std::int64_t saveDesktopWorkflow(const DesktopWorkflow& workflow, std::int64_t eraseCount);
+    /// An empty app resolves a unique name across apps and rejects ambiguity.
     std::optional<DesktopWorkflow> desktopWorkflow(const std::string& app, const std::string& name);
     /// Delete the reviewed workflow and its complete history. False for a stale revision.
     bool forgetDesktopWorkflow(const std::string& app, const std::string& name, std::int64_t revision);

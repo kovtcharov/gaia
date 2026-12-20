@@ -6,6 +6,7 @@
 // The server is tests/support/fake_gaia_cli, started the way the real one is.
 
 #include "../agents/gaiacpp/computer_use.h"
+#include "../agents/gaiacpp/desktop_lessons.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
@@ -2347,4 +2348,123 @@ TEST(ComputerUseAgentTest, NoDirectAppWorkerForUnattendedHosts) {
     options.unattended = true;
     GaiaAgent agent(rig.config(), options);
     EXPECT_FALSE(agent.toolRegistry().hasTool("pc_app"));
+}
+
+namespace {
+json lessonArgs(const std::string& action, const std::string& control = "") {
+    json args = {{"operation","workflow"}, {"app","app:editor"}, {"query","Review copy"}, {"value",action}};
+    if (!control.empty()) args["control"] = control;
+    return args;
+}
+
+json lessonTarget(const std::string& id) {
+    return {{"app","editor"}, {"window_class","Editor"}, {"control_type",50000},
+            {"automation_id",id}, {"label","Export " + id}, {"action","press"}};
+}
+}  // namespace
+
+TEST(DesktopLessonTest, ReplayAcrossAgentsOnlyDispatchesSavedTargets) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, reply{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    Rig rig;
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    options.memoryPath = (rig.dir / "memory.db").u8string();
+    auto cfg = rig.config();
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    int cards = 0;
+    auto ask = [&](const std::string&, const json&) { ++cards; return ToolConfirmResult::ALLOW_ONCE; };
+    auto turn = [&](GaiaAgent& agent, const std::string& request, const json& args) {
+        rig.mock.pushResponse(toolCall("pc_app", args));
+        if (args.contains("control")) rig.mock.pushResponse(answer("Draft ready."));
+        return agent.processQuery(request).at("result").get<std::string>();
+    };
+    {
+        GaiaAgent agent(cfg, options);
+        agent.toolRegistry().setConfirmCallback(ask);
+        reply.set(json{{"target",lessonTarget("review")}}.dump());
+        turn(agent, "Teach a desktop workflow called Review copy", lessonArgs("press","Export [abc]"));
+        ASSERT_TRUE(contains(rig.starts(),"capture_target"));
+        EXPECT_FALSE(MemoryStore(options.memoryPath).desktopWorkflow("editor","Review copy"));
+        EXPECT_TRUE(contains(turn(agent, "Save review copy.", lessonArgs("save")), "Saved to GAIA memory"));
+        ASSERT_TRUE(MemoryStore(options.memoryPath).desktopWorkflow("editor","Review copy"));
+    }
+    {
+        GaiaAgent agent(cfg, options);
+        agent.toolRegistry().setConfirmCallback(ask);
+        reply.set(json{{"confirmed",true}}.dump());
+        auto recall = lessonArgs("run");
+        recall.erase("app");
+        EXPECT_EQ(turn(agent, "Run review copy", recall), "Completed the saved step.");
+        EXPECT_EQ(rig.mock.receivedBodies().size(), 4u);
+        EXPECT_TRUE(contains(rig.starts(), "replay_target")) << rig.starts();
+        EXPECT_TRUE(contains(rig.starts(),"Export review"));
+        EXPECT_GE(cards, 2);
+    }
+}
+
+TEST(DesktopLessonTest, StopAtFirstUnconfirmedStepAndDoNotReplay) {
+    MemoryStore memory(":memory:");
+    memory.saveDesktopWorkflow({"editor","Review copy",{lessonTarget("one"),lessonTarget("two"),lessonTarget("three")}},
+                               memory.eraseCount());
+    DesktopLessons lessons;
+    const auto ready = [] { return true; };
+    int calls = 0;
+    auto worker = [&](const json& request) -> json {
+        EXPECT_EQ(request.at("operation"),"replay_target");
+        return {{"confirmed",++calls == 1}};
+    };
+    auto args = lessonArgs("run");
+    args["target"] = lessonTarget("injected");
+    args = DesktopLessons::validate(args);
+    EXPECT_FALSE(args.contains("target"));
+    auto run = [&](const std::string& text) { return lessons.handle(args,text,5,memory,ready,worker); };
+    EXPECT_TRUE(run("Do not run review copy").contains("error"));
+    EXPECT_EQ(calls,0);
+    const auto result = run("Run Review Copy.");
+    EXPECT_EQ(result.at("completed"),1);
+    EXPECT_EQ(result.at("step"),"Export two");
+    EXPECT_TRUE(run("Run review copy").contains("error"));
+    EXPECT_EQ(calls,2);
+}
+
+TEST(DesktopLessonTest, DraftRequiresReviewAndCannotSurviveClear) {
+    MemoryStore memory(":memory:");
+    DesktopLessons lessons;
+    auto send = [&](const json& args, long turn) {
+        return lessons.handle(DesktopLessons::validate(args),"Save Review copy",turn,memory,
+            [] { return true; }, [](const json&) -> json { return {{"target",lessonTarget("one")}}; });
+    };
+    const auto draft = send(lessonArgs("press","ref"),1);
+    EXPECT_EQ(draft.at("steps").size(),1u);
+    EXPECT_FALSE(draft.at("steps").front().contains("automation_id"));
+    EXPECT_TRUE(send(lessonArgs("save"),1).contains("error"));
+    memory.clearAll();
+    EXPECT_TRUE(send(lessonArgs("save"),2).contains("error"));
+    EXPECT_FALSE(memory.desktopWorkflow("editor","Review copy"));
+    EXPECT_THROW(DesktopLessons::validate(lessonArgs("type","ref")),std::invalid_argument);
+    EXPECT_THROW(DesktopLessons::validate(lessonArgs("run","ref")),std::invalid_argument);
+}
+
+TEST(DesktopLessonTest, UniqueNameRecallRejectsAmbiguousApps) {
+    MemoryStore memory(":memory:");
+    auto step = lessonTarget("one");
+    memory.saveDesktopWorkflow({"editor","Review copy",json::array({step})},memory.eraseCount());
+    ASSERT_EQ(memory.desktopWorkflow("", "Review copy")->app, "editor");
+    step["app"] = "another";
+    memory.saveDesktopWorkflow({"another","Review copy",json::array({step})},memory.eraseCount());
+    EXPECT_THROW(memory.desktopWorkflow("", "Review copy"),std::invalid_argument);
+    EXPECT_EQ(memory.desktopWorkflow("another", "Review copy")->app, "another");
+}
+
+TEST(DesktopLessonTest, OnlyAConfirmedSaveSupportsTheWorkflowReceipt) {
+    const std::string answer = "Saved to GAIA memory. You can run this workflow in a new chat.";
+    GaiaAgent::CallSeen call{"pc_app", lessonArgs("save"), R"({"saved":"Review copy"})", true};
+    const std::string request = "Save review copy.";
+    EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim(request, answer, {call}));
+    call.succeeded = false;
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(request, answer, {call}));
+    call.succeeded = true;
+    call.output = R"({"saved":"Other"})";
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(request, answer, {call}));
 }

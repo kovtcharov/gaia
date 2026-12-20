@@ -351,3 +351,54 @@ def test_learned_click_checks_live_hit_at_end_of_glide(replay, monkeypatch, chan
     p.focus_window.assert_not_called()
     p._pointer.show.assert_called_once()
     ui.pattern.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["new_window", "takeover", "next_turn", "none"])
+def test_replay_activates_once_then_preserves_project(replay, change):
+    p, ui, session, run = replay
+    session.apps.clear()
+    p.win.foreground.return_value = 88
+
+    def focus(hwnd, check):
+        check()
+        p.win.foreground.return_value = hwnd
+        return True
+
+    p.focus_window = Mock(side_effect=focus)
+
+    def act():
+        ui.walk.return_value = [
+            row(EXPORT, selected=ui.pattern.return_value.Invoke.call_count == 1)
+        ]
+
+    ui.pattern.return_value.Invoke.side_effect = act
+    record = asdict(capture())
+    assert run(target=record, _first_step=True, _turn=1)["confirmed"]
+    p.focus_window.assert_called_once()
+    if change == "new_window":
+        p.win.foreground.return_value = 11
+        p.win.top_windows.return_value = [11]
+    if change == "takeover":
+        p.input_guard.watch.return_value.side_effect = UserInterrupted("User input")
+    if change == "none":
+        assert run(target=record, _first_step=False, _turn=1)["confirmed"]
+        assert ui.pattern.return_value.Invoke.call_count == 2
+    else:
+        with pytest.raises(ComputerError):
+            run(
+                target=record,
+                _first_step=False,
+                _turn=2 if change == "next_turn" else 1,
+            )
+        ui.pattern.return_value.Invoke.assert_called_once()
+    p.focus_window.assert_called_once()
+
+
+def test_replay_never_focuses_ambiguous_project(replay):
+    p, ui, _, run = replay
+    p.focus_window = Mock()
+    p.win.top_windows.return_value = [10, 11]
+    with pytest.raises(Refused, match="single matching"):
+        run(target=asdict(capture()), _first_step=True)
+    p.focus_window.assert_not_called()
+    ui.pattern.assert_not_called()

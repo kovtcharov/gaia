@@ -118,18 +118,38 @@ class LearnedControl:
         return item
 
     @contextmanager
-    def bind(self, provider: ControlProvider):
+    def bind(self, provider: ControlProvider, *, activate=False, expected=None):
         """Issue a temporary address for one normal, authorized engine action."""
         if not provider.input_guard:
             raise Refused("Desktop input monitoring is unavailable.")
         check = provider.input_guard.begin()
         win = provider.win
-        hwnd = win.foreground()
+        if activate:
+            candidates = [
+                h
+                for h in win.top_windows()
+                if win.class_name(h) == self.window_class
+                and provider._window_app(h) == self.app
+            ]
+            if len(candidates) != 1:
+                raise Refused("Open a single matching app window for this workflow.")
+            hwnd = candidates[0]
+        else:
+            hwnd = win.foreground()
         if not hwnd or provider._require_visible(hwnd) != self.app:
             raise Refused("Bring the intended app window to the front.")
         window = provider._window_info(hwnd)
+        if expected is not None and window != expected:
+            raise Refused(
+                "The workflow window changed. Check the app before continuing."
+            )
         item = self.locate(provider, window)
         check()
+        if activate and win.foreground() != hwnd:
+            if not provider.focus_window(hwnd, check):
+                raise Refused("Could not bring the workflow window to the front.")
+            check()
+            provider._check_observed_window(window)
         if win.foreground() != hwnd:
             raise Refused("The selected app lost focus.")
         pinned = replace(item, replay=ReplayBinding(window, self.action, check))
