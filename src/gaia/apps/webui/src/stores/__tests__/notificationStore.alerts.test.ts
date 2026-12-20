@@ -68,6 +68,29 @@ describe('alert settings', () => {
     });
 });
 
+describe('dismissSessionPrompts', () => {
+    it('only publishes a change when a streamed chunk closes an open prompt', () => {
+        const other = prompt('other', 'b');
+        const answered = prompt('answered', 'a', { response: 'allow' });
+        useNotificationStore.setState({ notifications: [other, answered, prompt('open', 'a')] });
+        const { dismissSessionPrompts } = useNotificationStore.getState();
+        const changed = vi.fn();
+        const unsubscribe = useNotificationStore.subscribe(changed);
+        try {
+            dismissSessionPrompts('missing');
+            expect(changed).not.toHaveBeenCalled();
+            for (let i = 0; i < 100; i++) dismissSessionPrompts('a');
+            expect(changed).toHaveBeenCalledTimes(1);
+            const list = useNotificationStore.getState().notifications;
+            expect(list[0]).toBe(other);
+            expect(list[1]).toBe(answered);
+            expect(list[2].dismissed).toBe(true);
+        } finally {
+            unsubscribe();
+        }
+    });
+});
+
 describe('addNotification', () => {
     it('keeps one entry when a re-attached run replays the same prompt', () => {
         useNotificationStore.setState({ notifications: [] });

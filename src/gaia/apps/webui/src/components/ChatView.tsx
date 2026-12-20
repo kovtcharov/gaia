@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { Suspense, useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type ComponentProps, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
 import { Activity, Edit3, Download, EyeOff, Folder, Upload, ArrowDown, FolderSearch } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
@@ -152,16 +152,59 @@ function nextTask(fn: () => void): () => void {
 /** How long the note about the closed resource strip stays up. */
 export const RESOURCES_NOTE_MS = 12_000;
 
+function visibleStreamText(fullContent: string): string {
+    // Safety net: strip any tool-call JSON that leaked past the
+    // backend SSE filter (see sse_handler.py _TOOL_CALL_JSON_SUB_RE).
+    let cleaned = stripToolCallJson(fullContent).trim();
+    // Strip LLM JSON envelope ({"thought":"...", "answer":"..."} format).
+    // This handles the case where the entire response is wrapped in JSON.
+    cleaned = stripStreamingEnvelope(cleaned);
+    // During streaming, suppress trailing incomplete JSON blocks
+    // (e.g. {"thought":"partial... that haven't closed yet)
+    if (cleaned) {
+        const trailingBrace = cleaned.lastIndexOf('{');
+        if (trailingBrace > -1) {
+            const tail = cleaned.slice(trailingBrace);
+            if (/^\{\s*"(?:thought|answer|goal|tool)"/.test(tail) &&
+                (tail.match(/\{/g) || []).length > (tail.match(/\}/g) || []).length) {
+                cleaned = cleaned.slice(0, trailingBrace).trim();
+            }
+        }
+    }
+    return cleaned;
+}
+
+/** Keep per-frame text updates out of the transcript, composer and session panel. */
+function LiveAnswer({ sessionId, active, follow, ...props }: Omit<ComponentProps<typeof MessageBubble>, 'message'> & {
+    sessionId: string;
+    active: boolean;
+    follow: () => void;
+}) {
+    const content = useChatStore((s) => active ? s.streamingContent : '');
+    useLayoutEffect(() => {
+        if (content) follow();
+    }, [content, follow]);
+    return <MessageBubble {...props} message={{
+        id: -1, session_id: sessionId, role: 'assistant', content, created_at: '', rag_sources: null,
+    }} />;
+}
+
 export function ChatView({ sessionId }: ChatViewProps) {
     const t = useT();
     const researchMode = useResearchMode(sessionId);
+    const sessions = useChatStore((s) => s.sessions);
+    const messages = useChatStore((s) => s.messages);
+    const isStreaming = useChatStore((s) => s.isStreaming);
+    const agentSteps = useChatStore((s) => s.agentSteps);
+    const cards = useChatStore((s) => s.cards);
+    const isLoadingMessages = useChatStore((s) => s.isLoadingMessages);
+    const systemStatus = useChatStore((s) => s.systemStatus);
     const {
-        sessions, messages, setMessages, addMessage, removeMessage, removeMessagesFrom, updateSessionInList,
-        isStreaming, streamingContent, setStreaming, setStreamContent, clearStreamContent,
-        agentSteps, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps,
-        cards, appendCard, clearCards,
-        setDocuments, setShowFileBrowser, isLoadingMessages, setLoadingMessages,
-    } = useChatStore();
+        setMessages, addMessage, removeMessage, removeMessagesFrom, updateSessionInList,
+        setStreaming, setStreamContent, clearStreamContent,
+        addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps,
+        appendCard, clearCards, setDocuments, setShowFileBrowser, setLoadingMessages,
+    } = useChatStore.getState();
 
     const addNotification = useNotificationStore((s) => s.addNotification);
     const notificationPanelVisible = useNotificationStore((s) => s.showPanel);
@@ -292,12 +335,11 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const modelSwitching = useModelStore((s) => !!s.queued);
 
     // ── Streaming chunk buffer ──────────────────────────────────────
-    // Buffer SSE chunks in a ref and flush to the store via rAF.
-    // This limits React re-renders to ~60fps instead of once per chunk
-    // (which can be hundreds/sec), dramatically reducing DOM mutations
-    // and eliminating extension-triggered "runtime.lastError" floods.
+    // Show the first chunk on the next frame. Coalesce bursts after that
+    // so input and other windows get time between markdown renders.
     const streamBufferRef = useRef('');
     const streamRafRef = useRef<number | null>(null);
+    const lastPaintRef = useRef(0);
     const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     /** Timestamp of the last auto-scroll (used for throttling). */
     const lastScrollRef = useRef(0);
@@ -318,12 +360,20 @@ export function ChatView({ sessionId }: ChatViewProps) {
         [sessionId],
     );
 
-    const flushStreamBuffer = useCallback(() => {
+    const flushStreamBuffer = useCallback(function flush() {
         streamRafRef.current = null;
         if (isStale()) return; // don't flush into the now-active session's store
-        if (streamBufferRef.current) {
-            setStreamContent(streamBufferRef.current);
+        const displayed = useChatStore.getState().streamingContent;
+        if (!streamBufferRef.current) return;
+        const now = performance.now();
+        if (displayed && now - lastPaintRef.current < 50) {
+            streamRafRef.current = requestAnimationFrame(flush);
+            return;
         }
+        const content = visibleStreamText(streamBufferRef.current);
+        if (!content || content === displayed) return;
+        lastPaintRef.current = now;
+        setStreamContent(content);
     }, [setStreamContent, isStale]);
 
     // Load messages on mount, then poll for external changes (MCP, API)
@@ -443,7 +493,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     // Auto-scroll (throttled) — scrolls at most once per 100ms while
     // streaming, and also schedules a trailing scroll so the final chunk
     // is never missed.  Only fires when the user hasn't scrolled away.
-    useLayoutEffect(() => {
+    const followAnswer = useCallback(() => {
         if (!isNearBottomRef.current) return;
 
         const now = Date.now();
@@ -464,7 +514,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
         // Always schedule a trailing scroll so the very last update is caught
         if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
         scrollTimerRef.current = setTimeout(doScroll, THROTTLE_MS);
-    }, [messages, streamingContent, agentSteps, isStreaming, allRows]);
+    }, [isStreaming, userScrolling]);
+    useLayoutEffect(followAnswer, [messages, agentSteps, allRows, followAnswer]);
 
     // A new chat's first message left the box on the start screen, which sits where this one does.
     useLayoutEffect(() => {
@@ -871,7 +922,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 cancelAnimationFrame(streamRafRef.current);
                 streamRafRef.current = null;
             }
-            const content = streamBufferRef.current || useChatStore.getState().streamingContent;
+            const content = visibleStreamText(streamBufferRef.current) || useChatStore.getState().streamingContent;
             streamBufferRef.current = '';
             if (isStale()) return;
             const { steps, cards: cardsSnapshot } = snapshotTurn();
@@ -927,27 +978,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             updateLastAgentStep({ active: false, latencyMs: Date.now() - last.timestamp });
                         }
                     }
-                    // Safety net: strip any tool-call JSON that leaked past the
-                    // backend SSE filter (see sse_handler.py _TOOL_CALL_JSON_SUB_RE).
-                    let cleaned = stripToolCallJson(fullContent).trim();
-                    // Strip LLM JSON envelope ({"thought":"...", "answer":"..."} format).
-                    // This handles the case where the entire response is wrapped in JSON.
-                    cleaned = stripStreamingEnvelope(cleaned);
-                    // During streaming, suppress trailing incomplete JSON blocks
-                    // (e.g. {"thought":"partial... that haven't closed yet)
-                    if (cleaned) {
-                        const trailingBrace = cleaned.lastIndexOf('{');
-                        if (trailingBrace > -1) {
-                            const tail = cleaned.slice(trailingBrace);
-                            if (/^\{\s*"(?:thought|answer|goal|tool)"/.test(tail) &&
-                                (tail.match(/\{/g) || []).length > (tail.match(/\}/g) || []).length) {
-                                cleaned = cleaned.slice(0, trailingBrace).trim();
-                            }
-                        }
-                    }
-                    // Buffer chunks and flush to store at most once per frame (~60fps)
-                    // instead of triggering a React re-render on every single SSE chunk
-                    streamBufferRef.current = cleaned;
+                    // Keep all deltas for cancellation, but only scan the accumulated
+                    // answer for JSON once per displayed batch.
+                    streamBufferRef.current = fullContent;
                     if (streamRafRef.current === null) {
                         streamRafRef.current = requestAnimationFrame(flushStreamBuffer);
                     }
@@ -2120,16 +2153,11 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     {/* Gone the moment the finished answer is in the list, which takes its place as it stands. */}
                     {(isStreaming || !!openingShown) && (
                         <div className="streaming-bubble stream-active">
-                            <MessageBubble
-                                message={{
-                                    id: -1,
-                                    session_id: sessionId,
-                                    role: 'assistant',
-                                    content: (isStreaming && streamingContent) || '',
-                                    created_at: '',
-                                    rag_sources: null,
-                                }}
-                                isStreaming={isStreaming || !!openingShown}
+                            <LiveAnswer
+                                sessionId={sessionId}
+                                active={isStreaming}
+                                follow={followAnswer}
+                                isStreaming
                                 agentSteps={isStreaming ? agentSteps : NO_STEPS}
                                 agentStepsActive={isStreaming && agentSteps.some(s => s.active)}
                                 cards={isStreaming ? cards : NO_CARDS}

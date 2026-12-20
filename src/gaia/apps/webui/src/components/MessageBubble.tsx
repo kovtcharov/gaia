@@ -1290,6 +1290,24 @@ function parseMarkdown(options: MarkdownOptions, cacheKey: string | null): React
     return tree;
 }
 
+// A blank line ends a prose paragraph. Keep a single parse for lists, quotes,
+// indented blocks, links, code, HTML and math that can cross that boundary.
+const CROSS_PARAGRAPH = /[\x60~<$\[\r]|^(?:[ \t>+-]|\*(?!\*)|\d+[.)](?:\s|$))/m;
+
+const StreamingParagraph = React.memo(function StreamingParagraph({ text, plugins }: {
+    text: string;
+    plugins: PluggableList;
+}) {
+    return parseMarkdown({
+        remarkPlugins: plugins,
+        disallowedElements: DISALLOWED,
+        rehypePlugins: REHYPE_PLUGINS,
+        urlTransform: safeUrlTransform,
+        components: MARKDOWN_COMPONENTS,
+        children: text,
+    }, null);
+});
+
 export function RenderedContent({ content, sessionId = null, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null, file = false, keepIndent = false }: {
     content: string;
     /** The chat the content belongs to, so a file link it holds opens with that chat's grants. */
@@ -1314,14 +1332,24 @@ export function RenderedContent({ content, sessionId = null, showCursor, isStrea
     // A streaming reply changes every frame and a skill map is per-chat, so neither is kept.
     // Upload links carry the API base, which moves when the desktop app restarts the backend on a new port.
     const cacheKey = isStreaming || skills ? null : `${getApiBase()}\n${file ? 'f' : '-'}${keepIndent ? 'k' : '-'}${markdown}`;
-    const tree = useMemo(() => parseMarkdown({
-        remarkPlugins,
-        disallowedElements: DISALLOWED,
-        rehypePlugins: REHYPE_PLUGINS,
-        urlTransform: safeUrlTransform,
-        components: skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS,
-        children: markdown,
-    }, cacheKey), [remarkPlugins, skills, markdown, cacheKey]);
+    const tree = useMemo(() => {
+        if (isStreaming && !skills && !file && !keepIndent && markdown.includes('\n\n') && !CROSS_PARAGRAPH.test(markdown)) {
+            return markdown.split(/\n{2,}/).map((text, i) => (
+                <React.Fragment key={i}>
+                    {i > 0 && '\n'}
+                    <StreamingParagraph text={text} plugins={remarkPlugins} />
+                </React.Fragment>
+            ));
+        }
+        return parseMarkdown({
+            remarkPlugins,
+            disallowedElements: DISALLOWED,
+            rehypePlugins: REHYPE_PLUGINS,
+            urlTransform: safeUrlTransform,
+            components: skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS,
+            children: markdown,
+        }, cacheKey);
+    }, [remarkPlugins, skills, markdown, cacheKey, isStreaming, file, keepIndent]);
     if (!content && !showCursor) return null;
     if (!content && showCursor) return <span className="cursor" />;
 
