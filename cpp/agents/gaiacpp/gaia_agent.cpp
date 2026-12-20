@@ -956,6 +956,22 @@ bool panGridKeepingDates(const std::string& request) {
 // Never use this heuristic to grant or restrict operations.
 // Spoken English often expands "&" and omits punctuation. Only normalize
 // known sidebar labels in a single navigation request, never a setting value.
+// Only standalone navigation. "Select files" could mean attachments.
+std::string slackNavigationLabel(const std::string& request) {
+    if (request.size() > 180) return {};
+    auto text = detail::lowerAscii(detail::trim(request));
+    if (text.find("slack") == std::string::npos) return {};
+    static const std::regex action(
+        R"(^(?:please |can you |could you )?(in slack,? )?(click(?: on)?|select|go to|switch to) (?:the )?(home|files|activity|dms|direct messages)( tab)?( in slack)?(?: (?:with|using) (?:the |your )?mouse)?(?:,? and tell me (?:when|if) (?:it's|it’s|it is) selected)?[.?!]?$)");
+    std::smatch m;
+    if (!std::regex_match(text, m, action) || m[1].matched == m[5].matched ||
+        (m[2] == "select" && !m[4].matched)) return {};
+    if (m[3] == "home") return "Home";
+    if (m[3] == "files") return "Files";
+    if (m[3] == "activity") return "Activity";
+    return "DMs";
+}
+
 std::string settingsNavigationLabel(const std::string& request) {
     if (request.empty() || request.size() > 180) return {};
     const auto text = detail::lowerAscii(detail::trim(request));
@@ -1216,6 +1232,12 @@ void GaiaAgent::registerTools() {
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
             if (desktopLookup_ && !options_.scheduledDesktop) {
+                if (const auto tab = slackNavigationLabel(turnRequest()); !tab.empty()) {
+                    if (op != "click" || args.size() != 3 || detail::lowerAscii(args.value("app", "")) != "slack" ||
+                        detail::lowerAscii(args.value("query", "")) != detail::lowerAscii(tab) || !turnToolCalls().empty())
+                        throw std::invalid_argument("Use click only once with Slack and the requested tab.");
+                    return args;
+                }
                 if (const auto label = screenshotClickLabel(turnRequest()); !label.empty()) {
                     if (!settingsNavigationLabel(turnRequest()).empty()) {
                         const auto app = detail::lowerAscii(args.value("app", ""));
@@ -1643,13 +1665,17 @@ void GaiaAgent::registerTools() {
                     params["_turn"] = turnCount_;
                 }
                 if (args.at("operation") == "click" && desktopLookup_ && !options_.scheduledDesktop &&
-                    !args.contains("control") && !settingsNavigationLabel(turnRequest()).empty()) {
-                    return clickSettingsSection(settingsNavigationLabel(turnRequest()), [&](json step) -> json {
+                    !args.contains("control")) {
+                    auto dispatch = [&](json step) -> json {
                         if (isCancelled() || (unattendedCheck_ && unattendedCheck_()))
-                            return {{"status", "error"}, {"error", "Stopped before Settings input."}};
+                            return {{"status", "error"}, {"error", "Stopped before navigation input."}};
                         step["_turn"] = params.at("_turn");
                         return pipe->sendRequest("app.dispatch", step).at("result");
-                    });
+                    };
+                    if (const auto tab = slackNavigationLabel(turnRequest()); !tab.empty())
+                        return clickNamedTab("Slack", tab, dispatch);
+                    if (const auto section = settingsNavigationLabel(turnRequest()); !section.empty())
+                        return clickSettingsSection(section, dispatch);
                 }
                 if (args.at("operation") == "calculate") {
                     const auto request = detail::lowerAscii(turnRequest());
@@ -2870,6 +2896,10 @@ std::string GaiaAgent::getSystemPrompt() const {
                        "\nResume using pc_app once with operation calculate, app Calculator, value " + resume.expression +
                        ". It checks the live display and clicks only remaining buttons. Stop on error.";
         }
+        if (const auto tab = slackNavigationLabel(turnRequest()); !tab.empty())
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   "\nUse pc_app click once with app Slack and query '" + tab +
+                   "'. It locates the tab, clicks with the mouse if needed and verifies selection.";
         if (const auto label = settingsNavigationLabel(turnRequest()); !label.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app click once with app Settings and query 'visual label " + label +
@@ -3807,6 +3837,7 @@ enum class DesktopRoute { General, Native, Flights };
 DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<Message>& history, bool webEnabled) {
     if (request.empty() || request.size() > 512) return DesktopRoute::General;
     if (!calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
+        !slackNavigationLabel(request).empty() ||
         desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
         !wheelDirection(request).empty()) return DesktopRoute::Native;
     const auto text = detail::lowerAscii(detail::trim(request));
@@ -3980,6 +4011,22 @@ json GaiaAgent::nativeToolSchemas() const {
                 "If the label is unreadable, use an icon only if it is clearly identifiable. "
                 "For find/open use the app name.";
         }
+    }
+    if (const auto tab = slackNavigationLabel(turnRequest());
+        desktopLookup_ && !options_.scheduledDesktop && !tab.empty()) {
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            fn["description"] = "Check the Slack tab, click if needed and verify selection.";
+            auto& params = fn["parameters"];
+            params["properties"] = {
+                {"operation", {{"type", "string"}, {"enum", {"click"}}}},
+                {"app", {{"type", "string"}, {"enum", {"Slack"}}}},
+                {"query", {{"type", "string"}, {"enum", {tab}}}}};
+            params["required"] = {"operation", "app", "query"};
+            params["additionalProperties"] = false;
+        }
+        return schemas;
     }
     if (const auto label = screenshotClickLabel(turnRequest());
         desktopLookup_ && !options_.scheduledDesktop && !label.empty()) {
@@ -4188,6 +4235,10 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     if (desktopLookup_ && !options_.scheduledDesktop && !settingsNavigationLabel(turnRequest()).empty() &&
         error == "More than one visual match. Specify a longer label.")
         return "I couldn't distinguish the Settings section from another label. I didn't click.";
+    if (error == "No unique enabled tab.")
+        return "I couldn't identify a single matching tab in Slack. I didn't click.";
+    if (error == "Tab selection was not verified.")
+        return "I couldn't confirm the tab selection in Slack. I didn't repeat the click.";
     if (error == "No unique clickable Settings section in the window image.")
         return "I couldn't verify a single clickable section in Settings. I didn't click.";
     if (error == "Settings selection was not verified.")
@@ -4282,6 +4333,15 @@ std::string GaiaAgent::completedToolAnswer() const {
             return "Scrolled " + target + direction + " one notch.";
         if (result["moved"] == false && result["edge"] == (direction == "up" ? "top" : "bottom"))
             return direction == "up" ? "Already at the top." : "Already at the bottom.";
+        return {};
+    }
+    if (const auto tab = slackNavigationLabel(turnRequest()); !tab.empty() &&
+        last.args.value("operation", "") == "click") {
+        auto r = json::parse(last.output, nullptr, false);
+        if (r.is_object() && !r.contains("error") && !r.contains("unconfirmed_change") &&
+            r["confirmed"] == true && r["now"] == "selected")
+            return "The " + tab + (r["already_selected"] == true ? " tab is already selected" : " tab is selected") +
+                   " in Slack.";
         return {};
     }
     if (last.args.value("operation", "") == "click") {
@@ -4559,7 +4619,7 @@ void GaiaAgent::onTurnStart() {
                               "mcp_gaia-computer_pc_set", "mcp_gaia-computer_pc_batch",
                               "mcp_gaia-computer_pc_wait", "search_tools", "read_tool_output"};
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
-            (!screenshotClickLabel(turnRequest()).empty() ||
+            (!slackNavigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
              !runningAppName(turnRequest()).empty() || inspectDesktopOnly(turnRequest()) ||
              !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
              !calculatorExpression(turnRequest()).empty() ||
@@ -9526,6 +9586,9 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
     if (desktopLookup_ && turnToolCalls().empty() && !wheelApp_.empty() && !isCancelled())
         return "The user chose the " + wheelPane_ + " pane. No action ran this turn. Call pc_app scroll with app " +
                wheelApp_ + " and value " + wheelDirection_ + ". The harness supplies the pane.";
+    if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
+        !slackNavigationLabel(turnRequest()).empty())
+        return "No tab checked. Use pc_app click with Slack and the requested tab.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && !screenshotClickLabel(turnRequest()).empty() &&
         turnToolCalls().empty())
         return "No click occurred. Use controls with the requested visual label, then click the returned target once.";
