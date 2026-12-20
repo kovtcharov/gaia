@@ -3291,7 +3291,7 @@ namespace {
 enum class DesktopRoute { General, Native, Flights };
 DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<Message>& history, bool webEnabled) {
     if (request.empty() || request.size() > 512) return DesktopRoute::General;
-    if (!calculatorExpression(request).empty() || desktopInventoryHint(request)) return DesktopRoute::Native;
+    if (!calculatorExpression(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request)) return DesktopRoute::Native;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|where is|select|switch|click|press|toggle|which apps|what apps|list)\b)");
     static const std::regex target(R"(\b(button|checkbox|check box|menu item|text field|toolbar|desktop apps?|installed apps|running apps|view|tab|navigation|apps are running)\b)");
