@@ -1190,6 +1190,8 @@ export const enMessages = {
     'activity.desktop_click.done': 'Clicked control',
     'activity.desktop_press.active': 'Pressing button',
     'activity.desktop_press.done': 'Pressed button',
+    'activity.volumeChecked': 'Checked volume',
+    'activity.nightLightChecked': 'Checked Night Light',
     'activity.volumeChecking': 'Checking volume',
     'activity.nightLightChecking': 'Checking Night Light',
     'activity.volumeChanging': 'Adjusting volume',
