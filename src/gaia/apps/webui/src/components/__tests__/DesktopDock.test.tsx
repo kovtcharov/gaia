@@ -84,3 +84,11 @@ it('keeps workflow review in chat and moves aside for replay', async () => {
     expect((await screen.findByRole('status')).textContent).toContain('Running saved steps');
     expect(dock).toHaveBeenLastCalledWith(true);
 });
+
+it('names the Settings action without displaying the entered value in the dock', async () => {
+    const detail = JSON.stringify({ operation: 'type', app: 'Settings', control: 'Volume [123456abcdef]', value: 'private' });
+    render(<DesktopDock {...props} steps={[{ ...step, detail }]} />);
+    const status = await screen.findByRole('status');
+    expect(status.textContent).toContain('Adjusting volume');
+    expect(status.textContent).not.toMatch(/private|123456abcdef/);
+});
