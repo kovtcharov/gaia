@@ -17,6 +17,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
+import { once } from "node:events";
+import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import fs from "node:fs";
 import os from "node:os";
@@ -95,9 +97,23 @@ function waitExit(child, timeoutMs) {
   });
 }
 
+test("allocating backend ports leaves a neighboring listener alone", async () => {
+  const neighbor = net.createServer((socket) => socket.end("still here"));
+  neighbor.listen(0, "127.0.0.1");
+  await once(neighbor, "listening");
+  try {
+    const { port } = neighbor.address();
+    for (let i = 0; i < 32; i++) assert.notEqual(await findFreePort(), port);
+    const client = net.connect(port, "127.0.0.1");
+    const [data] = await once(client, "data");
+    assert.equal(data.toString(), "still here");
+  } finally {
+    neighbor.close();
+  }
+});
+
 test("killBackend terminates a cooperative SIGTERM-responsive child", async () => {
-  // Harmless long-running process; sleep exits cleanly on SIGTERM.
-  const child = spawn("sleep", ["300"], { stdio: "ignore" });
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore", windowsHide: true });
   assert.ok(child.pid, "child should have a pid");
   // Pre-register the exit promise so we never miss the event.
   const exitPromise = waitExit(child, 4000);
@@ -116,25 +132,29 @@ test("killBackend terminates a cooperative SIGTERM-responsive child", async () =
   );
 });
 
-test("killBackend escalates to SIGKILL when SIGTERM is trapped/ignored", async () => {
-  // Shell trap: ignore SIGTERM, sleep long. SIGKILL is the only way out.
+test("killBackend stops a child that handles SIGTERM without exiting", async () => {
   const child = spawn(
-    "bash",
-    ["-c", "trap '' TERM; sleep 300"],
-    { stdio: "ignore" }
+    process.execPath,
+    ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000); process.send('ready'); process.disconnect();"],
+    { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true }
   );
   assert.ok(child.pid, "child should have a pid");
+  await once(child, "message");
   const exitPromise = waitExit(child, 5000);
-  // Give bash a beat to install the trap before we signal.
-  await delay(150);
 
   const start = Date.now();
-  await killBackend(child.pid, { log: () => {}, error: () => {} });
+  const result = await killBackend(child, { log: () => {}, error: () => {} });
   // port-manager waits 3s on SIGTERM then SIGKILLs; give a small buffer.
   const { exited, signal } = await exitPromise;
   const elapsed = Date.now() - start;
 
-  assert.equal(exited, true, "child should have been killed via SIGKILL");
+  assert.equal(exited, true, "child should have exited");
+  assert.deepEqual(result.survivors, []);
+  // Windows uses TerminateProcess even for SIGTERM. A handler can't delay it.
+  if (process.platform === "win32") {
+    assert.ok(result.killed.includes(child.pid));
+    return;
+  }
   assert.ok(
     elapsed >= 2800,
     `elapsed=${elapsed}ms should reflect ~3s SIGTERM grace before SIGKILL`

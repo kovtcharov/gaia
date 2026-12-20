@@ -675,6 +675,8 @@ describe("a backend program the OS will not run", () => {
       return child;
     });
     await expect(result).rejects.toMatchObject(blocked);
+    // The backend binds IPv4. A different app can own ::1 on the same port.
+    expect(context.healthCheckUrl).toBe("http://127.0.0.1:4321/api/health");
     expect(recordBackend).not.toHaveBeenCalled();
     expect(context.spawnedBackendPort).toBeNull();
   });
