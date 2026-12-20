@@ -483,6 +483,16 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
+function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
+    const index = step.windowRegion;
+    if (index == null || !Number.isInteger(index) || index < 0 || index >= 9 || (step.count ?? 1) > 1) return;
+    const args = desktopArgs(step.detail);
+    const app = knownApp(args.app);
+    const region = 'activity.desktopRegion' + index;
+    if (app && visualLookup(args) && isMessageKey(region))
+        return t('activity.desktopMatched', { app, region: t(region) });
+}
+
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     const failure = desktopConnectorFailure(step, t);
@@ -494,6 +504,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         // A single completed tool row bypasses the grouped summary.
         if (step.success === true && !step.active && !step.skipped && !step.declined
             && !step.refused && !step.timedOut && !step.autoDeclined) {
+            const match = visualMatchLabel(step, t);
+            if (match) return match;
             const context = flightSummary(step);
             if (context) return t(context);
         }
@@ -952,6 +964,16 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         if (operations.includes('_workflow_draft') &&
             operations.every(op => op === '_find' || op === '_controls' || op === '_workflow_draft'))
             return t('activity.workflowDraftReady');
+        const lastRead = reads[reads.length - 1];
+        if (lastRead?.windowRegion != null) {
+            const app = knownApp(desktopArgs(lastRead.detail).app);
+            const discovery = reads.slice(0, -1).every(row => {
+                const args = desktopArgs(row.detail);
+                return args.operation === 'find' && knownApp(args.query) === app;
+            });
+            const match = discovery && visualMatchLabel(lastRead, t);
+            if (match) return match;
+        }
         const settings = settingsOutcomes(reads);
         if (settings) rows = settings;
         else if ((reads.length > 1 || (reads[0]?.count ?? 0) > 1)
