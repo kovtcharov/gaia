@@ -1274,6 +1274,7 @@ const messages: Messages = {
     'activity.desktopFind': 'فحص التطبيقات المثبتة',
     'activity.desktopScreen': 'قراءة الشاشة',
     'activity.desktopClickUnconfirmed': 'تعذّر التحقق من النقرة',
+    'activity.windowUnclear': 'تعذّر تحديد النافذة',
     'activity.desktopCondition': 'لم يتحقق الشرط',
     'activity.desktopStopped': 'توقف عند الخطوة {n} من أصل {total}',
     'activity.desktopStepsUnconfirmed': 'تعذّر التحقق من خطوات سطح المكتب',
