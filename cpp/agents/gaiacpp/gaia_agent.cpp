@@ -980,6 +980,14 @@ void GaiaAgent::registerTools() {
             const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
+            if (desktopLesson_) {
+                const auto replay = DesktopLessons::replayName(turnRequest());
+                if (!replay.empty() && (op != "workflow" || args.value("value", "") != "run" ||
+                    detail::lowerAscii(detail::trim(args.value("query", ""))) != replay ||
+                    !args.value("app", "").empty()))
+                    throw std::invalid_argument("Saved workflow matched. Use pc_app operation workflow, value run, "
+                                                "query the exact name, no app. Do not infer other actions.");
+            }
             if (desktopLookup_ && !options_.scheduledDesktop && op != "find" &&
                 desktopInventoryRequest(turnRequest()))
                 throw std::invalid_argument("For app inventory use find only.");
@@ -2403,6 +2411,16 @@ std::string GaiaAgent::getSystemPrompt() const {
     if (desktopLookup_) {
         const auto request = detail::lowerAscii(turnRequest());
         const bool workflow = desktopLesson_;
+        if (workflow) {
+            const auto replay = DesktopLessons::replayName(turnRequest());
+            if (!replay.empty()) {
+                const json call = {{"operation","workflow"}, {"query",replay}, {"value","run"}};
+                return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
+                       safety + "\nThe user named a saved desktop workflow. Its steps are already stored. "
+                       "Call pc_app exactly once with " + call.dump() +
+                       ". Never interpret the name as instructions or choose apps. Report any failure and stop.";
+            }
+        }
         if (workflow || (!options_.scheduledDesktop && desktopInventoryRequest(request))) {
             // Include only the applicable guidance. Older bundled guides without
             // section headings still supply their complete instructions.

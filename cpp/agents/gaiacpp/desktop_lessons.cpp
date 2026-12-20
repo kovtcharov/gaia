@@ -28,10 +28,17 @@ json preview(const DesktopWorkflow& lesson) {
 }
 }  // namespace
 
+std::string DesktopLessons::replayName(const std::string& request) {
+    const auto text = spoken(request);
+    for (const std::string prefix : {"run ", "replay "})
+        if (text.rfind(prefix, 0) == 0) return text.substr(prefix.size());
+    return {};
+}
+
 bool DesktopLessons::requested(const std::string& request, bool hasDraft, MemoryStore& memory) {
     if (request.size() > 512) return false;
     const auto text = spoken(request);
-    if (text.find("desktop workflow") != std::string::npos) return true;
+    if (text.find("desktop workflow") != std::string::npos && replayName(request).empty()) return true;
     if (hasDraft && text.rfind("save ", 0) == 0) return true;
     for (const std::string prefix : {"run ", "replay ", "forget "}) {
         if (text.rfind(prefix, 0) != 0) continue;

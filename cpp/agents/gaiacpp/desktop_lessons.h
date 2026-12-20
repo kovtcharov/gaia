@@ -16,6 +16,7 @@ public:
     using Dispatch = std::function<json(const json&)>;
     using Available = std::function<bool()>;
     static bool requested(const std::string& request, bool hasDraft, MemoryStore& memory);
+    static std::string replayName(const std::string& request);
     static json validate(const json& args);
     json handle(const json& args, const std::string& request, long turn,
                 MemoryStore& memory, const Available& available, const Dispatch& dispatch);

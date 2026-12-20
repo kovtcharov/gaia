@@ -2403,6 +2403,32 @@ TEST(DesktopLessonTest, ReplayAcrossAgentsOnlyDispatchesSavedTargets) {
     }
 }
 
+TEST(DesktopLessonTest, SpokenReplayCannotTurnIntoUnrelatedAppLaunch) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, reply{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    Rig rig;
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    options.memoryPath = (rig.dir / "memory.db").u8string();
+    MemoryStore memory(options.memoryPath);
+    memory.saveDesktopWorkflow({"editor","Morning Check",json::array({lessonTarget("one")})},memory.eraseCount());
+    auto cfg = rig.config();
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, options);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    reply.set(json{{"confirmed",true}}.dump());
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation","open"},{"query","Weather"}}));
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation","workflow"},{"query","morning check"},{"value","run"}}));
+    const auto result = agent.processQuery("Run Morning Check.");
+    EXPECT_FALSE(contains(rig.starts(), "Weather")) << rig.starts();
+    EXPECT_TRUE(contains(rig.starts(), "replay_target")) << rig.starts();
+    EXPECT_EQ(result.at("result"), "Completed the saved step.");
+    EXPECT_TRUE(DesktopLessons::requested("Replay Morning Check!",false,memory));
+    EXPECT_FALSE(DesktopLessons::requested("Run Morning Check and open Weather",false,memory));
+}
+
 TEST(DesktopLessonTest, StopAtFirstUnconfirmedStepAndDoNotReplay) {
     MemoryStore memory(":memory:");
     memory.saveDesktopWorkflow({"editor","Review copy",{lessonTarget("one"),lessonTarget("two"),lessonTarget("three")}},
