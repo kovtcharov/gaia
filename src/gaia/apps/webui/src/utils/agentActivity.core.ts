@@ -52,7 +52,7 @@ function operationKey(args: Record<string, unknown>): string {
         return ['save', 'run', 'discard', 'review', 'forget'].includes(action) ? '_workflow_' + action : '';
     }
     if (op === 'launch') return '_open';
-    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'drag', 'dismiss', 'calculate', 'expand', 'collapse'].includes(op)
+    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'drag', 'reorder', 'dismiss', 'calculate', 'expand', 'collapse'].includes(op)
         ? '_' + op : '';
 }
 
@@ -92,6 +92,14 @@ export function desktopConnectorFailure(step: AgentStep | undefined, t: Translat
             }
         }
     }
+}
+
+function tabOrderFailure(step: AgentStep, t: Translate): string | undefined {
+    if (step.tool !== 'pc_app' || step.success !== false || step.active
+        || desktopOperation(step.detail) !== '_reorder') return;
+    const text = step.result?.trim().replace(/^error: /, '');
+    if (text === 'A tab is covered or the pointer would hit another control.') return t('activity.desktopTabCovered');
+    if (text === 'Choose two tabs in the same window.') return t('activity.desktopTabsSeparate');
 }
 
 function desktopUnconfirmed(step: AgentStep): boolean {
@@ -385,6 +393,10 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
                 activeLabel: ref('activity.desktopLookingFor', { app }),
             };
         }
+        if (op === '_drag' && knownApp(args.app) !== 'Paint') return {
+            label: ref('activity.desktopPointerDrag.done'),
+            activeLabel: ref('activity.desktopPointerDrag.active'),
+        };
         if (op === '_click') {
             const app = knownApp(args.app);
             if (app && app !== 'Chrome' && app !== 'Settings') return {
@@ -514,7 +526,7 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
 
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
-    const failure = desktopConnectorFailure(step, t);
+    const failure = tabOrderFailure(step, t) ?? desktopConnectorFailure(step, t);
     if (failure) return failure;
     if (desktopUnconfirmed(step)) return desktopOperation(step.detail) === '_click'
         ? t('activity.desktopClickUnconfirmed') : t('activity.desktopUnconfirmed');
@@ -893,6 +905,11 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
             if (unnamed || (app && app !== name)) return;
             app = name;
         }
+        if (args.operation === 'reorder' && row === rows[rows.length - 1]
+            && located && !performed && !rejected && !failures && !dragRejected
+            && row.success === true && (row.count ?? 1) === 1) {
+            return t('activity.desktop_reorder.done');
+        }
         // A rejected, missing reference sent no mouse input. Fold it only
         // after another inspection and a confirmed drag in the same app.
         if (args.operation === 'drag' && app === 'Paint' && row.success === false
@@ -975,7 +992,7 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     for (let i = rows.length - 1; i >= 0; i--) {
         if (rows[i].type === 'thinking') continue;
-        const failure = desktopConnectorFailure(rows[i], t);
+        const failure = tabOrderFailure(rows[i], t) ?? desktopConnectorFailure(rows[i], t);
         if (failure) return failure;
         if (desktopUnconfirmed(rows[i])) return toolRowText(rows[i], t);
         break;
