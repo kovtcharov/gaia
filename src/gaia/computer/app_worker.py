@@ -46,7 +46,7 @@ class AppSession:
         self.pc = computer
         self.apps = set()
         self.workflow_context = None
-        self.drag_attempts = set()
+        self.pending_drag = False
         self.interrupted_launch = None
         self.listed = {}
         self.site = None
@@ -736,7 +736,7 @@ class AppSession:
         if "_turn" in request and self.turn != request["_turn"]:
             self.pending_shifts.clear()
             self.turn = request["_turn"]
-            self.drag_attempts.clear()
+            self.pending_drag = False
             self.grid_pending = False
             self.grid_baseline = None
             self.refresh_attempted = False
@@ -1480,16 +1480,19 @@ class AppSession:
                 # alias for this control even when confirmation times out.
                 self.listed = {k: v for k, v in self.listed.items() if v[3] != raw}
             if op == "drag":
-                key = (owner, args["value"])
-                if key in self.drag_attempts:
-                    raise Refused("Already attempted this drag. Inspect the canvas instead.")
-                self.drag_attempts.add(key)
+                if self.pending_drag:
+                    raise NotConfirmed("canvas", "drag", "new shape", "uncertain result")
+                self.pending_drag = True
             result = self.pc.act(
                 raw,
                 op,
                 args,
                 expected_toggle=previous[4] if op == "toggle" or toggle_click else None,
             )
+            if op == "drag":
+                if result.get("confirmed") is not True:
+                    raise NotConfirmed("canvas", "drag", "new shape", "uncertain result")
+                self.pending_drag = False
             result["address"] = control
             if (
                 owner == "managedchrome"
