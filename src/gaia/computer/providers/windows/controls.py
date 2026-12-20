@@ -172,6 +172,7 @@ SHORT_TEXT = 80
 TITLE_CHARS = 60
 MAX_WINDOWS = 4
 MAX_CONTROLS_PER_WINDOW = 400
+MAX_WALK_CONTROLS = MAX_CONTROLS_PER_WINDOW * 3
 #: Entries kept per window before its numbering starts a new generation.
 MAX_TABLE_ENTRIES = 4000
 #: How long an action gets to show its effect.
@@ -1664,7 +1665,7 @@ class _Uia:
             self.req,
         )
         out = []
-        for i in range(min(found.Length, MAX_CONTROLS_PER_WINDOW * 3)):
+        for i in range(min(found.Length, MAX_WALK_CONTROLS)):
             if i % 50 == 0:
                 self.cancel.check()
             el = found.GetElement(i)
@@ -2349,6 +2350,42 @@ class ControlProvider(Provider):
         self._check_window(hwnd)
         _, found, state = self._com(lambda ui: self._locate(ui, hwnd, gen, n, ident))
         return hwnd, app, found, state
+
+    def observe_window(self, window: WindowInfo) -> List[Tuple[Identity, bool]]:
+        """Read a complete control set for a freshly selected native window.
+
+        Learn mode must see duplicates, including those beyond the first page.
+        Do not publish partial scans or retain COM elements, values or text input.
+        """
+
+        def check():
+            if not window.app or not window.pid or window.app == "managedchrome":
+                raise Refused("Choose a native app window for this step.")
+            if self._require_visible(window.hwnd) != window.app:
+                raise Refused("The selected window belongs to another app.")
+            if (
+                window.hwnd not in self.win.top_windows(process_id=window.pid)
+                or self._window_info(window.hwnd) != window
+            ):
+                raise Refused("The selected window changed. Select it again.")
+            self._check_window(window.hwnd)
+
+        def read(ui):
+            rows = ui.walk(window.hwnd, listing=False)
+            if len(rows) >= MAX_WALK_CONTROLS:
+                raise Refused("Too many controls to verify a unique target.")
+            return [
+                (
+                    ident,
+                    state.get("enabled") is True and state.get("offscreen") is False,
+                )
+                for ident, state, _ in rows
+            ]
+
+        check()
+        controls = self._com(read)
+        check()
+        return controls
 
     def describe(self, address: str) -> Resource:
         hwnd, app, ident, state = self._current(address)
