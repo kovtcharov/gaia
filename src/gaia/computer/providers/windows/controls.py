@@ -1787,6 +1787,7 @@ class ControlProvider(Provider):
         self.calendar_ranges = None
         self.date_picker = None
         self.document_empty = False
+        self.title_bar_only = False
         self.flight_search = None
         self._pointer = TargetPointer()
         self._outline = WindowOutline()
@@ -1992,6 +1993,7 @@ class ControlProvider(Provider):
         self.calendar_ranges = None
         self.date_picker = None
         self.document_empty = False
+        self.title_bar_only = False
         self.flight_search = None
         self.bags_dialog = False
         if self.managed_site and query.partition(" ")[0] == "managedchrome":
@@ -2038,6 +2040,8 @@ class ControlProvider(Provider):
             self._outline.mark(open_[0].hwnd)
         for info in open_:
             out += self._find_in(info, plan.words)
+        if len(open_) != 1:
+            self.title_bar_only = False
         logger.debug(
             "control find: %d results from %d window(s), %.0f ms",
             len(out),
@@ -2096,6 +2100,15 @@ class ControlProvider(Provider):
                 break
             time.sleep(delay)
             gen, rows = self._com(lambda ui: self._list(ui, info, words))
+        # Some Electron windows publish only their non-client frame. The
+        # button class is stable across locales. Never infer this from a
+        # small result count or from the user's filtered labels.
+        self.title_bar_only = (
+            chromium
+            and info.app != "managedchrome"
+            and bool(rows)
+            and all(i.class_name == "WinCaptionButton" for _, i, _ in rows)
+        )
         if info.app == "managedchrome":
             from gaia.computer.providers.windows.managed_site import (
                 calendar_prices,
