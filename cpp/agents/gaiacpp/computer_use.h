@@ -73,6 +73,8 @@ const char* computerUsePrompt();
 
 /// Select the context only. The model chooses every read and change.
 bool desktopSettingsRequest(const std::string& request);
+/// Compact native app context for explicit Windows Settings requests.
+bool settingsAppRequest(const std::string& request);
 
 /// True only for the managed comparison button with an issued reference format.
 bool gridButton(const std::string& ref);
