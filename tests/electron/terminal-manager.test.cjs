@@ -447,11 +447,11 @@ describe("GAIA's own commands", () => {
       windowsPath: () => ({ machine: "C:\\Windows;.", user: "tools;%HOME%\\bin" }),
     });
     await ctx.enable();
-    ctx.agent.run("chat-1", spec({ pathPrepend: ["C:\\GAIA\\bin"] }));
+    const { runId } = ctx.agent.run("chat-1", spec({ pathPrepend: ["C:\\GAIA\\bin"] }));
     expect(ctx.pty.procs[0].options.env.Path.split(";")).toEqual(["C:\\GAIA\\bin", "C:\\app", "C:\\Windows", ".", "tools", "C:\\Users\\me\\bin"]);
-    ctx.agent.stop("chat-1", "t1");
-    await ctx.advance(0);
-    await ctx.agent.read("chat-1", "t1", 0);
+    // Stop consumes the final result. A second read races the removal of the run.
+    expect(await ctx.agent.stop("chat-1", runId)).toMatchObject({ running: false, stopped: true });
+    expect(ctx.agent.status("chat-1").liveRun).toBeNull();
     ctx.agent.run("chat-1", spec({ pathAbsoluteOnly: true }));
     const absolute = ctx.pty.procs[1].options.env.Path.split(";");
     expect(absolute).not.toContain(".");
