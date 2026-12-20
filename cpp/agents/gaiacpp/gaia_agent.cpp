@@ -3556,10 +3556,13 @@ DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<
         R"(^(?:please +)?(?:in +(?:microsoft +)?paint,? +)?(?:draw|drag|make) +.{0,48}\b(?:rectangle|oval)\b)");
     const bool drawingTool = std::regex_search(text, paintApp) &&
         (std::regex_search(text, paintTool) || std::regex_search(text, paintShape));
+    // A trailing no-save constraint on a canvas gesture needs no file tools.
+    static const std::regex leaveUnsaved(R"(\b(?:do not|don't|don’t) +save(?: +it)?[.! ]*$)");
+    const auto scope = drawingTool ? std::regex_replace(text, leaveUnsaved, "") : text;
     return (image || section || pointer || media || drawingTool || (inspect && std::regex_search(text, appContext)) ||
             ((std::regex_search(text, starts) || inspect) &&
              std::regex_search(text, target))) &&
-           !std::regex_search(std::regex_replace(text, claudeCode, "claude"), mixed)
+           !std::regex_search(std::regex_replace(scope, claudeCode, "claude"), mixed)
                ? DesktopRoute::Native : DesktopRoute::General;
 }
 
