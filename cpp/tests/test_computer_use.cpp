@@ -2427,6 +2427,22 @@ TEST(DesktopLessonTest, SpokenReplayCannotTurnIntoUnrelatedAppLaunch) {
     EXPECT_EQ(result.at("result"), "Completed the saved step.");
     EXPECT_TRUE(DesktopLessons::requested("Replay Morning Check!",false,memory));
     EXPECT_FALSE(DesktopLessons::requested("Run Morning Check and open Weather",false,memory));
+
+    memory.saveDesktopWorkflow({"editor","Open Weather",json::array({lessonTarget("one")})},memory.eraseCount());
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation","workflow"},{"query","Open Weather"},{"value","run"}}));
+    EXPECT_EQ(agent.processQuery("Run Open Weather.").at("result"), "Completed the saved step.");
+
+    // The persistent worker inherits its environment at startup.
+    reply.set(json{{"error","A Windows prompt needs your attention. Dismiss it first."}}.dump());
+    GaiaAgent blockedAgent(cfg, options);
+    blockedAgent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const auto before = rig.mock.receivedBodies().size();
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation","workflow"},{"query","Morning Check"},{"value","run"}}));
+    const auto blocked = blockedAgent.processQuery("Replay Morning Check!");
+    EXPECT_TRUE(contains(blocked.at("result").get<std::string>(), "Windows prompt")) << blocked;
+    EXPECT_EQ(rig.mock.receivedBodies().size(), before + 1);
 }
 
 TEST(DesktopLessonTest, StopAtFirstUnconfirmedStepAndDoNotReplay) {
@@ -2449,6 +2465,8 @@ TEST(DesktopLessonTest, StopAtFirstUnconfirmedStepAndDoNotReplay) {
     EXPECT_EQ(calls,0);
     const auto result = run("Run Review Copy.");
     EXPECT_EQ(result.at("completed"),1);
+    EXPECT_EQ(result.at("workflow_stopped"),true);
+    EXPECT_EQ(result.at("error"),"Step not confirmed.");
     EXPECT_EQ(result.at("step"),"Export two");
     EXPECT_TRUE(run("Run review copy").contains("error"));
     EXPECT_EQ(calls,2);

@@ -135,8 +135,10 @@ json DesktopLessons::handle(const json& args, const std::string& request, long t
             const auto result = dispatch({{"operation","replay_target"}, {"app","app:" + saved->app},
                                           {"_first_step",done == 0}, {"target",step}});
             if (!result.value("confirmed",false) || result.contains("error")) {
-                auto failure = stopped(result.value("error",result.value("detail","Step not confirmed.")) +
-                                       " Check the app. Do not repeat this workflow.");
+                // Keep the original input-interruption code recognizable to
+                // the harness. No additional inference or automatic retry.
+                auto failure = stopped(result.value("error",result.value("detail","Step not confirmed.")));
+                failure["workflow_stopped"] = true;
                 failure["completed"] = done;
                 failure["step"] = step.at("label");
                 return failure;

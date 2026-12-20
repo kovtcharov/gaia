@@ -3414,6 +3414,15 @@ bool GaiaAgent::readyToSummarize() const {
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
+    if (desktopLesson_ && result.value("workflow_stopped", false)) {
+        const auto count = result.value("completed", 0u);
+        const auto reason = desktopInputError(error) ? "I detected input." :
+            error == "A Windows prompt needs your attention. Dismiss it first." ?
+            "A Windows prompt needs your attention." : "I couldn't verify the next step.";
+        if (!count) return std::string(reason) + " I stopped before confirming the first step. Check the app before trying again.";
+        return std::string(reason) + " I stopped after " + std::to_string(count) +
+               (count == 1 ? " confirmed step." : " confirmed steps.") + " Check the app before trying again.";
+    }
     if (error == "Google Flights could not load the date grid." &&
         result.contains("app") && result.at("app") == "app:managedchrome" &&
         result.contains("flight_search") && result.at("flight_search").contains("results_status") &&
@@ -9346,6 +9355,11 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
 }
 
 std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bool factsOnly) {
+    // A name such as "Open Weather" is data, not a separate shell request.
+    // Only the exact worker-confirmed receipt qualifies.
+    if (desktopLesson_ && !answer.empty() && !DesktopLessons::replayName(turnRequest()).empty() &&
+        answer == completedToolAnswer())
+        return std::nullopt;
     std::error_code ec;
     std::vector<fs::path> roots;
     for (const auto& r : foldersInUse()) roots.emplace_back(fs::u8path(r));
