@@ -3088,7 +3088,8 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     // Older workers and post-click reads can report the interruption
     // separately from a successful click. Preserve the action evidence.
     if (name == "pc_app" && result.contains("observation_error") &&
-        desktopInputError(result.at("observation_error")) && !result.contains("error")) {
+        (desktopInputError(result.at("observation_error")) ||
+         result.at("observation_error") == kWindowsPromptBlocked) && !result.contains("error")) {
         result["status"] = "error";
         result["error"] = result.at("observation_error");
     }
@@ -3407,6 +3408,10 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         result.contains("flight_search") && result.at("flight_search").contains("results_status") &&
         result.at("flight_search").at("results_status") == "error" && gridRangeComparison(turnRequest()))
         return "Google Flights returned a search error. I stopped because I couldn't verify all the requested prices.";
+    // A desktop permission prompt needs the person. End the turn before
+    // error recovery can retry the action or try to answer it for them.
+    if (error == kWindowsPromptBlocked)
+        return "A Windows prompt needs your attention. I stopped so you can answer it.";
     if (result.contains("unconfirmed_change") && result.at("unconfirmed_change") == true)
         return "I couldn't verify the change. I stopped without trying again. Check the app before continuing.";
     if (options_.scheduledDesktop) {
