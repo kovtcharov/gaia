@@ -2467,9 +2467,7 @@ std::string GaiaAgent::getSystemPrompt() const {
             !requestedFlightRefresh(turnRequest()) && !gridViewOnly(turnRequest()) &&
             previousManagedWindow(history());
         auto guide = skills_->loadEffective("computer-use").body;
-        const bool flightContext = flights || request.find("managed chrome") != std::string::npos ||
-            followGrid || rankNearby || previousManagedWindow(history());
-        if (!flightContext) {
+        if (!flightLookup_) {
             const auto section = guide.find("## Google Flights");
             if (section != std::string::npos) {
                 const auto next = guide.find("\n## ", section);
@@ -3241,9 +3239,10 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
 namespace {
 
 // Choose the context, never the action. Keep the full workflow for mixed and open-ended requests.
-bool desktopLookupRequest(const std::string& request, const std::vector<Message>& history, bool webEnabled) {
-    if (request.empty() || request.size() > 512) return false;
-    if (!calculatorExpression(request).empty() || desktopInventoryRequest(request)) return true;
+enum class DesktopRoute { General, Native, Flights };
+DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<Message>& history, bool webEnabled) {
+    if (request.empty() || request.size() > 512) return DesktopRoute::General;
+    if (!calculatorExpression(request).empty() || desktopInventoryRequest(request)) return DesktopRoute::Native;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|select|switch|click|press|toggle|which apps|what apps|list)\b)");
     static const std::regex target(R"(\b(button|checkbox|check box|menu item|text field|toolbar|desktop apps?|installed apps|running apps|view|tab|navigation|apps are running)\b)");
@@ -3267,7 +3266,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     // Give an anchored follow-up the same allowance as a new flight request.
     static const std::regex otherSurface(R"(\b(edge|firefox|safari|brave|opera|embedded|pane|incognito|headless|without chrome|no chrome|(?:don't|do not|never|dont) (?:open|use|launch) chrome)\b)");
     if (std::regex_search(text, otherSurface) &&
-        (std::regex_search(text, flights) || std::regex_search(text, managed))) return false;
+        (std::regex_search(text, flights) || std::regex_search(text, managed))) return DesktopRoute::General;
     const auto startsFlightSearch = [&](const std::string& input) {
         // A fare question can name the route without an imperative verb.
         static const std::regex question(R"(\b(what(?:'s| is| are)|how much|which|any)\b)");
@@ -3284,7 +3283,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
         return webEnabled && !std::regex_search(input, guidance) && std::regex_search(input, fares) &&
                std::regex_search(input, route) && managedFlightSearchAvailable();
     };
-    if (startsFlightSearch(text)) return true;
+    if (startsFlightSearch(text)) return DesktopRoute::Flights;
     // A continuation can refer to the grid without naming Chrome again.
     // A ranking answered directly from the last grid can sit between its
     // observation and a preview. Cross only one such tool-free exchange.
@@ -3292,12 +3291,12 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     if ((std::regex_search(text, flightAction) || existingGridPrices(text)) &&
         (std::regex_search(text, fareContext) || flightListingFollowup(text) || datedListingRequest(text)) &&
         !mixedFlightTask(text) && !std::regex_search(text, otherSurface)) {
-        if (previousManagedWindow(history)) return true;
+        if (previousManagedWindow(history)) return DesktopRoute::Flights;
         bool crossedRanking = false;
         for (auto it = history.rbegin(); it != history.rend(); ++it) {
             if (it->role == MessageRole::USER) {
                 const auto prior = detail::lowerAscii(it->content);
-                if (startsFlightSearch(prior)) return true;
+                if (startsFlightSearch(prior)) return DesktopRoute::Flights;
                 // A conditional fallback to listings may never run when the
                 // open grid already has both fares. Keep that one tool-free
                 // comparison in context without crossing an unrelated turn.
@@ -3316,18 +3315,19 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
                 const auto& call = it->toolCalls.back();
                 if (call.name != "pc_app") break;
                 const auto args = json::parse(call.arguments, nullptr, false);
-                if (args.contains("app") && args.at("app") == "app:managedchrome") return true;
+                if (args.contains("app") && args.at("app") == "app:managedchrome") return DesktopRoute::Flights;
                 if (args.contains("app")) break;
             }
         }
     }
-    if (request.size() > 180) return false;
+    if (request.size() > 180) return DesktopRoute::General;
     if (std::regex_search(text, managed) && std::regex_search(text, starts) &&
-        !std::regex_search(std::regex_replace(text, compare, ""), mixed)) return true;
+        !std::regex_search(std::regex_replace(text, compare, ""), mixed)) return DesktopRoute::Flights;
     // "Claude Code" names a desktop app, not a request to work on source code.
     static const std::regex claudeCode(R"(\bclaude +code\b)");
     return std::regex_search(text, starts) && std::regex_search(text, target) &&
-           !std::regex_search(std::regex_replace(text, claudeCode, "claude"), mixed);
+           !std::regex_search(std::regex_replace(text, claudeCode, "claude"), mixed)
+               ? DesktopRoute::Native : DesktopRoute::General;
 }
 
 bool continuingFlightGrid(const std::string& request, const std::vector<Message>& messages) {
@@ -3693,14 +3693,23 @@ void GaiaAgent::onTurnStart() {
             std::any_of(priorMessages.rbegin(), priorMessages.rend(), [](const Message& message) {
                 return message.name == "pc_app" && message.content.find("\"draft\"") != std::string::npos;
             }), *memory_);
-    desktopLookup_ = nativeToolSelection() && turnUsesNativeTools() && tools().isEnabled("pc_app") &&
-                     options_.skills && skills_ && tools().isEnabled("load_skill") &&
-                     skills_->skills().count("computer-use") &&
-                     skills_->skills().at("computer-use").root == "agent-bundled" &&
-                     turnResearchBrief_.empty() && (desktopLesson_ || resume || desktopLookupRequest(turnRequest(), priorMessages,
-                         options_.webTools && tools().hasTool("web_fetch") && tools().isEnabled("web_fetch"))) &&
-                     std::none_of(skills_->skills().begin(), skills_->skills().end(),
-                                  [this](const auto& item) { return skills_->isLoaded(item.first); });
+    const bool eligible = nativeToolSelection() && turnUsesNativeTools() && tools().isEnabled("pc_app") &&
+        options_.skills && skills_ && tools().isEnabled("load_skill") &&
+        skills_->skills().count("computer-use") && skills_->skills().at("computer-use").root == "agent-bundled" &&
+        turnResearchBrief_.empty() && std::none_of(skills_->skills().begin(), skills_->skills().end(),
+            [this](const auto& item) { return skills_->isLoaded(item.first); });
+    auto route = DesktopRoute::General;
+    if (eligible) {
+        if (desktopLesson_)
+            route = DesktopRoute::Native;
+        else if (resume)
+            route = previousManagedWindow(priorMessages) ? DesktopRoute::Flights : DesktopRoute::Native;
+        else
+            route = desktopLookupRequest(turnRequest(), priorMessages,
+                options_.webTools && tools().hasTool("web_fetch") && tools().isEnabled("web_fetch"));
+    }
+    flightLookup_ = route == DesktopRoute::Flights;
+    desktopLookup_ = route != DesktopRoute::General;
     if (nativeToolSelection()) {
         if (desktopLesson_ && desktopLookup_) {
             selectedTools_ = {"pc_app"};
