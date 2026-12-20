@@ -1152,6 +1152,8 @@ const messages: Messages = {
     'activity.desktopDismissedIn': 'Lista suspensa fechada em {app}',
     'activity.desktop_dismiss.active': 'Fechando lista suspensa',
     'activity.desktop_dismiss.done': 'Lista suspensa fechada',
+    'activity.desktop_drag.active': 'Desenhando no Paint',
+    'activity.desktop_drag.done': 'Desenhou uma forma no Paint',
     'activity.desktop_click.active': 'Clicando no controle',
     'activity.desktop_click.done': 'Clicou no controle',
     'activity.desktop_press.active': 'Pressionando botão',
