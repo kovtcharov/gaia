@@ -31,6 +31,7 @@ _ACTIONS = {
     "dismiss",
     "drag",
     "reorder",
+    "scroll",
     "type",
     "focus",
     "click",
@@ -47,7 +48,7 @@ class AppSession:
         self.pc = computer
         self.apps = set()
         self.workflow_context = None
-        self.pending_drag = False
+        self.pending_gesture = False
         self.interrupted_launch = None
         self.listed = {}
         self.site = None
@@ -751,7 +752,7 @@ class AppSession:
             self.listed = {
                 k: v for k, v in self.listed.items() if v[1] != "calculatorapp"
             }
-            self.pending_drag = False
+            self.pending_gesture = False
             self.grid_pending = False
             self.grid_baseline = None
             self.refresh_attempted = False
@@ -1517,6 +1518,10 @@ class AppSession:
                         "Use before or after and another listed tab reference."
                     )
                 args = {"side": side, "anchor": other[3]}
+            if op == "scroll":
+                if request.get("value") not in ("up", "down"):
+                    raise Refused("Choose up or down for scrolling.")
+                args["value"] = request["value"]
             if op == "drag":
                 args["value"] = request.get("value")
                 if not isinstance(args["value"], str):
@@ -1541,28 +1546,28 @@ class AppSession:
             toggle_click = op == "click" and "toggle" in previous[2]
             if toggle_click and previous[4] not in ("on", "off"):
                 raise Refused("Button state is unknown. Read it again.")
-            if op in {"toggle", "type", "drag"} or toggle_click:
+            if op in {"toggle", "type", "drag", "scroll"} or toggle_click:
                 # A second press could invert a successful change. Expire every
                 # alias for this control even when confirmation times out.
                 self.listed = {k: v for k, v in self.listed.items() if v[3] != raw}
-            if op in {"drag", "reorder"}:
+            if op in {"drag", "reorder", "scroll"}:
                 if op == "reorder":
                     self.listed = {
                         k: v for k, v in self.listed.items() if v[1] != owner
                     }
-                if self.pending_drag:
+                if self.pending_gesture:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")
-                self.pending_drag = True
+                self.pending_gesture = True
             result = self.pc.act(
                 raw,
                 op,
                 args,
                 expected_toggle=previous[4] if op == "toggle" or toggle_click else None,
             )
-            if op in {"drag", "reorder"}:
+            if op in {"drag", "reorder", "scroll"}:
                 if result.get("confirmed") is not True:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")
-                self.pending_drag = False
+                self.pending_gesture = False
             result["address"] = control
             if (
                 owner == "managedchrome"
