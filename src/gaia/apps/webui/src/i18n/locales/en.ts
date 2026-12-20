@@ -1276,6 +1276,7 @@ export const enMessages = {
     'activity.desktopFind': 'Checking installed apps',
     'activity.desktopScreen': 'Reading the screen',
     'activity.desktopClickUnconfirmed': 'Click not verified',
+    'activity.menuUnclear': 'Couldn’t identify the menu',
     'activity.windowUnclear': 'Couldn’t identify the window',
     'activity.desktopCondition': 'Condition not met',
     'activity.desktopStopped': 'Stopped on step {n} of {total}',
