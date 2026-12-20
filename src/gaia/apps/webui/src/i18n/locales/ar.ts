@@ -1277,6 +1277,7 @@ const messages: Messages = {
     'activity.desktopScreen': 'قراءة الشاشة',
     'activity.desktopClickUnconfirmed': 'تعذّر التحقق من النقرة',
     'activity.menuUnclear': 'تعذّر تحديد القائمة',
+    'activity.paneUnclear': 'تعذّر تحديد منطقة التمرير',
     'activity.windowUnclear': 'تعذّر تحديد النافذة',
     'activity.desktopCondition': 'لم يتحقق الشرط',
     'activity.desktopStopped': 'توقف عند الخطوة {n} من أصل {total}',
