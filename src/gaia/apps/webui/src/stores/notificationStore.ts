@@ -209,14 +209,15 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 
   setTypeFilter: (type) => set({ typeFilter: type }),
 
-  dismissSessionPrompts: (sessionId) =>
-    set((state) => ({
-      notifications: state.notifications.map((n) =>
-        n.type === 'permission_request' && n.sessionId === sessionId && !n.response
-          ? { ...n, dismissed: true }
-          : n
-      ),
-    })),
+  dismissSessionPrompts: (sessionId) => {
+    // Most streamed chunks arrive with no prompt open. Avoid notifying the
+    // entire panel for every token, including after a prompt was dismissed.
+    const pending = (n: GaiaNotification) =>
+      n.type === 'permission_request' && n.sessionId === sessionId && !n.response && !n.dismissed;
+    const { notifications } = get();
+    if (!notifications.some(pending)) return;
+    set({ notifications: notifications.map((n) => pending(n) ? { ...n, dismissed: true } : n) });
+  },
 
   dropDeadPrompts: (waits, askedAt) =>
     set((state) => {
