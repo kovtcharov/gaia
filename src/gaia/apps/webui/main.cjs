@@ -287,7 +287,8 @@ let backendPort = DEFAULT_BACKEND_PORT;
 let backendAnswering = false;
 // The port of the backend this app spawned; only it is sent the API token.
 let spawnedBackendPort = null;
-let healthCheckUrl = `http://localhost:${backendPort}/api/health`;
+// Match the backend's IPv4 bind. localhost may route to another app on ::1.
+let healthCheckUrl = `http://127.0.0.1:${backendPort}/api/health`;
 let backendStderrTail = [];
 let isIntentionalKill = false;
 let mainWindow = null;
@@ -428,7 +429,7 @@ async function startBackend() {
       { cause: err }
     );
   }
-  healthCheckUrl = `http://localhost:${backendPort}/api/health`;
+  healthCheckUrl = `http://127.0.0.1:${backendPort}/api/health`;
   // Defensively clean up any orphaned backend in case bootstrap was skipped
   // on this path. A no-op once earlier startup removed the orphans' records.
   // Dev QA mode leaves it alone: it belongs to the installed app's backend.
@@ -1027,7 +1028,7 @@ async function loadApp() {
           <div style="text-align:center;">
             <h1>${APP_NAME}</h1>
             <p>Waiting for backend to start...</p>
-            <p class="hint">Backend: http://localhost:${backendPort}</p>
+            <p class="hint">Backend: http://127.0.0.1:${backendPort}</p>
           </div>
         </body>
       </html>`;

@@ -190,8 +190,8 @@ describe("gaia-ui signInUrl", () => {
 
   test("asks the backend for a launch code with the token and returns the link", async () => {
     const fetchImpl = jest.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ path: "/?launch=abc", expires_in: 600 }) }));
-    await expect(signInUrl(4200, { fetchImpl, reader: reader("s3cret") })).resolves.toBe("http://localhost:4200/?launch=abc");
-    expect(fetchImpl).toHaveBeenCalledWith("http://localhost:4200/api/auth/launch-code", {
+    await expect(signInUrl(4200, { fetchImpl, reader: reader("s3cret") })).resolves.toBe("http://127.0.0.1:4200/?launch=abc");
+    expect(fetchImpl).toHaveBeenCalledWith("http://127.0.0.1:4200/api/auth/launch-code", {
       method: "POST",
       headers: { Authorization: "Bearer s3cret", "X-Gaia-UI": "1" },
     });
