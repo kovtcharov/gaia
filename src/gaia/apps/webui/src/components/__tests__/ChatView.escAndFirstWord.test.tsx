@@ -12,6 +12,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
+import * as drafts from '../../hooks/useSavedDraft';
 import { useChatStore } from '../../stores/chatStore';
 import { useNotificationStore } from '../../stores/notificationStore';
 import type { Session, StreamEvent } from '../../types';
@@ -87,6 +88,21 @@ function finalAnswer(): string {
     return msgs[msgs.length - 1].content;
 }
 
+it('paints incoming text without rendering the draft editor again', async () => {
+    const draft = vi.spyOn(drafts, 'useChatDraft');
+    try {
+        await startTurn();
+        draft.mockClear();
+        for (const text of ['First word', 'First word and more']) {
+            act(() => useChatStore.getState().setStreamContent(text));
+            expect(screen.getByText(text)).toBeInTheDocument();
+        }
+        expect(draft).not.toHaveBeenCalled();
+    } finally {
+        draft.mockRestore();
+    }
+});
+
 describe('Esc while a permission prompt is open', () => {
     it('denies the call and leaves the reply running, even when pressed twice', async () => {
         await startTurn();
@@ -116,6 +132,48 @@ describe('answer streamed after a tool call', () => {
     const tool = { type: 'tool_start', tool: 'write_file' } as unknown as StreamEvent;
     const chunk = (content: string) => ({ type: 'chunk', content } as unknown as StreamEvent);
     const thinking = (content: string) => ({ type: 'thinking', content } as unknown as StreamEvent);
+
+    it('shows the first word, coalesces a burst, and commits the tail before another frame', async () => {
+        await startTurn();
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(100);
+        const queue = new Map<number, FrameRequestCallback>();
+        let next = 0;
+        const request = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+            queue.set(++next, cb);
+            return next;
+        });
+        const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => { queue.delete(id); });
+        const advance = (ms: number) => act(() => {
+            clock.mockReturnValue(ms);
+            const frame = [...queue.values()];
+            queue.clear();
+            frame.forEach((cb) => cb(ms));
+        });
+        try {
+            act(() => callbacks!.onChunk(chunk('First')));
+            advance(100);
+            expect(useChatStore.getState().streamingContent).toBe('First');
+            act(() => {
+                callbacks!.onChunk(chunk(' second'));
+                callbacks!.onChunk(chunk(' third'));
+            });
+            advance(116);
+            expect(useChatStore.getState().streamingContent).toBe('First');
+            advance(160);
+            expect(useChatStore.getState().streamingContent).toBe('First second third');
+            act(() => {
+                callbacks!.onChunk(chunk(' final'));
+                callbacks!.onDone({ type: 'done' } as unknown as StreamEvent);
+            });
+            advance(230);
+            expect(finalAnswer()).toBe('First second third final');
+            expect(useChatStore.getState().streamingContent).toBe('');
+        } finally {
+            request.mockRestore();
+            cancel.mockRestore();
+            clock.mockRestore();
+        }
+    });
 
     it('keeps the first word in the same paragraph', async () => {
         await startTurn();
