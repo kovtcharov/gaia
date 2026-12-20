@@ -324,3 +324,13 @@ it('distinguishes teaching from running without exposing control data', () => {
     expect(desktopProgress([run], false)?.label).toBe('Verified saved steps');
     expect(desktopProgress([{ ...run, success: false }], false)?.label).not.toContain('Verified');
 });
+
+it('summarizes a verified teaching turn without hiding a failed or executed step', () => {
+    const draft = { ...reads[0], detail: 'operation: workflow\nvalue: click' };
+    const find = { ...reads[0], detail: '{"operation":"find"}' };
+    const group = [find, ...reads.slice(1, 4), { ...draft, count: 3 }];
+    const headline = 'Prepared workflow for review';
+    expect(transcriptSummary(group)).toBe(headline);
+    expect(transcriptSummary([...group, { ...draft, success: false }])).not.toBe(headline);
+    expect(transcriptSummary([...group, { ...draft, detail: 'operation: click' }])).not.toBe(headline);
+});

@@ -729,6 +729,10 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             return t('activity.flightCompared');
         if (last) return t(last);
         const reads = rows.filter(r => r.type === 'tool');
+        const operations = reads.map(row => desktopOperation(row.detail));
+        if (operations.includes('_workflow_draft') &&
+            operations.every(op => op === '_find' || op === '_controls' || op === '_workflow_draft'))
+            return t('activity.workflowDraftReady');
         if ((reads.length > 1 || (reads[0]?.count ?? 0) > 1)
             && reads.every(r => desktopOperation(r.detail) === '_controls' && !flightSummary(r))) {
             const app = desktopAppName(reads[0].detail ?? '');

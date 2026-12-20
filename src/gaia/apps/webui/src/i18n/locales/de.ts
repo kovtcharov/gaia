@@ -975,6 +975,7 @@ const messages: Messages = {
     'activity.desktop_controls.done': 'Steuerelemente geprüft',
     'activity.desktop_select.active': 'Element wird ausgewählt',
     'activity.desktop_select.done': 'Element ausgewählt',
+    'activity.workflowDraftReady': 'Ablauf zur Prüfung vorbereitet',
     'activity.desktop_workflow_draft.active': 'Schritt wird gelernt',
     'activity.desktop_workflow_draft.done': 'Schritt zum Entwurf hinzugefügt',
     'activity.desktop_workflow_save.active': 'Ablauf wird gespeichert',

@@ -1169,6 +1169,7 @@ const messages: Messages = {
     'activity.desktop_controls.done': 'فحص عناصر التحكم',
     'activity.desktop_select.active': 'تحديد العنصر',
     'activity.desktop_select.done': 'حدد العنصر',
+    'activity.workflowDraftReady': 'أعدّ سير العمل للمراجعة',
     'activity.desktop_workflow_draft.active': 'يتعلم خطوة',
     'activity.desktop_workflow_draft.done': 'أضاف خطوة إلى المسودة',
     'activity.desktop_workflow_save.active': 'يحفظ سير العمل',

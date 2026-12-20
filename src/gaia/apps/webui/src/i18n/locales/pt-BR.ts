@@ -1134,6 +1134,7 @@ const messages: Messages = {
     'activity.desktop_controls.done': 'Verificou controles',
     'activity.desktop_select.active': 'Selecionando item',
     'activity.desktop_select.done': 'Selecionou o item',
+    'activity.workflowDraftReady': 'Fluxo de trabalho preparado para revisão',
     'activity.desktop_workflow_draft.active': 'Aprendendo uma etapa',
     'activity.desktop_workflow_draft.done': 'Etapa adicionada ao rascunho',
     'activity.desktop_workflow_save.active': 'Salvando fluxo de trabalho',

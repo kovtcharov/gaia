@@ -1171,6 +1171,7 @@ export const enMessages = {
     'activity.desktop_controls.done': 'Inspected controls',
     'activity.desktop_select.active': 'Selecting item',
     'activity.desktop_select.done': 'Selected item',
+    'activity.workflowDraftReady': 'Prepared workflow for review',
     'activity.desktop_workflow_draft.active': 'Learning a step',
     'activity.desktop_workflow_draft.done': 'Added step to draft',
     'activity.desktop_workflow_save.active': 'Saving workflow',
