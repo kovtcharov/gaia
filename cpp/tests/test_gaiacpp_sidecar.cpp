@@ -6954,6 +6954,9 @@ TEST_F(GaiacppSidecar, DesktopLookupLoadsOnlyTheBundledGuideAndResetsOnMixedWork
     const auto system = first.at("messages").at(0).at("content").get<std::string>();
     EXPECT_NE(system.find("==== SKILL: computer-use ===="), std::string::npos);
     EXPECT_NE(system.find("## Safety and honesty"), std::string::npos);
+    // A Notepad lookup should never pay for unrelated site instructions.
+    EXPECT_EQ(system.find("Google Flights"), std::string::npos);
+    EXPECT_EQ(system.find("app:managedchrome"), std::string::npos);
     EXPECT_EQ(system.find("==== SKILLS ===="), std::string::npos);
     EXPECT_NE(first.at("tools").dump().find("pc_app"), std::string::npos);
     EXPECT_NE(first.at("tools").dump().find("search_tools"), std::string::npos);
@@ -7287,6 +7290,7 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     const auto requests = modelRequests();
     ASSERT_EQ(requests.size(), 1u);
     EXPECT_NE(requests.front().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_NE(requests.front().dump().find("## Google Flights"), std::string::npos);
     EXPECT_EQ(requests.front().at("tools").dump().find("web_search"), std::string::npos);
 
     mock().pushResponse(answerReply("Checked."));

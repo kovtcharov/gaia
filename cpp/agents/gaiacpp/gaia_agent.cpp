@@ -2466,8 +2466,18 @@ std::string GaiaAgent::getSystemPrompt() const {
              flightListingFollowup(request)) &&
             !requestedFlightRefresh(turnRequest()) && !gridViewOnly(turnRequest()) &&
             previousManagedWindow(history());
+        auto guide = skills_->loadEffective("computer-use").body;
+        const bool flightContext = flights || request.find("managed chrome") != std::string::npos ||
+            followGrid || rankNearby || previousManagedWindow(history());
+        if (!flightContext) {
+            const auto section = guide.find("## Google Flights");
+            if (section != std::string::npos) {
+                const auto next = guide.find("\n## ", section);
+                guide.erase(section, next == std::string::npos ? next : next - section);
+            }
+        }
         return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
-               safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
+               safety + "\n==== SKILL: computer-use ====\n" + guide +
                (resumeRequest(request) && desktopWasPaused(history()) ?
                 "\nResume the paused task. First inspect the current app with pc_app controls or find. Check which changes already happened. Use only fresh references. Never repeat a change whose outcome is uncertain." :
                 closeGridKeepingDates(turnRequest()) ?
