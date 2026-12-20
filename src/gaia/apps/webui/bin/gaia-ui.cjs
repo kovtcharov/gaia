@@ -127,7 +127,8 @@ async function waitForServer(url, timeoutMs = 30000) {
  * backend refuses the UI's API calls from a browser without its cookie.
  */
 async function signInUrl(port, { fetchImpl = fetch, reader = uiToken.defaultReader } = {}) {
-  const base = `http://localhost:${port}`;
+  // gaia chat --ui binds IPv4. localhost may resolve to another app on ::1.
+  const base = `http://127.0.0.1:${port}`;
   const token = reader.get();
   if (!token) {
     throw new Error(
@@ -427,7 +428,7 @@ async function main() {
 
     console.log("Waiting for backend to start...");
     const ready = await waitForServer(
-      `http://localhost:${PORT}/api/health`,
+      `http://127.0.0.1:${PORT}/api/health`,
       30000
     );
 
@@ -453,7 +454,7 @@ async function main() {
       }
     } else {
       console.log("WARNING: Backend did not respond within 30 seconds.");
-      console.log(`  Try opening manually: http://localhost:${PORT}`);
+      console.log(`  Try opening manually: http://127.0.0.1:${PORT}`);
       console.log("");
     }
   }
