@@ -26,10 +26,18 @@ type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool' | 'detail'>;
 /** Only operation names become UI labels. App content, text to type and opaque IDs stay out of them. */
 export function desktopOperation(detail = ''): string {
     let op: unknown;
+    let action: unknown;
     if (detail.trimStart().startsWith('{')) {
-        try { op = JSON.parse(detail)?.operation; } catch { return ''; }
+        try { ({ operation: op, value: action } = JSON.parse(detail)); } catch { return ''; }
     } else {
-        op = argRows(detail).find(row => row.key === 'operation')?.value;
+        const rows = argRows(detail);
+        op = rows.find(row => row.key === 'operation')?.value;
+        action = rows.find(row => row.key === 'value')?.value;
+    }
+    if (op === 'workflow') {
+        if (typeof action !== 'string') return '';
+        if (['press', 'click', 'select', 'expand', 'collapse'].includes(action)) return '_workflow_draft';
+        return ['save', 'run', 'discard', 'review', 'forget'].includes(action) ? '_workflow_' + action : '';
     }
     if (op === 'launch') return '_open';
     return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'calculate'].includes(op)

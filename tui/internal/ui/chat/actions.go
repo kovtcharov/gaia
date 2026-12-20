@@ -142,6 +142,21 @@ func desktopCall(args json.RawMessage) callInfo {
 		}
 	case "refresh":
 		info.Derived = "Refresh Google Flights"
+	case "workflow":
+		switch argValue(args, "value") {
+		case "run":
+			info.Derived = "Run saved steps"
+		case "review":
+			info.Derived = "Review workflow"
+		case "save":
+			info.Derived = "Save workflow"
+		case "forget":
+			info.Derived = "Forget workflow"
+		case "discard":
+			info.Derived = "Discard workflow draft"
+		default:
+			info.Derived = "Add step to draft"
+		}
 	case "calculate":
 		info.Derived = "Click Calculator buttons and check the display"
 	case "open", "launch":

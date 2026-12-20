@@ -315,3 +315,12 @@ it.each([
     expect(stepsSummary([step])).toBe('Changed ' + field.toLowerCase() + ' date');
     expect(stepsSummary([{ ...step, detail: JSON.stringify({ ...args, app: 'app:slack' }) }])).toBe('Clicked control');
 });
+
+it('distinguishes teaching from running without exposing control data', () => {
+    const row = { ...reads[0], detail: '{"operation":"workflow","value":"click","control":"Private [123456789abc]"}' };
+    expect(desktopProgress([row], false)?.label).toBe('Added step to draft');
+    const run = { ...row, detail: 'operation: workflow\nvalue: run\nquery: Private' };
+    expect(desktopProgress([{ ...run, active: true }], false)?.label).toBe('Running saved steps');
+    expect(desktopProgress([run], false)?.label).toBe('Verified saved steps');
+    expect(desktopProgress([{ ...run, success: false }], false)?.label).not.toContain('Verified');
+});
