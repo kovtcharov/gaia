@@ -1201,6 +1201,8 @@ const messages: Messages = {
     'activity.desktopCollapsing': 'Contrayendo sección',
     'activity.desktopExpandSent': 'Se solicitó expandir la sección',
     'activity.desktopCollapseSent': 'Se solicitó contraer la sección',
+    'activity.notepadMenuOpened': 'Se abrió el menú {menu} del Bloc de notas',
+    'activity.notepadMenuClosed': 'Se cerró el menú {menu} del Bloc de notas',
     'activity.desktopExpandedIn': 'Se expandió una sección en {app}',
     'activity.desktopCollapsedIn': 'Se contrajo una sección en {app}',
     'activity.desktopChecked': 'Se revisó {app}',
