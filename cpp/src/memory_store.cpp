@@ -79,6 +79,16 @@ CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT
 );
+CREATE TABLE IF NOT EXISTS desktop_workflows (
+    revision    INTEGER PRIMARY KEY AUTOINCREMENT,
+    app         TEXT NOT NULL,
+    name_key    TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    format      INTEGER NOT NULL,
+    steps       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_desktop_workflows_lookup
+    ON desktop_workflows(app, name_key, revision DESC);
 CREATE TABLE IF NOT EXISTS tool_history (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id  TEXT NOT NULL,
@@ -400,7 +410,7 @@ void ensureSchema(Database& db) {
     }
     bool complete = true;
     for (const char* t : {"schema_version", "conversations", "conversations_fts", "knowledge", "knowledge_fts",
-                          "meta", "tool_history", "skill_deltas", "forgotten", "deleted_sessions"}) {
+                          "meta", "desktop_workflows", "tool_history", "skill_deltas", "forgotten", "deleted_sessions"}) {
         complete = complete && db.tableExists(t);
     }
     if (complete) return;  // opening never takes the write lock once the tables are there
@@ -1808,6 +1818,101 @@ std::int64_t MemoryStore::eraseCount() {
     return eraseCountOf(*db_);
 }
 
+namespace {
+constexpr int kDesktopFormat = 1;
+
+void checkDesktopText(const std::string& value) {
+    if (value.size() > 256 || detail::trim(value).empty() ||
+        std::any_of(value.begin(), value.end(), [](unsigned char c) { return c < 32 || c == 127; }) ||
+        !MemoryStore::refusalFor(value).empty() || !MemoryStore::modelMarkupRefusal(value).empty())
+        throw std::invalid_argument("Invalid or private text in desktop workflow");
+}
+
+std::string workflowKey(const std::string& name) {
+    checkDesktopText(name);
+    std::string key;
+    for (char c : detail::lowerAscii(detail::trim(name))) {
+        if (c != ' ' || key.empty() || key.back() != ' ') key += c;
+    }
+    return key;
+}
+
+// Only the Windows LearnedControl record crosses the memory boundary. Values,
+// grants, executable text, coordinates and transient control IDs have no slot.
+void checkDesktopSteps(const std::string& app, const json& steps) {
+    if (!steps.is_array() || steps.empty() || steps.size() > 128)
+        throw std::invalid_argument("Expected between 1 and 128 desktop steps");
+    for (const auto& step : steps) {
+        if (!step.is_object() || step.size() != 6)
+            throw std::invalid_argument("Unexpected desktop step fields");
+        for (const auto* field : {"app", "window_class", "automation_id", "label", "action"}) {
+            if (!step.contains(field) || !step.at(field).is_string())
+                throw std::invalid_argument("Missing desktop step field");
+            checkDesktopText(step.at(field).get_ref<const std::string&>());
+        }
+        const auto& action = step.at("action");
+        if (step.at("app") != app ||
+            (action != "press" && action != "click" && action != "select" &&
+             action != "expand" && action != "collapse"))
+            throw std::invalid_argument("Wrong app or unsupported desktop action");
+        if (!step.contains("control_type") || !step.at("control_type").is_number_integer())
+            throw std::invalid_argument("Expected a native control type");
+        const auto& type = step.at("control_type");
+        // UIA Button, MenuItem, RadioButton and SplitButton.
+        if (type != 50000 && type != 50011 && type != 50013 && type != 50031)
+            throw std::invalid_argument("Expected a native command control");
+    }
+}
+
+std::int64_t currentRevision(Database& db, const std::string& app, const std::string& key) {
+    auto q = db.prepare("SELECT revision FROM desktop_workflows WHERE app = ? AND name_key = ? "
+                        "ORDER BY revision DESC LIMIT 1");
+    q.bindAll(app, key);
+    return q.step() ? q.columnInt64(0) : 0;
+}
+}  // namespace
+
+std::int64_t MemoryStore::saveDesktopWorkflow(const DesktopWorkflow& workflow, std::int64_t eraseCount) {
+    const auto key = workflowKey(workflow.name);
+    checkDesktopSteps(workflow.app, workflow.steps);
+    const auto payload = workflow.steps.dump();
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction txn(*db_, Transaction::Behavior::Immediate);
+    if (eraseCountOf(*db_) != eraseCount ||
+        currentRevision(*db_, workflow.app, key) != workflow.revision)
+        throw std::runtime_error("Memory changed. Review the current workflow before saving.");
+    db_->prepare("INSERT INTO desktop_workflows (app, name_key, name, format, steps) VALUES (?, ?, ?, ?, ?)")
+        .bindAll(workflow.app, key, detail::trim(workflow.name), kDesktopFormat, payload)
+        .execute();
+    const auto revision = db_->lastInsertRowId();
+    txn.commit();
+    return revision;
+}
+
+std::optional<DesktopWorkflow> MemoryStore::desktopWorkflow(const std::string& app, const std::string& name) {
+    const auto key = workflowKey(name);
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto q = db_->prepare("SELECT revision, name, format, steps FROM desktop_workflows "
+                          "WHERE app = ? AND name_key = ? ORDER BY revision DESC LIMIT 1");
+    q.bindAll(app, key);
+    if (!q.step()) return std::nullopt;
+    if (q.columnInt64(2) != kDesktopFormat || workflowKey(q.columnText(1)) != key)
+        throw std::runtime_error("Invalid desktop workflow or unsupported version");
+    auto steps = json::parse(q.columnText(3), nullptr, false);
+    checkDesktopSteps(app, steps);
+    return DesktopWorkflow{app, q.columnText(1), std::move(steps), q.columnInt64(0)};
+}
+
+bool MemoryStore::forgetDesktopWorkflow(const std::string& app, const std::string& name, std::int64_t revision) {
+    const auto key = workflowKey(name);
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction txn(*db_, Transaction::Behavior::Immediate);
+    if (revision <= 0 || currentRevision(*db_, app, key) != revision) return false;
+    db_->prepare("DELETE FROM desktop_workflows WHERE app = ? AND name_key = ?").bindAll(app, key).execute();
+    txn.commit();
+    return true;
+}
+
 // Python's MemoryStore.clear_all, for the tables this store owns or shares.
 // The shared database may also hold synthesis_marks (the Python store's
 // table); its goals are the user's own first messages, so they are blanked
@@ -1826,6 +1931,7 @@ MemoryClearCounts MemoryStore::clearAll() {
         cleared.knowledge = countRows("knowledge");
         db_->prepare("DELETE FROM knowledge").execute();
         db_->prepare("DELETE FROM knowledge_fts").execute();
+        db_->prepare("DELETE FROM desktop_workflows").execute();
         cleared.toolHistory = countRows("tool_history");
         db_->prepare("DELETE FROM tool_history").execute();
         cleared.conversations = countRows("conversations");

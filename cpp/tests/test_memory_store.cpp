@@ -18,6 +18,113 @@
 using namespace gaia;
 namespace fs = std::filesystem;
 
+namespace {
+DesktopWorkflow reviewCopy() {
+    const json step = {{"app", "editor"}, {"window_class", "EditWindow"}, {"control_type", 50000},
+                       {"automation_id", "review.export"}, {"label", "Export"}, {"action", "press"}};
+    return {"editor", "Review HD", json::array({step})};
+}
+}  // namespace
+
+TEST(MemoryStoreTest, DesktopWorkflowSurvivesRestartAndChecksCompetingRevisions) {
+    const auto db = fs::temp_directory_path() / ("gaia-workflow-" + std::to_string(std::random_device{}()) + ".db");
+    auto original = reviewCopy();
+    {
+        MemoryStore first(db.string());
+        first.remember("Prefers a small video preview");
+        original.revision = first.saveDesktopWorkflow(original, first.eraseCount());
+        EXPECT_GT(original.revision, 0);
+        EXPECT_TRUE(first.recall("Export").empty());
+    }
+    {
+        MemoryStore second(db.string()), other(db.string());
+        auto saved = second.desktopWorkflow("editor", "  REVIEW   hd ");
+        ASSERT_TRUE(saved);
+        EXPECT_EQ(saved->revision, original.revision);
+        EXPECT_EQ(saved->steps, original.steps);
+        EXPECT_FALSE(other.desktopWorkflow("another", "Review HD"));
+        EXPECT_FALSE(other.desktopWorkflow("editor", "Review"));
+        const auto epoch = second.eraseCount();
+        saved->steps.push_back({{"app", "editor"}, {"window_class", "Preset"}, {"control_type", 50013},
+                                {"automation_id", "quality"}, {"label", "HD"}, {"action", "select"}});
+        const auto revision = second.saveDesktopWorkflow(*saved, epoch);
+        EXPECT_GT(revision, original.revision);
+        EXPECT_THROW(other.saveDesktopWorkflow(original, epoch), std::runtime_error);
+        EXPECT_FALSE(other.forgetDesktopWorkflow("editor", "Review HD", original.revision));
+        auto latest = other.desktopWorkflow("editor", "Review HD");
+        ASSERT_TRUE(latest);
+        EXPECT_EQ(latest->steps, saved->steps);
+        EXPECT_TRUE(other.forgetDesktopWorkflow("editor", "Review HD", revision));
+        EXPECT_FALSE(second.desktopWorkflow("editor", "Review HD"));
+        EXPECT_THROW(second.saveDesktopWorkflow(*latest, epoch), std::runtime_error);
+        const auto recreated = second.saveDesktopWorkflow(reviewCopy(), epoch);
+        EXPECT_GT(recreated, revision);
+        EXPECT_TRUE(second.forgetDesktopWorkflow("editor", "Review HD", recreated));
+    }
+    {
+        Database raw(db.string());
+        auto rows = raw.prepare("SELECT COUNT(*) FROM desktop_workflows");
+        ASSERT_TRUE(rows.step());
+        EXPECT_EQ(rows.columnInt(0), 0);
+    }
+    fs::remove(db);
+}
+
+TEST(MemoryStoreTest, DesktopWorkflowForgetEverythingBlocksLateSaves) {
+    MemoryStore m(":memory:");
+    const auto epoch = m.eraseCount();
+    const auto revision = m.saveDesktopWorkflow(reviewCopy(), epoch);
+    EXPECT_GT(revision, 0);
+    m.clearAll();
+    EXPECT_FALSE(m.desktopWorkflow("editor", "Review HD"));
+    EXPECT_THROW(m.saveDesktopWorkflow(reviewCopy(), epoch), std::runtime_error);
+    EXPECT_GT(m.saveDesktopWorkflow(reviewCopy(), m.eraseCount()), revision);
+}
+
+TEST(MemoryStoreTest, DesktopWorkflowRejectedEditsPreserveCurrentRevision) {
+    MemoryStore m(":memory:");
+    const auto epoch = m.eraseCount();
+    auto saved = reviewCopy();
+    saved.revision = m.saveDesktopWorkflow(saved, epoch);
+    for (const auto& patch : std::vector<json>{
+             {{"app", "other"}}, {{"action", "type"}}, {{"value", "my draft"}}, {{"x", 20}},
+             {{"grant", true}}, {{"control_type", 50004}}, {{"control_type", 50000.0}},
+             {{"automation_id", ""}}, {{"label", "password = hunter2hunter2"}}, {{"label", "A\nB"}}}) {
+        auto stale = saved;
+        stale.steps[0].update(patch);
+        EXPECT_THROW(m.saveDesktopWorkflow(stale, epoch), std::invalid_argument);
+    }
+    auto empty = saved;
+    empty.steps = json::array();
+    EXPECT_THROW(m.saveDesktopWorkflow(empty, epoch), std::invalid_argument);
+    auto actual = m.desktopWorkflow(saved.app, saved.name);
+    ASSERT_TRUE(actual);
+    EXPECT_EQ(actual->revision, saved.revision);
+    EXPECT_EQ(actual->steps, saved.steps);
+}
+
+TEST(MemoryStoreTest, DesktopWorkflowUpgradesExistingDatabaseAndRejectsCorruptLatest) {
+    const auto db = fs::temp_directory_path() / ("gaia-upgrade-" + std::to_string(std::random_device{}()) + ".db");
+    {
+        MemoryStore old(db.string());
+        old.remember("Existing project");
+        Database raw(db.string());
+        raw.execute("DROP TABLE desktop_workflows");
+    }
+    {
+        MemoryStore upgraded(db.string());
+        EXPECT_EQ(upgraded.count(), 1u);
+        auto step = reviewCopy();
+        step.revision = upgraded.saveDesktopWorkflow(step, upgraded.eraseCount());
+        const auto latest = upgraded.saveDesktopWorkflow(step, upgraded.eraseCount());
+        Database raw(db.string());
+        raw.run("UPDATE desktop_workflows SET steps = 'broken' WHERE revision = ?", latest);
+        EXPECT_THROW(upgraded.desktopWorkflow("editor", "Review HD"), std::invalid_argument);
+        EXPECT_TRUE(upgraded.forgetDesktopWorkflow("editor", "Review HD", latest));
+    }
+    fs::remove(db);
+}
+
 TEST(MemoryStoreTest, RememberRecallUpdateForget) {
     MemoryStore m(":memory:");
     const std::string id = m.remember("The staging gateway runs on port 8080 with basic HTTP auth");

@@ -136,6 +136,32 @@ def test_python_opens_a_memory_file_gaiacpp_created_first(tmp_path):
     assert rows == [("read_file", 1)], "Python added the tables gaiacpp leaves out"
 
 
+def test_ui_forget_everything_erases_native_workflow_history(tmp_path):
+    db = tmp_path / "memory.db"
+    cpp = sqlite3.connect(db)
+    try:
+        cpp.executescript(_cpp_schema())
+        with cpp:
+            for _ in range(2):
+                cpp.execute(
+                    "INSERT INTO desktop_workflows "
+                    "(app, name_key, name, format, steps) "
+                    "VALUES ('editor', 'review', 'Review', 1, '[]')"
+                )
+    finally:
+        cpp.close()
+    store = MemoryStore(db_path=db)
+    try:
+        store.clear_all()
+    finally:
+        store.close()
+    check = sqlite3.connect(db)
+    try:
+        assert check.execute("SELECT * FROM desktop_workflows").fetchall() == []
+    finally:
+        check.close()
+
+
 def test_gaiacpp_stamps_the_schema_version_python_writes():
     match = re.search(r"constexpr int kSchemaVersion = (\d+);", _cpp_source())
     assert match, f"no kSchemaVersion in {CPP}"
