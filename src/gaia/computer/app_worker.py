@@ -647,6 +647,52 @@ class AppSession:
             result["calendar"] = fixed_stay_grid(result["calendar"], nights)
         return result
 
+    def _workflow_step(self, request, address, owner):
+        """Private worker operations. The harness supplies a reviewed record."""
+        from dataclasses import asdict
+
+        from gaia.computer.providers.windows.controls import ControlProvider
+        from gaia.computer.providers.windows.learn import LearnedControl
+
+        providers = self.pc._providers_for("control")
+        if (
+            len(providers) != 1
+            or not isinstance(providers[0], ControlProvider)
+            or owner == "managedchrome"
+        ):
+            raise Refused("Learning needs a Windows desktop app.")
+        provider = providers[0]
+        self.pc.gate.require_app(owner, acting=True, typing=False)
+        if request["operation"] == "capture_target":
+            ref = request.get("control")
+            previous = self.listed.get(ref) if isinstance(ref, str) else None
+            action = request.get("action")
+            if (
+                not previous
+                or previous[:2] != (address, owner)
+                or action not in previous[2]
+            ):
+                raise Refused("Show a listed control and an available action.")
+            hwnd, _, _, item = provider._entry(previous[3])
+            if provider._require_visible(hwnd) != owner:
+                raise Refused("The demonstrated control belongs to another app.")
+            target = LearnedControl.capture(
+                provider, provider._window_info(hwnd), item, action
+            )
+            return {"target": asdict(target)}
+
+        target = LearnedControl.from_record(request.get("target"))
+        if target.app != owner:
+            raise Refused("The learned control belongs to another app.")
+        with target.bind(provider) as raw:
+            if self.pc.needs_person("act", {"address": raw, "action": target.action}):
+                raise Refused("This step needs separate confirmation.")
+            # A partial outcome must never be retried through an old reference.
+            self.listed.clear()
+            result = self.pc.act(raw, target.action)
+            result["address"] = target.label
+            return result
+
     def _dispatch(self, request, approval, *, grid_click, fresh_window):
         if "_turn" in request and self.turn != request["_turn"]:
             self.pending_shifts.clear()
@@ -852,6 +898,8 @@ class AppSession:
         gate = self.pc.gate
         gate.grant_app(owner, approval)
         try:
+            if op in ("capture_target", "replay_target"):
+                return self._workflow_step(request, address, owner)
             if op == "refresh":
                 from gaia.computer.journal import Entry
 

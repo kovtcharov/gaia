@@ -52,10 +52,12 @@ from typing import (
 
 from gaia.computer.errors import (
     AppNotGranted,
+    Cancelled,
     ComputerError,
     NotFound,
     NotSupported,
     Refused,
+    UserInterrupted,
 )
 from gaia.computer.gate import app_key
 from gaia.computer.labels import looks_irreversible
@@ -258,6 +260,8 @@ class Identity:
     has_text: bool = False
     # Verified route, original dates and expected dates for a visual day step.
     date_step: Optional[DayStep] = None
+    # Only present on a one-use learned action, never on normal UIA snapshots.
+    replay: Optional[ReplayBinding] = None
 
     @property
     def role(self) -> str:
@@ -313,6 +317,13 @@ class WindowInfo:
     app: Optional[str] = None
     title: str = ""
     class_name: str = ""
+
+
+@dataclass(frozen=True)
+class ReplayBinding:
+    window: WindowInfo
+    action: str
+    check_input: Callable[[], None]
 
 
 @dataclass
@@ -629,9 +640,9 @@ class SnapshotTable:
             out: List[int] = []
             for ident in idents:
                 own = []
-                if ident.runtime_id:
+                if ident.runtime_id and not ident.replay:
                     own.append(("rid", ident.runtime_id))
-                if sem_counts[_semantic_key(ident)] == 1:
+                if not ident.replay and sem_counts[_semantic_key(ident)] == 1:
                     own.append(_semantic_key(ident))
                 n = next((table.keys[k] for k in own if k in table.keys), None)
                 if n is None or n in out:
@@ -664,6 +675,17 @@ class SnapshotTable:
             table.entries[n] = ident
             if ident.runtime_id:
                 table.keys[("rid", ident.runtime_id)] = n
+
+    def release_replay(self, hwnd: int, gen: int, n: int) -> None:
+        with self._lock:
+            table = self._windows.get(hwnd)
+            if (
+                table
+                and table.gen == gen
+                and n in table.entries
+                and table.entries[n].replay
+            ):
+                del table.entries[n]
 
     def drop(self, hwnd: int) -> None:
         with self._lock:
@@ -2280,6 +2302,8 @@ class ControlProvider(Provider):
     def _locate(self, ui: _Uia, hwnd: int, gen: int, n: int, ident: Identity):
         """The live element for the control, with its fresh identity and state."""
         ui.cancel.check()
+        if ident.replay:
+            return self._locate_replay(ui, ident)
         if ident.date_step:
             # Chrome can replace the listing tree while price cards settle.
             # Discard partial reads. Never repeat input or accept a moved target.
@@ -2358,18 +2382,6 @@ class ControlProvider(Provider):
         Do not publish partial scans or retain COM elements, values or text input.
         """
 
-        def check():
-            if not window.app or not window.pid or window.app == "managedchrome":
-                raise Refused("Choose a native app window for this step.")
-            if self._require_visible(window.hwnd) != window.app:
-                raise Refused("The selected window belongs to another app.")
-            if (
-                window.hwnd not in self.win.top_windows(process_id=window.pid)
-                or self._window_info(window.hwnd) != window
-            ):
-                raise Refused("The selected window changed. Select it again.")
-            self._check_window(window.hwnd)
-
         def read(ui):
             rows = ui.walk(window.hwnd, listing=False)
             if len(rows) >= MAX_WALK_CONTROLS:
@@ -2382,10 +2394,50 @@ class ControlProvider(Provider):
                 for ident, state, _ in rows
             ]
 
-        check()
+        self._check_observed_window(window)
         controls = self._com(read)
-        check()
+        self._check_observed_window(window)
         return controls
+
+    def _check_observed_window(self, window: WindowInfo) -> None:
+        if not window.app or not window.pid or window.app == "managedchrome":
+            raise Refused("Choose a native app window for this step.")
+        if self._require_visible(window.hwnd) != window.app:
+            raise Refused("The selected window belongs to another app.")
+        if (
+            window.hwnd not in self.win.top_windows(process_id=window.pid)
+            or self._window_info(window.hwnd) != window
+        ):
+            raise Refused("The selected window changed. Select it again.")
+        self._check_window(window.hwnd)
+
+    def _locate_replay(self, ui: _Uia, ident: Identity):
+        """Recheck the entire tree, including after the pointer animation."""
+        binding = ident.replay
+        window = binding.window
+        self._check_observed_window(window)
+        rows = ui.walk(window.hwnd, listing=False)
+        self._check_observed_window(window)
+        if len(rows) >= MAX_WALK_CONTROLS:
+            raise Refused("Cannot verify a unique target in a partial view.")
+        matches = [row for row in rows if _semantic_key(row[0]) == _semantic_key(ident)]
+        if len(matches) != 1:
+            raise Refused("The learned target disappeared or became ambiguous.")
+        item, state, element = matches[0]
+        if (
+            item.runtime_id != ident.runtime_id
+            or item.is_password
+            or VALUE in item.patterns
+            or item.patterns != ident.patterns
+            or state.get("enabled") is not True
+            or state.get("offscreen") is not False
+            or item.rect[2] <= item.rect[0]
+            or item.rect[3] <= item.rect[1]
+            or binding.action not in item.actions
+            or action_risk(item, binding.action) is not Risk.REVERSIBLE
+        ):
+            raise Refused("The learned control changed. Inspect the app again.")
+        return element, item, state
 
     def describe(self, address: str) -> Resource:
         hwnd, app, ident, state = self._current(address)
@@ -2532,6 +2584,20 @@ class ControlProvider(Provider):
     ):
         """The live element, refused if the control became riskier than approved."""
         el, found, state = self._locate(ui, hwnd, gen, n, ident)
+        if ident.replay:
+            window = ident.replay.window
+            # Replay currently selects by app and window class. A second
+            # matching project needs an explicit choice before we can act.
+            if any(
+                other != hwnd
+                and self.win.class_name(other) == window.class_name
+                and self._window_app(other) == window.app
+                for other in self.win.top_windows()
+            ):
+                raise Refused("Several app windows match the learned step.")
+            ident.replay.check_input()
+            if action != ident.replay.action or self.win.foreground() != hwnd:
+                raise Refused("The selected window or learned action changed.")
         why = changed_since_approval(expected, found, action)
         if why:
             raise ComputerError(
@@ -2627,7 +2693,17 @@ class ControlProvider(Provider):
         deadline = time.monotonic() + CONFIRM_SECONDS
         delay = 0.03
         while True:
-            now = self._com(lambda ui: self._probe(ui, hwnd, gen, n, ident, action))
+            try:
+                now = self._com(lambda ui: self._probe(ui, hwnd, gen, n, ident, action))
+            except (Cancelled, UserInterrupted):
+                raise
+            except ComputerError as exc:
+                if not ident.replay:
+                    raise
+                raise ComputerError(
+                    "Learned action sent, but confirmation failed. "
+                    "Check the app. Do not repeat the action."
+                ) from exc
             result = _judge(action, text, before, now)
             if (
                 action == "click"
@@ -2674,7 +2750,11 @@ class ControlProvider(Provider):
                 "GAIA cannot click precisely: this process is not per-monitor DPI "
                 "aware. Use an action that does not need the pointer."
             )
-        if not self.focus_window(hwnd, guard[1] if guard else None):
+        if ident.replay:
+            ident.replay.check_input()
+            if win.foreground() != hwnd:
+                raise Refused("The selected app lost focus before the click.")
+        elif not self.focus_window(hwnd, guard[1] if guard else None):
             raise ComputerError(
                 "Clicking needs the window in front, and Windows would not bring it "
                 "forward. Ask the user to click the window once, then try again."

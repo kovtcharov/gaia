@@ -1,9 +1,10 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Read-only target capture and lookup for demonstrated Windows steps."""
+"""Capture and rebind demonstrated Windows steps for the desktop worker."""
 
-from dataclasses import dataclass, fields
+from contextlib import contextmanager
+from dataclasses import dataclass, fields, replace
 
 from gaia.computer.errors import Refused
 from gaia.computer.model import Risk
@@ -15,8 +16,10 @@ from gaia.computer.providers.windows.controls import (
     VALUE,
     ControlProvider,
     Identity,
+    ReplayBinding,
     WindowInfo,
     action_risk,
+    control_address,
     looks_secret,
 )
 
@@ -113,3 +116,27 @@ class LearnedControl:
         ):
             raise Refused("The learned control no longer supports this step safely.")
         return item
+
+    @contextmanager
+    def bind(self, provider: ControlProvider):
+        """Issue a temporary address for one normal, authorized engine action."""
+        if not provider.input_guard:
+            raise Refused("Desktop input monitoring is unavailable.")
+        check = provider.input_guard.begin()
+        win = provider.win
+        hwnd = win.foreground()
+        if not hwnd or provider._require_visible(hwnd) != self.app:
+            raise Refused("Bring the intended app window to the front.")
+        window = provider._window_info(hwnd)
+        item = self.locate(provider, window)
+        check()
+        if win.foreground() != hwnd:
+            raise Refused("The selected app lost focus.")
+        pinned = replace(item, replay=ReplayBinding(window, self.action, check))
+        gen, (number,) = provider._table.register(
+            hwnd, window.pid, window.class_name, [pinned]
+        )
+        try:
+            yield control_address(hwnd, gen, number)
+        finally:
+            provider._table.release_replay(hwnd, gen, number)
