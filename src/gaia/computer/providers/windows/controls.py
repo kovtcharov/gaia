@@ -265,6 +265,7 @@ class Identity:
     # Only present on a one-use learned action, never on normal UIA snapshots.
     replay: Optional[ReplayBinding] = None
     # A window-local OCR label is not an invokable UIA element.
+    canvas: bool = False
     visual: bool = False
     standalone: bool = False
     icon_pixels: bytes = field(default=b"", repr=False)
@@ -297,6 +298,8 @@ class Identity:
 
     @property
     def actions(self) -> List[str]:
+        if self.canvas:
+            return ["drag"]
         if self.visual:
             return (
                 ["click"]
@@ -978,6 +981,7 @@ class _Win32:
             (u, "SetForegroundWindow", B, [H]),
             (u, "BringWindowToTop", B, [H]),
             (u, "AttachThreadInput", B, [D, D, B]),
+            (u, "GetWindowRect", B, [H, ctypes.POINTER(wintypes.RECT)]),
             (u, "GetCursorPos", B, [ctypes.POINTER(wintypes.POINT)]),
             (u, "SetCursorPos", B, [INT, INT]),
             (u, "GetSystemMetrics", INT, [INT]),
@@ -1248,8 +1252,10 @@ class _Win32:
         INPUT = self._input_type()
         vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
         vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
-        nx = round((x - vx) * 65535 / max(1, vw - 1))
-        ny = round((y - vy) * 65535 / max(1, vh - 1))
+        from gaia.computer.providers.windows.gestures import absolute, release
+
+        nx = absolute(x, vx, vw)
+        ny = absolute(y, vy, vh)
         move = 0x0001 | 0x8000 | 0x4000  # MOVE | ABSOLUTE | VIRTUALDESK
         events = (INPUT * 3)()
         for i, flags in enumerate((move, 0x0002, 0x0004)):  # LEFTDOWN, LEFTUP
@@ -1271,7 +1277,13 @@ class _Win32:
                 "Did not click: another window is in front of the control or has "
                 "taken the focus. Call pc_find again once it is gone."
             )
+        if user32.GetAsyncKeyState(1) & 0x8000:
+            raise Refused("The left mouse button is held. Did not click.")
         sent = user32.SendInput(3, ctypes.byref(events), size)
+        if sent == 2:
+            # MOVE and DOWN were accepted but the paired UP was dropped.
+            release(self, INPUT)
+            raise ComputerError("Partial click. Check the result before continuing.")
         # Give the target a few frames to process the release at the actual
         # hit point. Do not pull the pointer back if the person has taken over.
         if sent == 3:
@@ -2348,6 +2360,21 @@ class ControlProvider(Provider):
         ]
 
     def _find_in(self, info: WindowInfo, words: Sequence[str]) -> List[Resource]:
+        if info.app == "mspaint" and list(words) == ["canvas"]:
+            from gaia.computer.providers.windows import paint
+
+            ident = self._com(lambda ui: paint.locate(ui, info.hwnd)[1])
+            gen, (n,) = self._table.register(info.hwnd, info.pid, info.class_name, [ident])
+            return [
+                Resource(
+                    control_address(info.hwnd, gen, n),
+                    ident.name,
+                    control_properties(ident, {}, app=info.app),
+                    [],
+                    ident.actions,
+                    content=list(CONTENT_PROPERTIES),
+                )
+            ]
         chromium = info.class_name.startswith("Chrome_WidgetWin")
         gen, rows = self._com(lambda ui: self._list(ui, info, words))
         for delay in REREAD_DELAYS:
@@ -2625,6 +2652,13 @@ class ControlProvider(Provider):
         ui.cancel.check()
         if ident.replay:
             return self._locate_replay(ui, ident)
+        if ident.canvas:
+            from gaia.computer.providers.windows import paint
+
+            element, live, state = paint.locate(ui, hwnd)
+            if live.runtime_id != ident.runtime_id or live.name != ident.name:
+                raise Refused("The Paint canvas or selected tool changed.")
+            return element, live, state
         if ident.icon_pixels:
             from gaia.computer.providers.windows import icons, visual
 
@@ -2875,6 +2909,10 @@ class ControlProvider(Provider):
                     )
         if guard and self.win.foreground() == hwnd:
             self._outline.mark(hwnd, acting=True)
+        if action == "drag" and ident.canvas:
+            from gaia.computer.providers.windows import paint
+
+            return paint.draw(self, hwnd, ident, args.get("value"))
         if action == "click":
             return self._click(hwnd, gen, n, ident, expected, guard)
         before = self._baseline(hwnd, gen, n, ident, action)

@@ -29,6 +29,7 @@ _ACTIONS = {
     "expand",
     "collapse",
     "dismiss",
+    "drag",
     "type",
     "focus",
     "click",
@@ -45,6 +46,7 @@ class AppSession:
         self.pc = computer
         self.apps = set()
         self.workflow_context = None
+        self.drag_attempts = set()
         self.interrupted_launch = None
         self.listed = {}
         self.site = None
@@ -734,6 +736,7 @@ class AppSession:
         if "_turn" in request and self.turn != request["_turn"]:
             self.pending_shifts.clear()
             self.turn = request["_turn"]
+            self.drag_attempts.clear()
             self.grid_pending = False
             self.grid_baseline = None
             self.refresh_attempted = False
@@ -1392,7 +1395,7 @@ class AppSession:
                     elif tier == TIER_VIEW:
                         actions = row["actions"] = []
                     elif tier == TIER_CLICK:
-                        actions = row["actions"] = [a for a in actions if a != "type"]
+                        actions = row["actions"] = [a for a in actions if a not in {"type", "drag"}]
                     state = (
                         row.get("properties", {}).get("value")
                         if "toggle" in actions
@@ -1448,6 +1451,10 @@ class AppSession:
             if self.pc.app_for(raw) != owner:
                 raise Refused("The control belongs to a different app. Find it again.")
             args = {}
+            if op == "drag":
+                args["value"] = request.get("value")
+                if not isinstance(args["value"], str):
+                    raise Refused("Specify two canvas percentage pairs.")
             if op == "type":
                 value = request.get("value")
                 if not isinstance(value, str) or not value or len(value) > 4096:
@@ -1468,10 +1475,15 @@ class AppSession:
             toggle_click = op == "click" and "toggle" in previous[2]
             if toggle_click and previous[4] not in ("on", "off"):
                 raise Refused("Button state is unknown. Read it again.")
-            if op in {"toggle", "type"} or toggle_click:
+            if op in {"toggle", "type", "drag"} or toggle_click:
                 # A second press could invert a successful change. Expire every
                 # alias for this control even when confirmation times out.
                 self.listed = {k: v for k, v in self.listed.items() if v[3] != raw}
+            if op == "drag":
+                key = (owner, args["value"])
+                if key in self.drag_attempts:
+                    raise Refused("Already attempted this drag. Inspect the canvas instead.")
+                self.drag_attempts.add(key)
             result = self.pc.act(
                 raw,
                 op,
