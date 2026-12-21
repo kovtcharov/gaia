@@ -276,7 +276,8 @@ def test_day_step_ignores_old_cards_after_dates_change(
         if reads == 3:
             # First read arrives at 1.05 s and cannot confirm an unchanged
             # fare. Two more slow reads finish after the old 3 s deadline.
-            clock[0] += 0.7
+            assert timeout >= 0.7
+            clock[0] += 1.4 if len(samples) == 2 else 0.7
         return {
             "trip": "Round trip",
             "from": step.route[0],

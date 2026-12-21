@@ -4579,8 +4579,13 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "Those tabs are in different windows. I can only reorder tabs within one window.";
     if (error == kWindowsPromptBlocked)
         return "A Windows prompt needs your attention. I stopped so you can answer it.";
-    if (result.contains("unconfirmed_change") && result.at("unconfirmed_change") == true)
+    if (result.contains("unconfirmed_change") && result.at("unconfirmed_change") == true) {
+        if (flightLookup_ && !options_.scheduledDesktop && result.contains("listing_prices_usd")) {
+            const auto partial = listingRangeAnswer(listingRange(turnRequest()), result);
+            if (!partial.empty()) return "I couldn't verify the date change and didn't click again. " + partial;
+        }
         return "I couldn't verify the change. I stopped without trying again. Check the app before continuing.";
+    }
     if (options_.scheduledDesktop) {
         if (desktopInputError(error)) return "I stopped because someone took control of the desktop.";
         return {};
