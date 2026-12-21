@@ -822,12 +822,32 @@ bool primaryScreenRequest(const std::string& request) {
     return std::regex_match(detail::trim(request), screen);
 }
 
+// Treat a basename in an explicit observation request as a window title.
+// Never send a path, a guessed title or a model-generated selector.
+std::pair<std::string, std::string> documentObservation(const std::string& request) {
+    if (request.size() > 180) return {};
+    static const std::regex scope(
+        R"(^(?:please )?(?:look at|inspect) ([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +((?:what|which|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?(?: +leave (?:it|the [a-z0-9-]{2,24}) alone[.!]?)?$)",
+        std::regex::icase);
+    std::smatch m;
+    const auto text = detail::trim(request);
+    if (!std::regex_match(text, m, scope)) return {};
+    static const std::regex mixed(
+        R"(\b(app|window|this|that|browser|desktop|then|also|switch|move|create|edit|remove|copy|paste|drag|run|write|print|share|search|folder|click|press|type|delete|send|close|save|select|toggle|change|download|password|token|secret|code)\b)",
+        std::regex::icase);
+    static const std::regex action(R"(\b(?:and|or|then) +open\b|[,]+ +open\b)", std::regex::icase);
+    if (std::regex_search(m.str(2), mixed) || std::regex_search(m.str(3), mixed) ||
+        std::regex_search(m.str(3), action)) return {};
+    return {m.str(2), m.str(1)};
+}
+
 // Bind a visual question to one live window. The harness passes the user's
 // words through to the local reader so the planner cannot rewrite the task.
 std::string visualQuestionApp(const std::string& request) {
     if (primaryScreenRequest(request)) return "Primary display";
     if (request.empty() || request.size() > 180) return {};
     const auto text = detail::trim(request);
+    if (const auto doc = documentObservation(text); !doc.first.empty()) return doc.first;
     // A named app is sufficient for a live selection question. Keep
     // compound requests and questions about an unspecified tab out.
     static const std::regex selection(
@@ -2393,8 +2413,11 @@ void GaiaAgent::registerTools() {
             if (isCancelled()) return {{"status", "error"}, {"error", "Stopped before desktop dispatch."}};
             try {
                 auto params = args;
-                if (args.at("operation") == "controls" && !visualQuestionApp(turnRequest()).empty())
-                    params["query"] = "visual question " + detail::trim(turnRequest());
+                if (args.at("operation") == "controls" && !visualQuestionApp(turnRequest()).empty()) {
+                    const auto title = documentObservation(turnRequest()).second;
+                    const auto prefix = title.empty() ? std::string{} : "window " + title + " | ";
+                    params["query"] = prefix + "visual question " + detail::trim(turnRequest());
+                }
                 if (primaryScreenRequest(turnRequest())) params["_primary_screen"] = true;
                 // Keep the requested interaction method across the private worker
                 // boundary. A model-supplied flag must never override this turn.

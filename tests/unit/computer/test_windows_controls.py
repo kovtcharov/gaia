@@ -2661,6 +2661,86 @@ def local_icon_server(monkeypatch):
     return config, get, post
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "max",
+        "min",
+        "tie",
+        "miss",
+        "extra",
+        "shift",
+        "swap",
+        "two columns",
+        "bad data",
+        "duplicate",
+        "gap",
+        "divider",
+        "wrong metric",
+    ],
+)
+def test_visual_ranking_reconciles_visible_rows(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons, visual
+
+    frame = Image.new("RGB", (1500, 700))
+    lines = []
+
+    def word(text, x, y):
+        lines.append([(text, SimpleNamespace(x=x, y=y, width=16, height=10))])
+
+    word("Region", 80, 40)
+    word("lUnits" if case == "divider" else "Units", 190, 40)
+    word("West", 80, 60)
+    word("31", 240, 60)
+    if case != "gap":
+        word("East", 80, 80)
+    # OCR misses this single-digit entry.
+    word("West" if case == "duplicate" else "North", 80, 100)
+    word("31" if case == "tie" else "67", 240, 100)
+    if case == "two columns":
+        word("82", 380, 60)
+    monkeypatch.setattr(visual, "_lines", lambda im: (lines, im.size))
+    baseline = "Region|Units\nWest|31\nEast|3\nNorth|" + (
+        "31" if case == "tie" else "67"
+    )
+    altered = {
+        "shift": baseline.replace("East|3", "East|9"),
+        "miss": baseline.replace("East|3\n", ""),
+        "extra": baseline + "\nSouth|88",
+        "swap": baseline.replace("West|31", "West|67"),
+        "bad data": None,
+    }
+    results = iter([baseline, altered.get(case, baseline)])
+    sizes = []
+
+    def read(image, prompt, *, box):
+        assert not box and image.width < frame.width and image.height < frame.height
+        sizes.append(image.size)
+        return next(results)
+
+    monkeypatch.setattr(icons, "_read_image", read)
+    q = "Which region has the " + ("fewest" if case == "min" else "most") + " units?"
+    if case == "wrong metric":
+        q = "Which region has the most damaged units?"
+    if case in ("max", "min", "tie", "divider"):
+        assert icons.describe(frame, q).startswith(
+            {
+                "max": "North — 67",
+                "min": "East — 3",
+                "tie": "West, North — 31",
+                "divider": "North — 67",
+            }[case]
+        )
+        assert len(set(sizes)) == 2
+    else:
+        with pytest.raises(ComputerError):
+            icons.describe(frame, q)
+
+
 def test_local_visual_question_has_no_tools_or_coordinate_schema(local_icon_server):
     from PIL import Image
 

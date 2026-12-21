@@ -7968,6 +7968,10 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionScopesContentAcrossEditors) {
         {"Look at my slide in Impress. Which of the two red dots is closer to the bottom edge? Just tell me, leave the slide alone.", "Impress"},
         {"Inspect the timeline in Video Studio, how many tracks are visible?", "Video Studio"},
         {"Look at my document in LibreOffice Draw. Where is the legend? Leave it alone.", "LibreOffice Draw"},
+        {"Look at Tickets.xlsx in LibreOffice Calc. Which team has the most open tickets, and how many? Leave the sheet alone.", "LibreOffice Calc"},
+        {"Inspect Project 42.svg in Inkscape. Where is the logo?", "Inkscape"},
+        {"Inspect draft.ods in Studio. Which row is first and open it?", ""},
+        {"Look at ../notes.txt in Editor. What is visible?", ""},
         {"Look at my project in Studio. Is the clip visible and then move it?", ""},
         {"Inspect the artwork in this app. What is visible?", ""},
         {"Look at the chart in Studio. What is visible? Save a copy.", ""}};
