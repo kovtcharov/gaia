@@ -1772,7 +1772,8 @@ static void filterDepartureWindow(json& grid, const std::string& request) {
     grid["visible_pairs"] = rows.size();
     grid["lowest_first"] = std::move(rows);
     grid["comparison"] = "Only requested departures are listed. visible_pairs counts this window only. "
-                         "grid_stay_matches counts verified stays of this length across the grid.";
+                         "grid_stay_matches counts verified stays of this length across the grid. "
+                         "For a price comparison, answer now from lowest_first. No click is needed to verify prices.";
 }
 
 bool followsWindowArrow(const json& prior, const std::string& control) {
