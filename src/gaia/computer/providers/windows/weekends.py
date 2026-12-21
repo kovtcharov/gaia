@@ -280,6 +280,10 @@ class WeekendSearch:
             result["observation_error"] = stopped
         return result
 
+    def _store_listing(self, day, price):
+        self.listed.add(day)
+        self.prices[day] = price
+
     def _record_listing(self, day, search):
         price = search.get("lowest_listed_round_trip_usd")
         if (
@@ -287,8 +291,7 @@ class WeekendSearch:
             and type(price) is int
             and price > 0
         ):
-            self.listed.add(day)
-            self.prices[day] = price
+            self._store_listing(day, price)
 
     def _open(self, session, approval, anchor, *, grid_open):
         trip = f"{self.route} {anchor} {anchor + timedelta(days=3)}"
@@ -357,8 +360,13 @@ class FlexibleMonthSearch(WeekendSearch):
         super().__init__(request)
         self.verified = set()
 
-    def _record_listing(self, day, search):
-        """Only grid cells count, even when the listing shows a lower fare."""
+    def _store_listing(self, day, price):
+        # The containing listing was verified against both ISO dates in _open.
+        # Keep the anchor quote only until we have that exact cell from a grid.
+        key = (day, day + timedelta(days=3))
+        if key not in self.prices:
+            self.listed.add(key)
+            self.prices[key] = price
 
     def grid_prices(self, grid, days):
         prices = month_prices(grid, days, self.today)
@@ -370,16 +378,32 @@ class FlexibleMonthSearch(WeekendSearch):
         total = len(self.groups)
         rows = sorted(self.prices.items(), key=lambda item: (item[1], item[0]))
         more = not stopped and self.index < total
-        answer = (
-            f"Google Flights · {self.route} round trip · {_MONTHS[anchor.month-1]} {anchor.year}\n\n"
-            f"Verified {len(rows)} distinct date pairs across {len(self.verified)} of {total} weekly grids."
-        )
+        answer = f"Google Flights · {self.route} round trip · {_MONTHS[anchor.month-1]} {anchor.year}\n\n"
+        if self.verified:
+            answer += (
+                f"Verified {len(rows) - len(self.listed)} distinct date pairs "
+                f"across {len(self.verified)} of {total} weekly grids."
+            )
+            if self.listed:
+                answer += " Additional fares came from individual listings."
+        elif rows:
+            answer += (
+                "I couldn’t verify grid prices. Here are the lowest fares I saw "
+                "in individual three-night round-trip listings."
+            )
+        else:
+            answer += "I couldn’t verify any prices for these dates."
         if rows:
             answer += "\n\n" + "\n".join(
                 f"- {_short_date(start)} to {_short_date(end)} — USD {price}"
+                + (
+                    " (listing)"
+                    if self.verified and (start, end) in self.listed
+                    else ""
+                )
                 for (start, end), price in rows[:5]
             )
-        answer += "\n\nThese grids sample the month. Other dates may be cheaper."
+            answer += "\n\nI checked a sample of dates. Other trips may be cheaper."
         result = dict(confirmed=True, more=more, summary=answer)
         if not more and len(self.verified) < total:
             result.update(
