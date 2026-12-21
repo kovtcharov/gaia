@@ -121,7 +121,11 @@ class ManagedSite:
                 grid = calendar_prices([item.name for item, _ in rows])
                 return grid and grid.get("selected") == selected
             current = flight_search(rows)
-            return current and current.get("results_status") == "error" and current == failed
+            return (
+                current
+                and current.get("results_status") == "error"
+                and current == failed
+            )
 
         if not controls._com(read, timeout=1.0):
             return False
