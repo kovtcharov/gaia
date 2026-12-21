@@ -708,6 +708,8 @@ class AppSession:
             from gaia.computer.providers.windows.managed_site import fixed_stay_grid
 
             result["calendar"] = fixed_stay_grid(result["calendar"], nights)
+        if "_slide_position" in request:
+            result["slide_bound"] = True
         return result
 
     def _workflow_step(self, request, address, owner):
@@ -770,6 +772,45 @@ class AppSession:
                 )
             result["address"] = target.label
             return result
+
+    def _bind_slide(self, request, owner):
+        """Pin the presentation before expanding the menu, then recheck each edit."""
+        if (
+            owner != "simpress"
+            or "_turn" not in request
+            or sys.platform != "win32"
+            or simulated()
+        ):
+            raise Refused("Slide composition requires a live Impress window.")
+        provider = self.pc._providers_for("control")[0]
+        expected = request["_slide_position"]
+        if (
+            request.get("operation") == "controls"
+            and request.get("query") == "Slide"
+            and expected is None
+        ):
+            windows = [
+                h
+                for h in provider.win.top_windows()
+                if provider._window_app(h) == owner
+            ]
+            if len(windows) != 1 or not provider.input_guard:
+                raise Refused(
+                    "Leave one Impress presentation visible before creating a slide."
+                )
+            provider._check_window(windows[0])
+            self.window_provider = provider
+            provider.window_targets[owner] = provider._window_info(windows[0])
+        if provider is not self.window_provider or owner not in provider.window_targets:
+            raise Refused("The original presentation is no longer available.")
+        target = provider._target_now(owner)
+        if expected is not None and (
+            not isinstance(expected, list)
+            or len(expected) != 2
+            or any(type(n) is not int or n < 1 for n in expected)
+            or provider._slide_position(target) != tuple(expected)
+        ):
+            raise Refused("The active slide changed. Check Impress before continuing.")
 
     def _dispatch(self, request, approval, *, grid_click, fresh_window):
         if "_turn" in request and self.turn != request["_turn"]:
@@ -1077,6 +1118,9 @@ class AppSession:
         try:
             if op in ("capture_target", "replay_target"):
                 return self._workflow_step(request, address, owner)
+
+            if "_slide_position" in request:
+                self._bind_slide(request, owner)
             if op == "refresh":
                 from gaia.computer.journal import Entry
 
