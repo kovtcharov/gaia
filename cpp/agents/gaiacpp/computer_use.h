@@ -124,6 +124,7 @@ std::string comparedListingAnswer(const std::string& request, const json& result
 
 /// An explicit, single stay length in the current request, or zero for an unrestricted grid.
 std::string gridSearchDates(const std::string& request);
+std::string singleGridSearch(const std::string& request, const std::string& value);
 bool checkCenteredGrid(const std::string& request, const json& prior, const json& params, json& page,
                        const std::function<json(const json&)>& dispatch, const std::function<bool()>& stop);
 // Explicit listing comparisons, independent of the optional fare grid.

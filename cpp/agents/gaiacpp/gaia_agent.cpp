@@ -1749,7 +1749,10 @@ void GaiaAgent::registerTools() {
                         throw std::invalid_argument("Opening Google Flights requires web access.");
                     static const std::regex route(
                         R"(([A-Za-z]{3}) [tT][oO] ([A-Za-z]{3})(?: (20\d\d-\d\d-\d\d) (20\d\d-\d\d-\d\d))?)");
-                    const auto value = args.value("value", "");
+                    auto value = args.value("value", "");
+                    if (turnToolCalls().empty() && !options_.scheduledDesktop && listingReply_.empty() &&
+                        !gridSearchDates(turnRequest()).empty())
+                        value = singleGridSearch(turnRequest(), value);
                     std::smatch parts;
                     if (!std::regex_match(value, parts, route) ||
                         detail::lowerAscii(parts[1].str()) == detail::lowerAscii(parts[2].str()) ||
@@ -4716,7 +4719,9 @@ json GaiaAgent::nativeToolSchemas() const {
                 params["properties"] = {
                     {"operation", {{"type", "string"}, {"enum", {"open"}}}},
                     {"query", {{"type", "string"}, {"enum", {"Google Flights"}}}},
-                    {"value", {{"type", "string"}, {"description", "Airport codes and dates, e.g. JFK to LAX 2027-01-22 2027-01-27"}}}};
+                    {"value", {{"type", "string"}, {"description", datedGrid
+                        ? "One route, e.g. JFK to LAX. GAIA centers the dates. Never list multiple trips."
+                        : "Airport codes and dates, e.g. JFK to LAX 2027-01-22 2027-01-27"}}}};
                 params["required"] = {"operation", "query", "value"};
             } else {
                 fn["description"] = "Compare consecutive listings using the observed next-day control. Checks each trip before continuing.";
