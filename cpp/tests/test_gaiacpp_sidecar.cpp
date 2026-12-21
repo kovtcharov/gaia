@@ -8221,6 +8221,27 @@ TEST_F(GaiacppSidecar, DesktopLookupDeclinesImpressSlideWithoutRecovery) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupFlexibleMonthOneDecision) {
+    const json page = {{"confirmed", true}, {"more", false}, {"summary", "Sampled 150 date pairs."}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", page.dump()}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "fares"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "month_fares"}, {"value", "SEA to LAS"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("fares", "Find me a cheap round trip from SeaTac to Vegas on Google Flights. I'm flexible on dates in February. Compare prices in the date grid.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("fares", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "Sampled 150 date pairs.") << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupWeekendFaresOneDecision) {
     const json page = {{"confirmed", true}, {"more", false}, {"summary", "Verified 8 of 8 trips."}};
     ASSERT_NO_FATAL_FAILURE(startSidecar({
