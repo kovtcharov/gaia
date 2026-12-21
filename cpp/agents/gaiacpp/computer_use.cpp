@@ -1541,6 +1541,63 @@ std::string gridSearchDates(const std::string& request) {
     return std::string(start) + " " + end;
 }
 
+// A centered week can move one column and one row while keeping up to
+// five requested departures and their returns visible. Never close the
+// dialog, change the itinerary or retry an uncertain action.
+bool checkCenteredGrid(const std::string& request, const json& prior, const json& params, json& page,
+                       const std::function<json(const json&)>& dispatch, const std::function<bool()>& stop) {
+    const auto ref = params.value("control", "");
+    if (!page.is_object() || !gridButton(ref) || params.value("operation", "") != "click" || !params.contains("_turn") ||
+        params.value("app", "") != "app:managedchrome" || gridArrowReference(prior, "Date grid") != ref ||
+        page.value("address", "") != ref || pendingGridAnswer(params, page, false).empty() ||
+        !gridRangeComparison(request)) return false;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex restricted(R"(\b(no|not|never|dont|only|just|once|without|avoid|skip|stop|keep|if|then|after|before|refresh|reload|move|pan|scroll|click|close|select|book|purchase|stay put)\b|n.t\b)");
+    std::smatch span;
+    if (std::regex_search(text, restricted) || !departureWindow(text, span) ||
+        std::stoi(span[7]) - std::stoi(span[5]) > 4) return false;
+    const auto dates = gridSearchDates(request);
+    if (dates.size() != 21 || prior.at("flight_search").at("dates_iso") !=
+        json::array({dates.substr(0, 10), dates.substr(11)})) return false;
+    auto label = [&](int pos, int offset) {
+        static const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+        std::tm day{};
+        day.tm_year = std::stoi(dates.substr(pos, 4)) - 1900;
+        day.tm_mon = std::stoi(dates.substr(pos + 5, 2)) - 1;
+        day.tm_mday = std::stoi(dates.substr(pos + 8, 2)) + offset;
+        day.tm_hour = 12;
+        day.tm_isdst = -1;
+        if (std::mktime(&day) == -1) return std::string{};
+        return std::string(months[day.tm_mon]) + " " + std::to_string(day.tm_mday);
+    };
+    for (int i = 0; i <= 2; ++i) {
+        if (!page.is_object() || page.value("calendar_status", "") != "loading" ||
+            !page.value("confirmed", false) || page.contains("calendar") || page.contains("error") ||
+            page.contains("observation_error") || page.contains("unconfirmed_change") ||
+            page.contains("not_granted") || page.contains("status") || page.contains("lookup_only") ||
+            page.value("app", "") != "app:managedchrome" || !page.contains("visible_date_ranges")) return false;
+        const auto& ranges = page.at("visible_date_ranges");
+        if (!ranges.is_object() || ranges.value("departures", "") != label(0, i ? -2 : -3) + " to " + label(0, i ? 4 : 3) ||
+            ranges.value("returns", "") != label(11, i == 2 ? -2 : -3) + " to " + label(11, i == 2 ? 4 : 3)) return false;
+        if (i == 2) {
+            page["centered_grid_pending"] = true;
+            page.erase("results");
+            page["note"] = "No prices after checking both axes. Leave this calendar open and report missing prices.";
+            return true;
+        }
+        auto controls = page;
+        controls["status"] = "loading";
+        const auto arrow = gridArrowReference(controls, i ? "Scroll down" : "Scroll right");
+        if (arrow.empty() || stop()) return false;
+        const json click = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", arrow},
+                            {"_turn", params.at("_turn")}, {"_stay_nights", requestedStayNights(request)}};
+        page = dispatch(click);
+        if (!page.is_object() || page.value("address", "") != arrow ||
+            page.value("axis", "") != (i ? "return" : "departure")) return false;
+    }
+    return false;
+}
+
 // A stay-length match alone can include cheaper departures outside the
 // traveler's window. Only reduce a complete, unambiguous comparison. Use the
 // worker's ordered week so month boundaries don't require guessing the year.
