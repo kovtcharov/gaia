@@ -4312,6 +4312,13 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         result.contains("flight_search") && result.at("flight_search").contains("results_status") &&
         result.at("flight_search").at("results_status") == "error" && gridRangeComparison(turnRequest()))
         return "Google Flights returned a search error. I stopped because I couldn't verify all the requested prices.";
+    // A user declining the only requested input has resolved this turn.
+    // Unattended, policy and agent refusals have different remedies.
+    if (desktopLookup_ && !options_.scheduledDesktop && result.contains("status") &&
+        result.at("status") == "denied" && result.contains("hint") &&
+        result.at("hint") == ToolRegistry::declinedHint() &&
+        (!screenshotClickApp(turnRequest()).empty() || !slackNavigationLabel(turnRequest()).empty()))
+        return "I skipped the click as requested.";
     // A desktop permission prompt needs the person. End the turn before
     // error recovery can retry the action or try to answer it for them.
     if (error == kBlankAppWindow) return kBlankAppWindow;
