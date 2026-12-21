@@ -376,8 +376,13 @@ class Identity:
         # Keep native actions first. Electron sidebar buttons may expose only
         # ExpandCollapse, even though the same button accepts physical clicks.
         if (
-            self.control_type == BUTTON
-            and self.patterns in ({INVOKE}, {EXPAND}, {INVOKE, EXPAND})
+            (
+                (self.control_type == BUTTON and self.patterns == {EXPAND})
+                or (
+                    self.control_type in (BUTTON, SPLITBUTTON)
+                    and self.patterns in ({INVOKE}, {INVOKE, EXPAND})
+                )
+            )
             and self.name.strip()
             and not self.is_password
             and action_risk(self, "click") is Risk.REVERSIBLE
@@ -418,6 +423,15 @@ class Identity:
         ):
             actions.append("click")
         return actions
+
+    def click_point(self) -> Tuple[int, int]:
+        if self.control_type != SPLITBUTTON:
+            return self.centre()
+        # The trailing arrow opens a menu. Aim inside the primary command.
+        left, top, right, bottom = self.rect
+        if right - left < 12 or bottom - top < 12:
+            raise Refused("The split button has no clear primary target.")
+        return left + (right - left) // 3, (top + bottom) // 2
 
     def centre(self) -> Tuple[int, int]:
         left, top, right, bottom = self.rect
@@ -5390,7 +5404,7 @@ class ControlProvider(Provider):
             )
 
         if guard:
-            win.reveal_behind_gaia(hwnd, ident.centre(), guard[1])
+            win.reveal_behind_gaia(hwnd, ident.click_point(), guard[1])
         if ident.visual:
             return self._visual_click(
                 hwnd, gen, n, ident, expected, guard, slide_text=slide_text
@@ -5446,7 +5460,13 @@ class ControlProvider(Provider):
                     raise ComputerError(
                         "The item has no visible bounds. Did not click."
                     )
-            x, y = found.centre()
+            if ident.control_type == SPLITBUTTON and (
+                not same_item(found)
+                or state.get("enabled") is not True
+                or state.get("offscreen") is not False
+            ):
+                raise Refused("The primary button changed. Did not click.")
+            x, y = found.click_point()
             if found.date_step:
                 step = found.date_step
                 # _locate re-matched the visible pixels, field and exact dates.
@@ -5485,7 +5505,9 @@ class ControlProvider(Provider):
                     return x, y, state
                 # Never click an embedded button (e.g. close tab) on the
                 # strength of its parent's identity.
-                if navigation and hit.CurrentControlType in INTERACTIVE_TYPES:
+                if (
+                    navigation or found.control_type == SPLITBUTTON
+                ) and hit.CurrentControlType in INTERACTIVE_TYPES:
                     break
                 hit = walker.GetParentElement(hit)
             raise ComputerError(
