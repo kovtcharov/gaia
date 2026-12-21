@@ -1288,7 +1288,16 @@ class AppSession:
                 # Retry only reads while a newly opened document is populating.
                 # An immediate read after launching Chrome has no intervening
                 # model turn for the new accessibility tree to populate.
+                weekend_read = (
+                    managed
+                    and fresh_window
+                    and request.get("_weekend") is True
+                    and query == "Date grid"
+                    and self.flight
+                    and self.flight.dates
+                )
                 budget = 7.0 if fresh_window else 2.5
+                started = time.monotonic()
                 deadline = time.monotonic() + (budget if managed and not offset else 0)
                 pending_listing = None
                 # Allow extra time only for an explicitly requested Cheapest
@@ -1342,6 +1351,23 @@ class AppSession:
                             and self.controls.document_empty
                             and "not_granted" not in page
                         ):
+                            if weekend_read and time.monotonic() - started >= 2.0:
+                                from gaia.computer.providers.windows.flight_accessibility import (
+                                    read_listing,
+                                )
+
+                                search = read_listing(
+                                    self.controls,
+                                    self.site,
+                                    self.flight,
+                                    self.controls.input_guard.watch(),
+                                )
+                                return {
+                                    "app": address,
+                                    "results": [],
+                                    "flight_search": search,
+                                    "source": "MSAA listing",
+                                }
                             if time.monotonic() < deadline:
                                 time.sleep(0.3)
                                 continue

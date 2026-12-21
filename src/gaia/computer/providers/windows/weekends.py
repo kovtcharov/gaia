@@ -75,6 +75,7 @@ class WeekendSearch:
         self.prices = {}
         self.previous = None
         self.listed = set()
+        self.accessibility_reads = 0
 
     def step(self, session, request, approval):
         if (
@@ -102,6 +103,9 @@ class WeekendSearch:
         # disambiguate leap years and would discard the selected February cell.
         common = dict(app="app:managedchrome")
         self._record_listing(anchor, listing)
+        if not buttons:
+            self._other_listing(session, approval, days)
+            return
         session.controls.invoke_date_grid = True
         try:
             page = session.dispatch(
@@ -182,16 +186,30 @@ class WeekendSearch:
         if self.listed:
             answer += "\n\nWhere the grid was unavailable, I used the lowest price I saw in the flight list. Fares may change."
         if len(rows) < total:
-            answer += "\n\nIncomplete coverage. Other dates may be cheaper."
-        if stopped:
+            missing = [
+                pair(day)
+                for group in self.groups
+                for day in group
+                if day not in self.prices
+            ]
             answer += (
-                "\n\nI stopped because I couldn't verify the next Google Flights page."
+                "\n\nI couldn't verify "
+                + ", ".join(missing)
+                + ". Other dates may be cheaper."
             )
+        if stopped:
+            answer += " I stopped when the page could no longer be verified."
         result = dict(
             confirmed=True,
             more=not stopped and self.index < len(self.groups),
             summary=answer,
         )
+        if self.accessibility_reads:
+            result["msaa_listings"] = self.accessibility_reads
+        if not result["more"] and len(rows) < total:
+            result.update(
+                status="error", error="Weekend comparison incomplete.", confirmed=False
+            )
         if stopped:
             result["observation_error"] = stopped
         return result
@@ -215,7 +233,6 @@ class WeekendSearch:
                 query="Google Flights",
                 value=trip,
                 _new_dated_grid=True,
-                _grid_view=True,
             ),
             approval,
         )
@@ -223,7 +240,12 @@ class WeekendSearch:
             raise Refused("Could not verify a fresh Google Flights window.")
         if not opened.get("results"):
             opened = session.dispatch(
-                dict(operation="controls", app="app:managedchrome", query="Date grid"),
+                dict(
+                    operation="controls",
+                    app="app:managedchrome",
+                    query="Date grid",
+                    _weekend=True,
+                ),
                 approval,
                 fresh_window=True,
             )
@@ -233,7 +255,10 @@ class WeekendSearch:
             if re.fullmatch(r"Date grid \[[a-f0-9]{12}\]", row["address"])
             and "click" in row["actions"]
         ]
-        if not flight.matches(opened.get("flight_search")) or len(buttons) != 1:
+        listing_only = opened.get("source") == "MSAA listing" and not buttons
+        if not flight.matches(opened.get("flight_search")) or (
+            not listing_only and len(buttons) != 1
+        ):
             raise Refused("Could not verify the route, dates and date grid.")
         if self.previous:
             old, prior, had_grid = self.previous
@@ -241,5 +266,7 @@ class WeekendSearch:
                 session.controls, prior, had_grid, session.controls.input_guard.watch()
             ):
                 raise Refused("The previous Google Flights window changed.")
-        self.previous = session.site, flight, grid_open
+        if listing_only:
+            self.accessibility_reads += 1
+        self.previous = session.site, flight, grid_open and not listing_only
         return buttons, opened["flight_search"]

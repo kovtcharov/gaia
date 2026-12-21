@@ -5394,6 +5394,9 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         !turnToolCalls().empty() && turnToolCalls().back().args.value("operation", "") == "weekend_fares") {
         if (result.value("status", "") == "denied")
             return "I didn't run the Google Flights comparison.";
+        if (error == "Weekend comparison incomplete." && result.contains("summary") &&
+            result.at("summary").is_string() && result.contains("more") && result.at("more") == false)
+            return result.at("summary").get<std::string>();
         return "I couldn't verify the Google Flights date grid. I stopped before trying another date.";
     }
     if (flightLookup_ && !options_.scheduledDesktop && result.contains("listing_prices_usd") &&
