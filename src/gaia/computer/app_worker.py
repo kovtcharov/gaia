@@ -1778,7 +1778,15 @@ class AppSession:
                     page["access"] = (
                         "View only. Use browser tools to interact with pages."
                     )
-                if sample_read and page.get("flight_search"):
+                # A model-requested second read can be the first snapshot
+                # with complete cards. Keep the sample bound to that read.
+                if (
+                    managed
+                    and query == "flight"
+                    and not offset
+                    and page.get("flight_search")
+                    and (sample_read or self.controls.flight_sample)
+                ):
                     page["listing_sample"] = self.controls.flight_sample
                 for row in page["results"]:
                     raw = row["address"]
