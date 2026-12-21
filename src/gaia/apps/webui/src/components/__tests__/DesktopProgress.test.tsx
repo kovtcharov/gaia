@@ -617,6 +617,15 @@ it('reconstructs a completed grid selection after reload without guessing across
     expect(confirm).not.toHaveProperty('desktopObservation');
 });
 
+it('distinguishes an observed flight search from simply opening Chrome', () => {
+    const open = { ...reads[0], detail: 'operation: open, query: Google Flights' };
+    const sampled = { ...open, result: 'Result with keys: app, confirmed, flight_search, listing_sample' };
+    expect(stepsSummary([open])).toBe('Opened Google Flights');
+    expect(stepsSummary([{ ...open, desktopObservation: 'search' }])).toBe('Checked flights');
+    expect(stepsSummary([sampled])).toBe('Checked flights');
+    expect(stepsSummary([{ ...sampled, success: false }])).not.toBe('Checked flights');
+});
+
 it('uses the latest flight observation for a successful group and preserves failed rows', () => {
     const open = { ...reads[0], detail: 'operation: open, query: Google Flights' };
     const inspect = { ...reads[1], detail: 'operation: controls, app: Managed Chrome, query: Date grid' };
