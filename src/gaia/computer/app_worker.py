@@ -1255,16 +1255,21 @@ class AppSession:
                     and self.flight.dates
                 )
                 budget = 7.0 if fresh_window else 2.5
-                if weekend_read:
+                sample_read = managed and fresh_window and query == "flight"
+                dated_sample = bool(
+                    sample_read and self.flight and self.flight.dates and not offset
+                )
+                if weekend_read or dated_sample:
                     from gaia.computer.providers.windows.flight_accessibility import (
                         ListingPending,
                         read_listing,
                         wait_for_document,
                     )
 
-                    wait_for_document(
-                        self.controls, self.site, time.monotonic() + budget
-                    )
+                    if weekend_read:
+                        wait_for_document(
+                            self.controls, self.site, time.monotonic() + budget
+                        )
                 started = time.monotonic()
                 deadline = started + (budget if managed and not offset else 0)
                 pending_listing = None
@@ -1286,7 +1291,6 @@ class AppSession:
                     managed and request.get("_grid_view")
                 )
                 grid_delays = iter((0.45, 0.85) if settle else ())
-                sample_read = managed and fresh_window and query == "flight"
                 rechecked_sample = False
                 while True:
                     previous_listing, pending_listing = pending_listing, None
@@ -1321,25 +1325,34 @@ class AppSession:
                             and self.controls.document_empty
                             and "not_granted" not in page
                         ):
-                            if weekend_read and time.monotonic() - started >= 2.0:
+                            if (
+                                weekend_read or dated_sample
+                            ) and time.monotonic() - started >= 2.0:
                                 try:
-                                    search = read_listing(
+                                    observation = read_listing(
                                         self.controls,
                                         self.site,
                                         self.flight,
                                         self.controls.input_guard.watch(),
+                                        include_cards=dated_sample,
                                     )
                                 except (ListingPending, NotFound):
                                     if time.monotonic() >= deadline:
                                         raise
                                     time.sleep(0.25)
                                     continue
-                                return {
+                                recovered = {
                                     "app": address,
                                     "results": [],
-                                    "flight_search": search,
                                     "source": "MSAA listing",
                                 }
+                                if dated_sample:
+                                    search, cards = observation
+                                    recovered["listing_sample"] = cards
+                                else:
+                                    search = observation
+                                recovered["flight_search"] = search
+                                return recovered
                             if time.monotonic() < deadline:
                                 time.sleep(0.3)
                                 continue

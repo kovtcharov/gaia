@@ -6,7 +6,11 @@ import time
 from types import SimpleNamespace
 
 from gaia.computer.errors import Refused
-from gaia.computer.providers.windows.managed_site import date_picker, flight_search
+from gaia.computer.providers.windows.managed_site import (
+    date_picker,
+    flight_search,
+    listing_sample,
+)
 
 # oleacc.h: ROLE_SYSTEM_*, STATE_SYSTEM_{INVISIBLE,OFFSCREEN,PROTECTED}.
 _ROLES = {
@@ -39,7 +43,7 @@ def wait_for_document(controls, site, deadline):
         time.sleep(0.1)
 
 
-def _listing(nodes, flight):
+def _listing(nodes, flight, *, include_cards=False):
     rows = []
     for role, flags, name, value in nodes:
         if flags & _HIDDEN:
@@ -59,6 +63,9 @@ def _listing(nodes, flight):
         or not any(i.role == "button" and i.name == "Date grid" for i, _ in rows)
     ):
         raise Refused("Windows could not verify a dated Google Flights listing.")
+    if include_cards:
+        links = ({"name": i.name} for i, _ in rows if i.role == "link")
+        return search, listing_sample(links, search)
     return search
 
 
@@ -132,7 +139,7 @@ def _nodes(ui, hwnd, check):
             stack.append((children[i].value.QueryInterface(acc.IAccessible), inside))
 
 
-def read_listing(controls, site, flight, check):
+def read_listing(controls, site, flight, check, *, include_cards=False):
     """No actions, coordinates or references escape this observation."""
 
     def verify():
@@ -144,7 +151,10 @@ def read_listing(controls, site, flight, check):
 
     verify()
     search = controls._com(
-        lambda ui: _listing(_nodes(ui, site.hwnd, verify), flight), timeout=4
+        lambda ui: _listing(
+            _nodes(ui, site.hwnd, verify), flight, include_cards=include_cards
+        ),
+        timeout=4,
     )
     verify()
     return search

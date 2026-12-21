@@ -54,6 +54,30 @@ def test_incomplete_or_contradictory_listing_refused(rows):
         access._listing(rows, FLIGHT)
 
 
+def test_recovery_binds_cards_to_one_visible_dated_document():
+    name = (
+        "From 153 US dollars round trip total. Nonstop flight with West. "
+        "Leaves Seattle at 9:31 PM on Friday, February 5 and arrives at "
+        "Las Vegas at 12:21 AM on Saturday, February 6. Total duration 2 hr 50 min."
+    )
+    rows = ROWS[:-1] + [(30, 0, name, None), (30, 0x8000, name.replace("153", "9"), None)]
+    search, cards = access._listing(rows, FLIGHT, include_cards=True)
+    assert search == access._listing(rows, FLIGHT)
+    assert cards == [
+        dict(
+            airline="West",
+            depart="9:31 PM",
+            arrive="12:21 AM (+1d)",
+            stops="Nonstop",
+            round_trip_usd=153,
+        )
+    ]
+    rows.append((30, 0, name.replace("Friday", "Sunday"), None))
+    assert access._listing(rows, FLIGHT, include_cards=True)[1] == []
+    with pytest.raises(Refused):
+        access._listing(rows + [(18, 0, "Dialog", None)], FLIGHT, include_cards=True)
+
+
 def test_reader_rechecks_ownership_before_returning(monkeypatch):
     controls = Mock()
     controls._com.side_effect = lambda read, timeout: read(Mock())
