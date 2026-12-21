@@ -20,6 +20,74 @@ class Label:
     radio_group: tuple = ()
 
 
+def label_outline(frame, origin, rect):
+    """Fingerprint unchanged text and find a tight four-sided accent outline."""
+
+    from hashlib import blake2s
+
+    l, t, r, b = (coord - origin[i % 2] for i, coord in enumerate(rect))
+    if not (
+        0 <= l < r <= frame.width
+        and 0 <= t < b <= frame.height
+        and 6 <= b - t <= 80
+        and 5 <= r - l <= 600
+    ):
+        return b"", ()
+    digest = blake2s(frame.crop((l, t, r, b)).tobytes(), digest_size=12).digest()
+    px = frame.load()
+    mid = (l + r) // 2
+    pad = min(80, 2 * (b - t))
+    for top in range(t - 1, max(-1, t - pad), -1):
+        color = px[mid, top]
+        if not isinstance(color, tuple) or max(color[:3]) - min(color[:3]) < 65:
+            continue
+        if px[l, top] != color or px[r - 1, top] != color:
+            continue
+        left, right = l, r - 1
+        while left > 0 and l - left < 600 and px[left - 1, top] == color:
+            left -= 1
+        while (
+            right < frame.width - 1 and right - r < 600 and px[right + 1, top] == color
+        ):
+            right += 1
+        if left >= l or right < r or right - left > 800:
+            continue
+        # A highlighted column header can meet the side strokes at
+        # antialiased corners. Permit one blended pixel on each side.
+        start = top + 1
+        if (
+            top + 2 < t
+            and left > 0
+            and right + 1 < frame.width
+            and px[left - 1, top + 2] == px[right + 1, top + 2] == color
+            and px[left - 1, top] == px[right + 1, top]
+            and max(abs(a - bb) for a, bb in zip(px[left - 1, top], color)) <= 32
+        ):
+            left -= 1
+            right += 1
+            start = top + 2
+        for bottom in range(b, min(frame.height, b + pad)):
+            if px[mid, bottom] != color or bottom - top > 5 * (b - t):
+                continue
+            # A resize handle can interrupt both lower-right edges by one pixel.
+            if not all(px[x, top] == color for x in range(left + 1, right)):
+                continue
+            if not all(px[left, y] == color for y in range(start, bottom + 1)):
+                continue
+            gaps = [right - x for x in range(left, right + 1) if px[x, bottom] != color]
+            side = [
+                bottom - y for y in range(start, bottom + 1) if px[right, y] != color
+            ]
+            if (gaps or side) and not (
+                len(gaps) == len(side) == 1 and gaps == side and 2 <= gaps[0] <= 8
+            ):
+                continue
+            if px[mid, t] == color or px[mid, b - 1] == color:
+                continue
+            return digest, (left, top, right, bottom)
+    return digest, ()
+
+
 def checkbox_pixels(frame, origin, label):
     """Read a square and check mark beside an already clickable OCR label.
 

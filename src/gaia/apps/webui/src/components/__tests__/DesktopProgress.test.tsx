@@ -1094,6 +1094,13 @@ it('distinguishes closing the Impress template picker from a dropdown', () => {
     expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
 });
 
+it('identifies welcome windows without showing their title or promising an unverified dismissal', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'dismiss', app: 'Studio', control: 'Welcome to Studio! [abcd12345678]' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Closing the welcome window');
+    expect(stepsSummary([row])).toBe('Closed the welcome window');
+    expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
+});
+
 it('labels dropdown dismissal without showing the query or claiming an uncertain result', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'dismiss', app: 'Slack', control: 'private' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Dismissing dropdown');

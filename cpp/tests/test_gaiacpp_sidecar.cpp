@@ -7993,6 +7993,28 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionScopesContentAcrossEditors) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualDocumentPointerUsesOnlyScopedControls) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int n = 0;
+    for (const std::string task : {
+             "In the open Tickets.xlsx window in LibreOffice Calc, sort by tickets descending. Leave it open.",
+             "In poster.svg window in Vector Studio, select the blue theme.",
+             "In poster.svg window in Vector Studio, click File and export an image.",
+             "In the open Tickets.xlsx window in LibreOffice Calc, type a title."}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("doc-pointer-" + std::to_string(++n), task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto request = modelRequests().back();
+        const auto tools = request.at("tools");
+        const bool compact = tools.size() == 1 && tools.dump().find("requested document window") != std::string::npos;
+        EXPECT_EQ(compact,n <= 2) << task;
+        if (compact) {
+            EXPECT_NE(request.at("messages").dump().find("List visible row pairs in order"), std::string::npos);
+            EXPECT_EQ(request.at("messages").dump().find("## Named desktop workflows"), std::string::npos);
+        }
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionUsesLocalObservationWithoutSecondCall) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

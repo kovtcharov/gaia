@@ -71,6 +71,12 @@ function slideInsertion(detail = ''): boolean {
         && typeof args.control === 'string' && /^New Slide(?: Ctrl\+M)? \[[0-9a-f]{12}\]$/i.test(args.control);
 }
 
+function welcomeDismissal(detail = ''): boolean {
+    const args = desktopArgs(detail);
+    return args.operation === 'dismiss' && typeof args.control === 'string'
+        && /^Welcome to [\w][\w .&-]{0,48}!? \[[0-9a-f]{12}\]$/i.test(args.control);
+}
+
 function templateDismissal(detail = ''): boolean {
     const args = desktopArgs(detail);
     return args.operation === 'dismiss' && knownApp(args.app) === 'LibreOffice Impress'
@@ -414,6 +420,7 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         label: t(field === 'title' ? 'activity.settingSlideTitle' : 'activity.settingSlideBody'), urgent,
     };
     if (last.active && slideInsertion(last.detail)) return { label: t('activity.addingSlide'), urgent };
+    if (last.active && welcomeDismissal(last.detail)) return { label: t('activity.closingWelcome'), urgent };
     if (last.active && templateDismissal(last.detail)) return { label: t('activity.closingTemplatePicker'), urgent };
     const op = desktopOperation(last.detail);
     const route = desktopRoute(last.detail);
@@ -542,6 +549,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         };
         if (slideInsertion(mcp?.detail)) return {
             label: ref('activity.addedSlide'), activeLabel: ref('activity.addingSlide'),
+        };
+        if (welcomeDismissal(mcp?.detail)) return {
+            label: ref('activity.closedWelcome'), activeLabel: ref('activity.closingWelcome'),
         };
         if (templateDismissal(mcp?.detail)) return {
             label: ref('activity.closedTemplatePicker'), activeLabel: ref('activity.closingTemplatePicker'),

@@ -76,6 +76,9 @@ class FakeWin:
     def __init__(self, pid=5, cls="Win", image="C:/x/app.exe"):
         self.pids = {10: pid}
         self.classes = {10: cls}
+        from types import SimpleNamespace
+
+        self.user32 = SimpleNamespace(GetLastActivePopup=lambda hwnd: hwnd)
         self.images = {pid: image}
 
     def window_frame(self, hwnd):
@@ -2677,6 +2680,8 @@ def local_icon_server(monkeypatch):
         "gap",
         "divider",
         "wrong metric",
+        "ordered pairs",
+        "visible rows",
     ],
 )
 def test_visual_ranking_reconciles_visible_rows(monkeypatch, case):
@@ -2724,6 +2729,17 @@ def test_visual_ranking_reconciles_visible_rows(monkeypatch, case):
 
     monkeypatch.setattr(icons, "_read_image", read)
     q = "Which region has the " + ("fewest" if case == "min" else "most") + " units?"
+    if case in ("ordered pairs", "visible rows"):
+        prompt = (
+            "List visible row pairs in order"
+            if case == "ordered pairs"
+            else "List the visible spreadsheet rows with their column headers and cell values in order"
+        )
+        assert (
+            icons.describe(frame, prompt)
+            == "Visible rows (Region / Units) in order: West 31, East 3, North 67."
+        )
+        return
     if case == "wrong metric":
         q = "Which region has the most damaged units?"
     if case in ("max", "min", "tie", "divider"):
@@ -2739,6 +2755,106 @@ def test_visual_ranking_reconciles_visible_rows(monkeypatch, case):
     else:
         with pytest.raises(ComputerError):
             icons.describe(frame, q)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "missing",
+        "covered",
+        "foreign",
+        "hidden",
+        "different title",
+        "decision",
+        "changed",
+    ],
+)
+def test_owned_welcome_dialog_is_bound_to_one_window(case):
+    from unittest.mock import Mock
+
+    p = Mock()
+    info = c.WindowInfo(10, pid=23, app="studio")
+    p.win.user32.GetLastActivePopup.return_value = 10 if case == "missing" else 20
+    p.win.user32.IsWindowVisible.return_value = case != "hidden"
+    p.win.pid.return_value = 24 if case == "foreign" else 23
+    p.win.user32.GetAncestor.return_value = 11 if case == "covered" else 10
+    title = "Welcome to Studio!"
+    p.win.text.return_value = {
+        "decision": "Save changes?",
+        "different title": "Welcome back",
+    }.get(case, title)
+    p._active_dialog.return_value = (20, "Confirm" if case == "changed" else title)
+    p._visual_resource.side_effect = lambda w, i: [i]
+    if case == "changed":
+        with pytest.raises(c.Refused):
+            ControlProvider._welcome_dialog(p, info)
+    elif case == "valid":
+        (item,) = ControlProvider._welcome_dialog(p, info)
+        assert item.actions == ["dismiss"]
+        assert c.control_properties(item, {})["blocks_window"]
+        p._active_dialog.return_value = (21, title)
+        with pytest.raises(c.Refused):
+            ControlProvider._check_dialog(p, info, item)
+    else:
+        assert ControlProvider._welcome_dialog(p, info) is None
+        p._active_dialog.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "duplicate", "content", "disabled", "missing id", "hidden"]
+)
+def test_caption_close_is_unique_and_in_title_bar(case):
+    from unittest.mock import Mock
+
+    ui = Mock()
+    rect = (660, 300, 690, 330) if case == "content" else (660, 101, 690, 131)
+    item = c.Identity(
+        name="Close",
+        control_type=c.BUTTON,
+        automation_id="Close" if case != "missing id" else "",
+        runtime_id=(3, 20),
+        rect=rect,
+    )
+    state = {"enabled": case != "disabled", "offscreen": case == "hidden"}
+    ui.walk.return_value = [(item, state, None)] * (2 if case == "duplicate" else 1)
+    if case == "valid":
+        assert c._caption_close_point(ui, 20, (100, 100, 600, 390)) == (675, 116)
+    else:
+        with pytest.raises(c.Refused):
+            c._caption_close_point(ui, 20, (100, 100, 600, 390))
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "partial", "handle", "header", "changed", "elsewhere", "gray"]
+)
+def test_label_outline_needs_four_edges_and_preserves_target(case):
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows import visual
+
+    im = Image.new("RGB", (520, 150), "white")
+    draw = ImageDraw.Draw(im)
+    draw.text((250, 36), "Label", fill="black")
+    rect = (440, 130, 490, 152)
+    digest, empty = visual.label_outline(im, (200, 100), rect)
+    assert digest and not empty
+    draw.rectangle((30, 20, 320, 60), outline="gray" if case == "gray" else "#0078d4")
+    if case == "partial":
+        draw.point((41, 60), fill="white")
+    if case == "header":
+        for x in (30, 320):
+            draw.point((x, 20), fill="#0069ba")
+            draw.point((x, 21), fill="white")
+    if case == "handle":
+        draw.point((316, 60), fill="white")
+        draw.point((320, 56), fill="white")
+    if case == "changed":
+        draw.point((257, 42), fill="red")
+    if case == "elsewhere":
+        rect = (440, 201, 490, 223)
+    after, outline = visual.label_outline(im, (200, 100), rect)
+    assert bool(outline and after == digest) == (case in ("valid", "handle", "header"))
 
 
 def test_local_visual_question_has_no_tools_or_coordinate_schema(local_icon_server):
