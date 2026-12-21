@@ -3122,6 +3122,36 @@ def test_toolbar_receipt_checks_pixels_once_without_retrying_input(monkeypatch, 
     assert provider._probe.call_count == (1 if change else 3)
 
 
+@pytest.mark.parametrize("case", ["stable", "unchanged", "new", "moved", "transient"])
+def test_sort_receipt_requires_stable_permutation(monkeypatch, case):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import controls
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    target = Identity(name="Sort by size", control_type=controls.BUTTON)
+    provider._com = lambda fn: fn(None)
+    provider._probe = Mock(return_value={"state": {}})
+    baseline = ("window", ("Red", "Blue", "Green"))
+    changed = ("window", ("Green", "Red", "Blue"))
+    first = {
+        "unchanged": baseline,
+        "new": ("window", ("Orange", "Blue", "Green")),
+        "moved": ("other", changed[1]),
+    }.get(case, changed)
+    provider._row_order = Mock(
+        side_effect=[first, baseline if case == "transient" else changed]
+    )
+    monkeypatch.setattr(controls, "_judge", lambda *args: None)
+    ticks = iter(i / 50 for i in range(500))
+    monkeypatch.setattr(controls.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(controls.time, "sleep", lambda _: None)
+    result = provider._confirm(
+        10, 1, 1, target, "click", "", {"row_order": baseline}, ""
+    )
+    assert result["confirmed"] is (case == "stable")
+
+
 def test_visual_canvas_crop_clips_to_the_window(monkeypatch):
     from unittest.mock import Mock
 
