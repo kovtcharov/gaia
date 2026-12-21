@@ -2111,6 +2111,8 @@ TEST(ComputerUseAgentTest, FlightSampleKeepsGridAndAdditionalActionsSeparate) {
     const std::string ask = "Open a new Google Flights search in Chrome for Seattle to Las Vegas, round trip February 4 to February 7, 2027. ";
     EXPECT_TRUE(freshListingSample(ask + "Show me the flight listings. Leave the date grid closed."));
     EXPECT_TRUE(freshListingSample(ask + "Show me the lowest listed fare and cheapest nonstop."));
+    EXPECT_EQ(newFlightDates("Open a new Google Flight Search from Seattle to Las Vegas, Round Trip, March 11th to March 14th, 2027. Show me the flight listings."),
+              "2027-03-11 2027-03-14");
     for (const auto* tail : {"Open the grid.", "Show me all flight listings.", "Flight listings and calendar.",
                              "Show flight listings. Click the date grid.", "Sort flight listings by duration.",
                              "Show flight listings and email the results.", "Flight listings. Show the Cheapest tab."})
