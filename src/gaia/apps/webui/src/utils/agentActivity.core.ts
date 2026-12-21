@@ -272,6 +272,8 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
         if (control === 'Scroll down') return 'activity.flightViewLaterReturns';
         if (control === 'Scroll up') return 'activity.flightViewEarlierReturns';
     }
+    if (control === 'Departure next day arrow' && args.query === 'compare listings')
+        return step.active ? 'activity.flightComparing' : 'activity.flightCheck';
     const arrow = /^(Departure|Return) (previous|next) day arrow$/.exec(control);
     if (arrow) {
         if (!step.active && step.success === true &&
@@ -336,6 +338,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         ? flightSummary(prior, earlier?.success === true ? flightSummary(earlier) : undefined)
         : undefined;
     const context = flightSummary(last, previous);
+    if (last.active && context === 'activity.flightComparing')
+        return { label: t(context), urgent, comparingSince: last.timestamp };
     if (last.active && context && (context.startsWith('activity.flightView')
         || context === 'activity.flightArrows' || context === 'activity.flightClosing'
         || context === 'activity.flightEarlierDeparture' || context === 'activity.flightLaterDeparture'

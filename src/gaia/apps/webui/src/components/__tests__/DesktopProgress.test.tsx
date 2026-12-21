@@ -543,6 +543,17 @@ it('distinguishes live flight work and waiting from completed price comparisons'
     }
 });
 
+it('times the whole listing comparison without claiming a result from a single click', () => {
+    const row = { ...reads[0], timestamp: 3000, detail: JSON.stringify({
+        operation: 'click', app: 'app:managedchrome', query: 'compare listings', control: 'Departure next day arrow [abcdef123456]',
+    }) };
+    expect(desktopProgress([{ ...row, active: true }], false)).toMatchObject({
+        label: 'Comparing round-trip fares', comparingSince: 3000,
+    });
+    expect(desktopProgress([{ ...row, active: true }], true)?.urgent).toBe(true);
+    expect(transcriptSummary([row])).not.toBe('Compared round-trip fares');
+});
+
 it('folds a rejected day change followed by a verified pending grid into one outcome', () => {
     const flight = (id: number, detail: string): ActivityRow => ({
         ...reads[0], id, detail: 'app: app:managedchrome\n' + detail,
