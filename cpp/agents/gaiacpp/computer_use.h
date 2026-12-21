@@ -127,6 +127,7 @@ std::string comparedListingAnswer(const std::string& request, const json& result
 std::string gridSearchDates(const std::string& request);
 std::string newFlightDates(const std::string& request);
 bool freshListingSample(const std::string& request);
+std::string listingSampleAnswer(const std::string& request, const json& args, const json& page);
 std::string singleGridSearch(const std::string& request, const std::string& value);
 bool checkCenteredGrid(const std::string& request, const json& prior, const json& params, json& page,
                        const std::function<json(const json&)>& dispatch, const std::function<bool()>& stop);

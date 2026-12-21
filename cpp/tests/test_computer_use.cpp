@@ -2069,6 +2069,44 @@ TEST(ComputerUseAgentTest, SpokenFareCalendarCentersDepartureRangeAndPreservesSt
     EXPECT_TRUE(gridSearchDates(route + "Feb 6 through 10, 2027. Five nights. Skip calendar prices.").empty());
 }
 
+TEST(ComputerUseAgentTest, FlightSampleAnswerRequiresOneMatchingLiveTrip) {
+    const std::string ask = "Open a new Google Flights search for Seattle to Las Vegas, February 4 to 7, 2027. ";
+    const std::string request = ask + "Show me the flight listings. Leave the date grid closed.";
+    const json args = {{"operation","open"},{"query","Google Flights"},{"value","SEA to LAS"}};
+    const json first = {{"airline","Coast Air"},{"depart","9:31 PM"},{"arrive","12:21 AM (+1d)"},
+                        {"stops","1 stop"},{"round_trip_usd",112}};
+    const json other = {{"airline","Air West"},{"depart","6:00 PM"},{"arrive","8:21 PM"},
+                        {"stops","Nonstop"},{"round_trip_usd",158}};
+    const json page = {{"app","app:managedchrome"},{"confirmed",true},{"listing_sample",{first,other}},
+        {"flight_search",{{"trip","Round trip"},{"from","Seattle SEA"},{"to","Las Vegas LAS"},
+            {"dates_iso",{"2027-02-04","2027-02-07"}},{"results_status","loaded"},
+            {"lowest_listed_round_trip_usd",112},{"cheapest_pending",true}}}};
+    const auto table = listingSampleAnswer(request, args, page);
+    EXPECT_NE(table.find("12:21 AM (+1d)"), std::string::npos);
+    EXPECT_NE(table.find("Cheapest tab was still loading"), std::string::npos);
+    const auto shortAsk = ask + "Just show me the lowest listed round trip and the cheapest nonstop you see.";
+    const auto brief = listingSampleAnswer(shortAsk, args, page);
+    EXPECT_NE(brief.find("$158"), std::string::npos);
+    EXPECT_EQ(brief.find("|"), std::string::npos);
+    for (auto tail : {" Give the times in UTC.", " Also check my calendar.", " Find cheaper dates."})
+        EXPECT_TRUE(listingSampleAnswer(request + tail, args, page).empty());
+    for (int which=0; which<11; ++which) {
+        auto bad = page;
+        if (which == 0) bad["confirmed"] = false;
+        if (which == 1) bad["flight_search"]["dates_iso"][0] = "2027-02-05";
+        if (which == 2) bad["flight_search"]["to"] = "Miami MIA";
+        if (which == 3) bad["flight_search"]["lowest_listed_round_trip_usd"] = 99;
+        if (which == 4) bad["listing_sample"][1]["round_trip_usd"] = 1;
+        if (which == 5) bad["listing_sample"][0]["airline"] = "Air | [x](url)";
+        if (which == 6) bad["listing_sample"][0]["arrive"] = "13:25 PM";
+        if (which == 7) bad["listing_sample"][0] = nullptr;
+        if (which == 8) bad["listing_sample"][1]["stops"] = "2 stops";
+        if (which == 9) bad["observation_error"] = "changed";
+        if (which == 10) bad["listing_sample"][0]["round_trip_usd"] = 112.5;
+        EXPECT_TRUE(listingSampleAnswer(shortAsk, args, bad).empty()) << which;
+    }
+}
+
 TEST(ComputerUseAgentTest, FlightSampleKeepsGridAndAdditionalActionsSeparate) {
     const std::string ask = "Open a new Google Flights search in Chrome for Seattle to Las Vegas, round trip February 4 to February 7, 2027. ";
     EXPECT_TRUE(freshListingSample(ask + "Show me the flight listings. Leave the date grid closed."));
