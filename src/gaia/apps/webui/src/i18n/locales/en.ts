@@ -1181,6 +1181,7 @@ export const enMessages = {
     'activity.setSlideTitle': 'Set the slide title in Impress',
     'activity.compareWeekends': 'Compare three-night weekends on Google Flights',
     'activity.comparingWeekends': 'Checking three-night weekends on Google Flights',
+    'activity.weekendsIncomplete': 'Weekend fare comparison incomplete',
     'activity.checkedWeekends': 'Checked weekend fares on Google Flights',
     'activity.composeSlide': 'Add a slide with title and body text in Impress',
     'activity.composingSlide': 'Creating and checking the slide in Impress',

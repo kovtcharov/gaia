@@ -1179,6 +1179,7 @@ const messages: Messages = {
     'activity.setSlideTitle': 'تم تعيين عنوان الشريحة في Impress',
     'activity.compareWeekends': 'مقارنة رحلات نهاية الأسبوع لثلاث ليالٍ على Google Flights',
     'activity.comparingWeekends': 'جارٍ التحقق من رحلات نهاية الأسبوع لثلاث ليالٍ على Google Flights',
+    'activity.weekendsIncomplete': 'لم تكتمل مقارنة أسعار رحلات نهاية الأسبوع',
     'activity.checkedWeekends': 'تم التحقق من أسعار رحلات نهاية الأسبوع على Google Flights',
     'activity.composeSlide': 'إضافة شريحة بعنوان ونص في Impress',
     'activity.composingSlide': 'جارٍ إنشاء الشريحة والتحقق منها في Impress',

@@ -722,7 +722,7 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     if (step.tool === 'pc_app') {
         if (desktopArgs(step.detail).operation === 'weekend_fares' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
-            return t(step.success ? 'activity.checkedWeekends' : 'activity.desktopStepsUnconfirmed');
+            return t(step.success ? 'activity.checkedWeekends' : 'activity.weekendsIncomplete');
         if (desktopArgs(step.detail).operation === 'compose_slide' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success ? 'activity.composedSlide' : 'activity.desktopStepsUnconfirmed');
