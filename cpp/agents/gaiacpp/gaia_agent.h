@@ -754,6 +754,7 @@ private:
     void applyComputerUseTier();
     bool computerUseOffered() const;
     std::function<void()> resetDesktopWorker_;
+    std::function<void()> releaseDesktopPointer_;
     bool computerUseStarted_ = false;
     std::string computerUseTierNotice_;  // set while the model is too small for computer use
     std::future<ComputerUseOpened> computerUseOpening_;

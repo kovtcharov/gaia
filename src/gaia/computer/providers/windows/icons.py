@@ -23,7 +23,10 @@ def _local_reader():
             or not 1 <= int(port) <= 65535
         ):
             raise ComputerError("Invalid local vision port.")
-        return f"http://127.0.0.1:{port}/v1/chat/completions", "qwen3vl", {}
+        model = os.environ.get("GAIA_COMPUTER_VISION_MODEL", "qwen3vl").strip()
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", model):
+            raise ComputerError("Invalid local vision model name.")
+        return f"http://127.0.0.1:{port}/v1/chat/completions", model, {}
 
     from gaia.config import GaiaConfig
     from gaia.installer.model_choice import VISION_ONLY_MODELS
@@ -564,7 +567,12 @@ def _read_image(image, prompt, *, box):
         ],
     )
     dedicated = bool(os.getenv("GAIA_COMPUTER_VISION_PORT"))
-    if not dedicated:
+    if dedicated and model.casefold().startswith("qwen4"):
+        # A shared local llama.cpp endpoint uses the chat alias. Reserve
+        # the visual budget for the observation, not hidden reasoning.
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+        payload["max_tokens"] = 192
+    elif not dedicated:
         from gaia.llm.lemonade_client import no_thinking_kwargs
 
         # Qwen4 otherwise spends the small bounding-box budget on reasoning.
