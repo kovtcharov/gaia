@@ -8844,6 +8844,31 @@ TEST_F(GaiacppSidecar, DesktopLookupReportsOnlyBoundMeasuredMoves) {
     EXPECT_EQ(modelRequests().size(), 5u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupPreservesExplicitObjectPosition) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_target":{
+            "visual object red circle leftmost":{"app":"app:studio","results":[{"address":"Move leftmost red circle [abcdef123456]","actions":["drag"]}]},
+            "Move leftmost red circle [abcdef123456]":{"action":"drag","address":"Move leftmost red circle [abcdef123456]","confirmed":true,"direction":"up","displacement_pixels":56}
+        }})"}
+    }));
+    const std::string id = "positioned-object";
+    const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "visual object red"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "drag"}, {"app", "app:studio"},
+                                                  {"control", "Move leftmost red circle [abcdef123456]"}, {"value","up"}}));
+    Turn run(port_, queryBody(id, "In Studio, move the leftmost red circle up.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "Moved the leftmost red circle up by 56 pixels.") << run.describe();
+    EXPECT_EQ(modelRequests().size(), 2u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupKeepsRequestedShapeAndStopsOnMissingObject) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

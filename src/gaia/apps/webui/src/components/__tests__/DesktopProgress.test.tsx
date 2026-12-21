@@ -20,6 +20,8 @@ it('summarizes a verified object drag without exposing control text', () => {
     const read = { ...reads[0], detail: 'app: LibreOffice Draw\noperation: controls\nquery: visual object green' };
     const drag = { ...reads[1], detail: 'app: app:sdraw\ncontrol: Move green ellipse [abcdef123456]\noperation: drag\nvalue: right' };
     expect(stepsSummary([read, drag])).toBe('Moved the object right');
+    expect(stepsSummary([read, { ...drag, detail: drag.detail.replace('green ellipse', 'leftmost red circle') }]))
+        .toBe('Moved the object right');
     expect(desktopProgress([read, { ...drag, active: true }], false)?.label).toBe('Moving the object right');
     expect(stepsSummary([read, { ...drag, success: false }])).not.toBe('Moved the object right');
     expect(stepsSummary([read, { ...drag, detail: drag.detail.replace('green ellipse', 'private notes') }]))
