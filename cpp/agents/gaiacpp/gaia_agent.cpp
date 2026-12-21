@@ -853,7 +853,10 @@ std::string visualQuestionApp(const std::string& request) {
     static const std::regex qualifier(
         R"([,.?!]? +(?:please +)?(?:do not|don't|don’t) +(?:change|click|touch|edit) +anything[.!]?$)",
         std::regex::icase);
-    const auto question = std::regex_replace(text, qualifier, "");
+    static const std::regex imageOnly(
+        R"([,.?!]? +(?:please +)?(?:check +(?:the +)?window +image +)?without +clicking(?: +anything)?[.!]?$)",
+        std::regex::icase);
+    const auto question = std::regex_replace(std::regex_replace(text, qualifier, ""), imageOnly, "");
     if (std::regex_search(question, other)) return {};
     static const std::regex appFirst(
         R"(^(?:please )?(?:can you )?(?:look at|check|inspect|in) (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?) window(?:,| and|, and)? (?:tell me |show me )?(?:what|which|how many|where|describe|is|are)[a-z0-9 ,'-]{1,100}[?.!]?$)",
@@ -862,8 +865,13 @@ std::string visualQuestionApp(const std::string& request) {
         R"(\b(and then|or|also|switch|move|draw|make|create|edit|remove|resize|copy|paste|drag|run|write|print|share|compare|search|file|folder|browser|my|this|that|earlier|without|never|avoid|screenshot)\b)",
         std::regex::icase);
     std::smatch first;
-    if (std::regex_match(question, first, appFirst) && !std::regex_search(question, mixed)) {
+    if (std::regex_match(question, first, appFirst)) {
         const auto name = first.str(1);
+        // Draw can name an editor. Preserve mixed-action checks in the question.
+        static const std::regex appVerb(R"(\bdraw\b)", std::regex::icase);
+        auto scope = question;
+        scope.replace(first.position(1), first.length(1), std::regex_replace(name, appVerb, "editor"));
+        if (std::regex_search(scope, mixed)) return {};
         return detail::lowerAscii(name) == "windows settings" ? "Settings" : name;
     }
     static const std::regex pattern(
@@ -4416,7 +4424,12 @@ bool desktopLookupRequest(const std::string& request) {
     // exclusions below before narrowing to the desktop.
     static const std::regex appFirst(
         R"(^(?:please +)?in +[a-z0-9][a-z0-9 +_-]{0,48}, +(?:open|select|click|switch to) +)");
-    const bool pointer = (std::regex_search(text, mouseGesture) &&
+    // A click in a named app needs no inventory of known apps or glyphs.
+    // Keep mixed work on the general route via the exclusions below.
+    static const std::regex namedClick(
+        R"(^(?:please +)?(?:click +[^,;.!?]{1,64} +(?:in|on) +[a-z0-9]|in +[a-z0-9][a-z0-9 +_-]{0,48}, +click +\S))");
+    const bool pointer = std::regex_search(text, namedClick) ||
+                         (std::regex_search(text, mouseGesture) &&
                           (std::regex_search(text, mouseClick) || std::regex_search(text, appFirst)) &&
                           std::regex_search(text, appContext)) ||
                          std::regex_search(text, searchClick);

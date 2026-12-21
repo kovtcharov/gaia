@@ -6980,6 +6980,12 @@ TEST_F(GaiacppSidecar, DesktopLookupNarrowsNamedAppMouseClicksOnly) {
              {"Explain how to click with the mouse in Slack.", false},
              {"Use the mouse to select that option.", false},
              {"In Paint, use the mouse to select the brush and save the file.", false},
+             {"Click the play triangle in Trackdeck and check that the track starts playing.", true},
+             {"Please click the curved arrow in Motion Lab.", true},
+             {"In Mixbench, click the crossed speaker.", true},
+             {"Click the curved arrow in Motion Lab and save the file.", false},
+             {"Click a link on the website.", false},
+             {"Explain how to click the triangle in Trackdeck.", false},
              {"Hit play in Cutroom. Does it say Playing now?", true},
              {"Press the pause button in Video Editor.", true},
              {"Click play in Cutroom and save a file.", false},
@@ -7810,6 +7816,7 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionRecognizesWindowFirstAndPreser
     for (const auto& task : {"Look at the Paint window and tell me what's on the canvas. Don't change anything.",
                              "In the Studio window, how many shapes are visible?",
                              "Inspect the Paint window and describe the drawing. Do not click anything.",
+                             "In the LibreOffice Draw window, which drawing tool is highlighted? Check the window image without clicking.",
                              "Look at the Paint window and describe the canvas and draw a circle.",
                              "In the Studio window, what shapes are visible? Save a copy.",
                              "Look at the Paint window and tell me what's on the canvas without a screenshot."}) {
@@ -7818,14 +7825,14 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionRecognizesWindowFirstAndPreser
         ASSERT_TRUE(run.waitDone()) << run.describe();
         const auto req = modelRequests().back();
         const auto& tools = req.at("tools");
-        if (n > 3) {
+        if (n > 4) {
             EXPECT_EQ(tools.dump().find("\"enum\":[\"visual question\"]"), std::string::npos) << task;
             continue;
         }
         ASSERT_EQ(tools.size(), 1u) << task;
         const auto& props = tools.front().at("function").at("parameters").at("properties");
         EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
-        EXPECT_EQ(props.at("app").at("enum"), json::array({n == 2 ? "Studio" : "Paint"}));
+        EXPECT_EQ(props.at("app").at("enum"), json::array({n == 2 ? "Studio" : n == 4 ? "LibreOffice Draw" : "Paint"}));
         EXPECT_EQ(props.at("query").at("enum"), json::array({"visual question"}));
     }
 }
