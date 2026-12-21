@@ -1151,6 +1151,8 @@ const messages: Messages = {
     'activity.desktop_workflow_forget.done': 'Flujo de trabajo eliminado',
     'activity.desktop_calculate.active': 'Haciendo clic en los botones de la Calculadora',
     'activity.desktop_calculate.done': 'Se comprobó la pantalla de la Calculadora',
+    'activity.settingSlideBody': 'Agregando texto a la diapositiva en Impress',
+    'activity.setSlideBody': 'Se agregó texto a la diapositiva en Impress',
     'activity.settingSlideTitle': 'Estableciendo el título de la diapositiva en Impress',
     'activity.setSlideTitle': 'Se estableció el título de la diapositiva en Impress',
     'activity.closingTemplatePicker': 'Cerrando el selector de plantillas de Impress',
