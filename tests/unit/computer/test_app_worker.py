@@ -995,6 +995,24 @@ def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
     )
     assert not session.verify_dates
 
+    january = session.site
+    january.process = Mock()
+    january.process.poll.return_value = None
+    february = dict(dated, value="BOS to MIA 2027-02-08 2027-02-13")
+    with pytest.raises(ComputerError, match="different managed site"):
+        session.dispatch(february, None)
+    february["_new_dated_grid"] = True
+    with pytest.raises(ComputerError, match="different managed site"):
+        session.dispatch(dict(february, value="BOS to LAS 2027-02-08 2027-02-13"), None)
+    launch.side_effect = app_worker.Refused("Window missing")
+    with pytest.raises(ComputerError, match="Window missing"):
+        session.dispatch(february, None)
+    assert session.site is january
+    launch.side_effect = None
+    session.dispatch(february, None)
+    assert session.site is not january and session.verify_dates
+    assert not session.listed
+
 
 @pytest.mark.parametrize(
     "state",

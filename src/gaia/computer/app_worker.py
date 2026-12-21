@@ -817,6 +817,10 @@ class AppSession:
                             comparison
                             or not self.flight.dates
                             or flight.dates == self.retry_dates
+                            or (
+                                request.get("_new_dated_grid") is True
+                                and "app:managedchrome" in self.apps
+                            )
                         )
                         and flight.dates
                         and self.flight.codes == flight.codes
@@ -829,7 +833,7 @@ class AppSession:
                                 "grid or Date grid for the listing. Verify dates."
                             )
                         raise Refused("A different managed site is in use.")
-                    # One dated follow-up for the same route. Only switch
+                    # Dated follow-up for the same route. Only switch
                     # ownership after Chrome has opened the new window.
                     replacement = ManagedSite(url)
                     foreground = self._open_site(replacement)
