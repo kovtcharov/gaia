@@ -1608,6 +1608,12 @@ TEST(ComputerUseAgentTest, ListingReplyUsesOnlyTheImmediatelyPrecedingVerifiedGr
         EXPECT_EQ(result.at("trips").front(), json::array({"2027-02-06", "2027-02-11"}));
         EXPECT_EQ(result.at("origin"), result.at("trips")[2]);
     }
+    auto persisted = prior;
+    persisted[0].content += "\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, whose message ends above]\n"
+        "Current time: 2026-12-20T18:22:53-0800 (Sunday)\n[End GAIA Memory Context]";
+    EXPECT_EQ(acceptedListingOffer("Yes, please.", persisted), acceptedListingOffer("yes", prior));
+    persisted[0].content += " Nonstop only.";
+    EXPECT_TRUE(acceptedListingOffer("yes", persisted).empty());
     for (auto reply : {"No", "Yes, but only nonstop", "Yes, change it to Boston", "Book it", "Yes, then purchase"})
         EXPECT_TRUE(acceptedListingOffer(reply, prior).empty());
     for (int fault = 0; fault < 8; ++fault) {

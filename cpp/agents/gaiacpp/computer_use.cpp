@@ -1435,7 +1435,14 @@ json acceptedListingOffer(const std::string& reply, const std::vector<Message>& 
         !grid.contains("calendar_status") || grid.at("calendar_status") != "loading" ||
         !page.contains("confirmed") || page.at("confirmed") != true ||
         gridArrowReference(page, "Date grid") != click.at("control")) return {};
-    const auto trips = listingTrips(m[0].content, true);
+    // Persisted turns can include the memory clock. Its year is not a
+    // second year supplied by the traveler. Strip only the complete suffix.
+    static const std::string fence = "\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, whose message ends above]\n";
+    static const std::string end = "\n[End GAIA Memory Context]";
+    const auto& original = m[0].content;
+    const auto pos = original.rfind(fence);
+    if (pos != std::string::npos && original.find(end, pos) + end.size() != original.size()) return {};
+    const auto trips = listingTrips(original.substr(0, pos), true);
     if (trips.empty()) return {};
     const auto& search = page.at("flight_search");
     const auto& origin = trips[(trips.size() - 1) / 2];
