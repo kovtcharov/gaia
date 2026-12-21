@@ -431,6 +431,14 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 				if fares, ok := data["compared_listings"].([]interface{}); ok && len(fares) == 2 && data["confirmed"] == true {
 					return "Compared round-trip fares"
 				}
+				if sample, ok := data["listing_sample"].([]interface{}); ok && data["confirmed"] == true {
+					if len(sample) == 1 {
+						return "Read one flight option"
+					}
+					if len(sample) > 1 && len(sample) <= 5 {
+						return fmt.Sprintf("Read %d flight options", len(sample))
+					}
+				}
 				return "Flight results loaded"
 			}
 		}
