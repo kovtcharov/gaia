@@ -85,7 +85,13 @@ class ManagedSite:
         )
 
     def retire_failed(self, controls, failed, check):
-        """Dismiss only the unchanged error page replaced by a verified search."""
+        return self._retire(controls, check, failed=failed)
+
+    def retire_grid(self, controls, selected, check):
+        return self._retire(controls, check, selected=selected)
+
+    def _retire(self, controls, check, *, failed=None, selected=None):
+        """Dismiss only the managed page replaced by a verified search."""
         from gaia.computer.providers.windows.windows import WM_CLOSE, _api
 
         win = controls.win
@@ -106,14 +112,18 @@ class ManagedSite:
             return False
 
         def read(ui):
-            return flight_search(
+            rows = [
                 (item, props)
                 for item, props, _ in ui.walk(hwnd, listing=True, document=True)
                 if item.name and not props.get("offscreen")
-            )
+            ]
+            if selected:
+                grid = calendar_prices([item.name for item, _ in rows])
+                return grid and grid.get("selected") == selected
+            current = flight_search(rows)
+            return current and current.get("results_status") == "error" and current == failed
 
-        current = controls._com(read, timeout=1.0)
-        if not current or current.get("results_status") != "error" or current != failed:
+        if not controls._com(read, timeout=1.0):
             return False
         api = _api()
         if not still_owned():

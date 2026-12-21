@@ -53,6 +53,7 @@ class AppSession:
         self.listed = {}
         self.site = None
         self.flight = None
+        self.weekends = None
         self.verify_dates = False
         self.pending_shifts = set()
         self.turn = None
@@ -835,6 +836,14 @@ class AppSession:
         if "_turn" in request:
             self.check_cheapest = request.get("_check_cheapest") is True
         op = request.get("operation")
+        if op == "weekend_fares":
+            from gaia.computer.providers.windows.weekends import WeekendSearch
+
+            if request.get("_index") == 0:
+                self.weekends = WeekendSearch(request)
+            if not self.weekends:
+                raise Refused("Start a new weekend comparison.")
+            return self.weekends.step(self, request, approval)
         query = request.get("query", "")
         offset = request.get("offset", 0)
         if (
