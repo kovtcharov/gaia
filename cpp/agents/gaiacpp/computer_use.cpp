@@ -1353,6 +1353,121 @@ static bool preserveGridEdge(const json& args, json& result, const std::string& 
 
 // Supply dates for a new grid search, never for a follow-up or a booking.
 // The model still selects the route and action. No system clock or inferred year.
+json listingRange(const std::string& request) {
+    if (request.size() > 512) return {};
+    const auto text = detail::lowerAscii(request);
+    static const std::regex compare(R"(\bcompare (?:the |individual |the individual )?listings\b)");
+    static const std::regex excluded(R"(\b(only|if|then|without|instead|don't|dont|never|skip|keep|unchanged|calendar|grid|refresh|returning|arrive|stop|nonstop|non-stop|direct|one-way|filter|bags?|book|purchase|cheapest tab|before|after|under|below|avoid|except)\b|\$)");
+    static const std::regex year(R"(^,? (20\d\d)\b)");
+    static const std::regex extraYear(R"(\b20\d\d\b)");
+    std::smatch range, y;
+    if (text.find("google flights") == std::string::npos || !std::regex_search(text, compare) ||
+        std::regex_search(text, excluded) || !departureWindow(text, range) || !shortDepartureRange(range)) return {};
+    const auto suffix = range.suffix().str();
+    if (!std::regex_search(suffix, y, year) || std::regex_search(range.prefix().str(), extraYear) ||
+        std::regex_search(y.suffix().str(), extraYear)) return {};
+    const int first = std::stoi(range[5]), last = std::stoi(range[7]), nights = requestedStayNights(request);
+    if (nights < 2 || nights > 30 || last <= first || last - first > 4) return {};
+    static const std::string months = "janfebmaraprmayjunjulaugsepoctnovdec";
+    const auto month = months.find(range[4].str().substr(0, 3));
+    if (month == std::string::npos) return {};
+    json trips = json::array();
+    for (int day = first; day <= last; ++day) {
+        std::tm date{};
+        date.tm_year = std::stoi(y[1]) - 1900;
+        date.tm_mon = static_cast<int>(month / 3);
+        date.tm_mday = day;
+        date.tm_hour = 12;
+        date.tm_isdst = -1;
+        char start[11], end[11];
+        if (std::mktime(&date) == -1 || date.tm_mday != day ||
+            !std::strftime(start, sizeof start, "%Y-%m-%d", &date)) return {};
+        date.tm_mday += nights;
+        date.tm_isdst = -1;
+        if (std::mktime(&date) == -1 || date.tm_year > 199 ||
+            !std::strftime(end, sizeof end, "%Y-%m-%d", &date)) return {};
+        trips.push_back(json::array({start, end}));
+    }
+    return trips;
+}
+
+// Continue a model-selected next-day click only along a verified itinerary.
+// Each departure change temporarily shortens the stay. Never quote that price.
+bool finishListingRange(const json& trips, const json& prior, const json& params, json& result,
+                        const std::function<json(const json&)>& dispatch, const std::function<bool()>& stop) {
+    if (!trips.is_array() || trips.size() < 2 || trips.size() > 5 || !params.contains("_turn") ||
+        params.value("app", "") != "app:managedchrome" || params.value("operation", "") != "click") return false;
+    const std::string next = "Departure next day arrow";
+    const auto first = gridArrowReference(prior, next);
+    if (first.empty() || first != params.value("control", "")) return false;
+    const auto& initial = prior.at("flight_search");
+    if (!initial.contains("from") || !initial.contains("to") || !initial.at("from").is_string() ||
+        !initial.at("to").is_string() || initial.at("from") == initial.at("to")) return false;
+    auto matches = [&](const json& page, const json& dates) {
+        if (!page.is_object() || page.contains("error") || page.contains("observation_error") ||
+            page.contains("unconfirmed_change") || page.contains("not_granted") ||
+            (page.contains("app") && page.at("app") != "app:managedchrome") || !page.contains("flight_search")) return false;
+        const auto& search = page.at("flight_search");
+        return search.is_object() && search.value("trip", "") == "Round trip" &&
+               search.value("results_status", "") == "loaded" && search.contains("dates_iso") &&
+               search.at("dates_iso") == dates && search.contains("from") && search.contains("to") &&
+               search.at("from") == initial.at("from") && search.at("to") == initial.at("to");
+    };
+    auto price = [](const json& search) {
+        const auto p = search.find("lowest_listed_round_trip_usd");
+        return p != search.end() && p->is_number_integer() && *p > 0 && *p <= 999999 ? p->get<int>() : 0;
+    };
+    if (!matches(prior, trips[0]) || !price(initial)) return false;
+    json fares = json::array({price(initial)});
+    auto ref = first;
+    auto page = result;
+    for (size_t step = 1; step < 2 * trips.size() - 1; ++step) {
+        const auto index = (step + 1) / 2;
+        const auto dates = json::array({trips[index][0], trips[step / 2][1]});
+        if (!matches(page, dates) || !page.value("confirmed", false) || page.value("address", "") != ref ||
+            !page.contains("stepped_dates") || page.at("stepped_dates") != dates) break;
+        if (step % 2 == 0) {
+            const auto fare = price(page.at("flight_search"));
+            if (!fare) break;
+            fares.push_back(fare);
+            if (fares.size() == trips.size()) break;
+        }
+        if (stop()) break;
+        const auto label = step % 2 ? "Return next day arrow" : next;
+        json read = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "arrow"},
+                     {"_turn", params.at("_turn")}};
+        auto fresh = dispatch(read);
+        if (!matches(fresh, dates) || stop()) break;
+        ref = gridArrowReference(fresh, label);
+        if (ref.empty()) break;
+        auto click = params;
+        click["control"] = ref;
+        page = dispatch(click);
+    }
+    result = page;
+    if (result.is_object()) result["listing_prices_usd"] = fares;
+    return true;
+}
+
+std::string listingRangeAnswer(const json& trips, const json& page) {
+    if (!trips.is_array() || !page.contains("listing_prices_usd") || page.contains("error")) return {};
+    const auto& prices = page.at("listing_prices_usd");
+    if (!prices.is_array() || prices.empty() || prices.size() > trips.size()) return {};
+    int best = 1000000;
+    std::string rows;
+    for (size_t i = 0; i < prices.size(); ++i) {
+        if (!prices[i].is_number_integer() || prices[i] <= 0 || prices[i] > 999999) return {};
+        best = std::min(best, prices[i].get<int>());
+        rows += "\n- " + trips[i][0].get<std::string>() + " to " + trips[i][1].get<std::string>() +
+                " for $" + prices[i].dump();
+    }
+    const auto summary = prices.size() == trips.size()
+        ? "The lowest visible round-trip listing was $" + std::to_string(best) + "."
+        : "I verified " + std::to_string(prices.size()) + " of " + std::to_string(trips.size()) +
+          " trips before the dates or fares could no longer be verified. I couldn't establish the lowest across all dates.";
+    return summary + " These are individual Google Flights listings. The Cheapest tab may show different fares.\n" + rows;
+}
+
 std::string gridSearchDates(const std::string& request) {
     if (request.size() > 512) return {};
     const auto text = detail::lowerAscii(request);

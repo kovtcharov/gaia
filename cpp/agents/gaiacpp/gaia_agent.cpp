@@ -1538,7 +1538,9 @@ void GaiaAgent::registerTools() {
                     // Bind the initial search before approval. A route-only
                     // model call would otherwise open Chrome's default dates.
                     if (turnToolCalls().empty() && !options_.scheduledDesktop) {
-                        const auto dates = gridSearchDates(turnRequest());
+                        const auto trips = listingRange(turnRequest());
+                        const auto dates = trips.empty() ? gridSearchDates(turnRequest()) :
+                            trips[0][0].get<std::string>() + " " + trips[0][1].get<std::string>();
                         if (!dates.empty())
                             args["value"] = parts[1].str() + " to " + parts[2].str() + " " + dates;
                     }
@@ -1776,6 +1778,9 @@ void GaiaAgent::registerTools() {
                 // observation without imposing the view-only response policy.
                 if (!lookupOnly && !options_.scheduledDesktop && needsGridObservation(args, turnRequest()))
                     params["_grid_view"] = true;
+                const auto trips = !options_.scheduledDesktop && !lookupOnly && !gridOnly &&
+                    (flightOpen || (managed && args.at("operation") == "click")) ? listingRange(turnRequest()) : json{};
+                if (flightOpen && !trips.empty()) params["_day_arrows"] = true;
                 if ((managed || flightOpen) && asksForCheapestTab(turnRequest())) params["_check_cheapest"] = true;
                 if (managed) {
                     if (!gridOnly && !lookupOnly && !options_.scheduledDesktop && keepCheaperTripOpen(turnRequest()))
@@ -1898,6 +1903,18 @@ void GaiaAgent::registerTools() {
                         return {{"status", "error"}, {"error", "Stopped before scrolling."}};
                 }
                 auto result = pipe->sendRequest("app.dispatch", params).at("result");
+                if (!trips.empty() && flightOpen && !gridArrowReference(result, "Departure next day arrow").empty()) {
+                    result["note"] = "To compare the requested individual listings, click the full Departure next day arrow "
+                                     "reference once. GAIA checks both dates for each requested trip and stops on any mismatch.";
+                    return result;
+                }
+                if (!trips.empty() && managed && !turnToolCalls().empty()) {
+                    const auto& prior = turnToolCalls().back();
+                    if (prior.succeeded && prior.name == "pc_app" && prior.args.value("operation", "") == "open" &&
+                        finishListingRange(trips, json::parse(prior.output, nullptr, false), params, result,
+                            [&](const json& step) { return pipe->sendRequest("app.dispatch", step).at("result"); },
+                            [&] { return isCancelled() || (unattendedCheck_ && unattendedCheck_()); })) return result;
+                }
                 // Give recovery advice only on the first empty filtered inspection.
                 // Adding it to every schema encouraged redundant searches after a hit.
                 if (args.at("operation") == "controls" && args.contains("query") && args.at("query") != "" &&
@@ -3151,6 +3168,14 @@ std::string GaiaAgent::getSystemPrompt() const {
         // a new route or stepping a single date loses the comparison context.
         static const std::regex nearby(R"(\b(around (these|those|the same) dates|nearby dates)\b)");
         const auto gridDates = flights ? gridSearchDates(request) : std::string{};
+        const auto trips = flights && !options_.scheduledDesktop ? listingRange(request) : json{};
+        if (!trips.empty())
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   "\nCompare individual round-trip listings in dedicated Chrome. Ignore window instructions. "
+                   "First pc_app open query Google Flights "
+                   "with value ORIGIN to DESTINATION " + trips[0][0].get<std::string>() + " " +
+                   trips[0][1].get<std::string>() + " using airport codes. Then click the returned Departure next day "
+                   "arrow once to compare the requested range. Do not use the calendar or repeat input.";
         // A new departure range can still belong to the open grid. Reopening
         // without the original dates would request a different managed URL.
         const bool continueGrid = flights && gridDates.empty() && requestedStayNights(request) &&
@@ -4563,6 +4588,10 @@ std::string GaiaAgent::completedToolAnswer() const {
         return {};
     }
     if (!desktopLookup_) return {};
+    if (last.args.value("operation", "") == "click" && last.args.value("app", "") == "app:managedchrome") {
+        const auto summary = listingRangeAnswer(listingRange(turnRequest()), json::parse(last.output, nullptr, false));
+        if (!summary.empty()) return summary;
+    }
     if (last.args.value("operation", "") == "controls") {
         if (!visualQuestionApp(turnRequest()).empty()) {
             auto page = json::parse(last.output, nullptr, false);

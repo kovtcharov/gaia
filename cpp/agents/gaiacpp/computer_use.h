@@ -123,6 +123,11 @@ std::string comparedListingAnswer(const std::string& request, const json& result
 
 /// An explicit, single stay length in the current request, or zero for an unrestricted grid.
 std::string gridSearchDates(const std::string& request);
+// Explicit listing comparisons, independent of the optional fare grid.
+json listingRange(const std::string& request);
+bool finishListingRange(const json& trips, const json& prior, const json& params, json& result,
+                        const std::function<json(const json&)>& dispatch, const std::function<bool()>& stop);
+std::string listingRangeAnswer(const json& trips, const json& page);
 int requestedStayNights(const std::string& request);
 
 bool asksForCheapestTab(const std::string& request);
