@@ -8807,6 +8807,33 @@ TEST_F(GaiacppSidecar, DesktopLookupScrollTargetsOnePane) {
     EXPECT_EQ(props.at("value").at("enum"), json::array({"down"}));
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupEndsOnlyAnExactVerifiedToolbarRequest) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:studio","results":[{"address":"Line [abcdef123456]","actions":["click"]}],"action":"click","address":"Line [abcdef123456]","confirmed":true,"toolbar_highlighted":true})"}
+    }));
+    int n = 0;
+    for (const auto& prompt : {"Click the Line tool in Studio.", "In Studio, click the Line tool.",
+                               "Click the Line tool in Studio and check the canvas."}) {
+        const auto id = "toolbar-" + std::to_string(++n);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "Line"}}));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", n == 2 ? "Studio" : "app:studio"},
+                                                      {"control", "Line [abcdef123456]"}}));
+        if (n == 3) mock().pushResponse(answerReply("I couldn't verify the canvas."));
+        Turn run(port_, queryBody(id, prompt, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto result = run.waitType("final");
+        ASSERT_TRUE(result) << run.describe();
+        EXPECT_EQ(result->value("answer", ""), n < 3 ? "Line is highlighted." : "I couldn't verify the canvas.") << run.describe();
+    }
+    EXPECT_EQ(modelRequests().size(), 7u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupStopsOnVerifiedPhysicalMenuClick) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
