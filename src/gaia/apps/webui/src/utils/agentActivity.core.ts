@@ -1312,7 +1312,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);
     if (rows.length === 1 && rows[0].tool === 'pc_app'
-        && (['compose_slide', 'weekend_fares'].includes(desktopArgs(rows[0].detail).operation ?? '') || desktopOperation(rows[0].detail) === '_open'
+        && (['compose_slide', 'weekend_fares'].includes(String(desktopArgs(rows[0].detail).operation ?? '')) || desktopOperation(rows[0].detail) === '_open'
             || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail)))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);
