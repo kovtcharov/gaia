@@ -768,6 +768,17 @@ std::string visualQuestionApp(const std::string& request) {
     if (primaryScreenRequest(request)) return "Primary display";
     if (request.empty() || request.size() > 180) return {};
     const auto text = detail::trim(request);
+    // A foreground dialog belongs to its document window. Ask the local
+    // worker for the verified title instead of listing every control.
+    static const std::regex dialog(
+        R"(^(?:please )?(?:what|which) (?:dialog|dialog box|popup) is (?:open|visible) in (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: window| app)?(?: right now)?[?.!]?(?: (?:just look at the window, )?(?:do not|don't|don’t) click anything[.!]?)?$)",
+        std::regex::icase);
+    std::smatch dialogMatch;
+    if (std::regex_match(text, dialogMatch, dialog)) {
+        static const std::regex mixed(R"(\b(and|or|then|click|type|open|close|delete|send|save|my|this)\b)",
+                                      std::regex::icase);
+        if (!std::regex_search(dialogMatch.str(1), mixed)) return dialogMatch.str(1);
+    }
     // A request for a display value is a read, even when it explicitly
     // forbids clicking. Keep mixed instructions on the general path.
     static const std::regex stopwatch(
@@ -5061,6 +5072,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         result.contains("flight_search") && result.at("flight_search").contains("results_status") &&
         result.at("flight_search").at("results_status") == "error" && gridRangeComparison(turnRequest()))
         return "Google Flights returned a search error. I stopped because I couldn't verify all the requested prices.";
+    if (error == "I couldn't verify an active dialog in this window.")
+        return "I couldn't verify an active dialog in this window.";
     if (desktopLookup_ && !options_.scheduledDesktop &&
         (error == "Windows did not bring the existing app to the front." ||
          error == "The requested window is not in front." ||
