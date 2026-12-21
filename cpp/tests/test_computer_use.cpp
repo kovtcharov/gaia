@@ -2093,6 +2093,16 @@ TEST(ComputerUseAgentTest, FlightSampleAnswerRequiresOneMatchingLiveTrip) {
                               "Seattle to Las Vegas via Denver", "Seattle to LAS economy"})
         EXPECT_TRUE(listingSampleAnswer(std::string("Search Google Flights from ") + route +
             " February 4 to 7, 2027.", args, page).empty()) << route;
+    json loading = {{"app", "app:managedchrome"}, {"confirmed", true},
+                    {"observation_error", "Chrome has not exposed the page to Windows. Stop here."}};
+    EXPECT_NE(listingSampleAnswer(request, args, loading).find("No fare was verified"), std::string::npos);
+    loading["observation_error"] = "The Google Flights listing is still loading.";
+    EXPECT_NE(listingSampleAnswer(request, args, loading).find("couldn't read"), std::string::npos);
+    loading["observation_error"] = "The dedicated Google Flights window changed.";
+    EXPECT_TRUE(listingSampleAnswer(request, args, loading).empty());
+    loading["observation_error"] = "The Google Flights listing is still loading.";
+    loading["error"] = "interrupted";
+    EXPECT_TRUE(listingSampleAnswer(request, args, loading).empty());
     auto tied = page;
     tied["listing_sample"][1] = first;
     tied["listing_sample"][1]["stops"] = "Nonstop";
