@@ -1468,6 +1468,63 @@ TEST(ComputerUseAgentTest, CalculatorChecksAllTargetsAndStopsAtUnconfirmedInput)
     }
 }
 
+TEST(ComputerUseAgentTest, IndividualListingsRequireExplicitBoundedTripDates) {
+    const std::string ask = "Compare individual listings on Google Flights for five nights. I can leave ";
+    const auto trips = listingRange(ask + "February 6th through 10th, 2027.");
+    ASSERT_EQ(trips.size(), 5u);
+    EXPECT_EQ(trips[0], json::array({"2027-02-06", "2027-02-11"}));
+    EXPECT_EQ(trips[4], json::array({"2027-02-10", "2027-02-15"}));
+    EXPECT_EQ(listingRange(ask + "December 30 through 31, 2027.").at(1).at(1), "2028-01-05");
+    for (auto dates : {"Feb 26 through 29, 2027", "Feb 6 through 11, 2027", "Feb 6 through 10",
+                       "Feb 6 through 10, 2027. Keep the dates unchanged.", "Feb 6 through 10, 2027 for three nights.",
+                       "Feb 6 through 10, 2027, nonstop flights.", "Feb 6 through 10, 2027 using the calendar."})
+        EXPECT_TRUE(listingRange(ask + dates).empty()) << dates;
+}
+
+TEST(ComputerUseAgentTest, IndividualListingClicksRequireFreshRouteDatesAndStay) {
+    const auto trips = listingRange("On Google Flights compare individual listings for five nights. Leave Feb 6 through 8, 2027.");
+    ASSERT_EQ(trips.size(), 3u);
+    const std::string dep = "Departure next day arrow [ba854ca12d9e]";
+    const std::string back = "Return next day arrow [b1234ca12d9e]";
+    const json params = {{"app", "app:managedchrome"}, {"control", dep}, {"operation", "click"}, {"_turn", 9}};
+    auto data = [&](int step) {
+        const auto dates = json::array({trips[(step + 1) / 2][0], trips[step / 2][1]});
+        json search = {{"dates_iso", dates}, {"from", "Seattle SEA"}, {"to", "Las Vegas LAS"},
+                       {"trip", "Round trip"}, {"results_status", "loaded"}, {"lowest_listed_round_trip_usd", step % 2 ? 1 : 114 - step}};
+        json arrow = {{"address", step % 2 ? back : dep}, {"actions", json::array({"click"})}};
+        return json{{"flight_search", search}, {"results", json::array({arrow})}, {"app", "app:managedchrome"},
+                    {"confirmed", true}, {"address", step % 2 ? dep : back}, {"stepped_dates", dates}};
+    };
+    for (int fault = 0; fault < 6; ++fault) {
+        int step = 1, reads = 0;
+        auto page = data(1);
+        if (fault == 1) page["confirmed"] = false;
+        if (fault == 2) page["stepped_dates"] = trips[0];
+        auto dispatch = [&](const json& args) {
+            EXPECT_EQ(args.at("_turn"), 9);
+            if (args.at("operation") == "controls") {
+                ++reads;
+                auto fresh = data(step);
+                if (fault == 3) fresh["flight_search"]["to"] = "Los Angeles LAX";
+                if (fault == 4) fresh["results"] = json::array();
+                return fresh;
+            }
+            EXPECT_EQ(args.at("control"), step % 2 ? back : dep);
+            return data(++step);
+        };
+        EXPECT_TRUE(finishListingRange(trips, data(0), params, page, dispatch, [&] { return fault == 5; }));
+        EXPECT_EQ(step, fault ? 1 : 4);
+        EXPECT_EQ(reads, !fault ? 3 : (fault == 3 || fault == 4 ? 1 : 0));
+        const auto answer = listingRangeAnswer(trips, page);
+        if (fault) {
+            EXPECT_NE(answer.find("1 of 3"), std::string::npos);
+        } else {
+            EXPECT_EQ(page.at("listing_prices_usd"), json::array({114, 112, 110}));
+            EXPECT_NE(answer.find("$110"), std::string::npos);
+        }
+    }
+}
+
 TEST(ComputerUseAgentTest, SpokenFareCalendarCentersDepartureRangeAndPreservesStay) {
     const std::string route = "Search Google Flights for cheap round trips from Seattle to Las Vegas. I can leave ";
     const std::string ask = route + "February 6th through 10th, 2027, and stay five nights. Compare the calendar prices.";
