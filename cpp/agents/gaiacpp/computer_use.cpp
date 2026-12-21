@@ -1697,6 +1697,22 @@ bool freshListingSample(const std::string& request) {
 // Render only a self-contained listing request. Leave filters, follow-up
 // questions and other output formats to the normal model loop.
 std::string listingSampleAnswer(const std::string& request, const json& args, const json& page) {
+    // A completed launch can still have an unreadable page. Repeating
+    // the same controls query cannot recover an exhausted document read.
+    if (page.is_object() && page.contains("observation_error") &&
+        page.at("observation_error").is_string() && !page.contains("flight_search") &&
+        !page.contains("error") && !page.contains("status") && !page.contains("unconfirmed_change") &&
+        page.contains("confirmed") && page.at("confirmed") == true &&
+        page.contains("app") && page.at("app") == "app:managedchrome" &&
+        args.contains("operation") && args.at("operation") == "open" &&
+        args.contains("query") && args.at("query") == "Google Flights" && freshListingSample(request)) {
+        const auto& reason = page.at("observation_error").get_ref<const std::string&>();
+        if (reason.find("Chrome has not exposed the page to Windows.") == 0 ||
+            reason == "Chrome has not exposed its document yet." ||
+            reason == "The Google Flights document is still loading." ||
+            reason == "The Google Flights listing is still loading.")
+            return "I opened Google Flights, but I couldn't read the results yet. No fare was verified.";
+    }
     if (!page.is_object() || !page.contains("listing_sample") || !page.contains("flight_search") ||
         !page.contains("confirmed") || page.at("confirmed") != true ||
         !page.contains("app") || page.at("app") != "app:managedchrome" ||
