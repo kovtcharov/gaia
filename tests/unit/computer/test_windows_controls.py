@@ -1666,6 +1666,35 @@ def test_named_date_field_supports_verified_pointer_without_typing():
     assert not c._msaa_button_matches(target, 42, "Departure", bounds, 11, 10)
 
 
+def test_listing_sample_sees_visible_links_beyond_first_page(monkeypatch):
+    provider, _ = _provider_with(ident("Date grid"))
+    label = (
+        "From 157 US dollars round trip total. Nonstop flight with Southwest. "
+        "Leaves Seattle-Tacoma International Airport at 5:00 AM on Thursday, "
+        "March 4 and arrives at Harry Reid International Airport at 7:25 AM "
+        "on Thursday, March 4. Total duration 2 hr 25 min."
+    )
+    rows = [(i, ident(f"Flight filter {i}"), {}) for i in range(1, 31)]
+    rows.extend(
+        [
+            (31, ident(label, c.HYPERLINK), {}),
+            (32, ident(label.replace("157", "1"), c.HYPERLINK), {"offscreen": True}),
+            (33, ident(label.replace("157", "1"), c.BUTTON), {}),
+        ]
+    )
+    monkeypatch.setattr(provider, "_com", lambda fn: (1, rows))
+    monkeypatch.setattr(
+        "gaia.computer.providers.windows.managed_site.flight_search",
+        lambda _: dict(
+            results_status="loaded",
+            dates_iso=["2027-03-04", "2027-03-07"],
+            lowest_listed_round_trip_usd=157,
+        ),
+    )
+    provider._find_in(c.WindowInfo(10, app="managedchrome"), ["flight"])
+    assert [row["round_trip_usd"] for row in provider.flight_sample] == [157]
+
+
 def test_baggage_popup_offers_only_visible_close_for_obscured_grid(monkeypatch):
     provider, _ = _provider_with(ident("Close dialog"))
     rows = [
