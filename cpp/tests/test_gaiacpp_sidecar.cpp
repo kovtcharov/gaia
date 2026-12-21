@@ -7999,6 +7999,10 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualDocumentPointerUsesOnlyScopedControls)
     for (const std::string task : {
              "In the open Tickets.xlsx window in LibreOffice Calc, sort by tickets descending. Leave it open.",
              "In poster.svg window in Vector Studio, select the blue theme.",
+             "In LibreOffice Calc, the ticket counts are already selected. Click Sort Descending and check the order.",
+             "In Finance Desk, sort by revenue descending.",
+             "In Finance Desk, sort the rows and export the results.",
+             "In Finance Desk, sort then open another report.",
              "In poster.svg window in Vector Studio, click File and export an image.",
              "In the open Tickets.xlsx window in LibreOffice Calc, type a title."}) {
         mock().pushResponse(answerReply("Unable to confirm."));
@@ -8007,12 +8011,34 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualDocumentPointerUsesOnlyScopedControls)
         const auto request = modelRequests().back();
         const auto tools = request.at("tools");
         const bool compact = tools.size() == 1 && tools.dump().find("requested document window") != std::string::npos;
-        EXPECT_EQ(compact,n <= 2) << task;
+        EXPECT_EQ(compact,n <= 4) << task;
         if (compact) {
             EXPECT_NE(request.at("messages").dump().find("List visible row pairs in order"), std::string::npos);
             EXPECT_EQ(request.at("messages").dump().find("## Named desktop workflows"), std::string::npos);
         }
     }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualTableDoesNotGuessAfterFailedVerification) {
+    const std::string error = "I couldn't verify the visible rows. Zoom in on one complete table and try again.";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", json({{"status", "error"}, {"error", error}}).dump()}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "row-check"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Finance Desk"},
+                                                   {"query", "visual question List visible row pairs in order"}}));
+    mock().pushResponse(answerReply("Guessed an order."));
+    Turn run(port_, queryBody("row-check", "In Finance Desk, sort by revenue descending.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("row-check", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->value("answer", ""), error);
+    EXPECT_EQ(modelRequests().size(), 1u);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionUsesLocalObservationWithoutSecondCall) {
