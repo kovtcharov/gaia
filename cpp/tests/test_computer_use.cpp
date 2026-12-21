@@ -993,6 +993,30 @@ TEST(ComputerUseAgentTest, ImageIconChecksTargetAndReadsPaneWithoutRepeatingInpu
     EXPECT_TRUE(run(bad, true, 1).contains("error"));
 }
 
+TEST(ComputerUseAgentTest, ImageCheckboxRequiresCurrentStateAndMatchingReceipt) {
+    const std::string ref = "Grid [abcdef123456]";
+    for (const std::string mode : {"on", "off", "same", "missing", "string", "wrong"}) {
+        auto desired = mode == "off" ? "off" : "on";
+        json props = {{"app", "editor"}, {"source", "window image"}, {"role", "visible text"},
+                      {"enabled", true}, {"checked", mode == "off" || mode == "same"}};
+        if (mode == "missing") props.erase("checked");
+        if (mode == "string") props["checked"] = "false";
+        json row = {{"address", ref}, {"name", "Grid"}, {"actions", {"click"}}, {"properties", props}};
+        int calls = 0;
+        auto result = clickWindowLabel("Editor", "Grid", [&](const json& step) -> json {
+            if (++calls == 1)
+                return {{"app", "app:editor"}, {"total", 1}, {"results", json::array({row})}};
+            EXPECT_EQ(step.at("control"), ref);
+            return {{"action", "click"}, {"address", ref}, {"confirmed", true},
+                    {"now", mode == "wrong" ? "off" : desired}};
+        }, false, desired);
+        EXPECT_EQ(calls, (mode == "on" || mode == "off" || mode == "wrong") ? 2 : 1);
+        EXPECT_EQ(result.contains("error"), mode == "missing" || mode == "string" || mode == "wrong");
+        if (mode == "same") EXPECT_EQ(result.at("action"), "controls");
+        if (mode == "wrong") EXPECT_EQ(result.at("unconfirmed_change"), true);
+    }
+}
+
 TEST(ComputerUseAgentTest, ImageLabelBindsInventoryNameToExecutableAndRow) {
     const std::string ref = "Reset [abcdef123456]";
     for (const std::string mode : {"exact", "missing", "address", "row", "name"}) {

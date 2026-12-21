@@ -752,7 +752,8 @@
               "expanded",
               "collapsed",
               "transferred",
-              "clicked_tab"
+              "clicked_tab",
+              "unchanged_toggle"
             ],
             "type": "string"
           },

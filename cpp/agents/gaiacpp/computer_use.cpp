@@ -2545,7 +2545,8 @@ json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<
 }
 
 json clickWindowLabel(const std::string& app, const std::string& label,
-                      const std::function<json(const json&)>& dispatch, bool icon) {
+                      const std::function<json(const json&)>& dispatch, bool icon,
+                      const std::string& desired) {
     const auto page = dispatch({{"operation", "controls"}, {"app", app}, {"query", (icon ? "visual icon " : "visual label ") + label}});
     if (page.contains("error")) return page;
     const bool settings = app == "Settings";
@@ -2591,6 +2592,14 @@ json clickWindowLabel(const std::string& app, const std::string& label,
     static const std::regex id(R"(\[[a-f0-9]{12}\])");
     if (ref.find(prefix) != 0 || !std::regex_match(ref.substr(prefix.size()), id)) return missing;
 
+    if (!desired.empty()) {
+        if ((desired != "on" && desired != "off") || icon || props.contains("selected") ||
+            !props.contains("checked") || !props.at("checked").is_boolean())
+            return {{"status", "error"}, {"error", "Checkbox state unavailable. No click sent."}};
+        if (props.at("checked") == (desired == "on"))
+            return {{"confirmed", true}, {"action", "controls"}, {"already_selected", true},
+                    {"address", ref}, {"now", desired}};
+    }
     if (props.contains("selected") && props.at("selected") == true) {
         if (row.contains("actions") && row.at("actions") != json::array()) return missing;
         return {{"confirmed", true}, {"action", "controls"}, {"already_selected", true}, {"address", ref}};
@@ -2602,6 +2611,7 @@ json clickWindowLabel(const std::string& app, const std::string& label,
         !result.contains("action") || result.at("action") != "click" ||
         !result.contains("address") || result.at("address") != ref ||
         !result.contains("confirmed") || result.at("confirmed") != true ||
+        (!desired.empty() && (!result.contains("now") || result.at("now") != desired)) ||
         (settings && (!result.contains("navigation_selected") || result.at("navigation_selected") != true)))
         return {{"status", "error"}, {"unconfirmed_change", true},
                 {"error", settings ? "Settings selection was not verified." : "Visual selection was not verified."}};
