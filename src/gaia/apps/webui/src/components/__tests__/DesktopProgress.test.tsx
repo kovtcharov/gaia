@@ -987,6 +987,13 @@ it('names Qwen slide edits from an exact query only when no control was supplied
         .toBe('Couldn’t verify the change');
 });
 
+it('shows one weekend comparison and distinguishes a failed check', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'weekend_fares', value: 'SEA to LAS' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking three-night weekends on Google Flights');
+    expect(stepsSummary([row])).toBe('Checked weekend fares on Google Flights');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
+});
+
 it('keeps slide creation to one task and distinguishes an incomplete slide', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'compose_slide' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Creating and checking the slide in Impress');

@@ -121,6 +121,8 @@ func desktopCall(args json.RawMessage) callInfo {
 		info.desktopTarget = strings.TrimPrefix(strings.ToLower(argValue(args, "query")), "app:")
 	}
 	switch op {
+	case "weekend_fares":
+		info.Derived = "Compare three-night weekends on Google Flights"
 	case "compose_slide":
 		info.Derived = "Create and verify a slide in Impress"
 	case "settings_search":

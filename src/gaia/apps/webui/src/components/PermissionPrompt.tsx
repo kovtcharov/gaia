@@ -431,7 +431,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const automation = AUTOMATION_WRITE_TOOLS.has(notification.tool ?? '');
     const args = notification.toolArgs ?? {};
     const route = chatOnly
-        ? (args.operation === 'compose_slide' ? t('activity.composeSlide') : desktopRouteLabel(args))
+        ? (args.operation === 'weekend_fares' ? t('activity.compareWeekends')
+            : args.operation === 'compose_slide' ? t('activity.composeSlide') : desktopRouteLabel(args))
         : undefined;
     const hasArgs = Object.keys(args).length > 0;
     const showAutomationFacts = automation && hasAutomationFacts(args);
