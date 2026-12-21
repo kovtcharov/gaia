@@ -351,3 +351,53 @@ def test_month_dates_and_evidence():
     assert not month_prices(grid, days, today)
     grid["weekday_headers"] = {"Feb 1": "Mon", "Feb 4": "Thu"}
     assert month_prices(grid, days, today) == expected
+
+
+def test_masked_month_retains_only_verified_listings(monkeypatch):
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return date(2027, 2, 1)
+
+    monkeypatch.setattr("gaia.computer.providers.windows.weekends.date", Today)
+    request = {"_turn": 1, "_index": 0, "_month": 2, "value": "SEA to LAS"}
+    task = FlexibleMonthSearch(request)
+    session = Mock()
+    listing = {
+        "confirmed": True,
+        "flight_search": {
+            "from": "Seattle SEA",
+            "to": "Vegas LAS",
+            "trip": "Round trip",
+            "results_status": "loaded",
+            "lowest_listed_round_trip_usd": 199,
+            "dates_iso": ["2027-02-04", "2027-02-07"],
+        },
+        "results": [{"address": "Date grid [abcdef123456]", "actions": ["click"]}],
+    }
+    task.groups = task.groups[:1]
+    session.dispatch.side_effect = [
+        listing,
+        {"calendar_status": "loading"},
+        {"status": "loading"},
+    ]
+    result = task.step(session, request, None)
+    assert not result["more"] and not result["confirmed"]
+    assert "individual three-night" in result["summary"]
+    assert "Feb 4 to Feb 7 — USD 199" in result["summary"]
+    assert "distinct date pairs" not in result["summary"]
+
+    task = FlexibleMonthSearch(request)
+    task.groups = task.groups[:1]
+    page = {
+        "calendar": {
+            "year": 2027,
+            "selected": "Feb 4 to Feb 7",
+            "lowest_first": ["$200, Feb 4 to Feb 7"],
+        }
+    }
+    session.dispatch.side_effect = [listing, page]
+    result = task.step(session, request, None)
+    assert result["confirmed"] and not result["more"]
+    assert "USD 200" in result["summary"] and "199" not in result["summary"]
+    assert "listing" not in result["summary"]
