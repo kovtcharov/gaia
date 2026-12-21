@@ -432,6 +432,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const args = notification.toolArgs ?? {};
     const route = chatOnly
         ? (args.operation === 'weekend_fares' ? t('activity.compareWeekends')
+            : args.operation === 'month_fares' ? t('activity.flightComparing')
+                + (typeof args.value === 'string' && /^[A-Z]{3} to [A-Z]{3}$/.test(args.value) ? ' · ' + args.value : '')
             : args.operation === 'compose_slide' ? t('activity.composeSlide') : desktopPermissionTarget(args))
         : undefined;
     const hasArgs = Object.keys(args).length > 0;
