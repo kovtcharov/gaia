@@ -101,8 +101,9 @@ def test_verified_grid_only_rereads_missing_prices(monkeypatch):
     with pytest.raises(Refused):
         task.step(session, request, None)
     session.dispatch.side_effect = [listing]
-    with pytest.raises(Refused, match="route"):
-        task.step(session, dict(request, _index=1), None)
+    partial = task.step(session, dict(request, _index=1), None)
+    assert not partial["more"] and "route" in partial["observation_error"]
+    assert "1 of 8" in partial["summary"] and "stopped" in partial["summary"]
     assert session.dispatch.call_count == 4
 
 
@@ -212,3 +213,14 @@ def test_february_crossing_requires_both_weekdays():
     assert fares(grid, days) == {days[0]: 112}
     grid["weekday_headers"]["Feb 28"] = "Sat"
     assert not fares(grid, days)
+
+
+def test_empty_document_releases_only_its_own_client():
+    from gaia.computer.providers.windows.controls import ControlProvider
+
+    client = object()
+    provider = Mock(_uia=client)
+    ControlProvider._release_empty_document(provider, object())
+    assert provider._uia is client
+    ControlProvider._release_empty_document(provider, client)
+    assert provider._uia is None

@@ -5,7 +5,7 @@
 import re
 from datetime import date, timedelta
 
-from gaia.computer.errors import Refused
+from gaia.computer.errors import Refused, UserInterrupted
 from gaia.computer.providers.windows.managed_site import (
     _MONTHS,
     _WEEKDAYS,
@@ -85,6 +85,17 @@ class WeekendSearch:
             raise Refused("No remaining weekends to compare in this month.")
         days = self.groups[self.index]
         self.index += 1
+        try:
+            self._compare(session, approval, days)
+        except UserInterrupted:
+            raise
+        except Refused as exc:
+            if not self.prices:
+                raise
+            return self._summary(days[-1], stopped=str(exc))
+        return self._summary(days[-1])
+
+    def _compare(self, session, approval, days):
         anchor = days[-1]
         buttons, listing = self._open(session, approval, anchor, grid_open=True)
         # Filter exact date pairs in fares(). The generic stay filter cannot
@@ -120,6 +131,8 @@ class WeekendSearch:
             if len(days) == 2:
                 _, other = self._open(session, approval, days[0], grid_open=False)
                 self._record_listing(days[0], other)
+
+    def _summary(self, anchor, stopped=""):
         total = sum(map(len, self.groups))
         rows = sorted(self.prices.items(), key=lambda item: item[1])
         name = f"{_MONTHS[anchor.month-1]} {anchor.year}"
@@ -137,7 +150,18 @@ class WeekendSearch:
             answer += "\n\nSome grids stayed blurry. Listing prices are the lowest I saw for those dates, and may change."
         if len(rows) < total:
             answer += "\n\nIncomplete coverage. Other dates may be cheaper."
-        return dict(confirmed=True, more=self.index < len(self.groups), summary=answer)
+        if stopped:
+            answer += (
+                "\n\nI stopped because I couldn't verify the next Google Flights page."
+            )
+        result = dict(
+            confirmed=True,
+            more=not stopped and self.index < len(self.groups),
+            summary=answer,
+        )
+        if stopped:
+            result["observation_error"] = stopped
+        return result
 
     def _record_listing(self, day, search):
         price = search.get("lowest_listed_round_trip_usd")

@@ -2164,6 +2164,10 @@ class ControlProvider(Provider):
             self._win = _Win32()
         return self._win
 
+    def _release_empty_document(self, ui):
+        if self._uia is ui:
+            self._uia = None
+
     def _ui(self) -> _Uia:
         """The UI Automation objects. Call only on the COM thread."""
         if self._uia is None:
@@ -3388,6 +3392,10 @@ class ControlProvider(Provider):
             if len(rows) >= 5 or not (chromium or not rows):
                 break
             time.sleep(delay)
+            if not rows and info.app == "managedchrome" and delay == REREAD_DELAYS[-1]:
+                # A client attached during navigation can retain an empty
+                # Chromium document. Drop COM objects on their owning thread.
+                self._com(self._release_empty_document)
             gen, rows = self._com(lambda ui: self._list(ui, info, words))
         # Some Electron windows publish only their non-client frame. The
         # button class is stable across locales. Never infer this from a
@@ -5298,13 +5306,26 @@ class ControlProvider(Provider):
                 if (
                     not same_item(current)
                     or current.control_type != BUTTON
-                    or current.centre() != (x, y)
                     or props.get("offscreen")
                     or win.foreground() != hwnd
                     or not self.managed_site.owns(hwnd, win.pid(hwnd))
                 ):
                     raise Refused("The date grid button moved. No click sent.")
+                if current.centre() != (x, y):
+                    # Invoke stays bound to this element, even during reflow.
+                    # Move the overlay with it, never press the old coordinates.
+                    _wait_for_preview(
+                        self._pointer.show(
+                            *current.centre(),
+                            marker,
+                            label=_pointer_intent("click", current),
+                        )
+                    )
                 button = ui.pattern(el, INVOKE)
+                if win.foreground() != hwnd or not self.managed_site.owns(
+                    hwnd, win.pid(hwnd)
+                ):
+                    raise Refused("The active Google Flights window changed.")
                 check()
                 ui.cancel.check()
                 button.Invoke()
