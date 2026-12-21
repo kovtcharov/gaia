@@ -5113,9 +5113,8 @@ std::string GaiaAgent::completedToolAnswer() const {
         if (!listingStart_ && page.is_object() && page.value("centered_grid_pending", false) && gridButton(last.args.value("control", "")) &&
             gridRangeComparison(turnRequest()) && !pendingGridAnswer(last.args, page, false).empty())
             return kListingOffer;
-        const auto summary = listingRangeAnswer(currentListingTrips(), page);
-        if (!summary.empty()) return listingStart_
-            ? "The date grid didn't load, so I checked individual listings.\n\n" + summary : summary;
+        const auto summary = listingRangeAnswer(currentListingTrips(), page, listingStart_ != 0);
+        if (!summary.empty()) return summary;
     }
     if (last.args.value("operation", "") == "settings_search") {
         auto page = json::parse(last.output, nullptr, false);

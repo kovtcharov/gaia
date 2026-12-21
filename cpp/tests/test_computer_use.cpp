@@ -1634,6 +1634,10 @@ TEST(ComputerUseAgentTest, ListingSummaryKeepsBothYearsForNewYearAndIncludesTies
     EXPECT_EQ(summary.find("**$92 round trip** for Dec 26 to Dec 31, 2027 and Dec 27, 2027 to Jan 1, 2028"), 0u);
     EXPECT_NE(summary.find("- $112 for Dec 28, 2027 to Jan 2, 2028"), std::string::npos);
     EXPECT_NE(summary.find("Cheapest tab"), std::string::npos);
+    const auto recovered = listingRangeAnswer(trips, {{"listing_prices_usd", json::array({92, 92, 112})}}, true);
+    EXPECT_EQ(recovered.find("**$92 round trip**"), 0u);
+    EXPECT_NE(recovered.find("date grid didn't load"), std::string::npos);
+    EXPECT_EQ(recovered.find("I checked"), recovered.rfind("I checked"));
     auto partial = listingRangeAnswer(trips, {{"listing_prices_usd", json::array({92, 112})},
         {"error", "Click not verified"}, {"unconfirmed_change", true}});
     EXPECT_NE(partial.find("2 of 3"), std::string::npos);
