@@ -286,6 +286,7 @@ class Identity:
     settings_navigation: bool = False
     visual_selected: bool = False
     visual_toggle: Optional[int] = None
+    pixel_checkbox: tuple[int, ...] = ()
     # OCR supplies the point. The menu peer supplies a checkable state.
     menu_open: Optional[bool] = None
     scroll_position: Optional[float] = None
@@ -602,6 +603,10 @@ def control_properties(
         props["vertical_percent"] = ident.scroll_position
     if ident.visual:
         props["source"] = "window image"
+        if ident.pixel_checkbox:
+            props["checked"] = bool(ident.pixel_checkbox[-1])
+        elif ident.visual_toggle is not None:
+            props["checked"] = bool(ident.visual_toggle)
         if ident.visual_selected:
             props["selected"] = True
         if ident.menu_open is not None:
@@ -835,6 +840,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.settings_navigation,
             ident.visual_selected,
             ident.visual_toggle,
+            ident.pixel_checkbox,
             ident.slide_placeholder,
             ident.slide_bullet,
             ident.menu_open,
@@ -3534,6 +3540,11 @@ class ControlProvider(Provider):
             name=found.text,
             visual_peer=peer,
             visual_toggle=toggle,
+            pixel_checkbox=(
+                visual.checkbox_pixels(frame, origin, found) or ()
+                if not (settings or bullet or peer or already_selected)
+                else ()
+            ),
             settings_navigation=settings and bool(peer),
             visual_selected=already_selected,
             rect=found.rect,
@@ -5164,6 +5175,22 @@ class ControlProvider(Provider):
                         )
 
                     effect = True if self._com(observe_menu) else None
+                elif ident.pixel_checkbox:
+                    frame, origin = visual.capture(hwnd)
+                    found = visual.read(frame, origin, ident.name, verify=True)
+                    if not found or frame.size != ident.visual_frame[2:]:
+                        previous = None
+                        continue
+                    current = visual.checkbox_pixels(frame, origin, found)
+                    prior = ident.pixel_checkbox
+                    if (
+                        not current
+                        or current[-1] == prior[-1]
+                        or any(abs(a - b) > 1 for a, b in zip(current[:4], prior[:4]))
+                    ):
+                        previous = None
+                        continue
+                    effect = (origin, current)
                 elif ident.visual_toggle is not None:
                     peer, toggle = self._com(
                         lambda ui: self._visual_checkbox(
@@ -5221,6 +5248,17 @@ class ControlProvider(Provider):
                         "menu_click": True,
                         "now": "collapsed" if ident.menu_open else "expanded",
                         "detail": "Clicked the menu label once and verified its state twice. Do not repeat.",
+                    }
+                if ident.pixel_checkbox:
+                    if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
+                        self.win.pid(hwnd),
+                        self.win.class_name(hwnd),
+                    ):
+                        break
+                    return {
+                        "confirmed": True,
+                        "now": TOGGLE_STATES[effect[1][-1]],
+                        "detail": "Clicked once and verified the changed check mark in two window images.",
                     }
                 if ident.visual_toggle is not None:
                     return {

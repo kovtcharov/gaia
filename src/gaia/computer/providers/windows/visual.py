@@ -18,6 +18,93 @@ class Label:
     standalone: bool
 
 
+def checkbox_pixels(frame, origin, label):
+    """Read a square and check mark beside an already clickable OCR label.
+
+    The box is evidence only. Coordinates are window-relative so moving a
+    window does not look like a state change. Unknown artwork yields None.
+    """
+    if not label.standalone:
+        return None
+    l, t, _, b = label.rect
+    height = b - t
+    right = l - origin[0] - 2
+    cy = (t + b) // 2 - origin[1]
+    if not 9 <= height <= 60 or right < height or not 0 <= cy < frame.height:
+        return None
+    left = max(0, right - 3 * height)
+    top, bottom = max(0, cy - height), min(frame.height, cy + height)
+    if right > frame.width:
+        return None
+    patch = frame.crop((left, top, right, bottom)).convert("RGB")
+    w, h = patch.size
+    px = patch.load()
+
+    def contrast(a, b):
+        return max(abs(a[i] - b[i]) for i in range(3))
+
+    # Measure against the gutter beside the caption, including on hover.
+    bg = px[w - 1, cy - top]
+    ink = [(x, y) for y in range(h) for x in range(w) if contrast(px[x, y], bg) >= 48]
+    if not ink:
+        return None
+    # Follow the nearest edge crossing the caption midline. A separate
+    # focus rectangle can run along both axes of this same crop.
+    midline = [i for i, j in ink if j == cy - top]
+    if not midline:
+        return None
+    pending = [(max(midline), cy - top)]
+    remaining = set(ink)
+    component = []
+    while pending:
+        i, j = pending.pop()
+        if (i, j) not in remaining:
+            continue
+        remaining.remove((i, j))
+        component.append((i, j))
+        pending.extend(((i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)))
+    xs, ys = zip(*component)
+    x, y = min(xs), min(ys)
+    width, size = max(xs) - x + 1, max(ys) - y + 1
+    if (
+        not max(11, 0.7 * height) <= size <= 1.8 * height
+        or abs(width - size) > max(1, size // 10)
+        or abs(y + size / 2 + top - cy) > height * 0.32
+        or w - x - width > height
+    ):
+        return None
+    # Require four long edges. A radio button, an underline or isolated
+    # text strokes must not count as the unchecked state.
+    edges = ([px[x + i, y + j] for i in range(width)] for j in (0, size - 1))
+    sides = ([px[x + i, y + j] for j in range(size)] for i in (0, width - 1))
+    for edge in (*edges, *sides):
+        if sum(contrast(v, bg) >= 48 for v in edge) < 0.70 * len(edge):
+            return None
+    box = (left + x, top + y, width, size)
+    fill = px[x + width // 2, y + size // 6]
+    margin = max(2, size // 7)
+    glyph = [
+        (i / width, j / size)
+        for j in range(margin, size - margin)
+        for i in range(margin, width - margin)
+        if contrast(px[x + i, y + j], fill) >= 60
+    ]
+    if not glyph:
+        return (*box, 0) if contrast(fill, bg) < 32 else None
+    # The mark has a short descending stroke and a longer rising stroke.
+    # A solid fill, focus outline, dash or X is not a check.
+    if not 0.025 <= len(glyph) / (width * size) <= 0.24:
+        return None
+    if not all(
+        any(abs(i - u) < 0.105 and abs(j - v) < 0.115 for i, j in glyph)
+        for u, v in ((0.22, 0.50), (0.40, 0.69), (0.61, 0.49), (0.77, 0.32))
+    ):
+        return None
+    if any(abs(j - (0.7 - abs(i - 0.41))) > 0.20 for i, j in glyph):
+        return None
+    return (*box, 1)
+
+
 async def _recognize(image):
     from winrt.windows.graphics.imaging import (
         BitmapAlphaMode,

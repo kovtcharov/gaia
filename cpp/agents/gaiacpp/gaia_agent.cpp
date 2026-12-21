@@ -1302,7 +1302,25 @@ std::string visualQueryPrefix(const std::string& request) {
     return screenshotIcon(request).empty() ? "visual label " : "visual icon ";
 }
 
+// Explicit pointer requests can describe an end state. Resolve the
+// current checkbox before input so repeated instructions are idempotent.
+VisualOutcome checkboxRequest(const std::string& request) {
+    if (request.size() > 180) return {};
+    const auto text = detail::trim(request);
+    static const std::regex pattern(
+        R"(^(?:please )?(?:turn|switch) (on|off) (?:the )?([a-z0-9][a-z0-9 &-]{0,47}?) in (?:the )?([a-z0-9-]{2,32}(?: [a-z0-9-]{2,24})??)(?: window)?(?:[.,]? use the mouse| (?:with|using) the mouse)[.!]?$)",
+        std::regex::icase);
+    static const std::regex mixed(
+        R"(\b(and|or|then|also|unless|if|except|without|click|send|delete|open|close|save|press|type|drag)\b)",
+        std::regex::icase);
+    std::smatch m;
+    if (!std::regex_match(text, m, pattern) || std::regex_search(m.str(2), mixed) ||
+        std::regex_search(m.str(3), mixed)) return {};
+    return {m.str(3), m.str(2), detail::lowerAscii(m.str(1))};
+}
+
 std::string screenshotClickLabel(const std::string& request) {
+    if (const auto box = checkboxRequest(request); !box.target.empty()) return box.target;
     if (auto icon = screenshotIcon(request); !icon.empty()) return icon;
     if (auto check = visualOutcome(request); !check.target.empty()) return check.target;
     if (auto label = settingsNavigationLabel(request); !label.empty()) return label;
@@ -1324,6 +1342,7 @@ std::string screenshotClickLabel(const std::string& request) {
 // Bind the screenshot and the physical input to the same named application.
 // Window titles are not app identifiers. Keep complex titles on the lookup path.
 std::string screenshotClickApp(const std::string& request) {
+    if (const auto box = checkboxRequest(request); !box.app.empty()) return box.app;
     if (auto check = visualOutcome(request); !check.app.empty()) return check.app;
     if (!settingsNavigationLabel(request).empty()) return "Settings";
     if (screenshotClickLabel(request).empty()) return {};
@@ -2803,7 +2822,8 @@ void GaiaAgent::registerTools() {
                     }
                     if (const auto target = screenshotClickApp(turnRequest()); !target.empty())
                         return clickWindowLabel(target, screenshotClickLabel(turnRequest()), dispatch,
-                                                !screenshotIcon(turnRequest()).empty());
+                                                !screenshotIcon(turnRequest()).empty(),
+                                                checkboxRequest(turnRequest()).expected);
                 }
                 if (args.at("operation") == "calculate") {
                     const auto request = detail::lowerAscii(turnRequest());
@@ -5143,6 +5163,7 @@ DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<
     if (request.empty() || request.size() > 512) return DesktopRoute::General;
     if (pointerInspection(request) || !calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
         !overviewApp(request).empty() ||
+        !checkboxRequest(request).expected.empty() ||
         !settingsSearch(request).empty() || !tabRoute(request).steps.empty() || !navigationLabel(request).empty() || !visualOutcome(request).expected.empty() ||
         slideDraft(request) || blankSlideEdit(request) || insertImpressSlide(request) || dismissImpressPicker(request) || !standaloneLaunch(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
         !wheelDirection(request).empty()) return DesktopRoute::Native;
@@ -6004,6 +6025,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     if (error == "The requested window could not be isolated. Check the app." &&
         !screenshotClickApp(turnRequest()).empty())
         return "I couldn't find one visible " + screenshotClickApp(turnRequest()) + " window. I didn't click.";
+    if (error == "Checkbox state unavailable. No click sent.")
+        return "I couldn't tell whether that checkbox was on or off. I didn't click.";
     if (error == "Window identity did not match the requested app." ||
         (error == "No unique exact app match. Use find and ask which app to open." &&
          !screenshotClickApp(turnRequest()).empty()))
@@ -6432,8 +6455,12 @@ std::string GaiaAgent::completedToolAnswer() const {
                 const auto address = result["address"].get<std::string>();
                 if (const auto check = visualOutcome(turnRequest()); !check.expected.empty())
                     return label + " was already selected. I couldn't verify " + check.expected + ".";
-                if (detail::lowerAscii(address).find(detail::lowerAscii(label) + " [") == 0)
+                if (detail::lowerAscii(address).find(detail::lowerAscii(label) + " [") == 0) {
+                    const auto box = checkboxRequest(turnRequest());
+                    if (!box.expected.empty() && result["now"] == box.expected)
+                        return label + " is already " + box.expected + " in " + box.app + ". I didn't click.";
                     return "I found " + label + " already selected in " + screenshotClickApp(turnRequest()) + ".";
+                }
                 return {};
             }
             if (!result.is_object() || result.contains("error") || result.contains("unconfirmed_change") ||
