@@ -60,7 +60,10 @@ def test_recovery_binds_cards_to_one_visible_dated_document():
         "Leaves Seattle at 9:31 PM on Friday, February 5 and arrives at "
         "Las Vegas at 12:21 AM on Saturday, February 6. Total duration 2 hr 50 min."
     )
-    rows = ROWS[:-1] + [(30, 0, name, None), (30, 0x8000, name.replace("153", "9"), None)]
+    rows = ROWS[:-1] + [
+        (30, 0, name, None),
+        (30, 0x8000, name.replace("153", "9"), None),
+    ]
     search, cards = access._listing(rows, FLIGHT, include_cards=True)
     assert search == access._listing(rows, FLIGHT)
     assert cards == [
