@@ -658,6 +658,8 @@ private:
     std::atomic<bool> settingsLookup_{false};
     std::atomic<bool> desktopLesson_{false};
     std::atomic<bool> flightLookup_{false};
+    json listingReply_;
+    json currentListingTrips() const;
     std::string completedToolAnswer() const override;
     std::string toolPauseAnswer(const std::string& name, const json& result) const override;
     bool readyToSummarize() const override;

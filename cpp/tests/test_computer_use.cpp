@@ -1584,6 +1584,47 @@ TEST(ComputerUseAgentTest, IndividualListingClicksRequireFreshRouteDatesAndStay)
     }
 }
 
+TEST(ComputerUseAgentTest, ListingReplyUsesOnlyTheImmediatelyPrecedingVerifiedGridOffer) {
+    const std::string ref = "Date grid [abcdef123456]";
+    const json open = {{"operation", "open"}, {"query", "Google Flights"}};
+    const json click = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", ref}};
+    const json page = {{"app", "app:managedchrome"}, {"confirmed", true},
+        {"results", json::array({json{{"address", ref}, {"actions", json::array({"click"})}}})},
+        {"flight_search", {{"results_status", "loaded"}, {"trip", "Round trip"},
+            {"from", "Seattle SEA"}, {"to", "Las Vegas LAS"}, {"dates_iso", json::array({"2027-02-08", "2027-02-13"})}}}};
+    const json pending = {{"app", "app:managedchrome"}, {"confirmed", true},
+        {"calendar_status", "loading"}, {"centered_grid_pending", true}};
+    const std::vector<Message> prior = {
+        Message::fromUser("What's the cheapest five-night trip from Seattle to Vegas if I can leave Feb 6-10, 2027? Check the Google Flights date grid."),
+        {MessageRole::ASSISTANT, "", {}, {}, {{"a", "pc_app", open.dump()}}},
+        {MessageRole::TOOL, page.dump(), "pc_app", "a"},
+        {MessageRole::ASSISTANT, "", {}, {}, {{"b", "pc_app", click.dump()}}},
+        {MessageRole::TOOL, pending.dump(), "pc_app", "b"},
+        {MessageRole::ASSISTANT, kListingOffer}};
+    for (auto reply : {"Yes", "Yes, please.", "Compare individual listings for those dates.", "Please do."}) {
+        auto result = acceptedListingOffer(reply, prior);
+        ASSERT_FALSE(result.empty()) << reply;
+        EXPECT_EQ(result.at("route"), "SEA to LAS");
+        EXPECT_EQ(result.at("trips").size(), 5u);
+        EXPECT_EQ(result.at("trips").front(), json::array({"2027-02-06", "2027-02-11"}));
+        EXPECT_EQ(result.at("origin"), result.at("trips")[2]);
+    }
+    for (auto reply : {"No", "Yes, but only nonstop", "Yes, change it to Boston", "Book it", "Yes, then purchase"})
+        EXPECT_TRUE(acceptedListingOffer(reply, prior).empty());
+    for (int fault = 0; fault < 8; ++fault) {
+        auto history = prior;
+        if (fault == 0) history.back().content = "Another task?";
+        if (fault == 1) history.push_back(Message::fromUser("What time is it?"));
+        if (fault == 2) history[4].toolCallId = "different";
+        if (fault == 3) history[2].content = "invalid";
+        if (fault == 4) history[0].content += " Nonstop only.";
+        if (fault == 5) history[4].content = "{}";
+        if (fault == 6) history[3].toolCalls[0].name = "web_fetch";
+        if (fault == 7) history[0].content.replace(history[0].content.find("2027"), 4, "2028");
+        EXPECT_TRUE(acceptedListingOffer("yes", history).empty()) << fault;
+    }
+}
+
 TEST(ComputerUseAgentTest, CenteredCalendarChecksBothAxesOnlyWhileVerifiedAndBlank) {
     const std::string ask = "Search Google Flights for cheap round trips from Seattle to Las Vegas. "
         "I can leave February 6 through 10, 2027, and stay five nights. Compare the calendar prices.";
