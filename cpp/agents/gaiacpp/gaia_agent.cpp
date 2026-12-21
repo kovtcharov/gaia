@@ -1984,6 +1984,11 @@ void GaiaAgent::registerTools() {
                 params.erase("_day_arrows");
                 if (!gridOnly && !lookupOnly && !options_.scheduledDesktop && offerDayArrows(args, turnRequest()))
                     params["_day_arrows"] = true;
+                params.erase("_new_dated_grid");
+                if (flightLookup_ && !options_.scheduledDesktop && !gridOnly && !lookupOnly &&
+                    turnToolCalls().empty() && args.at("operation") == "open" &&
+                    !requestedFlightRefresh(turnRequest()) && newDatedGrid(detail::lowerAscii(turnRequest())))
+                    params["_new_dated_grid"] = true;
                 params.erase("_grid_view");
                 if ((gridOnly && (args.at("operation") == "open" || args.at("operation") == "refresh")) ||
                     (desktopLookup_ && args.at("operation") == "controls" && existingGridPrices(turnRequest())))
