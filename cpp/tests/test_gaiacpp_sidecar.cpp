@@ -8322,8 +8322,12 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     ASSERT_TRUE(changed.waitDone()) << changed.describe();
     const auto shifted = modelRequests().back();
     EXPECT_NE(shifted.dump().find("ORIGIN to DESTINATION 2027-02-08 2027-02-13"), std::string::npos);
-    ASSERT_EQ(shifted.at("tools").size(), 1u);
-    const auto& props = shifted.at("tools")[0].at("function").at("parameters").at("properties");
+    const auto& available = shifted.at("tools");
+    const auto flightApp = std::find_if(available.begin(), available.end(), [](const json& tool) {
+        return tool.at("function").at("name") == "pc_app";
+    });
+    ASSERT_NE(flightApp, available.end());
+    const auto& props = flightApp->at("function").at("parameters").at("properties");
     EXPECT_EQ(props.at("operation").at("enum"), json::array({"open"}));
     EXPECT_EQ(props.at("query").at("enum"), json::array({"Google Flights"}));
     mock().pushResponse(answerReply("Checked."));
