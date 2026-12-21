@@ -1426,7 +1426,7 @@ json acceptedListingOffer(const std::string& reply, const std::vector<Message>& 
         !click.contains("operation") || click.at("operation") != "click" ||
         !click.contains("app") || click.at("app") != "app:managedchrome" ||
         !click.contains("control") || !click.at("control").is_string() ||
-        !gridButton(click.at("control").get<std::string>()) ||
+        (click.at("control") != "Date grid" && !gridButton(click.at("control").get<std::string>())) ||
         !grid.contains("centered_grid_pending") || grid.at("centered_grid_pending") != true ||
         !grid.contains("app") || grid.at("app") != "app:managedchrome" ||
         !grid.contains("confirmed") || grid.at("confirmed") != true || grid.contains("calendar") ||
@@ -1434,7 +1434,16 @@ json acceptedListingOffer(const std::string& reply, const std::vector<Message>& 
         grid.contains("error") || grid.contains("observation_error") ||
         !grid.contains("calendar_status") || grid.at("calendar_status") != "loading" ||
         !page.contains("confirmed") || page.at("confirmed") != true ||
-        gridArrowReference(page, "Date grid") != click.at("control")) return {};
+        !page.contains("app") || page.at("app") != "app:managedchrome" || page.contains("error") ||
+        page.contains("observation_error") || page.contains("not_granted") || !page.contains("flight_search") ||
+        !page.contains("results") || !page.at("results").is_array()) return {};
+    // The sidecar expires handle suffixes on both sides of a saved call.
+    // Validate the paired historical label only. Never dispatch it again.
+    const auto& rows = page.at("results");
+    if (std::count_if(rows.begin(), rows.end(), [&](const json& row) {
+            return row.contains("address") && row.at("address") == click.at("control") &&
+                   row.contains("actions") && row.at("actions") == json::array({"click"});
+        }) != 1) return {};
     // Persisted turns can include the memory clock. Its year is not a
     // second year supplied by the traveler. Strip only the complete suffix.
     static const std::string fence = "\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, whose message ends above]\n";
@@ -1446,7 +1455,8 @@ json acceptedListingOffer(const std::string& reply, const std::vector<Message>& 
     if (trips.empty()) return {};
     const auto& search = page.at("flight_search");
     const auto& origin = trips[(trips.size() - 1) / 2];
-    if (search.at("dates_iso") != origin || !search.contains("trip") || search.at("trip") != "Round trip") return {};
+    if (!search.contains("dates_iso") || search.at("dates_iso") != origin || !search.contains("trip") ||
+        search.at("trip") != "Round trip" || !search.contains("results_status") || search.at("results_status") != "loaded") return {};
     auto code = [&](const char* field) -> std::string {
         if (!search.contains(field) || !search.at(field).is_string()) return {};
         const auto& name = search.at(field).get_ref<const std::string&>();
