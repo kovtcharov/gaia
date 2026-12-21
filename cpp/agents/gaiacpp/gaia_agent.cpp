@@ -1928,6 +1928,13 @@ void GaiaAgent::registerTools() {
                             [&](const json& step) { return pipe->sendRequest("app.dispatch", step).at("result"); },
                             [&] { return isCancelled() || (unattendedCheck_ && unattendedCheck_()); })) return result;
                 }
+                if (navigate && result.contains("calendar_status") && turnToolCalls().size() == 1) {
+                    const auto& prior = turnToolCalls().front();
+                    if (prior.succeeded && prior.name == "pc_app" && prior.args.value("operation", "") == "open" &&
+                        checkCenteredGrid(turnRequest(), json::parse(prior.output, nullptr, false), params, result,
+                            [&](const json& step) { return pipe->sendRequest("app.dispatch", step).at("result"); },
+                            [&] { return isCancelled() || (unattendedCheck_ && unattendedCheck_()); })) return result;
+                }
                 // Give recovery advice only on the first empty filtered inspection.
                 // Adding it to every schema encouraged redundant searches after a hit.
                 if (args.at("operation") == "controls" && args.contains("query") && args.at("query") != "" &&
@@ -4644,7 +4651,12 @@ std::string GaiaAgent::completedToolAnswer() const {
     }
     if (!desktopLookup_) return {};
     if (last.args.value("operation", "") == "click" && last.args.value("app", "") == "app:managedchrome") {
-        const auto summary = listingRangeAnswer(listingRange(turnRequest()), json::parse(last.output, nullptr, false));
+        const auto page = json::parse(last.output, nullptr, false);
+        if (page.is_object() && page.value("centered_grid_pending", false) && gridButton(last.args.value("control", "")) &&
+            gridRangeComparison(turnRequest()) && !pendingGridAnswer(last.args, page, false).empty())
+            return "Google Flights showed the dates but no calendar prices after I checked both directions. "
+                   "I left the grid open and the trip unchanged. I can compare individual listings for those dates.";
+        const auto summary = listingRangeAnswer(listingRange(turnRequest()), page);
         if (!summary.empty()) return summary;
     }
     if (last.args.value("operation", "") == "controls") {

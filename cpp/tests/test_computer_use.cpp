@@ -1584,6 +1584,51 @@ TEST(ComputerUseAgentTest, IndividualListingClicksRequireFreshRouteDatesAndStay)
     }
 }
 
+TEST(ComputerUseAgentTest, CenteredCalendarChecksBothAxesOnlyWhileVerifiedAndBlank) {
+    const std::string ask = "Search Google Flights for cheap round trips from Seattle to Las Vegas. "
+        "I can leave February 6 through 10, 2027, and stay five nights. Compare the calendar prices.";
+    const std::string grid = "Date grid [abcdef012345]", right = "Scroll right [aaaaaa012345]", down = "Scroll down [bbbbbb012345]";
+    auto row = [](const std::string& ref) { return json{{"address", ref}, {"actions", json::array({"click"})}}; };
+    const json params = {{"app", "app:managedchrome"}, {"operation", "click"}, {"control", grid}, {"_turn", 9}};
+    const json prior = {{"app", "app:managedchrome"}, {"results", json::array({row(grid)})},
+        {"flight_search", {{"results_status", "loaded"}, {"dates_iso", json::array({"2027-02-08", "2027-02-13"})}}}};
+    const json blank = {{"app", "app:managedchrome"}, {"address", grid}, {"confirmed", true}, {"calendar_status", "loading"},
+        {"visible_date_ranges", {{"departures", "Feb 5 to Feb 11"}, {"returns", "Feb 10 to Feb 16"}}},
+        {"results", json::array({row(right)})}};
+    for (int fault = 0; fault <= 10; ++fault) {
+        auto before = prior, page = blank;
+        std::string request = ask;
+        if (fault == 1) request += " Don't scroll.";
+        if (fault == 2) before["flight_search"]["dates_iso"][1] = "2027-02-14";
+        if (fault == 3) page["visible_date_ranges"]["departures"] = "Feb 4 to Feb 10";
+        if (fault == 4) page["results"].push_back(row(right));
+        if (fault == 5) page["calendar"] = json::object();
+        int calls = 0;
+        auto send = [&](const json& args) {
+            ++calls;
+            EXPECT_LE(calls, 2);
+            EXPECT_EQ(args.at("control"), calls == 1 ? right : down);
+            EXPECT_EQ(args.at("_stay_nights"), 5);
+            EXPECT_EQ(args.at("_turn"), 9);
+            auto next = blank;
+            next["results"] = json::array({row(down)});
+            next["address"] = args.at("control");
+            next["axis"] = calls == 1 ? "departure" : "return";
+            next["visible_date_ranges"]["departures"] = "Feb 6 to Feb 12";
+            if (calls == 2) next["visible_date_ranges"]["returns"] = "Feb 11 to Feb 17";
+            if (fault == 6) next["confirmed"] = false;
+            if (fault == 7) next["calendar"] = {{"visible_pairs", 48}};
+            if (fault == 8) next["visible_date_ranges"]["returns"] = "Feb 12 to Feb 18";
+            if (fault == 9) next["observation_error"] = "User resumed";
+            return next;
+        };
+        EXPECT_EQ(checkCenteredGrid(request, before, params, page, send, [&] { return fault == 10 && calls; }), fault == 0);
+        EXPECT_EQ(calls, fault == 0 ? 2 : fault <= 5 ? 0 : 1) << fault;
+        EXPECT_EQ(page.contains("centered_grid_pending"), fault == 0);
+        if (fault == 7) EXPECT_EQ(page.at("calendar").at("visible_pairs"), 48);
+    }
+}
+
 TEST(ComputerUseAgentTest, SpokenFareCalendarCentersDepartureRangeAndPreservesStay) {
     const std::string route = "Search Google Flights for cheap round trips from Seattle to Las Vegas. I can leave ";
     const std::string ask = route + "February 6th through 10th, 2027, and stay five nights. Compare the calendar prices.";
