@@ -87,10 +87,12 @@ class ManagedSite:
     def retire_failed(self, controls, failed, check):
         return self._retire(controls, check, failed=failed)
 
-    def retire_grid(self, controls, selected, check):
-        return self._retire(controls, check, selected=selected)
+    def retire_comparison(self, controls, flight, grid_open, check):
+        if flight.url != self.url:
+            return False
+        return self._retire(controls, check, flight=flight, grid_open=grid_open)
 
-    def _retire(self, controls, check, *, failed=None, selected=None):
+    def _retire(self, controls, check, *, failed=None, flight=None, grid_open=False):
         """Dismiss only the managed page replaced by a verified search."""
         from gaia.computer.providers.windows.windows import WM_CLOSE, _api
 
@@ -117,10 +119,20 @@ class ManagedSite:
                 for item, props, _ in ui.walk(hwnd, listing=True, document=True)
                 if item.name and not props.get("offscreen")
             ]
-            if selected:
-                grid = calendar_prices([item.name for item, _ in rows])
-                return grid and grid.get("selected") == selected
             current = flight_search(rows)
+            if flight:
+                labels = [item.name for item, _ in rows]
+                if not flight.matches(current) or date_picker(rows):
+                    return False
+                if not grid_open:
+                    return "Date grid" in labels and "Cancel" not in labels
+                selected = " to ".join(
+                    _short_date(date.fromisoformat(d)) for d in flight.dates
+                )
+                grid = calendar_prices(labels)
+                if grid and grid.get("selected"):
+                    return grid["selected"] == selected
+                return "Cancel" in labels and pending_calendar(labels)
             return (
                 current
                 and current.get("results_status") == "error"

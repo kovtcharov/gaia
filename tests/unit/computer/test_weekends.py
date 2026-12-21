@@ -102,3 +102,43 @@ def test_verified_grid_only_rereads_missing_prices(monkeypatch):
     with pytest.raises(Refused, match="route"):
         task.step(session, dict(request, _index=1), None)
     assert session.dispatch.call_count == 4
+
+
+def test_masked_grid_uses_only_verified_listings():
+    request = dict(_turn=1, _index=0, _month=2, value="SEA to LAS")
+    task = WeekendSearch(request)
+    task.groups = weekends(date(2027, 2, 1), 2)
+    session = Mock()
+
+    def opened(day, price):
+        return dict(
+            confirmed=True,
+            flight_search={
+                "trip": "Round trip",
+                "from": "Seattle SEA",
+                "to": "Las Vegas LAS",
+                "dates_iso": [str(day), str(day + timedelta(days=3))],
+                "results_status": "loaded",
+                "lowest_listed_round_trip_usd": price,
+            },
+            results=[dict(address="Date grid [abcdef123456]", actions=["click"])],
+        )
+
+    thu, fri = task.groups[0]
+    session.dispatch.side_effect = [
+        opened(fri, 208),
+        dict(confirmed=True, calendar_status="loading"),
+        dict(status="loading"),
+        opened(thu, 148),
+    ]
+    result = task.step(session, request, None)
+    assert "2 of 8" in result["summary"]
+    assert result["summary"].index("148 (listing)") < result["summary"].index(
+        "208 (listing)"
+    )
+    assert [call.args[0]["operation"] for call in session.dispatch.call_args_list] == [
+        "open",
+        "click",
+        "controls",
+        "open",
+    ]

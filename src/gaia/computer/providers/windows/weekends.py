@@ -69,6 +69,7 @@ class WeekendSearch:
         self.index = 0
         self.prices = {}
         self.previous = None
+        self.listed = set()
 
     def step(self, session, request, approval):
         if (
@@ -80,6 +81,68 @@ class WeekendSearch:
         days = self.groups[self.index]
         self.index += 1
         anchor = days[-1]
+        buttons, listing = self._open(session, approval, anchor, grid_open=True)
+        common = dict(app="app:managedchrome", _stay_nights=3)
+        session.controls.invoke_date_grid = True
+        try:
+            page = session.dispatch(
+                dict(common, operation="click", control=buttons[0]), approval
+            )
+        finally:
+            session.controls.invoke_date_grid = False
+        if page.get("unconfirmed_change") or page.get("error"):
+            raise Refused(
+                "Could not confirm the date grid. I stopped before another click."
+            )
+        grid = page.get("calendar") or {}
+        prices = fares(grid, days)
+        if len(prices) < len(days):
+            page = session.dispatch(
+                dict(common, operation="controls", query="Scroll"), approval
+            )
+            grid = page.get("calendar") or {}
+            prices = fares(grid, days)
+        loading = not grid and page.get("status") == "loading"
+        if not loading and grid.get("selected") != pair(anchor):
+            raise Refused("Could not verify the selected dates in Google Flights.")
+        self.prices.update(prices)
+        # Never interpret a loading mask as a price. Use the verified listing
+        # captured before opening the dialog, and check the other day separately.
+        if loading:
+            self._record_listing(anchor, listing)
+            if len(days) == 2:
+                _, other = self._open(session, approval, days[0], grid_open=False)
+                self._record_listing(days[0], other)
+        total = sum(map(len, self.groups))
+        rows = sorted(self.prices.items(), key=lambda item: item[1])
+        name = f"{_MONTHS[anchor.month-1]} {anchor.year}"
+        answer = (
+            f"Google Flights · {self.route} round trip · {name} departures\n\n"
+            f"Verified {len(rows)} of {total} three-night trips (Thu–Sun or Fri–Mon)."
+        )
+        if rows:
+            answer += "\n\n" + "\n".join(
+                f"- {pair(day)} — USD {price}"
+                + (" (listing)" if day in self.listed else "")
+                for day, price in rows
+            )
+        if self.listed:
+            answer += "\n\nSome grids stayed blurry. Listing prices are the lowest I saw for those dates, and may change."
+        if len(rows) < total:
+            answer += "\n\nIncomplete coverage. Other dates may be cheaper."
+        return dict(confirmed=True, more=self.index < len(self.groups), summary=answer)
+
+    def _record_listing(self, day, search):
+        price = search.get("lowest_listed_round_trip_usd")
+        if (
+            search.get("results_status") == "loaded"
+            and type(price) is int
+            and price > 0
+        ):
+            self.listed.add(day)
+            self.prices[day] = price
+
+    def _open(self, session, approval, anchor, *, grid_open):
         trip = f"{self.route} {anchor} {anchor + timedelta(days=3)}"
         flight = flight_request(trip)
         opened = session.dispatch(
@@ -109,46 +172,10 @@ class WeekendSearch:
         if not flight.matches(opened.get("flight_search")) or len(buttons) != 1:
             raise Refused("Could not verify the route, dates and date grid.")
         if self.previous:
-            old, selected = self.previous
-            if not old.retire_grid(
-                session.controls, selected, session.controls.input_guard.watch()
+            old, prior, had_grid = self.previous
+            if not old.retire_comparison(
+                session.controls, prior, had_grid, session.controls.input_guard.watch()
             ):
                 raise Refused("The previous Google Flights window changed.")
-        common = dict(app="app:managedchrome", _stay_nights=3)
-        session.controls.invoke_date_grid = True
-        try:
-            page = session.dispatch(
-                dict(common, operation="click", control=buttons[0]), approval
-            )
-        finally:
-            session.controls.invoke_date_grid = False
-        if page.get("unconfirmed_change") or page.get("error"):
-            raise Refused(
-                "Could not confirm the date grid. I stopped before another click."
-            )
-        grid = page.get("calendar") or {}
-        prices = fares(grid, days)
-        if len(prices) < len(days):
-            page = session.dispatch(
-                dict(common, operation="controls", query="Scroll"), approval
-            )
-            grid = page.get("calendar") or {}
-            prices = fares(grid, days)
-        if grid.get("selected") != pair(anchor):
-            raise Refused("Could not verify the selected dates in Google Flights.")
-        self.previous = session.site, pair(anchor)
-        self.prices.update(prices)
-        total = sum(map(len, self.groups))
-        rows = sorted(self.prices.items(), key=lambda item: item[1])
-        name = f"{_MONTHS[anchor.month-1]} {anchor.year}"
-        answer = (
-            f"Google Flights · {self.route} round trip · {name} departures\n\n"
-            f"Verified {len(rows)} of {total} three-night trips (Thu–Sun or Fri–Mon)."
-        )
-        if rows:
-            answer += "\n\n" + "\n".join(
-                f"- {pair(day)} — USD {price}" for day, price in rows
-            )
-        if len(rows) < total:
-            answer += "\n\nIncomplete coverage. Other dates may be cheaper."
-        return dict(confirmed=True, more=self.index < len(self.groups), summary=answer)
+        self.previous = session.site, flight, grid_open
+        return buttons, opened["flight_search"]
