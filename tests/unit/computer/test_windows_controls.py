@@ -1972,6 +1972,101 @@ def test_checkbox_with_no_accessible_controls(monkeypatch, case):
         assert result["now"] == case
 
 
+@pytest.mark.parametrize(
+    "case", ["caption", "other", "menu", "close only", "partial", "unknown"]
+)
+def test_native_caption_detection_requires_window_chrome(case):
+    def button(key):
+        return (
+            0,
+            Identity(control_type=c.BUTTON, automation_id=key, rect=(0, 0, 40, 26)),
+            {},
+        )
+
+    rows = [button("Close")]
+    if case != "close only":
+        rows.append(button("Other" if case == "unknown" else "Maximize-Restore"))
+    if case == "partial":
+        rows.append(button("Save"))
+    if case != "other":
+        y = 42 if case == "menu" else 1
+        rows.append((1, Identity(control_type=c.MENUITEM, rect=(0, y, 22, y + 20)), {}))
+    assert c._native_caption_only(rows) == (case in ("caption", "other"))
+
+
+@pytest.mark.parametrize(
+    "query, count", [("", 1), ("grid", 1), ("checkbox", 1), ("other", 0)]
+)
+def test_drawn_checkbox_discovery_reuses_one_ocr_pass(monkeypatch, query, count):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    frame = _draw_checkbox("on")
+    info = provider._window_info(10)
+    reads = []
+    line = [("Grid", SimpleNamespace(x=96, y=60, width=44, height=24))]
+
+    def lines(image):
+        reads.append(image)
+        return [line], image.size
+
+    monkeypatch.setattr(visual, "_lines", lines)
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (0, 0)))
+    rows = provider._drawn_checkboxes(info, query.split())
+    assert len(rows) == count
+    assert reads == [frame]
+    if rows:
+        assert rows[0].properties["checked"] is True
+        assert rows[0].properties["source"] == "window image"
+        assert rows[0].actions == ["click"]
+
+
+def test_checkbox_inventory_rejects_duplicate_labels(monkeypatch):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    frame = _draw_checkbox("off")
+    lines = [
+        [("Grid", SimpleNamespace(x=96, y=y, width=44, height=24))] for y in (60, 132)
+    ]
+    monkeypatch.setattr(visual, "_lines", lambda image: (lines, image.size))
+    assert list(visual.checkbox_labels(frame, (0, 0))) == []
+
+
+@pytest.mark.parametrize(
+    "case", ["recover", "different", "moved", "duplicate", "conflict"]
+)
+def test_checkbox_retry_requires_matching_fragment_and_geometry(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    frame = _draw_checkbox("on")
+    frame.putpixel((101, 72), (0, 0, 0))
+
+    def row(word, x, y):
+        return [(word, SimpleNamespace(x=x, y=y, width=140 - x, height=24))]
+
+    primary = [row("rid", 108, 60)]
+    secondary = [
+        row(
+            "Edit" if case == "different" else "Grid", 96, 64 if case == "moved" else 60
+        )
+    ]
+    if case == "conflict":
+        primary.append(row("Grid", 96, 132))
+    if case == "duplicate":
+        secondary.append(row("Grid", 96, 132))
+    passes = iter([primary, secondary])
+    monkeypatch.setattr(visual, "_lines", lambda image: (next(passes), frame.size))
+    labels = [label.text for label, _ in visual.checkbox_labels(frame, (0, 0))]
+    assert labels == (["Grid"] if case == "recover" else [])
+    assert next(passes, None) is None
+
+
 def _window_ocr(monkeypatch):
     from types import SimpleNamespace
 

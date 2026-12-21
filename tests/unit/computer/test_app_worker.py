@@ -311,6 +311,23 @@ def test_desktop_layout_only_reports_open_app_names_and_displays(monkeypatch):
         session.pc.close()
 
 
+@pytest.mark.parametrize("state", [True, False, None])
+def test_visual_checkbox_note_requires_known_state(app, monkeypatch, state):
+    app("open", query="Settings")
+    original = Computer.find
+
+    def find(pc, *args, **kwargs):
+        page = original(pc, *args, **kwargs)
+        row = page["results"][0]
+        row["properties"].update(source="window image", checked=state)
+        row["actions"] = ["click"]
+        return page
+
+    monkeypatch.setattr(Computer, "find", find)
+    page = app("controls", query="night light")
+    assert ("Click once" in page.get("note", "")) == (state is not None)
+
+
 @pytest.mark.parametrize("source", ["window image", None])
 def test_image_click_requires_a_target_from_window_pixels(app, monkeypatch, source):
     from unittest.mock import Mock
