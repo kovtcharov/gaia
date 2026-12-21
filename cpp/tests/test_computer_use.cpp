@@ -1496,10 +1496,10 @@ TEST(ComputerUseAgentTest, IndividualListingClicksRequireFreshRouteDatesAndStay)
         return json{{"flight_search", search}, {"results", json::array({arrow})}, {"app", "app:managedchrome"},
                     {"confirmed", true}, {"address", step % 2 ? dep : back}, {"stepped_dates", dates}};
     };
-    for (int fault = 0; fault < 6; ++fault) {
+    for (int fault = 0; fault < 7; ++fault) {
         int step = 1, reads = 0;
         auto page = data(1);
-        page.erase("results");
+        // Even a returned button must be resolved again after a page transition.
         if (fault == 1) page["confirmed"] = false;
         if (fault == 2) page["stepped_dates"] = trips[0];
         auto dispatch = [&](const json& args) {
@@ -1507,6 +1507,7 @@ TEST(ComputerUseAgentTest, IndividualListingClicksRequireFreshRouteDatesAndStay)
             if (args.at("operation") == "controls") {
                 ++reads;
                 auto fresh = data(step);
+                if (fault == 6) return json{{"error", "stopped"}};
                 if (fault == 3) fresh["flight_search"]["to"] = "Los Angeles LAX";
                 if (fault == 4) fresh["results"] = json::array();
                 return fresh;
@@ -1518,7 +1519,8 @@ TEST(ComputerUseAgentTest, IndividualListingClicksRequireFreshRouteDatesAndStay)
         };
         EXPECT_TRUE(finishListingRange(trips, data(0), params, page, dispatch, [&] { return fault == 5; }));
         EXPECT_EQ(step, fault ? 1 : 4);
-        EXPECT_EQ(reads, !fault ? 3 : (fault == 3 || fault == 4 ? 1 : 0));
+        EXPECT_EQ(reads, !fault ? 3 : (fault == 3 || fault == 4 || fault == 6 ? 1 : 0));
+        if (fault == 6) EXPECT_EQ(page.at("error"), "stopped");
         const auto answer = listingRangeAnswer(trips, page);
         if (fault) {
             EXPECT_NE(answer.find("1 of 3"), std::string::npos);
