@@ -1641,7 +1641,9 @@ class AppSession:
                     for row in page["results"]
                 ):
                     page["note"] = (
-                        "Visual checkboxes. checked=true means on. Click once only if "
+                        "Window image shows current option states. checked=true means on, "
+                        "false means off. For an inventory report these directly. "
+                        "Click once only if "
                         "the requested state differs. The click verifies the new state."
                     )
                 if visual_identity:
