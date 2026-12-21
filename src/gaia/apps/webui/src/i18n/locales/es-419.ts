@@ -1157,6 +1157,7 @@ const messages: Messages = {
     'activity.setSlideTitle': 'Se estableció el título de la diapositiva en Impress',
     'activity.compareWeekends': 'Comparar fines de semana de tres noches en Google Flights',
     'activity.comparingWeekends': 'Consultando fines de semana de tres noches en Google Flights',
+    'activity.weekendsIncomplete': 'Comparación de precios de fin de semana incompleta',
     'activity.checkedWeekends': 'Precios de fin de semana consultados en Google Flights',
     'activity.composeSlide': 'Agregar una diapositiva con título y texto en Impress',
     'activity.composingSlide': 'Creando y verificando la diapositiva en Impress',

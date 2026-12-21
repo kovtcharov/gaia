@@ -1010,7 +1010,7 @@ it('shows one weekend comparison and distinguishes a failed check', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'weekend_fares', value: 'SEA to LAS' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking three-night weekends on Google Flights');
     expect(stepsSummary([row])).toBe('Checked weekend fares on Google Flights');
-    expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Weekend fare comparison incomplete');
 });
 
 it('keeps slide creation to one task and distinguishes an incomplete slide', () => {

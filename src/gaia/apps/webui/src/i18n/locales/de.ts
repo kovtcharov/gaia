@@ -998,6 +998,7 @@ const messages: Messages = {
     'activity.setSlideTitle': 'Folientitel in Impress festgelegt',
     'activity.compareWeekends': 'Wochenenden mit drei Nächten in Google Flights vergleichen',
     'activity.comparingWeekends': 'Prüfe Wochenenden mit drei Nächten in Google Flights',
+    'activity.weekendsIncomplete': 'Vergleich der Wochenendpreise unvollständig',
     'activity.checkedWeekends': 'Wochenendpreise in Google Flights geprüft',
     'activity.composeSlide': 'Folie mit Titel und Text in Impress einfügen',
     'activity.composingSlide': 'Erstelle und prüfe die Folie in Impress',
