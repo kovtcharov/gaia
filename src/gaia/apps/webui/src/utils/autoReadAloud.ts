@@ -2,9 +2,33 @@
 // SPDX-License-Identifier: MIT
 
 import type { AgentStep } from '../types';
-import { desktopOperation } from './agentActivity.core';
+import { desktopOperation, isWeekendComparison } from './agentActivity.core';
 
 export { readsAloudWhenDone } from './autoReadAloud.core';
+
+// Only shorten a complete, machine-formatted comparison. Preserve extra
+// notes, partial results and ambiguous rows by reading the original instead.
+function spokenWeekend(content: string): string {
+    const [header, verified, table, note, ...extra] = content.split('\n\n');
+    const trip = /^Google Flights · ([A-Z]{3} to [A-Z]{3}) round trip · ([A-Z][a-z]{2} \d{4}) departures$/.exec(header);
+    const count = /^Verified ([6-9]|10) of \1 three-night trips \(Thu–Sun or Fri–Mon\)\.$/.exec(verified);
+    const caveat = 'Listing prices are the lowest I saw when the grid was unavailable. Fares may change.';
+    if (!trip || !count || !table || extra.length || (note !== undefined && note !== caveat)) return content;
+    const fares = new Map<string, number>();
+    let listing = false;
+    for (const line of table.split('\n')) {
+        const row = /^- ([A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}) — USD ([1-9]\d{0,4})( \(listing\))?$/.exec(line);
+        if (!row || fares.has(row[1])) return content;
+        fares.set(row[1], Number(row[2]));
+        listing ||= !!row[3];
+    }
+    if (fares.size !== Number(count[1]) || listing !== !!note) return content;
+    const low = Math.min(...fares.values());
+    const best = [...fares.keys()].filter(dates => fares.get(dates) === low);
+    const tie = best.length > 1 ? ' and ' + (best.length - 1) + ' other ' + (best.length === 2 ? 'weekend' : 'weekends') : '';
+    return trip[1] + ' round trip, ' + trip[2] + '. Of ' + fares.size + ' three-night trips, the lowest was USD '
+        + low + ' for ' + best[0] + tie + '. ' + (note || 'Fares may change.') + ' The comparison is in chat.';
+}
 
 // Automatic playback only. Leave the written reply and manual Read Aloud
 // intact, including for people who want every label read back to them.
@@ -12,6 +36,8 @@ export function automaticSpeech(content: string, steps: AgentStep[], request: st
     if (!request || /\b(all|each|every|everything|entire|full|verbatim|exactly|complete|enumerate|list|individually|one by one|read aloud)\b/i.test(request)
         || content.includes('~~~') || content.includes('```')) return content;
     const desktop = steps.filter(step => step.type === 'tool' && step.tool === 'pc_app');
+    if (desktop.length === 1 && desktop[0].success && isWeekendComparison(desktop[0].detail)
+        && !/\b(read|recite|details|detailed|breakdown)\b/i.test(request)) return spokenWeekend(content);
     if (!desktop.some(step => desktopOperation(step.detail) === '_controls')
         || desktop.some(step => step.success === false || !['_controls', '_find'].includes(desktopOperation(step.detail)))) return content;
 

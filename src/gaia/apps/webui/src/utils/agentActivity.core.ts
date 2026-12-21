@@ -34,6 +34,10 @@ function desktopArgs(detail = ''): Record<string, unknown> {
 }
 
 /** Only operation names become UI labels. App content, text to type and opaque IDs stay out of them. */
+export function isWeekendComparison(detail = ''): boolean {
+    return desktopArgs(detail).operation === 'weekend_fares';
+}
+
 export function desktopOperation(detail = ''): string {
     return operationKey(desktopArgs(detail));
 }
