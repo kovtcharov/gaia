@@ -3664,6 +3664,50 @@ def test_dismiss_watches_for_user_input_after_gaia_key():
     provider.input_guard.watch.return_value.assert_called_once()
 
 
+@pytest.mark.parametrize("patterns", [(c.INVOKE,), (c.INVOKE, c.EXPAND)])
+def test_split_button_click_targets_primary_command(patterns):
+    from dataclasses import replace
+
+    item = ident("Restore", c.SPLITBUTTON, patterns, rect=(-120, 10, -60, 40))
+    assert item.actions[0] == "press"
+    assert "click" in item.actions
+    assert item.click_point() == (-100, 25)
+    assert replace(item, control_type=c.BUTTON).click_point() == (-90, 25)
+    for unsafe in (
+        replace(item, patterns=frozenset({c.EXPAND})),
+        replace(item, is_password=True),
+        replace(item, name="Delete"),
+        replace(item, name=""),
+    ):
+        assert "click" not in unsafe.actions
+    with pytest.raises(Refused):
+        replace(item, rect=(0, 0, 5, 20)).click_point()
+
+
+@pytest.mark.parametrize("case", ["child", "disabled", "hidden", "renamed"])
+def test_split_button_rechecks_primary_hit_before_input(case):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    item = ident("Restore", c.SPLITBUTTON, rect=(10, 10, 70, 40))
+    provider, _ = _provider_with(item)
+    win = provider._win = Mock()
+    provider.focus_window = Mock(return_value=True)
+    provider._com = lambda fn: fn(ui)
+    ui, el = Mock(), Mock()
+    child = Mock(CurrentControlType=c.BUTTON)
+    ui.auto.ElementFromPoint.return_value = child
+    ui.auto.CompareElements.side_effect = lambda a, b: a is b
+    ui.auto.ControlViewWalker.GetParentElement.return_value = el
+    live = replace(item, name="Other") if case == "renamed" else item
+    state = {"enabled": case != "disabled", "offscreen": case == "hidden"}
+    provider._fresh_or_refuse = Mock(return_value=(el, live, state))
+    with pytest.raises((ComputerError, Refused)):
+        provider._click(10, 1, 1, item, Risk.REVERSIBLE)
+    win.click.assert_not_called()
+    ui.auto.ControlViewWalker.GetParentElement.assert_not_called()
+
+
 @pytest.mark.parametrize("patterns", [(c.EXPAND,), (c.EXPAND, c.INVOKE)])
 def test_mouse_click_for_expandable_sidebar_buttons(patterns):
     target = ident("Hide sidebar", patterns=patterns, focusable=True)

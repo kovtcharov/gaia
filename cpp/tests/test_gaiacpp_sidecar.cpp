@@ -8523,6 +8523,33 @@ TEST_F(GaiacppSidecar, DesktopLookupScrollTargetsOnePane) {
     EXPECT_EQ(props.at("value").at("enum"), json::array({"down"}));
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupKeepsConfirmedClickWhenVisionFails) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_target":{
+            "Undo":{"app":"app:studio","results":[{"address":"Undo [abcdef123456]","actions":["click"]}]},
+            "Undo [abcdef123456]":{"action":"click","address":"Undo [abcdef123456]","confirmed":true},
+            "visual question Is the page blank?":{"status":"error","error":"The local image reader took too long."}
+        }})"}
+    }));
+    const std::string id = "click-read-failure";
+    const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "Undo"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:studio"},
+                                                  {"control", "Undo [abcdef123456]"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"},
+                                                  {"query", "visual question Is the page blank?"}}));
+    Turn run(port_, queryBody(id, "In Studio, click Undo and check the canvas.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->at("answer"), "I clicked, but the local image reader couldn't verify the result.") << run.describe();
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupEndsOnlyAnExactVerifiedToolbarRequest) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
