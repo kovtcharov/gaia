@@ -1648,11 +1648,11 @@ std::string listingRangeAnswer(const json& trips, const json& page, bool fromGri
 std::string newFlightDates(const std::string& request) {
     if (request.size() > 512) return {};
     const auto text = detail::lowerAscii(request);
-    static const std::regex start(R"(^((please |can you )?(open|start|run) (a )?(new|fresh) google flights search (in chrome )?(for |from ))([^,.\d]+ to [^,.\d]+))");
+    static const std::regex start(R"(^((please |can you )?(open|start|run) (a )?(new|fresh) google flights? search (in chrome )?(for |from ))([^,.\d]+ to [^,.\d]+))");
     static const std::regex exclude(R"(\b(current|instead|already|without|existing|keep|unchanged|flexible|compare|or|not|never|dont|don.t|avoid|skip|nights?|days?|departures?|between|one.way|before|after|refresh|reload|except|only|until|through|either|earlier|later)\b)");
     if (!std::regex_search(text, start) || std::regex_search(text, exclude)) return {};
     static const std::string month = R"((jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))";
-    static const std::regex pair("\\b" + month + R"( ([0-3]?\d) to (?:)" + month + R"( )?([0-3]?\d),? (20\d\d)\b)");
+    static const std::regex pair("\\b" + month + R"( ([0-3]?\d)(?:st|nd|rd|th)? to (?:)" + month + R"( )?([0-3]?\d)(?:st|nd|rd|th)?,? (20\d\d)\b)");
     std::smatch m;
     if (!std::regex_search(text, m, pair)) return {};
     static const std::regex digit(R"(\d)");

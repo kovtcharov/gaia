@@ -5140,7 +5140,8 @@ DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<
     // Managed Chrome is an owned desktop window. Grid comparisons there use
     // pc_app, without loading the embedded browser and web-research tools.
     static const std::regex managed(R"(\bmanaged chrome\b)");
-    static const std::regex flights(R"(\bgoogle flights\b)");
+    // Speech recognition often renders "Flights search" as "Flight Search".
+    static const std::regex flights(R"(\bgoogle (?:flights|flight search)\b)");
     static const std::regex chrome(R"(\bchrome\b)");
     static const std::regex compare(R"(\bcompare\b)");
     static const std::regex flightAction(R"(\b(apply|check|look(ing)? at|select|use|choose|open|find|compare|show|display|bring up|click|move|shift|scroll|refresh|reload|highlight|preview|close|dismiss)\b)");
@@ -5729,6 +5730,10 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return options_.scheduledDesktop ? "I stopped because someone took control of the desktop." : kDesktopPause;
     if (error == kWindowsPromptBlocked)
         return "A Windows prompt needs your attention. I stopped so you can answer it.";
+    // A rejected new search does not authorize changing the previous trip.
+    if (error.is_string() && error.get_ref<const std::string&>().find("A different managed site is in use.") == 0 &&
+        !newFlightDates(turnRequest()).empty())
+        return "I couldn't open the new flight search. I left the previous trip unchanged.";
     if (flightLookup_ && !options_.scheduledDesktop && comparisonMonth(turnRequest()) &&
         !turnToolCalls().empty() && isFareComparison(turnToolCalls().back().args.value("operation", ""))) {
         if (result.value("status", "") == "denied")
