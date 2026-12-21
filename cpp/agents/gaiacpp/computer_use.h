@@ -176,7 +176,8 @@ void compactGridHistory(json& messages, size_t liveResults);
 json navigateClock(const std::string& section, const std::function<json(const json&)>& dispatch);
 
 json clickNamedTab(const std::string& app, const std::string& tab,
-                   const std::function<json(const json&)>& dispatch);
+                   const std::function<json(const json&)>& dispatch,
+                   const std::string& expectedLabel = {});
 json clickWindowLabel(const std::string& app, const std::string& label,
                       const std::function<json(const json&)>& dispatch);
 
