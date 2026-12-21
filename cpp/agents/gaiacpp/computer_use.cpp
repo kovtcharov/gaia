@@ -1355,7 +1355,11 @@ static bool preserveGridEdge(const json& args, json& result, const std::string& 
 // The model still selects the route and action. No system clock or inferred year.
 json listingRange(const std::string& request) {
     if (request.size() > 512) return {};
-    const auto text = detail::lowerAscii(request);
+    // Dictation renders "February six through ten" as "February 6-10".
+    // Normalize only a same-month day pair before an explicit year here.
+    // The departure, comparison and fixed-stay checks still apply below.
+    static const std::regex dictated(R"((\b\d{1,2}) *(?:-|\xE2\x80[\x93\x94]) *(\d{1,2})(?=,? 20\d\d\b))");
+    const auto text = std::regex_replace(detail::lowerAscii(request), dictated, "$1 through $2");
     static const std::regex compare(R"(\bcompare (?:the |individual |the individual )?listings\b)");
     static const std::regex excluded(R"(\b(only|if|then|without|instead|don't|dont|never|skip|keep|unchanged|calendar|grid|refresh|returning|arrive|stop|nonstop|non-stop|direct|one-way|filter|bags?|book|purchase|cheapest tab|before|after|under|below|avoid|except)\b|\$)");
     static const std::regex year(R"(^,? (20\d\d)\b)");
