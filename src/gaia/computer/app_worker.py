@@ -1700,6 +1700,15 @@ class AppSession:
                             break
                     time.sleep(0.15)
                 page["app"] = address
+                if any(
+                    row.get("properties", {}).get("source") == "window image"
+                    and isinstance(row["properties"].get("checked"), bool)
+                    for row in page["results"]
+                ):
+                    page["note"] = (
+                        "Visual checkboxes. checked=true means on. Click once only if "
+                        "the requested state differs. The click verifies the new state."
+                    )
                 if visual_identity:
                     page["resolved_app"] = visual_identity
                 if "not_granted" in page:

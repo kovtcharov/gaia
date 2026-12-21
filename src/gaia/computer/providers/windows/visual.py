@@ -191,6 +191,85 @@ def _lines(image):
     return lines, scaled
 
 
+def checkbox_labels(image, origin):
+    """Locate candidate settings without exporting the window transcript."""
+    lines, scaled = _lines(image)
+    yield from _checkbox_candidates(image, origin, lines, scaled, retry=True)
+
+
+def _checkbox_candidates(image, origin, lines, scaled, *, retry):
+    incomplete = []
+    seen = set()
+    # Limit both the comparison work and the number of visual references.
+    # Keep the entire OCR result for duplicate detection even at the limit.
+    if len(lines) > 256:
+        return
+    count = 0
+    for line in lines:
+        if not 1 <= len(line) <= 6:
+            continue
+        name = " ".join(word for word, _ in line)
+        if not 2 <= len(name) <= 48 or not any(c.isalpha() for c in name):
+            continue
+        if not all(c.isalnum() or c in " &-+/" for c in name):
+            continue
+        try:
+            label = match(lines, name, origin, image.size, scaled)
+        except ComputerError:
+            # Ambiguous or invalid coordinates cannot produce a target.
+            continue
+        if label and label.standalone:
+            box = checkbox_pixels(image, origin, label)
+            if box:
+                seen.add(box[:4])
+                yield label, box
+                count += 1
+                if count >= 12:
+                    return
+            elif retry and max(image.size) <= 2200:
+                # A missing first letter leaves glyph ink in the apparent
+                # gap immediately before the word. Re-read once at higher
+                # contrast, never synthesize or fuzzy-match the caption.
+                l, t, r, b = label.rect
+                x, y = l - origin[0], t - origin[1]
+                h = b - t
+                if 9 <= h <= 60 and x > h:
+                    strip = image.crop((x - h, y, x - 1, y + h))
+                    lo, hi = strip.convert("L").getextrema()
+                    if hi - lo >= 48:
+                        incomplete.append((l, t, r, b, name.casefold()))
+    if not incomplete:
+        return
+    pixels = _normalized_labels(image)
+    extra, size = _lines(pixels)
+    for label, box in _checkbox_candidates(image, origin, extra, size, retry=False):
+        if box[:4] in seen:
+            continue
+        l, t, r, b = label.rect
+        if not any(
+            0 < x - l <= base - y
+            and abs(t - y) <= 2
+            and abs(r - end) <= 2
+            and abs(b - base) <= 2
+            and len(label.text.casefold()) > len(fragment)
+            and label.text.casefold().endswith(fragment)
+            for x, y, end, base, fragment in incomplete
+        ):
+            continue
+        # The primary pass must not contain a conflicting occurrence.
+        words = label.text.casefold().split()
+        if any(
+            words == [w.casefold() for w, _ in line[i : i + len(words)]]
+            for line in lines
+            for i in range(len(line) - len(words) + 1)
+        ):
+            continue
+        yield label, box
+        count += 1
+        if count >= 12:
+            return
+
+
 def overview(image, origin):
     """Locate short label candidates. Keep paragraphs and raw pixels local."""
     lines, (sw, sh) = _lines(image)
@@ -290,6 +369,15 @@ def _check_small_labels(gray, origin, hit):
             break
 
 
+def _normalized_labels(image):
+    from PIL import ImageOps
+
+    normalized = ImageOps.autocontrast(image.convert("L"), cutoff=0.05).convert("RGB")
+    if max(image.size) < 1100:
+        normalized = normalized.resize((image.width * 2, image.height * 2))
+    return normalized
+
+
 def read(image, origin, query, *, verify=False, whole_line=False, presence_only=False):
     lines, scaled = _lines(image)
     if verify and not any(lines):
@@ -314,17 +402,12 @@ def read(image, origin, query, *, verify=False, whole_line=False, presence_only=
     found = match(lines, query, origin, image.size, scaled)
     if whole_line:
         return found
-    from PIL import ImageOps
-
     if found and not found.standalone:
         return found
     gray = image.convert("L")
     if found is None and max(image.size) <= 2200:
         # Retry only an absent label. Never upgrade a substring into a click.
-        normalized = ImageOps.autocontrast(gray, cutoff=0.05).convert("RGB")
-        if max(image.size) < 1100:
-            normalized = normalized.resize((image.width * 2, image.height * 2))
-        rows, size = _lines(normalized)
+        rows, size = _lines(_normalized_labels(gray))
         found = match(rows, query, origin, image.size, size)
     if found and found.standalone:
         _check_small_labels(gray, origin, found)

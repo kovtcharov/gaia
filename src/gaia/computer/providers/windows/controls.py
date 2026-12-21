@@ -682,6 +682,29 @@ def _image_terms(query: str, words: Sequence[str]) -> Sequence[str]:
     return words[2:]
 
 
+def _native_caption_only(rows):
+    """Recognize a non-client system menu and window buttons without using locale."""
+    buttons = [
+        i
+        for _, i, _ in rows
+        if i.control_type == BUTTON
+        and i.automation_id in ("Minimize-Restore", "Maximize-Restore", "Close")
+    ]
+    if not any(i.automation_id == "Close" for i in buttons) or len(buttons) < 2:
+        return False
+    top = min(i.rect[1] for i in buttons)
+    bottom = max(i.rect[3] for i in buttons)
+    return 0 < bottom - top <= 120 and all(
+        i in buttons
+        or (
+            i.control_type == MENUITEM
+            and not i.automation_id
+            and top <= i.rect[1] < i.rect[3] <= bottom
+        )
+        for _, i, _ in rows
+    )
+
+
 def matches_words(words: Sequence[str], *texts: Any) -> bool:
     """Whether every query word appears in the texts (case-insensitive)."""
     if not words:
@@ -2621,8 +2644,11 @@ class ControlProvider(Provider):
             out = self._unique_menu_items(open_, out)
         if not out and not visual and len(open_) == 1 and plan.words:
             out = self._recheck_display(open_[0], plan.words)
-        if self.title_bar_only and not out and len(open_) == 1 and plan.words:
-            out += self._visual_list(open_[0], plan.words)
+        if self.title_bar_only and not visual and len(open_) == 1:
+            if not out or not plan.words:
+                out = self._drawn_checkboxes(open_[0], plan.words) + out
+            if not out and plan.words:
+                out += self._visual_list(open_[0], plan.words)
         if len(open_) != 1:
             self.title_bar_only = False
         logger.debug(
@@ -3584,6 +3610,37 @@ class ControlProvider(Provider):
             window_region=self._window_region(found.rect, origin, frame.size),
         )
 
+    def _drawn_checkboxes(self, info, words):
+        """Make custom settings discoverable through ordinary controls queries."""
+        from gaia.computer.providers.windows import visual
+
+        frame, origin, check_owner = self._capture_window(info)
+        items = []
+        for label, box in visual.checkbox_labels(frame, origin):
+            if (
+                not matches_words(words, label.text, "checkbox")
+                or looks_secret(label.text)
+                or re.search(r"\d{4}", label.text)
+            ):
+                continue
+            items.append(
+                Identity(
+                    name=label.text,
+                    rect=label.rect,
+                    automation_id="visual label",
+                    visual=True,
+                    standalone=True,
+                    visual_frame=(*origin, *frame.size),
+                    pixel_checkbox=box,
+                    window_region=self._window_region(label.rect, origin, frame.size),
+                )
+            )
+        check_owner()
+        self._check_window(info.hwnd)
+        # No partial overview can authorize input. The ordinary visual click
+        # path must still re-find this exact caption, shape and starting state.
+        return [row for item in items for row in self._visual_resource(info, item)]
+
     def _visual_list(self, info, words, *, icon=False, menu=False):
         ident = self._visual_match(info, " ".join(words), icon=icon, menu=menu)
         if not ident:
@@ -3748,10 +3805,12 @@ class ControlProvider(Provider):
         # button class is stable across locales. Never infer this from a
         # small result count or from the user's filtered labels.
         self.title_bar_only = (
-            chromium
-            and info.app != "managedchrome"
+            info.app != "managedchrome"
             and bool(rows)
-            and all(i.class_name == "WinCaptionButton" for _, i, _ in rows)
+            and (
+                (chromium and all(i.class_name == "WinCaptionButton" for _, i, _ in rows))
+                or _native_caption_only(rows)
+            )
         )
         if info.app == "managedchrome":
             from gaia.computer.providers.windows.managed_site import (
