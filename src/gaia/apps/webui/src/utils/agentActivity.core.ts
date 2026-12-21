@@ -756,6 +756,19 @@ function desktopSection(detail?: string): { app: string; label: string } | undef
 }
 
 export function desktopPermissionTarget(args: Record<string, unknown>): string | undefined {
+    if (args.operation === 'open' && args.query === 'Google Flights' && typeof args.value === 'string') {
+        // Keep free-form model text in Details. Only promote a known site
+        // and a complete airport pair, with optional validated ISO dates.
+        const trip = /^([A-Z]{3}) to ([A-Z]{3})(?: (20\d\d-\d\d-\d\d) (20\d\d-\d\d-\d\d))?$/.exec(args.value);
+        if (!trip || trip[1] === trip[2]) return 'Google Flights';
+        const route = 'Google Flights · ' + trip[1] + ' → ' + trip[2];
+        if (!trip[3]) return route;
+        const dates = [trip[3], trip[4]].map(day => new Date(day + 'T00:00:00Z'));
+        if (trip[3] >= trip[4] || dates.some((day, i) => !Number.isFinite(day.getTime())
+            || day.toISOString().slice(0, 10) !== trip[i + 3])) return 'Google Flights';
+        const format = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+        return route + ' · ' + format.formatRange(dates[0], dates[1]);
+    }
     const section = knownSection(args);
     if (args.operation === 'click' && !args.control && typeof args.query === 'string'
         && /^visual icon [a-z0-9 -]{1,48}$/i.test(args.query)) {
