@@ -28,7 +28,7 @@ def test_weekend_groups_across_calendar():
                 groups = weekends(today, month)
                 assert len(groups) <= 5
                 assert all(len(group) <= 2 for group in groups)
-                assert sum(groups, []) == [
+                assert [day for group in groups for day in group] == [
                     day
                     for i in range(31)
                     if (day := today + timedelta(days=i)).month == month
@@ -40,16 +40,16 @@ def test_weekend_groups_across_calendar():
 
 def test_fares_require_exact_stay_currency_weekday_and_anchor():
     days = weekends(date(2027, 2, 1), 2)[0]
-    grid = dict(
-        year=2027,
-        selected="Feb 5 to Feb 8",
-        lowest_first=[
+    grid = {
+        "year": 2027,
+        "selected": "Feb 5 to Feb 8",
+        "lowest_first": [
             "$19, Feb 4 to Feb 8",
             "$21, Feb 3 to Feb 6",
             "$148, Feb 4 to Feb 7",
             "$208, Feb 5 to Feb 8",
         ],
-    )
+    }
     assert fares(grid, days) == dict(zip(days, [148, 208]))
     assert not fares(dict(grid, year=2026), days)
     assert not fares(dict(grid, selected="Feb 4 to Feb 7"), days)
@@ -68,7 +68,7 @@ def test_verified_grid_only_rereads_missing_prices(monkeypatch):
             return date(2027, 2, 1)
 
     monkeypatch.setattr("gaia.computer.providers.windows.weekends.date", Today)
-    request = dict(_turn=1, _index=0, _month=2, value="SEA to LAS")
+    request = {"_turn": 1, "_index": 0, "_month": 2, "value": "SEA to LAS"}
     task = WeekendSearch(request)
     session = Mock()
     listing = {
@@ -108,15 +108,15 @@ def test_verified_grid_only_rereads_missing_prices(monkeypatch):
 
 @pytest.mark.parametrize("stale", [False, True])
 def test_masked_grid_uses_only_verified_listings(stale):
-    request = dict(_turn=1, _index=0, _month=2, value="SEA to LAS")
+    request = {"_turn": 1, "_index": 0, "_month": 2, "value": "SEA to LAS"}
     task = WeekendSearch(request)
     task.groups = weekends(date(2027, 2, 1), 2)
     session = Mock()
 
     def opened(day, price):
-        return dict(
-            confirmed=True,
-            flight_search={
+        return {
+            "confirmed": True,
+            "flight_search": {
                 "trip": "Round trip",
                 "from": "Seattle SEA",
                 "to": "Las Vegas LAS",
@@ -124,14 +124,14 @@ def test_masked_grid_uses_only_verified_listings(stale):
                 "results_status": "loaded",
                 "lowest_listed_round_trip_usd": price,
             },
-            results=[dict(address="Date grid [abcdef123456]", actions=["click"])],
-        )
+            "results": [{"address": "Date grid [abcdef123456]", "actions": ["click"]}],
+        }
 
     thu, fri = task.groups[0]
     session.dispatch.side_effect = [
         opened(fri, 208),
-        dict(confirmed=True, calendar_status="loading"),
-        dict(status="loading"),
+        {"confirmed": True, "calendar_status": "loading"},
+        {"status": "loading"},
         opened(thu, 148),
     ]
     if stale:
@@ -200,21 +200,21 @@ def test_retire_only_matching_comparison_page(monkeypatch):
 
 def test_february_crossing_requires_both_weekdays():
     days = weekends(date(2027, 2, 1), 2)[-1]
-    grid = dict(
-        year="Not verified. Omit year.",
-        selected="Feb 26 to Mar 1",
-        weekday_headers={
+    grid = {
+        "year": "Not verified. Omit year.",
+        "selected": "Feb 26 to Mar 1",
+        "weekday_headers": {
             "Feb 25": "Thu",
             "Feb 26": "Fri",
             "Feb 28": "Sun",
             "Mar 1": "Mon",
         },
-        lowest_first=[
+        "lowest_first": [
             "$92, Feb 25 to Feb 26",
             "$112, Feb 25 to Feb 28",
             "$112, Feb 26 to Mar 1",
         ],
-    )
+    }
     assert fares(grid, days) == dict(zip(days, [112, 112]))
     del grid["weekday_headers"]["Mar 1"]
     assert fares(grid, days) == {days[0]: 112}
