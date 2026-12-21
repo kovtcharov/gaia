@@ -30,7 +30,17 @@ const trailingWeekday = new RegExp('(' + dateLabel + ') +\\((Mon|Tue|Wed|Thu|Fri
 // Keep menu navigation arrows literal. Spell out the airport codes on named routes.
 const namedRoute = /\(([A-Z])([A-Z])([A-Z])\)(?: *→ *| +to +)([A-Z][A-Za-z.'-]*(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +\(([A-Z])([A-Z])([A-Z])\)/g;
 const plainRoute = /\b([A-Z][a-z]+) +([A-Z])([A-Z])([A-Z]) *→ *([A-Z][a-z]+(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +([A-Z])([A-Z])([A-Z])\b/g;
+// The weekend comparison is compact on screen. Keep each spoken price
+// with its own dates and distinguish calendar prices from flight listings.
+const flightHeader = /^Google Flights · ([A-Z])([A-Z])([A-Z]) to ([A-Z])([A-Z])([A-Z]) round trip · ([A-Z][a-z]{2}) (\d{4}) departures$/;
+const flightPrice = new RegExp('^(' + dateLabel + ' to ' + dateLabel + ') — USD ([1-9][0-9]{0,5})( \\(listing\\))?$');
 function spokenDates(text: string): string {
+    text = text.replace(flightHeader, (line, a, b, c, d, e, f, month, year) =>
+        months[month] ? 'Google Flights. ' + [a, b, c].join(' ') + ' to ' + [d, e, f].join(' ')
+            + ' round trip. Departures in ' + months[month] + ' ' + year + '.' : line);
+    text = text.replace('trips (Thu–Sun or Fri–Mon).', 'trips, Thursday to Sunday or Friday to Monday.');
+    text = text.replace(flightPrice, (_, dates, price, listing) =>
+        dates + ' for $' + price + (listing ? ', from the flight list.' : '.'));
     text = text.replace(plainRoute, '$1 $2 $3 $4 to $5 $6 $7 $8');
     text = text.replace(namedRoute, '($1 $2 $3) to $4 ($5 $6 $7)');
     // Flight tables often put the weekday after the date, e.g. Feb 5 (Fri).
