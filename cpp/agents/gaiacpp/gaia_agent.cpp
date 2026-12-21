@@ -5954,6 +5954,43 @@ std::string GaiaAgent::completedToolAnswer() const {
         const auto summary = listingRangeAnswer(currentListingTrips(), page, listingStart_ != 0);
         if (!summary.empty()) return summary;
     }
+    // A measured toolbar transition answers a single, fully bound click.
+    // Do not end multi-step requests or infer selection from a tooltip.
+    if (last.args.value("operation", "") == "click" && turnToolCalls().size() == 2) {
+        const auto& lookup = turnToolCalls().front();
+        auto receipt = json::parse(last.output, nullptr, false);
+        if (lookup.succeeded && lookup.name == "pc_app" && lookup.args.is_object() &&
+            lookup.args.value("operation", "") == "controls" && lookup.args.contains("app") &&
+            lookup.args.at("app").is_string() && receipt.is_object() && !receipt.contains("error") &&
+            !receipt.contains("unconfirmed_change") && receipt["action"] == "click" &&
+            receipt["confirmed"] == true && receipt["toolbar_highlighted"] == true &&
+            receipt["address"].is_string() && last.args.contains("control") &&
+            last.args.at("control") == receipt["address"] && last.args.contains("app")) {
+            auto page = json::parse(lookup.output, nullptr, false);
+            const auto address = receipt["address"].get<std::string>();
+            static const std::regex button(R"(^([A-Za-z0-9][A-Za-z0-9 +_-]{0,39}) \[[0-9a-f]{12}\]$)");
+            std::smatch parts;
+            // A model may repeat the original display name or use the app
+            // address returned by the same lookup. The control must match too.
+            if (page.is_object() && page["app"].is_string() &&
+                (page["app"] == last.args.at("app") || lookup.args.at("app") == last.args.at("app")) &&
+                page["results"].is_array() && std::regex_match(address, parts, button) &&
+                std::any_of(page["results"].begin(), page["results"].end(), [&](const json& row) {
+                    return row.is_object() && row.contains("address") && row.at("address") == address;
+                })) {
+                auto request = detail::lowerAscii(detail::trim(turnRequest()));
+                if (!request.empty() && request.back() == '.') request.pop_back();
+                if (request.rfind("please ", 0) == 0) request.erase(0, 7);
+                const auto app = detail::lowerAscii(lookup.args.at("app").get<std::string>());
+                const auto label = detail::lowerAscii(parts.str(1));
+                for (const auto& verb : {"click ", "click the "}) {
+                    const auto command = verb + label + " tool";
+                    if (request == command + " in " + app || request == "in " + app + ", " + command)
+                        return parts.str(1) + " is highlighted.";
+                }
+            }
+        }
+    }
     if (pausedStopwatch(turnRequest(), history())) {
         auto page = json::parse(last.output, nullptr, false);
         if (page.is_object() && !page.contains("error") && page["app"] == "app:time" &&

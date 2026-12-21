@@ -4664,6 +4664,81 @@ class ControlProvider(Provider):
             out["gone"] = True
         return out
 
+    def _toolbar_sample(self, hwnd, target):
+        """Measure outlines only for visible peers in the same row or column."""
+        left, top, right, bottom = target.rect
+        width, height = right - left, bottom - top
+        if (
+            target.control_type != BUTTON
+            or not target.name.strip()
+            or not (16 <= width <= 80 and 16 <= height <= 80)
+            or self.win.foreground() != hwnd
+        ):
+            return None
+        owner = self._table.owner(hwnd)
+        if owner != (self.win.pid(hwnd), self.win.class_name(hwnd)):
+            return None
+        info = WindowInfo(
+            hwnd, owner[0], self._require_visible(hwnd), class_name=owner[1]
+        )
+
+        def peers(ui):
+            result = []
+            for item, props, _ in ui.walk(hwnd, listing=True):
+                if (
+                    item.control_type != BUTTON
+                    or not item.name.strip()
+                    or props.get("offscreen") is not False
+                    or item.is_password
+                ):
+                    continue
+                x, y, r, b = item.rect
+                if (r - x, b - y) != (width, height):
+                    continue
+                if not (
+                    (x == left and abs(y - top) <= height * 6)
+                    or (y == top and abs(x - left) <= width * 6)
+                ):
+                    continue
+                result.append((item, props, None))
+            return result
+
+        rows = self._com(peers)
+        if not 2 <= len(rows) <= 12:
+            return None
+        # Some accessibility bridges omit runtime IDs. Require the same
+        # unique names, exact physical bounds and all available IDs.
+        keys = frozenset((a.runtime_id, a.rect, a.name) for a, _, _ in rows)
+        if (
+            len({a.name.casefold() for a, _, _ in rows}) != len(rows)
+            or len({a.rect for a, _, _ in rows}) != len(rows)
+            or (target.runtime_id, target.rect, target.name) not in keys
+        ):
+            return None
+        frame, origin, check_owner = self._capture_window(info)
+        highlighted = self._outlined_tools(frame, origin, rows)
+        check_owner()
+        if len(highlighted) != 1 or self.win.foreground() != hwnd:
+            return None
+        _, (x, y, r, b) = highlighted[0]
+        return (owner, origin, frame.size, keys), (
+            x + origin[0],
+            y + origin[1],
+            r + origin[0],
+            b + origin[1],
+        )
+
+    def _toolbar_transfer(self, hwnd, ident, sample):
+        """A hover alone cannot prove a selection. Require a stable transfer."""
+        if not sample or sample[1] == ident.rect:
+            return False
+        for delay in (0, 0.07):
+            if delay:
+                time.sleep(delay)
+            if self._toolbar_sample(hwnd, ident) != (sample[0], ident.rect):
+                return False
+        return True
+
     def _confirm(
         self,
         hwnd: int,
@@ -4700,6 +4775,31 @@ class ControlProvider(Provider):
                     "detail": f"{action} sent. Could not verify the result: {exc}",
                 }
             result = _judge(action, text, before, now)
+            if (
+                action == "click"
+                and not now.get("gone")
+                and not now.get("closed")
+                and before.get("toolbar")
+                and (result is not None or delay >= 0.12)
+            ):
+                # Focus or tooltip changes can precede the actual repaint.
+                # Prefer a stable outline transfer to a generic click receipt.
+                if delay < 0.12:
+                    time.sleep(0.09)
+                try:
+                    if self._toolbar_transfer(hwnd, ident, before.pop("toolbar")):
+                        return {
+                            "confirmed": True,
+                            "toolbar_highlighted": True,
+                            "detail": "The toolbar outline moved to the clicked button.",
+                        }
+                except (Cancelled, Refused):
+                    raise
+                except ComputerError as exc:
+                    return {
+                        "confirmed": False,
+                        "detail": f"Click sent. Could not verify the toolbar: {exc}",
+                    }
             if (
                 action == "click"
                 and ident.name in ("Clear", "Equals")
@@ -5460,6 +5560,21 @@ class ControlProvider(Provider):
             before.update(
                 state=state, windows=self._pid_windows(hwnd), baseline=(fp1, fp2)
             )
+
+            if (
+                guard
+                and not managed
+                and ident.control_type == BUTTON
+                and "toggle" not in state
+                and "selected" not in state
+            ):
+                try:
+                    before["toolbar"] = self._toolbar_sample(hwnd, ident)
+                except (Cancelled, Refused):
+                    raise
+                except ComputerError as exc:
+                    # Existing control-state verification remains available.
+                    logger.debug("Toolbar baseline unavailable: %s", exc)
 
         if not guard and not calendar_action and not navigation:
             capture_baseline()
