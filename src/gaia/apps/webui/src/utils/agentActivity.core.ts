@@ -304,8 +304,12 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     const args = desktopArgs(step.detail);
     // Native calls can name the app directly. Keep the dock and saved
     // transcript consistent with the query form after gaiacpp normalizes it.
-    if (args.operation === 'open' && (args.query ?? args.app) === 'Google Flights')
+    if (args.operation === 'open' && (args.query ?? args.app) === 'Google Flights') {
+        if (step.success && !step.active && (step.desktopObservation === 'search'
+            || /^Result with keys: (?:\w+, )*listing_sample(?:, |$)/.test(step.result ?? '')))
+            return 'activity.flightCheck';
         return 'activity.flightOpen';
+    }
     if (!args.app && args.operation === 'controls' && step.desktopObservation === 'pending')
         return 'activity.flightPending';
     if (args.app !== 'app:managedchrome' && args.app !== 'Managed Chrome') return;
@@ -795,6 +799,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         // A single completed tool row bypasses the grouped summary.
         if (step.success === true && !step.active && !step.skipped && !step.declined
             && !step.refused && !step.timedOut && !step.autoDeclined) {
+            if (desktopOperation(step.detail) === '_open' && flightSummary(step) === 'activity.flightCheck')
+                return t('activity.flightCheck');
             const route = desktopRoute(step.detail);
             if (route) return t('activity.desktopChecked', { app: route });
             const section = desktopSection(step.detail);
