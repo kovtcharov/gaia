@@ -83,6 +83,7 @@ def test_verified_grid_only_rereads_missing_prices(monkeypatch):
     }
     page = {
         "calendar": {
+            "year": 2027,
             "selected": "Feb 5 to Feb 8",
             "lowest_first": ["$144, Feb 5 to Feb 8"],
         }
