@@ -1286,6 +1286,8 @@ class AppSession:
                     managed and request.get("_grid_view")
                 )
                 grid_delays = iter((0.45, 0.85) if settle else ())
+                sample_read = managed and fresh_window and query == "flight"
+                rechecked_sample = False
                 while True:
                     previous_listing, pending_listing = pending_listing, None
                     try:
@@ -1561,6 +1563,20 @@ class AppSession:
                                     "Showing the visible calendar instead of a long control list. Narrow the query for a specific control."
                                 )
                             break
+                        # Chrome can expose prices before complete card labels.
+                        # Reobserve once without launching or clicking again.
+                        if (
+                            sample_read
+                            and not rechecked_sample
+                            and not self.controls.flight_sample
+                            and self.flight
+                            and self.flight.matches(page.get("flight_search"))
+                            and page["flight_search"].get("results_status") == "loaded"
+                            and time.monotonic() + 0.2 < deadline
+                        ):
+                            rechecked_sample = True
+                            time.sleep(0.2)
+                            continue
                         # A verified fresh listing is enough even if an optional
                         # next arrow is absent. Don't wait out the launch budget.
                         if (
@@ -1684,12 +1700,7 @@ class AppSession:
                     page["access"] = (
                         "View only. Use browser tools to interact with pages."
                     )
-                if (
-                    managed
-                    and fresh_window
-                    and query == "flight"
-                    and page.get("flight_search")
-                ):
+                if sample_read and page.get("flight_search"):
                     page["listing_sample"] = self.controls.flight_sample
                 for row in page["results"]:
                     raw = row["address"]
