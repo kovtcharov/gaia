@@ -2020,7 +2020,7 @@ void GaiaAgent::registerTools() {
                           "listed for a returned control. For type and click copy app and control (full address). "
                           "Use value for typed text. Omit query on actions. Verify the result. Never retry an uncertain action.";
         app.parameters = {
-            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (listed dropdown or template picker), type, focus, click, scroll (controls query scroll area, value up/down), reorder (tabs only), drag (listed canvas only, query canvas in Paint or canvas rectangle/oval/line on a blank drawing page), calculate (Calculator only) or refresh (Google Flights only)"},
+            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (listed dropdown or template picker), type, focus, click, scroll (controls query scroll area, value up/down), reorder (tabs only), drag (query visual object COLOR then value left/right/up/down to move a solid object, or query canvas in Paint or canvas rectangle/oval/line on a blank drawing page), calculate (Calculator only) or refresh (Google Flights only)"},
             {"app", ToolParamType::STRING, false, "Required for controls: app name. For actions use exact app: address from results"},
             {"query", ToolParamType::STRING, false, "App name for open or find, label for controls"},
             {"offset", ToolParamType::INTEGER, false, "Next page offset"},
@@ -2306,6 +2306,17 @@ void GaiaAgent::registerTools() {
                 }
             }
             if (op == "controls") {
+                // Preserve the requested silhouette if the model shortened
+                // "green ellipse" to a color-only visual lookup.
+                if (args.value("query", "").find("visual object ") == 0) {
+                    static const std::regex objectName(
+                        R"(\b(red|orange|yellow|green|blue|purple|pink|cyan) +(ellipse|oval|circle|rectangle|square|object|shape|tile|card|block)\b)");
+                    const auto request = detail::lowerAscii(turnRequest());
+                    std::smatch match;
+                    if (std::regex_search(request, match, objectName) &&
+                        !std::regex_search(match.suffix().first, request.cend(), objectName))
+                        args["query"] = "visual object " + match.str(1) + " " + match.str(2);
+                }
                 if (!wheelDirection_.empty()) args["query"] = wheelQuery();
                 if (const auto label = pointerMenuLabel(turnRequest()); !label.empty())
                     args["query"] = "visual menu " + label;
@@ -2561,8 +2572,10 @@ void GaiaAgent::registerTools() {
             }
             if (op == "drag") {
                 static const std::regex points(R"([0-9]{1,2},[0-9]{1,2} [0-9]{1,2},[0-9]{1,2})");
-                if (!std::regex_match(args.value("value", ""), points))
-                    throw std::invalid_argument("Drag needs two canvas percentage pairs, e.g. 25,25 75,75.");
+                const auto value = args.value("value", "");
+                if (!std::regex_match(value, points) && value != "left" && value != "right" &&
+                    value != "up" && value != "down")
+                    throw std::invalid_argument("Drag needs a direction for an object or two canvas percentage pairs, e.g. 25,25 75,75.");
             }
             if (op == "type" && args.value("value", "").empty())
                 throw std::invalid_argument("Type requires nonempty text in value.");
@@ -5240,7 +5253,12 @@ DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<
     static const std::regex pageShape(
         R"(^(?:please +)?(?:in +[a-z0-9][a-z0-9 +_-]{0,48},? +draw +|draw +.{1,95}\b(?:in|using) +[a-z0-9]))");
     static const std::regex shapeWord(R"(\b(?:rectangle|oval|ellipse|straight line)\b)");
-    const bool drawPage = std::regex_search(text, pageShape) && std::regex_search(text, shapeWord);
+    static const std::regex moveObject(
+        R"(^(?:please +)?(?:in +[a-z0-9][a-z0-9 +_-]{0,48},? +(?:move|drag) +|(?:move|drag) +.{1,95}\bin +[a-z0-9]))");
+    static const std::regex coloredShape(
+        R"(\b(?:red|orange|yellow|green|blue|purple|pink|cyan) +(?:object|shape|circle|ellipse|oval|square|rectangle|block|tile|card)\b)");
+    const bool drawPage = (std::regex_search(text, pageShape) && std::regex_search(text, shapeWord)) ||
+                          (std::regex_search(text, moveObject) && std::regex_search(text, coloredShape));
     const bool drawingTool = std::regex_search(text, paintApp) &&
         (std::regex_search(text, paintTool) || std::regex_search(text, paintShape));
     // A trailing no-save constraint on a canvas gesture needs no file tools.
@@ -5898,6 +5916,11 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             }
         }
     }
+    if (error == "No matching canvas object." || error == "Multiple matching canvas objects." ||
+        error == "The object does not match the requested shape.")
+        return error == "Multiple matching canvas objects." ?
+            "I found several matching objects. I didn't move any of them." :
+            "I couldn't identify the requested object. I didn't drag anything.";
     if (error == "No readable short labels in the window image.")
         return "I couldn't read any labels in that window.";
     if (!screenshotClickLabel(turnRequest()).empty() && error.is_string()) {
@@ -5984,6 +6007,43 @@ std::string GaiaAgent::completedToolAnswer() const {
             return kListingOffer;
         const auto summary = listingRangeAnswer(currentListingTrips(), page, listingStart_ != 0);
         if (!summary.empty()) return summary;
+    }
+    // An exact two-call move has a measured result. Keep compound requests
+    // with the planner and never infer movement from a generic drag receipt.
+    if (last.args.value("operation", "") == "drag" && turnToolCalls().size() == 2) {
+        const auto& lookup = turnToolCalls().front();
+        auto receipt = json::parse(last.output, nullptr, false);
+        auto page = json::parse(lookup.output, nullptr, false);
+        if (lookup.succeeded && lookup.name == "pc_app" && lookup.args.is_object() &&
+            lookup.args.value("operation", "") == "controls" && lookup.args.contains("app") &&
+            lookup.args.at("app").is_string() && page.is_object() && !page.contains("error") &&
+            page["app"].is_string() && last.args.contains("app") &&
+            (page["app"] == last.args.at("app") || lookup.args.at("app") == last.args.at("app")) &&
+            receipt.is_object() && !receipt.contains("error") && !receipt.contains("unconfirmed_change") &&
+            receipt["confirmed"] == true && receipt["action"] == "drag" && receipt["address"].is_string() &&
+            last.args.contains("control") && last.args.at("control") == receipt["address"] &&
+            listedDesktopControl(page, receipt["address"].get<std::string>()) &&
+            receipt["direction"].is_string() && last.args.contains("value") &&
+            receipt["direction"] == last.args.at("value") && receipt["displacement_pixels"].is_number_unsigned() &&
+            receipt["displacement_pixels"] > 0 && receipt["displacement_pixels"] <= 130) {
+            auto request = detail::lowerAscii(detail::trim(turnRequest()));
+            if (!request.empty() && request.back() == '.') request.pop_back();
+            if (request.rfind("please ", 0) == 0) request.erase(0, 7);
+            const auto app = detail::lowerAscii(lookup.args.at("app").get<std::string>());
+            const auto prefix = "in " + app + ", ";
+            const auto suffix = " in " + app;
+            if (request.rfind(prefix, 0) == 0) request.erase(0, prefix.size());
+            else if (request.size() > suffix.size() && request.compare(request.size() - suffix.size(), suffix.size(), suffix) == 0)
+                request.resize(request.size() - suffix.size());
+            else return {};
+            static const std::regex move(
+                R"((?:move|drag) (?:the )?([a-z]+ [a-z]+) (?:a little |a bit |slightly )?(?:to the )?(left|right|up|down)(?: a little| a bit| slightly)?)");
+            std::smatch parts;
+            if (std::regex_match(request, parts, move) && receipt["direction"] == parts.str(2) &&
+                receipt["address"].get<std::string>().rfind("Move " + parts.str(1) + " [", 0) == 0)
+                return "Moved the " + parts.str(1) + " " + parts.str(2) + " by " +
+                       receipt["displacement_pixels"].dump() + " pixels.";
+        }
     }
     // A measured toolbar transition answers a single, fully bound click.
     // Do not end multi-step requests or infer selection from a tooltip.

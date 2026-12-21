@@ -7094,6 +7094,9 @@ TEST_F(GaiacppSidecar, DesktopLookupNarrowsNamedAppMouseClicksOnly) {
              {"In Paint, draw an oval and save the file.", false},
              {"Draw a rectangle on a web page.", false},
              {"Draw a centered rectangle in Sketch Studio.", true},
+             {"Move the green ellipse to the right in Sketch Studio.", true},
+             {"In Studio, drag the blue block left.", true},
+             {"In Studio, drag the blue block left and save the file.", false},
              {"In Studio, draw an oval on the canvas.", true},
              {"In Studio, draw a straight line and save the file.", false},
              {"Select the Rectangle shape in Paint and save a file.", false},
@@ -8808,6 +8811,57 @@ TEST_F(GaiacppSidecar, DesktopLookupScrollTargetsOnePane) {
     const auto& props = tools.at(0).at("function").at("parameters").at("properties");
     EXPECT_EQ(props.at("operation").at("enum"), json::array({"scroll"}));
     EXPECT_EQ(props.at("value").at("enum"), json::array({"down"}));
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupReportsOnlyBoundMeasuredMoves) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_operation":{
+            "controls":{"app":"app:studio","results":[{"address":"Move green ellipse [abcdef123456]","actions":["drag"]}]},
+            "drag":{"action":"drag","address":"Move green ellipse [abcdef123456]","confirmed":true,"direction":"left","displacement_pixels":108}
+        }})"}
+    }));
+    int n = 0;
+    for (const auto& prompt : {"In Studio, drag the green ellipse a little to the left.",
+                               "Move the green ellipse left in Studio and check the canvas."}) {
+        const auto id = "move-" + std::to_string(++n);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "visual object green"}}));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "drag"}, {"app", "app:studio"},
+                                                      {"control", "Move green ellipse [abcdef123456]"}, {"value","left"}}));
+        if (n == 2) mock().pushResponse(answerReply("I couldn't check the canvas."));
+        Turn run(port_, queryBody(id, prompt, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto result = run.waitType("final");
+        ASSERT_TRUE(result) << run.describe();
+        EXPECT_EQ(result->value("answer", ""), n == 1 ? "Moved the green ellipse left by 108 pixels." :
+                  "I couldn't check the canvas.") << run.describe();
+    }
+    EXPECT_EQ(modelRequests().size(), 5u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupKeepsRequestedShapeAndStopsOnMissingObject) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_target":{"visual object red ellipse":{"status":"error","error":"No matching canvas object."}}})"}
+    }));
+    const std::string id = "missing-object";
+    const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "visual object red"}}));
+    Turn run(port_, queryBody(id, "Move the red ellipse right in Studio.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "I couldn't identify the requested object. I didn't drag anything.") << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupKeepsConfirmedClickWhenVisionFails) {
