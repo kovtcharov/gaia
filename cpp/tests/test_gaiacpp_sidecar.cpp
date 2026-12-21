@@ -7864,6 +7864,33 @@ TEST_F(GaiacppSidecar, DesktopLookupStopwatchValueUsesOneRead) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualOptionsInUnfamiliarWindows) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int n = 0;
+    for (const auto* task : {"What layout options are available in Studio and which are enabled? Just look, don't change anything.",
+                             "In Wave Editor, which checkboxes are checked? Just look.",
+                             "Which options are enabled in the project config? Just look.",
+                             "Which settings are enabled in Studio? Turn off snapping.",
+                             "Which settings are enabled in the YAML file? Just look."}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("option-inventory-" + std::to_string(++n), task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_FALSE(requests.empty()) << task;
+        const auto& tools = requests.back().at("tools");
+        const bool narrowed = tools.size() == 1 &&
+            tools.front().at("function").at("description").get<std::string>().find("List visible options") == 0;
+        EXPECT_EQ(narrowed, n <= 2) << task;
+        if (!narrowed) continue;
+        const auto& fn = tools.front().at("function");
+        EXPECT_EQ(fn.at("name"), "pc_app");
+        const auto& props = fn.at("parameters").at("properties");
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
+        EXPECT_FALSE(props.contains("query"));
+        EXPECT_FALSE(props.contains("control"));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionRecognizesWindowFirstAndPreservesMixedActions) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     int n = 0;
