@@ -205,7 +205,8 @@ class AppSession:
                 page = self.dispatch(
                     dict(operation="controls", app="app:managedchrome", query=label),
                     approval,
-                    fresh_window=label in {"Date grid", "arrow", "flight_search"},
+                    fresh_window=label
+                    in {"Date grid", "arrow", "flight_search", "flight"},
                 )
             except Cancelled:
                 raise
@@ -232,6 +233,15 @@ class AppSession:
             result["observation_error"] = (
                 "The fare changed. Recheck both listings before choosing."
             )
+            return
+        if label == "flight":
+            result["flight_search"] = current
+            if page.get("listing_sample"):
+                result["listing_sample"] = page["listing_sample"]
+            else:
+                result["note"] = (
+                    "No verified flight sample. Read flight controls for details."
+                )
             return
         if label == "flight_search":
             result["flight_search"] = current
@@ -680,13 +690,18 @@ class AppSession:
                 )
         grid = request.get("_grid_view")
         arrows = request.get("_day_arrows") and request.get("operation") == "open"
+        sample = (
+            request.get("_listing_cards") is True
+            and request.get("operation") == "open"
+            and not self.grid_retry
+        )
         quote = (
             request.get("_check_cheapest")
             and request.get("operation") == "open"
             and not self.grid_retry
         )
         if (
-            (grid or arrows or quote)
+            (grid or arrows or quote or sample)
             and request.get("operation") in {"open", "refresh"}
             and result.get("app") == "app:managedchrome"
             and result.get("confirmed")
@@ -697,6 +712,8 @@ class AppSession:
             # Keep the journal's confirmation separate from the optional read.
             result = dict(result)
             label = "Date grid" if grid else "arrow" if arrows else "flight_search"
+            if sample and not grid and not arrows:
+                label = "flight"
             self._attach_flight_observation(result, approval, label)
         nights = request.get("_stay_nights")
         if request.get("_compare_nights") and result.get("calendar"):
@@ -1731,6 +1748,20 @@ class AppSession:
                 if tier == TIER_VIEW:
                     page["access"] = (
                         "View only. Use browser tools to interact with pages."
+                    )
+                if (
+                    managed
+                    and fresh_window
+                    and query == "flight"
+                    and page.get("flight_search")
+                ):
+                    from gaia.computer.providers.windows.managed_site import (
+                        listing_sample,
+                    )
+
+                    # Use full labels before address substitution and truncation.
+                    page["listing_sample"] = listing_sample(
+                        page["results"], page["flight_search"]
                     )
                 for row in page["results"]:
                     raw = row["address"]
