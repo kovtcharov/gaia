@@ -444,6 +444,17 @@ TEST(RedactFileContentTest, MasksEveryStringAndNeverHidesLines) {
     EXPECT_FALSE(has(out.dump(), kHiddenMark));
 }
 
+TEST(SecretsTest, MasksTuiControlBearerInFileAndCommandResults) {
+    const std::string token(64, 'a');
+    const std::string record = "{\n  \"token\": \"" + token + "\",\n  \"port\": 1234\n}";
+    for (const auto* tool : {"file_read", "bash_execute"}) {
+        const auto masked = gaia::redactToolResult(tool, {{"content", record}});
+        EXPECT_EQ(json::parse(masked.at("content").get<std::string>()).at("token"), "[redacted]");
+    }
+    EXPECT_EQ(redactFileText("{\"sha256\":\"" + token + "\"}"), "{\"sha256\":\"" + token + "\"}");
+    EXPECT_EQ(redactFileText("{\"token\":\"short\"}"), "{\"token\":\"short\"}");
+}
+
 TEST(SecretsTest, APrivateKeyInToolOutputIsMasked) {
     const std::string printed =
         "$ cat id_rsa\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nq7x9\n"
