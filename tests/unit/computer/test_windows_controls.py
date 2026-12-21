@@ -1807,6 +1807,58 @@ def test_visual_region_tracks_window_not_monitor(origin):
         c.ControlProvider._window_region((x - 1, y, x + 4, y + 8), origin, (300, 180))
 
 
+@pytest.mark.parametrize(
+    "case", ["off", "on", "ignored", "transient", "changed", "other", "duplicate"]
+)
+def test_image_checkbox_verifies_same_peer_twice(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    frame = Image.new("RGB", (300, 200), "white")
+    frame.putpixel((25, 50), (0, 0, 0))
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (0, 0)))
+    label = visual.Label("Grid", (40, 40, 60, 60), case == "off")
+    monkeypatch.setattr(visual, "read", lambda *a, **kw: label)
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    clicks, samples = [], []
+    provider._win.click = lambda x, y, h, **kw: clicks.append((x, y, h))
+
+    def walk(hwnd, *, listing):
+        item = Identity(
+            control_type=c.CHECKBOX,
+            class_name="Button",
+            runtime_id=(2,) if clicks and case == "changed" else (1,),
+            name="Other" if case == "other" else "Grid",
+            rect=(20, 30, 100, 70),
+            patterns=frozenset({c.TOGGLE}),
+        )
+        value = int(case == "off")
+        if clicks:
+            samples.append(hwnd)
+            if case != "ignored" and (case != "transient" or len(samples) == 1):
+                value = 1 - value
+        state = {"enabled": True, "offscreen": False, "toggle": value}
+        return [(item, state, None)] * (2 if case == "duplicate" else 1)
+
+    provider._com = lambda fn: fn(
+        SimpleNamespace(walk=walk, cancel=SimpleNamespace(check=lambda: None))
+    )
+    (row,) = provider.find("control", "app visual label Grid")
+    if case in ("other", "duplicate"):
+        assert not row.actions
+        return
+    result = provider.act(row.address, "click", {})
+    assert clicks == [(50, 50, 10)]
+    assert len(samples) >= 2
+    assert result["confirmed"] is (case in ("on", "off"))
+    if result["confirmed"]:
+        assert result["now"] == case
+
+
 def _window_ocr(monkeypatch):
     from types import SimpleNamespace
 
@@ -1828,8 +1880,10 @@ def _window_ocr(monkeypatch):
     seen = []
 
     def capture(hwnd):
+        from PIL import Image
+
         seen.append(hwnd)
-        return SimpleNamespace(size=(300, 200)), (0, 0)
+        return Image.new("RGB", (300, 200), "white"), (0, 0)
 
     monkeypatch.setattr(visual, "capture", capture)
     result = visual.Label("Timer", (40, 40, 60, 60), True)
@@ -3159,7 +3213,10 @@ def test_visual_lookup_discards_only_a_torn_translation(monkeypatch, case):
         new = (-400, 200, 320, 200)
     positions = [old, new, old if case == "twice" else new]
     provider._win.window_frame = Mock(side_effect=positions + [new] * 4)
-    monkeypatch.setattr(visual, "capture", lambda hwnd: (Mock(size=new[2:]), new[:2]))
+    from PIL import Image
+
+    frame = Image.new("RGB", new[2:], "white")
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, new[:2]))
     x, y = new[:2]
     if case == "changed":
         x += 7

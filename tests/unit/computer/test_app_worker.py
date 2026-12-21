@@ -60,6 +60,37 @@ def test_suite_shorthand_only_for_unique_visual_question(app, monkeypatch, case)
             app("controls", target=name, query=query)
 
 
+@pytest.mark.parametrize("case", ["exact", "split", "partial", "duplicate", "ordinary"])
+def test_visual_lookup_preserves_installed_name_and_address(app, monkeypatch, case):
+    calls = []
+
+    def find(self, kind, query, **kwargs):
+        if kind != "app":
+            return {"results": [], "total": 0}
+        calls.append(query)
+        row = {"name": "Editor Pro", "address": "app:settings"}
+        if case == "duplicate":
+            return {"results": [row, row]}
+        if case == "partial":
+            return {"results": [], "more": True}
+        if case in ("split", "ordinary"):
+            row["name"] = "EditorPro"
+            if query == "Editor Pro":
+                return {"results": []}
+        return {"results": [row]}
+
+    monkeypatch.setattr(Computer, "find", find)
+    query = "Search" if case == "ordinary" else "visual label Search"
+    if case in ("partial", "duplicate", "ordinary"):
+        with pytest.raises(ComputerError, match="unique exact"):
+            app("controls", target="Editor Pro", query=query)
+        assert calls == ["Editor Pro"]
+        return
+    page = app("controls", target="Editor Pro", query=query)
+    assert calls == (["Editor Pro"] if case == "exact" else ["Editor Pro", "EditorPro"])
+    assert page["resolved_app"] == {"name": calls[-1], "address": "app:settings"}
+
+
 @pytest.fixture
 def app(monkeypatch):
     monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
