@@ -1064,6 +1064,13 @@ it('shows one weekend comparison and distinguishes a failed check', () => {
     expect(stepsSummary([{ ...row, success: false }])).toBe('Weekend fare comparison incomplete');
 });
 
+it('shows one monthly comparison and distinguishes a failed check', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'month_fares', value: 'SEA to LAS' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Comparing round-trip fares');
+    expect(stepsSummary([row])).toBe('Compared round-trip fares');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Trouble comparing round-trip fares');
+});
+
 it('keeps slide creation to one task and distinguishes an incomplete slide', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'compose_slide' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Creating and checking the slide in Impress');
