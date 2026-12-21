@@ -806,6 +806,72 @@ def calendar_effect(label, labels, previous_axis=()):
     return None
 
 
+_FLIGHT_CLOCK = r"((?:[1-9]|1[0-2]):[0-5]\d [AP]M)"
+_FLIGHT_DAY = r"([A-Za-z]+, [A-Za-z]+ \d{1,2})"
+_CARD = re.compile(
+    r"From ([1-9]\d{0,5}|[1-9]\d{0,2},\d{3}) US dollars round trip total\. "
+    r"(Nonstop|1 stop|[2-9] stops) flight with ([\w &'.-]{1,60}?)\. "
+    r"(?:Operated by [^\r\n]{1,180}?\. )?Leaves [^\r\n]{1,120}? at "
+    + _FLIGHT_CLOCK
+    + " on "
+    + _FLIGHT_DAY
+    + r" and arrives at [^\r\n]{1,120}? at "
+    + _FLIGHT_CLOCK
+    + " on "
+    + _FLIGHT_DAY
+    + r"\. Total duration "
+)
+
+
+def _card_day(day):
+    # Chrome's English labels do not depend on the worker's OS locale.
+    weekdays = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
+    months = "January February March April May June July August September October November December".split()
+    return f"{weekdays[day.weekday()]}, {months[day.month - 1]} {day.day}"
+
+
+def listing_sample(rows, search):
+    """Read one snapshot. Discard mixed dates and never expose control IDs."""
+    if (
+        not search
+        or search.get("results_status") != "loaded"
+        or not search.get("dates_iso")
+    ):
+        return []
+    departure = date.fromisoformat(search["dates_iso"][0])
+    days = {_card_day(departure + timedelta(days=n)): n for n in (-1, 0, 1, 2)}
+    options = {}
+    for row in rows:
+        label = row.get("name", "")
+        if not label.startswith("From ") or "US dollars round trip total." not in label:
+            continue
+        match = _CARD.match(label)
+        if not match or days.get(match[5]) != 0 or match[7] not in days:
+            return []
+        fare = int(match[1].replace(",", ""))
+        offset = days[match[7]]
+        arrive = match[6] + (f" ({offset:+d}d)" if offset else "")
+        key = (match[3], match[4], arrive, match[2])
+        options[key] = min(fare, options.get(key, fare))
+    ranked = sorted(options, key=options.get)
+    if not ranked or options[ranked[0]] != search.get("lowest_listed_round_trip_usd"):
+        return []
+    sample = ranked[:5]
+    nonstop = next((key for key in ranked if key[-1] == "Nonstop"), None)
+    if nonstop and nonstop not in sample:
+        sample[-1] = nonstop
+    return [
+        dict(
+            airline=k[0],
+            depart=k[1],
+            arrive=k[2],
+            stops=k[3],
+            round_trip_usd=options[k],
+        )
+        for k in sample
+    ]
+
+
 def flight_search(rows):
     """Read the visible route and travel dates together, from the same snapshot."""
     route = {}
