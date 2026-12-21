@@ -10,6 +10,41 @@ from gaia.computer.providers.windows.input_guard import InputGuard, _idle_second
 from gaia.computer.providers.windows.pointer import _Transition, opacity
 
 
+def test_pointer_recovers_only_its_own_dispatch_race():
+    anim = _Transition(0, True, duration=100)
+    assert anim.frame(1, False) == 255
+    anim.frame(2, True)
+    anim.acknowledge(2.01, 500, 501)
+    assert anim.interrupted == 2
+    anim.acknowledge(2.01, 500, 500)
+    assert anim.interrupted is None
+    anim.frame(3, True)
+    anim.acknowledge(2.01, 500, 500)
+    assert anim.frame(3.2, False) is None
+
+
+def test_turn_pointer_outlasts_model_wait_and_releases_only_current_target(monkeypatch):
+    from gaia.computer.providers.windows.pointer import TargetPointer
+
+    pointer = TargetPointer()
+    monkeypatch.setattr(pointer, "_run", lambda: None)
+    pointer.show(3, 9, 2)
+    assert pointer._target[4] == 1.35
+    pointer.hold = True
+    pointer.show(40, 10, 4)
+    start, duration = pointer._target[3:5]
+    animation = _Transition(start, True, duration=duration)
+    assert animation.frame(start + 90, False) == 255
+    pointer.release()
+    assert pointer._released is pointer._target
+    assert animation.frame(start + 91, True) == 255
+    assert animation.frame(start + 91.2, True) is None
+    pointer.show(40, 10, 4, duration=2.6)
+    assert pointer._target is not pointer._released
+    assert pointer._target[4] == 2.6
+    pointer.close()
+
+
 def test_tick_wrap_and_future_input_do_not_grant_an_early_resume():
     assert _idle_seconds(10, 0xFFFFFFF6) == 0.020
     assert _idle_seconds(1500, 0xFFFFFFF6) == 1.510

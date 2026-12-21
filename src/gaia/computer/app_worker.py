@@ -1977,6 +1977,16 @@ def _from_harness():
     return bool(parent and parent.name().lower() in {"gaiacpp.exe", "gaiacpp"})
 
 
+def _pointer_for_worker(pc):
+    if sys.platform == "win32" and not simulated():
+        from gaia.computer.providers.windows.controls import ControlProvider
+
+        for provider in pc._providers_for("control"):
+            if isinstance(provider, ControlProvider):
+                return provider._pointer
+    return None
+
+
 def serve():
     from gaia.computer.factory import build
     from gaia.computer.store import saved_store
@@ -1999,18 +2009,36 @@ def serve():
 
     session = AppSession(build(gate, cancelled=revoked, apps_only=True))
     try:
+        pointer = _pointer_for_worker(session.pc)
         for line in sys.stdin.buffer:
             if revoked():
                 raise Refused("Computer-use permissions changed. Start a new chat.")
             message = json.loads(line)
             result = {"status": "error", "error": "Unknown app request."}
+            if message.get("method") == "app.releasePointer" and "id" not in message:
+                if pointer is not None:
+                    pointer.release()
+                continue
             if message.get("method") == "app.dispatch":
+                if pointer is not None:
+                    pointer.hold = message["params"].pop("_hold_pointer", False) is True
                 try:
                     result = session.dispatch(message["params"], approval)
                 except (ComputerError, TypeError, ValueError) as exc:
                     result = {"status": "error", "error": str(exc)}
+            # Recoverable lookups can fail while the model still owns the
+            # turn. The renderer independently yields on physical input.
+            if pointer is not None and result.get("unconfirmed_change"):
+                pointer.release()
             print(
-                json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": result,
+                        "pointerHeld": pointer is not None and pointer.hold,
+                    }
+                ),
                 flush=True,
             )
     finally:

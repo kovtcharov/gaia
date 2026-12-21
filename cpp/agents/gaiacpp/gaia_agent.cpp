@@ -2409,8 +2409,21 @@ void GaiaAgent::registerTools() {
         struct Worker {
             std::mutex lock;
             std::unique_ptr<StdioTransport> pipe;
+            bool pointerHeld = false;
         };
         auto worker = std::make_shared<Worker>();
+        releaseDesktopPointer_ = [worker] {
+            std::lock_guard<std::mutex> lock(worker->lock);
+            if (!worker->pointerHeld) return;
+            worker->pointerHeld = false;
+            try {
+                if (worker->pipe && worker->pipe->isConnected())
+                    worker->pipe->sendNotification("app.releasePointer", json::object());
+            } catch (const std::exception& error) {
+                std::cerr << "gaiacpp: desktop pointer release failed: " << error.what() << std::endl;
+                worker->pipe.reset();
+            }
+        };
         resetDesktopWorker_ = [worker] {
             std::lock_guard<std::mutex> lock(worker->lock);
             worker->pipe.reset();
@@ -2421,6 +2434,14 @@ void GaiaAgent::registerTools() {
                 !computerUseFitsModel())
                 return {{"status", "error"}, {"error", "Desktop control requires an active interactive chat."}};
             auto& pipe = worker->pipe;
+            // Negotiate with the worker. An older worker never receives
+            // a notification and keeps its short per-action preview.
+            auto dispatchApp = [&](json request) -> json {
+                request["_hold_pointer"] = true;
+                auto response = pipe->sendRequest("app.dispatch", request);
+                worker->pointerHeld = response.value("pointerHeld", false);
+                return std::move(response.at("result"));
+            };
             if (!pipe || !pipe->isConnected()) {
                 const auto cli = computerUseCli(realComputerUseHost());
                 if (cli.empty()) throw std::runtime_error("The GAIA desktop worker is missing.");
@@ -2452,7 +2473,7 @@ void GaiaAgent::registerTools() {
                     // inspection and confirm only the already selected section.
                     const json read = {{"operation", "controls"}, {"app", "Clock"},
                                        {"query", "clock navigation"}, {"_turn", params.at("_turn")}};
-                    auto page = pipe->sendRequest("app.dispatch", read).at("result");
+                    auto page = dispatchApp(read);
                     if (page.contains("error")) return page;
                     if (!page.is_object() || page.contains("unconfirmed_change") || page["app"] != "app:time" ||
                         !page["navigation_open"].is_boolean() || page["section"] != "Stopwatch")
@@ -2475,7 +2496,7 @@ void GaiaAgent::registerTools() {
                                 step["_expected_label"] = check.expected;
                         }
                         step["_turn"] = params.at("_turn");
-                        return pipe->sendRequest("app.dispatch", step).at("result");
+                        return dispatchApp(step);
                     };
                     if (args.at("operation") == "compose_slide")
                         return composeSlide(slideDraft(turnRequest()), dispatch);
@@ -2512,7 +2533,7 @@ void GaiaAgent::registerTools() {
                         [&](json step) -> json {
                             if (isCancelled()) throw std::runtime_error("Stopped during Calculator input.");
                             step["_turn"] = params.at("_turn");
-                            return pipe->sendRequest("app.dispatch", step).at("result");
+                            return dispatchApp(step);
                         }, resume.clicks);
                 }
                 if (args.at("operation") == "scroll" && !args.contains("control")) {
@@ -2521,7 +2542,7 @@ void GaiaAgent::registerTools() {
                     const auto query = title.empty() ? area : "window " + title + " | " + area;
                     const json lookup = {{"operation", "controls"}, {"app", args.at("app")},
                                          {"query", query}, {"_turn", params.at("_turn")}};
-                    const auto page = pipe->sendRequest("app.dispatch", lookup).at("result");
+                    const auto page = dispatchApp(lookup);
                     if (page.contains("error")) return page;
                     if (!page.contains("results") || !page.at("results").is_array() ||
                         page.at("results").size() != 1 || page.value("more", false) ||
@@ -2533,7 +2554,7 @@ void GaiaAgent::registerTools() {
                     if (isCancelled() || (unattendedCheck_ && unattendedCheck_()))
                         return {{"status", "error"}, {"error", "Stopped before scrolling."}};
                 }
-                auto result = pipe->sendRequest("app.dispatch", params).at("result");
+                auto result = dispatchApp(params);
                 // Show the exact arguments for a lone empty search field.
                 // The model must still choose to type and supply the live ID.
                 static const std::regex field(R"(^(Search|Find)(?: for)? *:? \[[0-9a-f]{12}\]$)", std::regex::icase);
@@ -4557,6 +4578,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::onTurnEnd() {
+    if (releaseDesktopPointer_) releaseDesktopPointer_();
     if (browserPane_) browserPane_->releaseDialogsIfTouched();
     turnBrowserBrief_.clear();
     if (!turnResearchBrief_.empty()) {

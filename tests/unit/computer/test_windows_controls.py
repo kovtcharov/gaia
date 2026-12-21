@@ -2857,6 +2857,30 @@ def test_label_outline_needs_four_edges_and_preserves_target(case):
     assert bool(outline and after == digest) == (case in ("valid", "handle", "header"))
 
 
+def test_shared_qwen4_vision_endpoint_uses_chat_alias_and_short_answers(
+    monkeypatch, local_icon_server
+):
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    _, _, post = local_icon_server
+    name = "Qwen4-35B-A3B-UD-Q4_K_XL"
+    monkeypatch.setenv("GAIA_COMPUTER_VISION_PORT", "18759")
+    monkeypatch.setenv("GAIA_COMPUTER_VISION_MODEL", name)
+    post.return_value.json.return_value = {
+        "choices": [{"message": {"content": "Blue."}}]
+    }
+    assert icons.describe(Image.new("RGB", (64, 64)), "What color?") == "Blue."
+    payload = post.call_args.kwargs["json"]
+    assert payload["model"] == name
+    assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert payload["max_tokens"] == 192
+    monkeypatch.setenv("GAIA_COMPUTER_VISION_MODEL", "bad/alias")
+    with pytest.raises(ComputerError, match="model name"):
+        icons._local_reader()
+
+
 def test_local_visual_question_has_no_tools_or_coordinate_schema(local_icon_server):
     from PIL import Image
 
