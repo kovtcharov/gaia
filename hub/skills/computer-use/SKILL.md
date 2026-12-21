@@ -13,6 +13,8 @@ For a requested change, check the target window first. If a welcome dialog block
 
 For a visible value or text painted inside a grid or canvas, go straight to pc_app controls with query "visual label " followed by the exact displayed text, including a number. Use its returned click reference. An outline confirms where the click landed. For a named toolbar action, query the button by name and click its fresh reference. Avoid typing into a selection field. Never infer rows from coordinates.
 
+For fine print in a known corner, include its position in the visual question, for example "Read the upper right properties panel". Qwen4 can see the window and magnified detail together. Use a position only when observed or supplied. A visual answer does not authorize a coordinate click.
+
 For a table sort, first read the visible rows with query "visual question " followed by a short request to list row pairs in order. Click one unique value in the requested column, then the matching sort button. Verify the order and intact pairs from the resulting image before reporting success.
 
 ## App inventory

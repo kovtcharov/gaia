@@ -511,6 +511,64 @@ def _compare_visible_rows(image, question, *, order_only=False):
     return f"{', '.join(winners)} — {value} ({'highest' if high else 'lowest'} among {len(rows)} visible rows)."
 
 
+def _detail_region(image, question):
+    """Resolve one spatial cue against this frame, never against the desktop."""
+    corners = re.findall(
+        r"\b(top|upper|bottom|lower)[ -](left|right)\b", question, re.I
+    )
+    if len(corners) != 1:
+        return None
+    w, h = image.size
+    if max(w, h) <= 896:
+        return None
+    vertical, horizontal = (word.lower() for word in corners[0])
+    width = min(864, (w + 1) // 2)
+    height = min(480, (h + 1) // 2)
+    if re.search(r"\b(?:toolbar|menu bar|title bar|formula bar)\b", question, re.I):
+        height = min(height, 192)
+    left = 0 if horizontal == "left" else w - width
+    top = 0 if vertical in ("upper", "top") else h - height
+    return left, top, left + width, top + height
+
+
+def _image_part(image, cap):
+    output = io.BytesIO()
+    frame = image.copy()
+    frame.thumbnail((cap, cap))
+    frame.save(output, "PNG")
+    data = base64.b64encode(output.getvalue()).decode("ascii")
+    return {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64," + data},
+    }, frame.size
+
+
+def _window_views(image, rect):
+    """One local request, one coordinate space and at most three images."""
+    w, h = image.size
+    left, top, right, bottom = rect
+    views = [("Overview", (0, 0, w, h), 384)]
+    if w > 4 * (right - left) or h > 4 * (bottom - top):
+        # Bridge large jumps in scale without sending every tile.
+        rw, rh = min(w, 2 * (right - left)), min(h, 2 * (bottom - top))
+        x = max(0, min(w - rw, (left + right - rw) // 2))
+        y = max(0, min(h - rh, (top + bottom - rh) // 2))
+        views.append(("Region", (x, y, x + rw, y + rh), 384))
+    views.append(("Detail", rect, 704))
+    parts = []
+    for name, bounds_px, cap in views:
+        source = image if name == "Overview" else image.crop(bounds_px)
+        part, size = _image_part(source, cap)
+        parts.append(
+            {
+                "type": "text",
+                "text": f"{name} window pixels xyxy {bounds_px} shown at {size}",
+            }
+        )
+        parts.append(part)
+    return parts
+
+
 def describe(image, question, *, screen=False):
     """Ask the local reader for one observation, never a target or an action."""
     if not screen:
@@ -530,7 +588,11 @@ def describe(image, question, *, screen=False):
             " Describe the main visible apps and their positions when relevant. "
             "Do not quote text, messages, filenames, people or account details."
         )
-    text = _read_image(image, prompt, box=False)
+    detail = None if screen else _detail_region(image, question)
+    if detail:
+        text = _read_image(image, prompt, box=False, detail=detail)
+    else:
+        text = _read_image(image, prompt, box=False)
     if not isinstance(text, str) or not text.strip() or len(text) > 400:
         raise ComputerError(
             "The local image reader did not return a short observation."
@@ -543,31 +605,21 @@ def describe(image, question, *, screen=False):
     return answer
 
 
-def _read_image(image, prompt, *, box):
+def _read_image(image, prompt, *, box, detail=None):
     import requests
 
     url, model, headers = _local_reader()
-    output = io.BytesIO()
-    frame = image.copy()
-    frame.thumbnail((1400, 1400) if box else (1152, 1152))
-    frame.save(output, "PNG")
-    data = base64.b64encode(output.getvalue()).decode("ascii")
+    if detail and not box and model.casefold().startswith("qwen4"):
+        content = _window_views(image, detail)
+        prompt = "Use the last detail image for fine text. " + prompt
+    else:
+        content = [_image_part(image, 1400 if box else 1152)[0]]
+    content.append({"type": "text", "text": prompt})
     payload = dict(
         model=model,
         temperature=0,
         max_tokens=96,
-        messages=[
-            dict(
-                role="user",
-                content=[
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": "data:image/png;base64," + data},
-                    },
-                    {"type": "text", "text": prompt},
-                ],
-            )
-        ],
+        messages=[dict(role="user", content=content)],
     )
     dedicated = bool(os.getenv("GAIA_COMPUTER_VISION_PORT"))
     if dedicated and model.casefold().startswith("qwen4"):

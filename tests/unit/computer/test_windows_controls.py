@@ -2910,6 +2910,63 @@ def test_shared_qwen4_vision_endpoint_uses_chat_alias_and_short_answers(
         icons._local_reader()
 
 
+@pytest.mark.parametrize(
+    "question, expected",
+    [
+        ("Read the upper left toolbar", (0, 0, 864, 192)),
+        ("Read the bottom-right panel", (1137, 521, 2001, 1001)),
+        ("Compare top left and lower right", None),
+        ("Which tab is active?", None),
+    ],
+)
+def test_zoom_uses_one_window_coordinate_system(question, expected):
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    assert icons._detail_region(Image.new("RGB", (2001, 1001)), question) == expected
+    assert icons._detail_region(Image.new("RGB", (512, 200)), question) is None
+
+
+@pytest.mark.parametrize(
+    "screen, model, count",
+    [(False, "Qwen4", 3), (True, "Qwen4", 1), (False, "qwen3vl", 1)],
+)
+def test_zoom_sends_labeled_crops_together(
+    monkeypatch, local_icon_server, screen, model, count
+):
+    import base64
+    import io
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    _, _, post = local_icon_server
+    monkeypatch.setenv("GAIA_COMPUTER_VISION_PORT", "18759")
+    monkeypatch.setenv("GAIA_COMPUTER_VISION_MODEL", model)
+    post.return_value.json.return_value = {
+        "choices": [{"message": {"content": "Blue."}}]
+    }
+    frame = Image.new("RGB", (2001, 1001), "red")
+    frame.paste("blue", (1137, 809, 2001, 1001))
+    assert (
+        icons.describe(frame, "Read the bottom right toolbar", screen=screen) == "Blue."
+    )
+    post.assert_called_once()
+    parts = post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert sum(part["type"] == "image_url" for part in parts) == count
+    if count == 3:
+        assert "Overview window pixels xyxy (0, 0, 2001, 1001)" in parts[0]["text"]
+        assert "Region window pixels xyxy (273, 617, 2001, 1001)" in parts[2]["text"]
+        assert "Detail window pixels xyxy (1137, 809, 2001, 1001)" in parts[4]["text"]
+        data = parts[5]["image_url"]["url"].split(",")[1]
+        detail = Image.open(io.BytesIO(base64.b64decode(data)))
+        assert detail.width == 704
+        assert detail.getpixel((0, 0)) == (0, 0, 255)
+    assert frame.size == (2001, 1001)
+
+
 def test_local_visual_question_has_no_tools_or_coordinate_schema(local_icon_server):
     from PIL import Image
 
