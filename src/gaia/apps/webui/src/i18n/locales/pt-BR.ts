@@ -1178,6 +1178,7 @@ const messages: Messages = {
     'activity.objectMove.up.done': 'Objeto movido para cima',
     'activity.objectMove.down.active': 'Movendo o objeto para baixo',
     'activity.objectMove.down.done': 'Objeto movido para baixo',
+    'activity.desktopObjectAmbiguous': 'Várias correspondências · Nada foi movido',
     'activity.desktopPointerDrag.active': 'Arrastando',
     'activity.desktopPointerDrag.done': 'Arrastou',
     'activity.desktop_drag.active': 'Desenhando no Paint',

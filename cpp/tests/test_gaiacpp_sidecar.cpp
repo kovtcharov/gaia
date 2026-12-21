@@ -8841,7 +8841,14 @@ TEST_F(GaiacppSidecar, DesktopLookupReportsOnlyBoundMeasuredMoves) {
         EXPECT_EQ(result->value("answer", ""), n == 1 ? "Moved the green ellipse left by 108 pixels." :
                   "I couldn't check the canvas.") << run.describe();
     }
-    EXPECT_EQ(modelRequests().size(), 5u);
+    const auto moves = modelRequests();
+    ASSERT_EQ(moves.size(), 5u);
+    const auto exact = moves[0].at("tools");
+    ASSERT_EQ(exact.size(), 1u);
+    const auto& properties = exact[0].at("function").at("parameters").at("properties");
+    EXPECT_EQ(properties.at("operation").at("enum"), json::array({"controls", "drag"}));
+    EXPECT_FALSE(properties.contains("offset"));
+    EXPECT_NE(moves[2].at("tools").dump().find("offset"), std::string::npos);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupPreservesExplicitObjectPosition) {
@@ -8852,6 +8859,9 @@ TEST_F(GaiacppSidecar, DesktopLookupPreservesExplicitObjectPosition) {
             "Move leftmost red circle [abcdef123456]":{"action":"drag","address":"Move leftmost red circle [abcdef123456]","confirmed":true,"direction":"up","displacement_pixels":56}
         }})"}
     }));
+    // A repeated instruction is a new turn. A stale summary must not bypass
+    // the fresh lookup, and the correction must never replay a gesture.
+    mock().pushResponse(answerReply("I just moved it. Did you want another move?"));
     const std::string id = "positioned-object";
     const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "visual object red"}}));
@@ -8866,7 +8876,7 @@ TEST_F(GaiacppSidecar, DesktopLookupPreservesExplicitObjectPosition) {
     auto result = run.waitType("final");
     ASSERT_TRUE(result) << run.describe();
     EXPECT_EQ(result->value("answer", ""), "Moved the leftmost red circle up by 56 pixels.") << run.describe();
-    EXPECT_EQ(modelRequests().size(), 2u);
+    EXPECT_EQ(modelRequests().size(), 3u);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupKeepsRequestedShapeAndStopsOnMissingObject) {
@@ -8876,7 +8886,7 @@ TEST_F(GaiacppSidecar, DesktopLookupKeepsRequestedShapeAndStopsOnMissingObject) 
     }));
     const std::string id = "missing-object";
     const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
-    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "visual object red"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "red ellipse"}}));
     Turn run(port_, queryBody(id, "Move the red ellipse right in Studio.", opts));
     auto card = run.waitType("needs_confirmation");
     ASSERT_TRUE(card) << run.describe();
