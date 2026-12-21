@@ -7864,6 +7864,49 @@ TEST_F(GaiacppSidecar, DesktopLookupStopwatchValueUsesOneRead) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualOptionEditAfterInspection) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int index = 0;
+    for (const auto* task : {"In Widget Lab, show the grid.", "In Other App, show the grid.",
+                             "In Widget Lab, enable Grid and save the file.", "In Widget Lab, enable Grid."}) {
+        const auto id = "option-read-" + std::to_string(++index);
+        json opts = {{"surface","agent_ui"}, {"session_id",id}, {"model","Qwen4-35B-A3B-GGUF"}};
+        // The sidecar gets complete history from Agent UI on every request.
+        if (index != 4) {
+            opts["turns_complete"] = true;
+            opts["turns"] = json::array({json::array({
+                {{"role","user"}, {"content","In Widget Lab, which checkboxes are checked? Just look."}},
+                {{"role","assistant"}, {"tool_calls",json::array({{
+                    {"id","old-read"}, {"type","function"}, {"function",{
+                        {"name","pc_app"}, {"arguments",R"({"operation":"controls","app":"Widget Lab"})"}}}
+                }})}},
+                {{"role","tool"}, {"name","pc_app"}, {"tool_call_id","old-read"},
+                 {"content",R"({"app":"app:widget","lookup_only":true,"results":[{"name":"Grid","properties":{"role":"checkbox","checked":false,"source":"window image"}}]})"}},
+                {{"role","assistant"}, {"content","Grid is off."}}})});
+        }
+        const auto before = modelRequests().size();
+        mock().pushResponse(answerReply("Grid is already on."));
+        if (index == 1) mock().pushResponse(answerReply("Grid is already on."));
+        Turn edit(port_, queryBody(id + "-edit", task, opts));
+        ASSERT_TRUE(edit.waitDone(seconds(20))) << edit.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), before);
+        const auto& tools = requests.at(before).at("tools");
+        const bool scoped = tools.size() == 1 && tools.front().at("function").at("name") == "pc_app" &&
+            tools.front().at("function").at("parameters").at("properties").at("app").contains("enum");
+        EXPECT_EQ(scoped, index == 1) << task;
+        if (!scoped) continue;
+        EXPECT_EQ(requests.size(), before + 2);
+        const auto final = edit.waitType("final");
+        ASSERT_TRUE(final) << edit.describe();
+        EXPECT_EQ(final->value("answer", "").find("Grid is already on"), std::string::npos);
+        const auto& props = tools.front().at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("app").at("enum"), json::array({"app:widget"}));
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
+        EXPECT_FALSE(props.contains("control"));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualOptionsInUnfamiliarWindows) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     int n = 0;
