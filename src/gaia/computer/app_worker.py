@@ -1297,8 +1297,18 @@ class AppSession:
                     and self.flight.dates
                 )
                 budget = 7.0 if fresh_window else 2.5
+                if weekend_read:
+                    from gaia.computer.providers.windows.flight_accessibility import (
+                        ListingPending,
+                        read_listing,
+                        wait_for_document,
+                    )
+
+                    wait_for_document(
+                        self.controls, self.site, time.monotonic() + budget
+                    )
                 started = time.monotonic()
-                deadline = time.monotonic() + (budget if managed and not offset else 0)
+                deadline = started + (budget if managed and not offset else 0)
                 pending_listing = None
                 # Allow extra time only for an explicitly requested Cheapest
                 # quote. Never delay unrelated navigation or a normal lookup.
@@ -1352,16 +1362,18 @@ class AppSession:
                             and "not_granted" not in page
                         ):
                             if weekend_read and time.monotonic() - started >= 2.0:
-                                from gaia.computer.providers.windows.flight_accessibility import (
-                                    read_listing,
-                                )
-
-                                search = read_listing(
-                                    self.controls,
-                                    self.site,
-                                    self.flight,
-                                    self.controls.input_guard.watch(),
-                                )
+                                try:
+                                    search = read_listing(
+                                        self.controls,
+                                        self.site,
+                                        self.flight,
+                                        self.controls.input_guard.watch(),
+                                    )
+                                except (ListingPending, NotFound):
+                                    if time.monotonic() >= deadline:
+                                        raise
+                                    time.sleep(0.25)
+                                    continue
                                 return {
                                     "app": address,
                                     "results": [],
