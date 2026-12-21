@@ -1450,7 +1450,8 @@ json acceptedListingOffer(const std::string& reply, const std::vector<Message>& 
     static const std::string end = "\n[End GAIA Memory Context]";
     const auto& original = m[0].content;
     const auto pos = original.rfind(fence);
-    if (pos != std::string::npos && original.find(end, pos) + end.size() != original.size()) return {};
+    if (pos != std::string::npos &&
+        (original.size() < end.size() || original.find(end, pos) != original.size() - end.size())) return {};
     const auto trips = listingTrips(original.substr(0, pos), true);
     if (trips.empty()) return {};
     const auto& search = page.at("flight_search");
@@ -1466,7 +1467,8 @@ json acceptedListingOffer(const std::string& reply, const std::vector<Message>& 
     };
     const auto from = code("from"), to = code("to");
     if (from.empty() || to.empty() || from == to) return {};
-    return {{"trips", trips}, {"origin", origin}, {"route", from + " to " + to}};
+    return {{"trips", trips}, {"origin", origin}, {"route", from + " to " + to},
+            {"nights", requestedStayNights(original.substr(0, pos))}};
 }
 
 // Continue a model-selected next-day click only along a verified itinerary.
