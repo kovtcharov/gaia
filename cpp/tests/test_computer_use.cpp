@@ -1498,6 +1498,7 @@ TEST(ComputerUseAgentTest, IndividualListingClicksRequireFreshRouteDatesAndStay)
     for (int fault = 0; fault < 6; ++fault) {
         int step = 1, reads = 0;
         auto page = data(1);
+        page.erase("results");
         if (fault == 1) page["confirmed"] = false;
         if (fault == 2) page["stepped_dates"] = trips[0];
         auto dispatch = [&](const json& args) {
@@ -1510,7 +1511,9 @@ TEST(ComputerUseAgentTest, IndividualListingClicksRequireFreshRouteDatesAndStay)
                 return fresh;
             }
             EXPECT_EQ(args.at("control"), step % 2 ? back : dep);
-            return data(++step);
+            auto clicked = data(++step);
+            clicked.erase("results");
+            return clicked;
         };
         EXPECT_TRUE(finishListingRange(trips, data(0), params, page, dispatch, [&] { return fault == 5; }));
         EXPECT_EQ(step, fault ? 1 : 4);

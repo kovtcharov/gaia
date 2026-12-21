@@ -1765,6 +1765,8 @@ void GaiaAgent::registerTools() {
                 const auto trips = !options_.scheduledDesktop && !lookupOnly && !gridOnly &&
                     (flightOpen || (managed && args.at("operation") == "click")) ? listingRange(turnRequest()) : json{};
                 if (flightOpen && !trips.empty()) params["_day_arrows"] = true;
+                if (managed && !trips.empty() && params.value("query", "") == "compare listings")
+                    params.erase("query");
                 if ((managed || flightOpen) && asksForCheapestTab(turnRequest())) params["_check_cheapest"] = true;
                 if (managed) {
                     if (!gridOnly && !lookupOnly && !options_.scheduledDesktop && keepCheaperTripOpen(turnRequest()))
@@ -4307,6 +4309,38 @@ json GaiaAgent::nativeToolSchemas() const {
         }
         return schemas;
     }
+    if (flightLookup_ && !listingRange(request).empty() && turnToolCalls().size() <= 1) {
+        std::string ref;
+        if (!turnToolCalls().empty()) {
+            const auto& last = turnToolCalls().back();
+            if (last.name != "pc_app" || !last.succeeded || last.args.value("operation", "") != "open") return schemas;
+            ref = gridArrowReference(json::parse(last.output, nullptr, false), "Departure next day arrow");
+            if (ref.empty()) return schemas;
+        }
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            auto& params = fn["parameters"];
+            if (ref.empty()) {
+                fn["description"] = "Open the first requested Google Flights listing in dedicated Chrome.";
+                params["properties"] = {
+                    {"operation", {{"type", "string"}, {"enum", {"open"}}}},
+                    {"query", {{"type", "string"}, {"enum", {"Google Flights"}}}},
+                    {"value", {{"type", "string"}, {"description", "Airport codes and dates, e.g. JFK to LAX 2027-01-22 2027-01-27"}}}};
+                params["required"] = {"operation", "query", "value"};
+            } else {
+                fn["description"] = "Compare consecutive listings using the observed next-day control. Checks each trip before continuing.";
+                params["properties"] = {
+                    {"operation", {{"type", "string"}, {"enum", {"click"}}}},
+                    {"app", {{"type", "string"}, {"enum", {"app:managedchrome"}}}},
+                    {"control", {{"type", "string"}, {"enum", {ref}}}},
+                    {"query", {{"type", "string"}, {"enum", {"compare listings"}}}}};
+                params["required"] = {"operation", "app", "control", "query"};
+            }
+            params["additionalProperties"] = false;
+        }
+        return schemas;
+    }
     if (turnToolCalls().empty() && continuingFlightGrid(request, history())) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
@@ -4844,6 +4878,7 @@ void GaiaAgent::onTurnStart() {
                               "mcp_gaia-computer_pc_wait", "search_tools", "read_tool_output"};
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
             (!slackNavigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
+             (flightLookup_ && !listingRange(turnRequest()).empty()) ||
              !runningAppName(turnRequest()).empty() || inspectDesktopOnly(turnRequest()) ||
              !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
              !calculatorExpression(turnRequest()).empty() ||
