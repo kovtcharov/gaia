@@ -1,8 +1,9 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Compare flexible three-night weekend departures via live date grids."""
+"""Compare flexible round trips and three-night weekends via live date grids."""
 
 import re
+from calendar import monthrange
 from datetime import date, timedelta
 
 from gaia.computer.errors import NotFound, Refused, UserInterrupted
@@ -66,12 +67,71 @@ def fares(grid, days):
     return prices
 
 
+def month_grids(today, month):
+    """Center each seven-column departure grid on a dated round trip."""
+    year = today.year + (month < today.month)
+    first = max(today, date(year, month, 1))
+    last = date(year, month, monthrange(year, month)[1])
+    if first >= last:
+        return []
+    return [
+        [min(first + timedelta(days=i + 3), last - timedelta(days=3))]
+        for i in range(0, (last - first).days, 7)
+        if first <= last - timedelta(days=3)
+    ]
+
+
+def month_prices(grid, days, today):
+    anchor = days[-1]
+    year = grid.get("year")
+    if grid.get("selected") != pair(anchor) or (
+        isinstance(year, int) and year != anchor.year
+    ):
+        return {}
+    headers = grid.get("weekday_headers", {})
+    dates = {}
+    for offset in range(-3, 7):
+        day = anchor + timedelta(days=offset)
+        if day < today or day.month != anchor.month:
+            continue
+        label = _short_date(day)
+        weekday = _WEEKDAYS[day.weekday()]
+        if headers.get(label, weekday if year == anchor.year else None) == weekday:
+            dates[label] = day
+    prices = {}
+    seen = set()
+    for label in grid.get("lowest_first", []):
+        match = re.fullmatch(r"[$]([1-9][0-9]{0,5}), (.+) to (.+)", label)
+        if not match:
+            continue
+        start, end = dates.get(match[2]), dates.get(match[3])
+        if (
+            not start
+            or not end
+            or start >= end
+            or end < anchor
+            or (start - anchor).days > 3
+        ):
+            continue
+        key = (start, end)
+        if key in seen:
+            prices.pop(key, None)
+        else:
+            seen.add(key)
+            prices[key] = int(match[1])
+    return prices
+
+
 class WeekendSearch:
+    groups_for = staticmethod(weekends)
+    grid_prices = staticmethod(fares)
+
     def __init__(self, request):
         route = flight_request(request["value"])
         self.route = " to ".join(route.codes)
         self.turn = request["_turn"]
-        self.groups = weekends(date.today(), request["_month"])
+        self.today = date.today()
+        self.groups = self.groups_for(self.today, request["_month"])
         self.index = 0
         self.prices = {}
         self.previous = None
@@ -85,7 +145,7 @@ class WeekendSearch:
             or request["_index"] != self.index
             or self.index >= len(self.groups)
         ):
-            raise Refused("No remaining weekends to compare in this month.")
+            raise Refused("No remaining dates for this comparison.")
         days = self.groups[self.index]
         self.index += 1
         try:
@@ -155,13 +215,13 @@ class WeekendSearch:
                 "Could not confirm the date grid. I stopped before another click."
             )
         grid = page.get("calendar") or {}
-        prices = fares(grid, days)
+        prices = self.grid_prices(grid, days)
         if len(prices) < len(days):
             page = session.dispatch(
                 dict(common, operation="controls", query="Scroll"), approval
             )
             grid = page.get("calendar") or {}
-            prices = fares(grid, days)
+            prices = self.grid_prices(grid, days)
         loading = not grid and page.get("status") == "loading"
         if not loading and grid.get("selected") != pair(anchor):
             raise Refused("Could not verify the selected dates in Google Flights.")
@@ -288,3 +348,43 @@ class WeekendSearch:
             self.accessibility_reads += 1
         self.previous = session.site, flight, grid_open and not listing_only
         return buttons, opened["flight_search"]
+
+
+class FlexibleMonthSearch(WeekendSearch):
+    groups_for = staticmethod(month_grids)
+
+    def __init__(self, request):
+        super().__init__(request)
+        self.verified = set()
+
+    def _record_listing(self, day, search):
+        """Only grid cells count, even when the listing shows a lower fare."""
+
+    def grid_prices(self, grid, days):
+        prices = month_prices(grid, days, self.today)
+        if prices:
+            self.verified.add(days[-1])
+        return prices
+
+    def _summary(self, anchor, stopped=""):
+        total = len(self.groups)
+        rows = sorted(self.prices.items(), key=lambda item: (item[1], item[0]))
+        more = not stopped and self.index < total
+        answer = (
+            f"Google Flights · {self.route} round trip · {_MONTHS[anchor.month-1]} {anchor.year}\n\n"
+            f"Verified {len(rows)} distinct date pairs across {len(self.verified)} of {total} weekly grids."
+        )
+        if rows:
+            answer += "\n\n" + "\n".join(
+                f"- {_short_date(start)} to {_short_date(end)} — USD {price}"
+                for (start, end), price in rows[:5]
+            )
+        answer += "\n\nThese grids sample the month. Other dates may be cheaper."
+        result = dict(confirmed=True, more=more, summary=answer)
+        if not more and len(self.verified) < total:
+            result.update(
+                status="error", error="Month comparison incomplete.", confirmed=False
+            )
+        if stopped:
+            result["observation_error"] = stopped
+        return result
