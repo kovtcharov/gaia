@@ -16,6 +16,7 @@ class Label:
     text: str
     rect: Tuple[int, int, int, int]
     standalone: bool
+    above: str = ""
 
 
 def checkbox_pixels(frame, origin, label):
@@ -194,7 +195,48 @@ def _lines(image):
 def checkbox_labels(image, origin):
     """Locate candidate settings without exporting the window transcript."""
     lines, scaled = _lines(image)
-    yield from _checkbox_candidates(image, origin, lines, scaled, retry=True)
+    boxes = list(_checkbox_candidates(image, origin, lines, scaled, retry=True))
+    if not boxes:
+        return
+    # Surface nearby heading text as context only. It must never identify
+    # a click target or change the exact caption used for verification.
+    labels = list(_short_labels(image, origin, lines, scaled))
+    previous = None
+    for label, box in sorted(boxes, key=lambda pair: pair[1][1]):
+        x = box[0] + origin[0]
+        y = box[1] + origin[1]
+        h = box[3]
+        above = [
+            item.text
+            for item in labels
+            if abs(item.rect[0] - x) <= h
+            and 0 < y - item.rect[3] <= 4 * h
+            and item.rect[3] - item.rect[1] >= h * 0.85
+            and item.text != label.text
+        ]
+        heading = above[0] if len(above) == 1 else ""
+        if not above and previous:
+            prior, px, py, ph = previous
+            # Continue a tight column only while the alignment, scale and
+            # empty gap still support it. An intervening caption breaks it.
+            if (
+                prior.above
+                and abs(px - x) <= 2
+                and abs(prior.rect[0] - label.rect[0]) <= 3
+                and abs(ph - h) <= 2
+                and ph < y - py <= 4 * ph
+                and not any(
+                    py + ph <= other.rect[1] < y
+                    and x - h <= other.rect[0] <= max(prior.rect[2], label.rect[2])
+                    and other.rect != label.rect
+                    for other in labels
+                )
+            ):
+                heading = prior.above
+        if heading:
+            label = Label(label.text, label.rect, label.standalone, heading)
+        previous = label, x, y, h
+        yield label, box
 
 
 def _checkbox_candidates(image, origin, lines, scaled, *, retry):
@@ -272,7 +314,11 @@ def _checkbox_candidates(image, origin, lines, scaled, *, retry):
 
 def overview(image, origin):
     """Locate short label candidates. Keep paragraphs and raw pixels local."""
-    lines, (sw, sh) = _lines(image)
+    yield from _short_labels(image, origin, *_lines(image))
+
+
+def _short_labels(image, origin, lines, scaled):
+    sw, sh = scaled
     x, y = origin
     sx, sy = image.width / sw, image.height / sh
     for line in lines:

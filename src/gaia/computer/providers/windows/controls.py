@@ -614,6 +614,7 @@ def control_properties(
     if ident.visual:
         props["source"] = "window image"
         if ident.pixel_checkbox:
+            props["role"] = "checkbox"
             props["checked"] = bool(ident.pixel_checkbox[-1])
         elif ident.visual_toggle is not None:
             props["checked"] = bool(ident.visual_toggle)
@@ -645,7 +646,9 @@ def control_properties(
     expanded = state.get("expanded")
     if EXPAND in ident.patterns and expanded in EXPANDED:
         props["expanded"] = EXPANDED[expanded]
-    props["enabled"] = bool(state.get("enabled", True))
+    # Pixels show the mark, not whether the app will accept input.
+    if not ident.pixel_checkbox or "enabled" in state:
+        props["enabled"] = bool(state.get("enabled", True))
     if state.get("offscreen"):
         props["offscreen"] = True
     if window:
@@ -680,6 +683,34 @@ def _image_terms(query: str, words: Sequence[str]) -> Sequence[str]:
         if match and _words(match[1]) == list(words[2:]):
             return match[1].split()
     return words[2:]
+
+
+def _mixed_control_rects(rows):
+    """Return occupied regions in a partially accessible native window."""
+    # Work from unfiltered rows. A failed name query alone is no evidence
+    # that this is a custom-drawn surface.
+    if not 3 <= len(rows) <= 64:
+        return ()
+    chrome = []
+    occupied = []
+    for row in rows:
+        _, item, state = row
+        if item.is_password or looks_secret(item.name, item.automation_id):
+            return ()
+        if (
+            item.control_type == BUTTON
+            and item.automation_id in ("Minimize-Restore", "Maximize-Restore", "Close")
+        ) or (item.control_type == MENUITEM and not item.automation_id):
+            chrome.append(row)
+        if state.get("offscreen") is True:
+            continue
+        l, t, r, b = item.rect
+        if l >= r or t >= b:
+            return ()
+        occupied.append(item.rect)
+    if len(chrome) == len(rows) or not _native_caption_only(chrome):
+        return ()
+    return tuple(occupied)
 
 
 def _native_caption_only(rows):
@@ -2493,6 +2524,7 @@ class ControlProvider(Provider):
         self.flight_search = None
         self.flight_sample = []
         self.bags_dialog = False
+        self._mixed_rects = ()
         if self.managed_site and query.partition(" ")[0] == "managedchrome":
             windows = [
                 w
@@ -2649,6 +2681,13 @@ class ControlProvider(Provider):
                 out = self._drawn_checkboxes(open_[0], plan.words) + out
             if not out and plan.words:
                 out += self._visual_list(open_[0], plan.words)
+        elif (
+            (not out or not plan.words)
+            and not visual
+            and len(open_) == 1
+            and self._mixed_rects
+        ):
+            out += self._drawn_checkboxes(open_[0], plan.words, self._mixed_rects)
         if len(open_) != 1:
             self.title_bar_only = False
         logger.debug(
@@ -3610,36 +3649,61 @@ class ControlProvider(Provider):
             window_region=self._window_region(found.rect, origin, frame.size),
         )
 
-    def _drawn_checkboxes(self, info, words):
+    def _drawn_checkboxes(self, info, words, occupied=()):
         """Make custom settings discoverable through ordinary controls queries."""
         from gaia.computer.providers.windows import visual
 
         frame, origin, check_owner = self._capture_window(info)
         items = []
         for label, box in visual.checkbox_labels(frame, origin):
+            # Include the glyph, gap and caption. OCR can see a disabled
+            # native control whose accessibility name differs from its text.
+            x, y, w, h = box[:4]
+            x += origin[0]
+            y += origin[1]
+            l, t, r, b = label.rect
+            if any(
+                min(l, x) < right
+                and max(r, x + w) > left
+                and min(t, y) < bottom
+                and max(b, y + h) > top
+                for left, top, right, bottom in occupied
+            ):
+                continue
             if (
                 not matches_words(words, label.text, "checkbox")
                 or looks_secret(label.text)
                 or re.search(r"\d{4}", label.text)
             ):
                 continue
-            items.append(
-                Identity(
-                    name=label.text,
-                    rect=label.rect,
-                    automation_id="visual label",
-                    visual=True,
-                    standalone=True,
-                    visual_frame=(*origin, *frame.size),
-                    pixel_checkbox=box,
-                    window_region=self._window_region(label.rect, origin, frame.size),
-                )
+            ident = Identity(
+                name=label.text,
+                rect=label.rect,
+                automation_id="visual label",
+                visual=True,
+                standalone=True,
+                visual_frame=(*origin, *frame.size),
+                pixel_checkbox=box,
+                window_region=self._window_region(label.rect, origin, frame.size),
             )
+            items.append((ident, label.above))
         check_owner()
         self._check_window(info.hwnd)
         # No partial overview can authorize input. The ordinary visual click
         # path must still re-find this exact caption, shape and starting state.
-        return [row for item in items for row in self._visual_resource(info, item)]
+        rows = []
+        for item, above in items:
+            row = self._visual_resource(info, item)[0]
+            if (
+                not words
+                and above
+                and not looks_secret(above)
+                and not re.search(r"\d{4}", above)
+            ):
+                row.properties["text_above"] = above
+                row.content.append("text_above")
+            rows.append(row)
+        return rows
 
     def _visual_list(self, info, words, *, icon=False, menu=False):
         ident = self._visual_match(info, " ".join(words), icon=icon, menu=menu)
@@ -3967,6 +4031,17 @@ class ControlProvider(Provider):
                     content=list(CONTENT_PROPERTIES),
                 )
             )
+        # Include drawn settings in sparse inventories so the planner can
+        # discover unfamiliar labels without guessing their names. For dense
+        # windows, only inspect pixels after a targeted lookup misses.
+        if (
+            ((words and not out) or (not words and len(rows) <= 12))
+            and not tab_lookup
+            and not chromium
+            and not self.title_bar_only
+            and info.app != "managedchrome"
+        ):
+            self._mixed_rects = _mixed_control_rects(rows)
         return out
 
     def _day_buttons(self, hwnd, rows):

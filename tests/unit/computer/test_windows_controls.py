@@ -2067,6 +2067,140 @@ def test_checkbox_retry_requires_matching_fragment_and_geometry(monkeypatch, cas
     assert next(passes, None) is None
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "drawn",
+        "native",
+        "caption",
+        "glyph",
+        "secret",
+        "invalid",
+        "no frame",
+        "list",
+        "dense",
+    ],
+)
+def test_mixed_window_keeps_native_regions_authoritative(monkeypatch, case):
+    from gaia.computer.providers.windows import visual
+
+    provider, _, seen = _window_ocr(monkeypatch)
+    rows = [
+        (
+            n,
+            Identity(control_type=c.BUTTON, automation_id=key, rect=(300, 20, 320, 40)),
+            {},
+        )
+        for n, key in enumerate(("Minimize-Restore", "Close"), 1)
+    ]
+    if case == "no frame":
+        rows.clear()
+    rect = {
+        "caption": (197, 80, 245, 104),
+        "glyph": (160, 80, 184, 104),
+        "invalid": (0, 0, 0, 0),
+    }.get(case, (300, 60, 350, 86))
+    item = Identity(
+        name="Grid" if case == "native" else "Preview",
+        control_type=c.BUTTON,
+        rect=rect,
+        is_password=case == "secret",
+    )
+    rows.append((3, item, {"enabled": False}))
+    if case == "dense":
+        rows.extend((n, item, {}) for n in range(4, 14))
+    monkeypatch.setattr(provider, "_com", lambda fn: (1, rows))
+
+    def capture(hwnd):
+        seen.append(hwnd)
+        return _draw_checkbox("off"), (100, 20)
+
+    monkeypatch.setattr(visual, "capture", capture)
+    label = visual.Label("Grid", (196, 80, 240, 104), True, "Layout")
+    monkeypatch.setattr(
+        visual, "checkbox_labels", lambda *_: [(label, (60, 60, 24, 24, 0))]
+    )
+    query = "app" if case in ("list", "dense") else "app Grid"
+    results = provider.find("control", query)
+    if case == "drawn":
+        assert len(results) == 1
+        assert results[0].properties["checked"] is False
+        assert "text_above" not in results[0].properties
+        assert results[0].actions == ["click"]
+        rows.clear()
+        assert not provider.find("control", "app Grid")
+    elif case == "list":
+        assert len(results) == len(rows) + 1
+        assert results[-1].name == "Grid"
+        assert results[-1].properties["role"] == "checkbox"
+        assert "enabled" not in results[-1].properties
+        assert results[-1].properties["text_above"] == "Layout"
+        assert "text_above" in results[-1].content
+        assert results[-1].properties["checked"] is False
+    elif case in ("native", "dense"):
+        assert results
+        assert all(r.properties.get("source") != "window image" for r in results)
+    else:
+        assert not results
+    assert seen == ([10] if case in ("drawn", "caption", "glyph", "list") else [])
+
+
+@pytest.mark.parametrize("case", ["aligned", "small", "other column", "ambiguous"])
+def test_checkbox_context_uses_nearby_text_from_same_frame(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    def word(name, x, y, h):
+        return [(name, SimpleNamespace(x=x, y=y, width=44, height=h))]
+
+    frame = _draw_checkbox("off")
+    lines = [
+        word("Grid", 96, 60, 24),
+        word(
+            "Layout",
+            220 if case == "other column" else 55,
+            5,
+            12 if case == "small" else 24,
+        ),
+    ]
+    if case == "ambiguous":
+        lines.append(word("Editor", 55, 30, 24))
+    monkeypatch.setattr(visual, "_lines", lambda image: (lines, frame.size))
+    [(label, _)] = visual.checkbox_labels(frame, (150, 35))
+    assert label.text == "Grid"
+    assert label.above == ("Layout" if case == "aligned" else "")
+
+
+@pytest.mark.parametrize("case", ["column", "gap", "shift", "divider", "next heading"])
+def test_checkbox_heading_stops_at_group_boundary(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    frame = _draw_checkbox("off")
+    x = 110 if case == "shift" else 60
+    y = 166 if case == "gap" else 126
+    frame.paste(frame.crop((60, 60, 84, 84)), (x, y))
+
+    def word(text, left, top, height):
+        return [(text, SimpleNamespace(x=left, y=top, width=48, height=height))]
+
+    lines = [
+        word("Layout", 55, 5, 24),
+        word("Grid", 96, 60, 18),
+        word("Snap", x + 36, y, 18),
+    ]
+    if case == "divider":
+        lines.append(word("Other", 62, 96, 12))
+    elif case == "next heading":
+        lines.append(word("Tools", 62, 94, 24))
+    monkeypatch.setattr(visual, "_lines", lambda image: (lines, frame.size))
+    actual = {l.text: l.above for l, _ in visual.checkbox_labels(frame, (100, 20))}
+    second = {"column": "Layout", "next heading": "Tools"}.get(case, "")
+    assert actual == {"Grid": "Layout", "Snap": second}
+
+
 def _window_ocr(monkeypatch):
     from types import SimpleNamespace
 
