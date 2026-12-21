@@ -1469,6 +1469,21 @@ TEST(ComputerUseAgentTest, CalculatorChecksAllTargetsAndStopsAtUnconfirmedInput)
     }
 }
 
+TEST(ComputerUseAgentTest, SpokenFareCalendarCentersDepartureRangeAndPreservesStay) {
+    const std::string route = "Search Google Flights for cheap round trips from Seattle to Las Vegas. I can leave ";
+    const std::string ask = route + "February 6th through 10th, 2027, and stay five nights. Compare the calendar prices.";
+    EXPECT_EQ(gridSearchDates(ask), "2027-02-08 2027-02-13");
+    EXPECT_TRUE(gridRangeComparison(ask));
+    EXPECT_TRUE(needsGridObservation({{"operation", "open"}, {"query", "Google Flights"}}, ask));
+    EXPECT_EQ(gridSearchDates(route + "Dec 28 through Dec 31, 2027. Five nights. Use the fare calendar."),
+              "2027-12-29 2028-01-03");
+    for (const auto* range : {"Feb 26 through 30, 2027", "Feb 10 through 6, 2027", "Feb 6 through 14, 2027",
+                              "Feb 6 through Mar 7, 2027", "Feb 6 through 10", "Feb 6 to 10, 2027",
+                              "Feb 6 through 10, 2027 returning Feb 12"})
+        EXPECT_TRUE(gridSearchDates(route + range + ". Five nights. Show calendar prices.").empty()) << range;
+    EXPECT_TRUE(gridSearchDates(route + "Feb 6 through 10, 2027. Five nights. Skip calendar prices.").empty());
+}
+
 TEST(ComputerUseAgentTest, CenterGridOnExplicitDateAcrossMonthAndYearBoundaries) {
     const std::string ask = "Compare five-night trips in the date grid. I can leave two days either side of ";
     EXPECT_EQ(gridSearchDates(ask + "February 8, 2027."), "2027-02-08 2027-02-13");
