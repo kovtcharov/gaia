@@ -776,13 +776,17 @@ class AppSession:
         if "_turn" in request:
             self.check_cheapest = request.get("_check_cheapest") is True
         op = request.get("operation")
-        if op == "weekend_fares":
-            from gaia.computer.providers.windows.weekends import WeekendSearch
+        if op in ("weekend_fares", "month_fares"):
+            from gaia.computer.providers.windows.weekends import (
+                FlexibleMonthSearch,
+                WeekendSearch,
+            )
 
+            search = FlexibleMonthSearch if op == "month_fares" else WeekendSearch
             if request.get("_index") == 0:
-                self.weekends = WeekendSearch(request)
-            if not self.weekends:
-                raise Refused("Start a new weekend comparison.")
+                self.weekends = search(request)
+            if type(self.weekends) is not search:
+                raise Refused("Start a new fare comparison.")
             return self.weekends.step(self, request, approval)
         query = request.get("query", "")
         offset = request.get("offset", 0)
