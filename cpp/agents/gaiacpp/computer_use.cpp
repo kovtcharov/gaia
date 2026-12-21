@@ -1415,6 +1415,18 @@ static std::string comparisonText(const std::string& request) {
     return std::regex_replace(detail::lowerAscii(request), booking, "");
 }
 
+// Some models enumerate every date pair in one open call. Accept only
+// an exact enumeration of the user's fixed-stay window, never extra text.
+std::string singleGridSearch(const std::string& request, const std::string& value) {
+    if (request.size() > 512 || value.size() <= 32 || value.size() > 120) return value;
+    const auto trips = listingTrips(comparisonText(request), true);
+    if (trips.empty()) return value;
+    std::string expected = value.substr(0, 10);
+    for (const auto& pair : trips)
+        expected += " " + pair[0].get<std::string>() + " " + pair[1].get<std::string>();
+    return expected == value ? value.substr(0, 10) : value;
+}
+
 json gridListingPlan(const std::string& request, const json& page) {
     if (request.size() > 512 || !page.contains("flight_search")) return {};
     const auto trips = listingTrips(comparisonText(request), true);

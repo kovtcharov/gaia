@@ -1781,6 +1781,17 @@ TEST(ComputerUseAgentTest, ListingReplyUsesOnlyTheImmediatelyPrecedingVerifiedGr
     }
 }
 
+TEST(ComputerUseAgentTest, DictatedGridAcceptsOnlyExactEnumerationOfRequestedTrips) {
+    const std::string request = "Compare five night trips from Seattle to Las Vegas leaving February 6-8, 2027. "
+                                "Check the Google Flights date grid. Don't book anything.";
+    const std::string pairs = "SEA to LAS 2027-02-06 2027-02-11 2027-02-07 2027-02-12 2027-02-08 2027-02-13";
+    EXPECT_EQ(singleGridSearch(request, pairs), "SEA to LAS");
+    EXPECT_EQ(gridSearchDates(request), "2027-02-07 2027-02-12");
+    for (const auto& bad : {pairs + " extra", pairs.substr(0, 54), pairs.substr(0, pairs.size() - 1) + "4"})
+        EXPECT_EQ(singleGridSearch(request, bad), bad);
+    EXPECT_EQ(singleGridSearch("Open Google Flights", pairs), pairs);
+}
+
 TEST(ComputerUseAgentTest, CenteredCalendarChecksBothAxesOnlyWhileVerifiedAndBlank) {
     const std::string ask = "Search Google Flights for cheap round trips from Seattle to Las Vegas. "
         "I can leave February 6 through 10, 2027, and stay five nights. Compare the calendar prices.";
