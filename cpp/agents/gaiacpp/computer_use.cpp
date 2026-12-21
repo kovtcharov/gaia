@@ -1436,7 +1436,7 @@ bool finishListingRange(const json& trips, const json& prior, const json& params
         const auto label = step % 2 ? "Return next day arrow" : next;
         json read = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "arrow"},
                      {"_turn", params.at("_turn")}};
-        auto fresh = dispatch(read);
+        auto fresh = gridArrowReference(page, label).empty() ? dispatch(read) : page;
         if (!matches(fresh, dates) || stop()) break;
         ref = gridArrowReference(fresh, label);
         if (ref.empty()) break;
@@ -1454,15 +1454,22 @@ std::string listingRangeAnswer(const json& trips, const json& page) {
     const auto& prices = page.at("listing_prices_usd");
     if (!prices.is_array() || prices.empty() || prices.size() > trips.size()) return {};
     int best = 1000000;
-    std::string rows;
+    std::string rows, winners;
+    auto display = [](const std::string& iso) {
+        static const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+        return std::string(months[std::stoi(iso.substr(5, 2)) - 1]) + " " +
+               std::to_string(std::stoi(iso.substr(8, 2))) + ", " + iso.substr(0, 4);
+    };
     for (size_t i = 0; i < prices.size(); ++i) {
         if (!prices[i].is_number_integer() || prices[i] <= 0 || prices[i] > 999999) return {};
-        best = std::min(best, prices[i].get<int>());
-        rows += "\n- " + trips[i][0].get<std::string>() + " to " + trips[i][1].get<std::string>() +
-                " for $" + prices[i].dump();
+        const auto dates = display(trips[i][0].get<std::string>()) + " to " + display(trips[i][1].get<std::string>());
+        const int fare = prices[i].get<int>();
+        if (fare < best) { best = fare; winners = dates; }
+        else if (fare == best) winners += " and " + dates;
+        rows += "\n- " + dates + " for $" + prices[i].dump();
     }
     const auto summary = prices.size() == trips.size()
-        ? "The lowest visible round-trip listing was $" + std::to_string(best) + "."
+        ? "The lowest visible round-trip listing was $" + std::to_string(best) + " for " + winners + "."
         : "I verified " + std::to_string(prices.size()) + " of " + std::to_string(trips.size()) +
           " trips before the dates or fares could no longer be verified. I couldn't establish the lowest across all dates.";
     return summary + " These are individual Google Flights listings. The Cheapest tab may show different fares.\n" + rows;
