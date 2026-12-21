@@ -58,23 +58,56 @@ def objects(binary):
         xs, ys = zip(*component)
         l, t = max(0, (min(xs) - 1) * w // nx), max(0, (min(ys) - 1) * h // ny)
         r, b = min(w, (max(xs) + 2) * w // nx), min(h, (max(ys) + 2) * h // ny)
-        box = binary.crop((l, t, r, b)).getbbox()
-        if box:
-            a, c, d, e = box
-            if min(d - a, e - c) >= 64:
-                yield l + a, t + c, l + d, t + e
+        # The padded crop can include a sliver of a neighboring object.
+        # Only extend the bounds through contiguous occupied rows/columns
+        # around the coarse component, never across a gap.
+        cols, rows = binary.crop((l, t, r, b)).getprojection()
+        a, d = occupied_span(cols)
+        c, e = occupied_span(rows)
+        if min(d - a, e - c) >= 64:
+            yield l + a, t + c, l + d, t + e
 
 
-def target(frame, color):
-    binary = mask(frame, color)
-    boxes = list(objects(binary))
-    if len(boxes) != 1:
-        raise Refused(
-            "Multiple matching canvas objects."
-            if boxes
-            else "No matching canvas object."
-        )
-    box = boxes[0]
+def occupied_span(projection):
+    middle = len(projection) // 2
+    left = right = middle
+    while left > 0 and projection[left - 1]:
+        left -= 1
+    while right < len(projection) and projection[right]:
+        right += 1
+    return left, right
+
+
+def select(binary, boxes, shape, position):
+    if not boxes:
+        raise Refused("No matching canvas object.")
+    matches = [box for box in boxes if shape_matches(binary.crop(box), shape)]
+    if not matches:
+        raise Refused("The object does not match the requested shape.")
+    if position:
+        axes = {
+            "leftmost": (0, 1),
+            "rightmost": (0, -1),
+            "topmost": (1, 1),
+            "bottommost": (1, -1),
+        }
+        if position not in axes:
+            raise Refused("Use leftmost, rightmost, topmost or bottommost.")
+        axis, sign = axes[position]
+        # Require unambiguous separation, not a few pixels of misalignment.
+        matches.sort(key=lambda b: sign * (b[axis] + b[axis + 2]))
+        first = matches[0]
+        for other in matches[1:]:
+            a, b = (first, other) if sign == 1 else (other, first)
+            # Both edges must agree on the order. This allows staggered rows
+            # without treating a larger object or snap jitter as a clear lead.
+            margin = max(8, min(a[axis + 2] - a[axis], b[axis + 2] - b[axis]) // 16)
+            if min(b[i] - a[i] for i in (axis, axis + 2)) < margin:
+                raise Refused("Multiple matching canvas objects.")
+        matches = [first]
+    if len(matches) != 1:
+        raise Refused("Multiple matching canvas objects.")
+    box = matches[0]
     l, t, r, b = box
     x, y = (l + r) // 2, (t + b) // 2
     tile = binary.crop(box)
@@ -84,6 +117,25 @@ def target(frame, color):
     ):
         raise Refused("The object's center is not solid enough to drag.")
     return box, tile
+
+
+def target(frame, color):
+    binary = mask(frame, color)
+    return select(binary, list(objects(binary)), "object", "")
+
+
+def interior_digest(frame, box):
+    # A transfer of selection can repaint handles along the old outline.
+    # Compare the exact same interior coordinates across both frames.
+    l, t, r, b = box
+    return hashlib.sha256(frame.crop((l + 6, t + 6, r - 6, b - 6)).tobytes()).digest()
+
+
+def peers(frame, boxes, selected):
+    """Bind all other large same-color components to their window-local pixels."""
+    return tuple(
+        (box, interior_digest(frame, box)) for box in sorted(boxes) if box != selected
+    )
 
 
 def shape_matches(tile, shape):
@@ -109,16 +161,19 @@ def shape_matches(tile, shape):
     )
 
 
-def identify(frame, origin, color, shape="object"):
+def identify(frame, origin, color, shape="object", position=""):
     from gaia.computer.providers.windows.controls import Identity
 
-    box, tile = target(frame, color)
-    if not shape_matches(tile, shape):
-        raise Refused("The object does not match the requested shape.")
+    binary = mask(frame, color)
+    boxes = list(objects(binary))
+    box, _ = select(binary, boxes, shape, position)
+    qualifier = position + " " if position else ""
     x, y = origin
     l, t, r, b = box
     return Identity(
-        name=f"Move {color} {shape}",
+        name=f"Move {qualifier}{color} {shape}",
+        object_position=position,
+        object_peers=peers(frame, boxes, box),
         object_shape=shape,
         visual=True,
         canvas=True,
@@ -129,9 +184,9 @@ def identify(frame, origin, color, shape="object"):
     )
 
 
-def locate(provider, info, color, shape="object"):
+def locate(provider, info, color, shape="object", position=""):
     frame, origin, check = provider._capture_window(info)
-    item = identify(frame, origin, color, shape)
+    item = identify(frame, origin, color, shape, position)
     check()
     return item
 
@@ -140,6 +195,7 @@ def validate(item, live):
     if (
         item.in_visual_frame(live.visual_frame).rect != live.rect
         or item.object_digest != live.object_digest
+        or item.object_peers != live.object_peers
     ):
         raise Refused("The object changed. Inspect the window again.")
 
@@ -176,21 +232,33 @@ def plan(image, box, direction):
     return (x, y), (x + dx, y + dy)
 
 
-def displacement(frame, color, box, tile, delta):
+def displacement(frame, color, box, tile, delta, stationary=()):
     from PIL import ImageChops
 
     try:
-        actual, changed = target(frame, color)
+        binary = mask(frame, color)
+        boxes = list(objects(binary))
+        if len(boxes) != len(stationary) + 1:
+            return None
+        for prior, digest in stationary:
+            nearby = [
+                b for b in boxes if all(abs(x - y) <= 1 for x, y in zip(prior, b))
+            ]
+            if len(nearby) != 1 or interior_digest(frame, prior) != digest:
+                return None
+            boxes.remove(nearby[0])
+        actual, changed = select(binary, boxes, "object", "")
     except Refused:
         return None
-    # Editors can snap to a grid. Permit a small offset along the drag axis
+    # A directional nudge can snap to a nearby grid or alignment guide.
+    # Permit up to a quarter step along the requested axis (at most 16 px)
     # while independently checking for resize, lateral motion and shape change.
     if any(abs(a - b) > 3 for a, b in zip(tile.size, changed.size)):
         return None
     shift = tuple(
         round((actual[i] + actual[i + 2] - box[i] - box[i + 2]) / 2) for i in (0, 1)
     )
-    if any(abs(a - b) > min(10, max(3, abs(b) * 0.12)) for a, b in zip(shift, delta)):
+    if any(abs(a - b) > min(16, max(3, abs(b) * 0.25)) for a, b in zip(shift, delta)):
         return None
     diff = ImageChops.difference(tile, changed.resize(tile.size))
     if (
@@ -212,7 +280,7 @@ def move(provider, hwnd, item, direction):
     window = win.window_frame(hwnd)
     image, origin, owner = provider._capture_window(info)
     color = item.object_color
-    live = identify(image, origin, color, item.object_shape)
+    live = identify(image, origin, color, item.object_shape, item.object_position)
     validate(item, live)
     box = tuple(a - b for a, b in zip(live.rect, origin * 2))
     tile = mask(image.crop(box), color)
@@ -236,7 +304,7 @@ def move(provider, hwnd, item, direction):
         owner()
         current, pos = visual.capture(hwnd)
         owner()
-        shift = displacement(current, color, box, tile, delta)
+        shift = displacement(current, color, box, tile, delta, item.object_peers)
         if (
             pos != origin
             or current.size != image.size

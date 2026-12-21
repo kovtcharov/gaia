@@ -237,7 +237,7 @@ function knownApp(target: unknown) {
 // not echo control labels, app contents or raw gesture coordinates.
 function objectMotion(args: Record<string, unknown>) {
     if (args.operation !== 'drag' || typeof args.control !== 'string'
-        || !/^Move (?:red|orange|yellow|green|blue|purple|pink|cyan) (?:object|shape|block|tile|card|ellipse|oval|circle|rectangle|square) \[[0-9a-f]{12}\]$/.test(args.control)) return;
+        || !/^Move (?:(?:leftmost|rightmost|topmost|bottommost) )?(?:red|orange|yellow|green|blue|purple|pink|cyan) (?:object|shape|block|tile|card|ellipse|oval|circle|rectangle|square) \[[0-9a-f]{12}\]$/.test(args.control)) return;
     const direction = args.value;
     if (direction !== 'left' && direction !== 'right' && direction !== 'up' && direction !== 'down') return;
     return {
