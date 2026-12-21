@@ -5934,6 +5934,31 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         if (args.is_object() && args.contains("operation") && args.at("operation") == "find")
             return "I skipped the app lookup as requested.";
     }
+    // A failed read after a confirmed input must not hide that input or
+    // encourage another attempt. Never infer the intended effect from a click.
+    if (error.is_string() && !result.contains("unconfirmed_change")) {
+        const auto& reason = error.get_ref<const std::string&>();
+        const bool labels = reason == "No readable short labels in the window image.";
+        if (labels || reason.find("The local image reader ") == 0 ||
+            reason.find("Could not reach the local image reader") == 0 ||
+            reason.find("No local image reader") == 0) {
+            const auto& calls = turnToolCalls();
+            for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
+                if (it->name != "pc_app" || !it->args.is_object() || !it->args.contains("operation")) break;
+                const auto& op = it->args.at("operation");
+                if (op == "controls" || op == "find") continue;
+                if (!it->succeeded || (op != "click" && op != "drag" && op != "press")) break;
+                const auto receipt = json::parse(it->output, nullptr, false);
+                if (!receipt.is_object() || receipt.contains("error") ||
+                    !receipt.contains("confirmed") || receipt.at("confirmed") != true ||
+                    !receipt.contains("action") || receipt.at("action") != op) break;
+                const std::string sent = op == "click" ? "I clicked" :
+                                         op == "drag" ? "I dragged" : "I pressed the control";
+                return sent + (labels ? ", but I couldn't read the window labels to verify the result."
+                                      : ", but the local image reader couldn't verify the result.");
+            }
+        }
+    }
     if (error == "No readable short labels in the window image.")
         return "I couldn't read any labels in that window.";
     if (!screenshotClickLabel(turnRequest()).empty() && error.is_string()) {
