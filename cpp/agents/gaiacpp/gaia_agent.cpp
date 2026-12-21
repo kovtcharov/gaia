@@ -4880,6 +4880,7 @@ std::string GaiaAgent::completedToolAnswer() const {
             return kListingOffer;
         const auto summary = listingRangeAnswer(currentListingTrips(), page);
         if (!summary.empty()) return summary;
+    }
     if (last.args.value("operation", "") == "settings_search") {
         auto page = json::parse(last.output, nullptr, false);
         const auto topic = settingsSearch(turnRequest());
