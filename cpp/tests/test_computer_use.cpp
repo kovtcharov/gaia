@@ -1782,10 +1782,17 @@ TEST(ComputerUseAgentTest, CenteredCalendarChecksBothAxesOnlyWhileVerifiedAndBla
     const json blank = {{"app", "app:managedchrome"}, {"address", grid}, {"confirmed", true}, {"calendar_status", "loading"},
         {"visible_date_ranges", {{"departures", "Feb 5 to Feb 11"}, {"returns", "Feb 10 to Feb 16"}}},
         {"results", json::array({row(right)})}};
-    for (int fault = 0; fault <= 12; ++fault) {
+    for (int fault = 0; fault <= 17; ++fault) {
         auto before = prior, page = blank;
+        before["flight_search"].update({{"from", "Seattle SEA"}, {"to", "Las Vegas LAS"}, {"trip", "Round trip"}});
         std::string request = ask;
         if (!fault) request = "What's the cheapest five-night trip from Seattle to Vegas if I can leave Feb 6 through 10, 2027? Check the Google Flights date grid.";
+        if (fault >= 13) request = "Compare five-night trips from Seattle to Las Vegas leaving February 6 through 10, 2027 "
+                                   "on the Google Flights date grid. Show me each price. Don't book anything.";
+        if (fault == 14) request += " Only use the grid.";
+        if (fault == 15) request += " Don't scroll.";
+        if (fault == 16) before["flight_search"].erase("to");
+        if (fault == 17) request += " Ask before opening listings.";
         if (fault == 1) request += " Don't scroll.";
         if (fault == 2) before["flight_search"]["dates_iso"][1] = "2027-02-14";
         if (fault == 3) page["visible_date_ranges"]["departures"] = "Feb 4 to Feb 10";
@@ -1822,11 +1829,14 @@ TEST(ComputerUseAgentTest, CenteredCalendarChecksBothAxesOnlyWhileVerifiedAndBla
             if (fault == 9) next["observation_error"] = "User resumed";
             return next;
         };
-        EXPECT_EQ(checkCenteredGrid(request, before, params, page, send, [&] { return fault == 10 && calls; }), fault == 0);
-        EXPECT_EQ(calls, fault == 0 ? 2 : (fault <= 5 || fault > 10) ? 0 : 1) << fault;
+        const bool complete = fault == 0 || fault == 13 || fault == 16;
+        EXPECT_EQ(checkCenteredGrid(request, before, params, page, send, [&] { return fault == 10 && calls; }), complete) << fault;
+        EXPECT_EQ(calls, complete ? 2 : (fault <= 5 || fault > 10) ? 0 : 1) << fault;
+        EXPECT_EQ(page.contains("listing_search"), fault == 0 || fault == 13) << fault;
+        if (page.contains("listing_search")) EXPECT_EQ(page.at("listing_search"), "SEA to LAS 2027-02-06 2027-02-11");
         EXPECT_LE(reads, 2);
         if (fault == 12) EXPECT_EQ(page.at("calendar").at("visible_pairs"), 48);
-        EXPECT_EQ(page.contains("centered_grid_pending"), fault == 0);
+        EXPECT_EQ(page.contains("centered_grid_pending"), complete);
         if (fault == 7) EXPECT_EQ(page.at("calendar").at("visible_pairs"), 48);
     }
 }

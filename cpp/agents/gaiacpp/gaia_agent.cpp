@@ -1757,7 +1757,7 @@ void GaiaAgent::registerTools() {
                         throw std::invalid_argument("Use JFK to LAX format with optional departure and return YYYY-MM-DD dates.");
                     // Bind the initial search before approval. A route-only
                     // model call would otherwise open Chrome's default dates.
-                    if (turnToolCalls().empty() && !options_.scheduledDesktop) {
+                    if (turnToolCalls().size() == listingStart_ && !options_.scheduledDesktop) {
                         const auto trips = currentListingTrips();
                         const auto dates = trips.empty() ? gridSearchDates(turnRequest()) :
                             trips[0][0].get<std::string>() + " " + trips[0][1].get<std::string>();
@@ -2004,12 +2004,15 @@ void GaiaAgent::registerTools() {
                     params["_grid_view"] = true;
                 const auto trips = !options_.scheduledDesktop && !lookupOnly && !gridOnly &&
                     (flightOpen || (managed && args.at("operation") == "click")) ? currentListingTrips() : json{};
-                if (flightOpen && !trips.empty()) params["_day_arrows"] = true;
+                if (flightOpen && !trips.empty()) {
+                    params.erase("_grid_view");
+                    params["_day_arrows"] = true;
+                }
                 params.erase("_listing_origin");
-                if (flightOpen && !listingReply_.empty() && turnToolCalls().empty())
+                if (flightOpen && !listingReply_.empty() && turnToolCalls().size() == listingStart_)
                     params["_listing_origin"] = listingReply_.at("origin");
                 params.erase("_listing_target");
-                if (managed && trips.size() >= 2 && args.at("operation") == "click" && turnToolCalls().size() == 1) {
+                if (managed && trips.size() >= 2 && args.at("operation") == "click" && turnToolCalls().size() == listingStart_ + 1) {
                     const auto& prior = turnToolCalls().back();
                     if (prior.succeeded && prior.name == "pc_app" && prior.args.value("operation", "") == "open") {
                         const auto page = json::parse(prior.output, nullptr, false);
@@ -2160,10 +2163,17 @@ void GaiaAgent::registerTools() {
                 }
                 if (navigate && result.contains("calendar_status") && turnToolCalls().size() == 1) {
                     const auto& prior = turnToolCalls().front();
+                    const auto opened = json::parse(prior.output, nullptr, false);
                     if (prior.succeeded && prior.name == "pc_app" && prior.args.value("operation", "") == "open" &&
-                        checkCenteredGrid(turnRequest(), json::parse(prior.output, nullptr, false), params, result,
+                        checkCenteredGrid(turnRequest(), opened, params, result,
                             [&](const json& step) { return pipe->sendRequest("app.dispatch", step).at("result"); },
-                            [&] { return isCancelled() || (unattendedCheck_ && unattendedCheck_()); })) return result;
+                            [&] { return isCancelled() || (unattendedCheck_ && unattendedCheck_()); })) {
+                        if (result.contains("listing_search")) {
+                            listingReply_ = gridListingPlan(turnRequest(), opened);
+                            listingStart_ = turnToolCalls().size() + 1;
+                        }
+                        return result;
+                    }
                 }
                 // Show the exact arguments for a lone empty search field.
                 // The model must still choose to type and supply the live ID.
@@ -4679,9 +4689,9 @@ json GaiaAgent::nativeToolSchemas() const {
     const bool datedGrid = flightLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop &&
         !requestedFlightRefresh(request) && !observeDesktopControls(request) &&
         !gridViewOnly(request) && newDatedGrid(request);
-    if (datedGrid || (flightLookup_ && !currentListingTrips().empty() && turnToolCalls().size() <= 1)) {
+    if (datedGrid || (flightLookup_ && !currentListingTrips().empty() && turnToolCalls().size() <= listingStart_ + 1)) {
         std::string ref;
-        if (!turnToolCalls().empty()) {
+        if (turnToolCalls().size() > listingStart_) {
             const auto& last = turnToolCalls().back();
             if (last.name != "pc_app" || !last.succeeded || last.args.value("operation", "") != "open") return schemas;
             ref = gridArrowReference(json::parse(last.output, nullptr, false), "Departure next day arrow");
@@ -4990,11 +5000,12 @@ std::string GaiaAgent::completedToolAnswer() const {
     if (!last.succeeded || last.name != "pc_app" || !last.args.is_object()) return {};
     if (last.args.value("operation", "") == "click" && last.args.value("app", "") == "app:managedchrome") {
         const auto page = json::parse(last.output, nullptr, false);
-        if (page.is_object() && page.value("centered_grid_pending", false) && gridButton(last.args.value("control", "")) &&
+        if (!listingStart_ && page.is_object() && page.value("centered_grid_pending", false) && gridButton(last.args.value("control", "")) &&
             gridRangeComparison(turnRequest()) && !pendingGridAnswer(last.args, page, false).empty())
             return kListingOffer;
         const auto summary = listingRangeAnswer(currentListingTrips(), page);
-        if (!summary.empty()) return summary;
+        if (!summary.empty()) return listingStart_
+            ? "The date grid didn't load, so I checked individual listings.\n\n" + summary : summary;
     }
     if (last.args.value("operation", "") == "settings_search") {
         auto page = json::parse(last.output, nullptr, false);
@@ -5407,6 +5418,7 @@ void GaiaAgent::onTurnStart() {
             [this](const auto& item) { return skills_->isLoaded(item.first); });
     auto route = DesktopRoute::General;
     listingReply_ = {};
+    listingStart_ = 0;
     if (eligible) {
         if (!options_.scheduledDesktop && options_.webTools && tools().isEnabled("web_fetch"))
             listingReply_ = acceptedListingOffer(turnRequest(), priorMessages);

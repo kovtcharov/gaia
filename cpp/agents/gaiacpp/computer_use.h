@@ -127,6 +127,7 @@ bool checkCenteredGrid(const std::string& request, const json& prior, const json
                        const std::function<json(const json&)>& dispatch, const std::function<bool()>& stop);
 // Explicit listing comparisons, independent of the optional fare grid.
 json listingRange(const std::string& request);
+json gridListingPlan(const std::string& request, const json& page);
 struct Message;
 inline constexpr char kListingOffer[] =
     "Google Flights showed the dates but no calendar prices after I checked both directions. "

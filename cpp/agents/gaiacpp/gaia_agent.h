@@ -658,6 +658,7 @@ private:
     std::atomic<bool> settingsLookup_{false};
     std::atomic<bool> flightLookup_{false};
     json listingReply_;
+    size_t listingStart_ = 0;
     json currentListingTrips() const;
     std::string completedToolAnswer() const override;
     std::string toolPauseAnswer(const std::string& name, const json& result) const override;
