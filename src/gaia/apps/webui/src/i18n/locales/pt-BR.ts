@@ -1229,6 +1229,7 @@ const messages: Messages = {
     'activity.flightPreview': 'Datas visualizadas',
     'activity.flightApply': 'Datas aplicadas',
     'activity.flightCheck': 'Voos consultados',
+    'activity.flightComparisonIssue': 'Problema ao comparar preços de ida e volta',
     'activity.flightComparing': 'Comparando tarifas de ida e volta',
     'activity.flightCompared': 'Tarifas de ida e volta comparadas',
     'activity.desktopPrices': 'Comparando preços no calendário',
