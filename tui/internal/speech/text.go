@@ -62,7 +62,22 @@ var namedRoute = regexp.MustCompile(`\(([A-Z])([A-Z])([A-Z])\)(?: *→ *| +to +)
 
 var plainRoute = regexp.MustCompile(`\b([A-Z][a-z]+) +([A-Z])([A-Z])([A-Z]) *→ *([A-Z][a-z]+(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +([A-Z])([A-Z])([A-Z])\b`)
 
+var flightHeader = regexp.MustCompile(`^Google Flights · ([A-Z])([A-Z])([A-Z]) to ([A-Z])([A-Z])([A-Z]) round trip · ([A-Z][a-z]{2}) (\d{4}) departures$`)
+var flightPrice = regexp.MustCompile(`^(` + dateLabel + ` to ` + dateLabel + `) — USD ([1-9][0-9]{0,5})( \(listing\))?$`)
+
 func spokenDates(text string) string {
+	if h := flightHeader.FindStringSubmatch(text); h != nil && monthNames[h[7]] != "" {
+		text = "Google Flights. " + strings.Join(h[1:4], " ") + " to " + strings.Join(h[4:7], " ") +
+			" round trip. Departures in " + monthNames[h[7]] + " " + h[8] + "."
+	}
+	text = strings.Replace(text, "trips (Thu–Sun or Fri–Mon).", "trips, Thursday to Sunday or Friday to Monday.", 1)
+	if p := flightPrice.FindStringSubmatch(text); p != nil {
+		text = p[1] + " for $" + p[2]
+		if p[3] != "" {
+			text += ", from the flight list"
+		}
+		text += "."
+	}
 	text = plainRoute.ReplaceAllString(text, "$1 $2 $3 $4 to $5 $6 $7 $8")
 	text = namedRoute.ReplaceAllString(text, "($1 $2 $3) to $4 ($5 $6 $7)")
 	text = trailingWeekday.ReplaceAllString(text, "$2, $1")
