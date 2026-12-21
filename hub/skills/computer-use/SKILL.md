@@ -38,6 +38,8 @@ For a tab move use controls with app name and query "tabs" first. Results are le
 
 To draw a Rectangle or Oval in Paint, inspect the shape by name, click only if off, then use controls query "canvas". Confirm the listed canvas names the right tool. Use drag once on that canvas reference with value "25,25 75,75" (start and end percentages of visible canvas, adjust to request). Report only pixel-verified success. Never retry an uncertain drag.
 
+In other drawing editors, use a visible blank sheet. Find and click the requested drawing tool first, unless already active. Then use pc_app controls query "canvas rectangle", "canvas oval" (Ellipse), or "canvas line" for the requested shape. Drag the returned canvas reference once using value "25,25 75,75" for a centered shape, adjusting percentages for placement. Verify the returned shape. A missing canvas, interrupted gesture or unverified result means stop. Never repeat a drag or use shell scripts for drawing.
+
 In LibreOffice Impress, use controls with query "Select a Template" to dismiss the active picker by its listed reference. To add a slide, query "Slide", expand the Slide menu, query "New Slide", then press New Slide Ctrl+M once. Its confirmed slide_number and slide_total verify insertion. Query "slide position" for a separate count. For a blank placeholder, use controls with query "slide title" or "slide body", then type the requested line on its returned reference. Look up each field separately immediately before editing it. Type already clicks and verifies the result. Never click first or repeat an uncertain edit.
 
 - When asked to open an app, call open directly with its name in query. Use find for discovery or ambiguous app names. Never launch just to inspect.
