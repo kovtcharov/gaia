@@ -1261,6 +1261,8 @@ const messages: Messages = {
     'activity.desktopPermission': 'بانتظار إذنك',
     'activity.desktopLookingFor': 'جارٍ البحث عن {app}',
     'activity.desktopLookedFor': 'تم البحث عن {app}',
+    'activity.desktopLayout': 'جارٍ التحقق من النوافذ المفتوحة',
+    'activity.desktopLayoutDone': 'تم التحقق من النوافذ المفتوحة',
     'activity.desktopFind': 'فحص التطبيقات المثبتة',
     'activity.desktopScreen': 'قراءة الشاشة',
     'activity.desktopClickUnconfirmed': 'تعذّر التحقق من النقرة',
