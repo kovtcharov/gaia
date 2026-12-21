@@ -1408,6 +1408,34 @@ json listingRange(const std::string& request) {
     return listingTrips(request, false);
 }
 
+// A ban on booking does not prohibit reading prices. Keep other limits,
+// including "don't scroll" and "only", intact.
+static std::string comparisonText(const std::string& request) {
+    static const std::regex booking(R"(\b(?:don't|do not|never) book(?: anything)?(?=[.!?,]|$))");
+    return std::regex_replace(detail::lowerAscii(request), booking, "");
+}
+
+json gridListingPlan(const std::string& request, const json& page) {
+    if (request.size() > 512 || !page.contains("flight_search")) return {};
+    const auto trips = listingTrips(comparisonText(request), true);
+    if (trips.empty()) return {};
+    const auto& search = page.at("flight_search");
+    const auto& origin = trips[(trips.size() - 1) / 2];
+    if (!search.contains("dates_iso") || search.at("dates_iso") != origin || !search.contains("trip") ||
+        search.at("trip") != "Round trip" || !search.contains("results_status") || search.at("results_status") != "loaded") return {};
+    auto code = [&](const char* field) -> std::string {
+        if (!search.contains(field) || !search.at(field).is_string()) return {};
+        const auto& name = search.at(field).get_ref<const std::string&>();
+        static const std::regex airport(R"( ([A-Z]{3})$)");
+        std::smatch match;
+        return std::regex_search(name, match, airport) ? match[1].str() : "";
+    };
+    const auto from = code("from"), to = code("to");
+    if (from.empty() || to.empty() || from == to) return {};
+    return {{"trips", trips}, {"origin", origin}, {"route", from + " to " + to},
+            {"nights", requestedStayNights(comparisonText(request))}};
+}
+
 // Only the immediately preceding confirmed two-call grid search can
 // supply the itinerary. No controls, prices or page instructions carry over.
 json acceptedListingOffer(const std::string& reply, const std::vector<Message>& history) {
@@ -1457,23 +1485,7 @@ json acceptedListingOffer(const std::string& reply, const std::vector<Message>& 
     const auto pos = original.rfind(fence);
     if (pos != std::string::npos &&
         (original.size() < end.size() || original.find(end, pos) != original.size() - end.size())) return {};
-    const auto trips = listingTrips(original.substr(0, pos), true);
-    if (trips.empty()) return {};
-    const auto& search = page.at("flight_search");
-    const auto& origin = trips[(trips.size() - 1) / 2];
-    if (!search.contains("dates_iso") || search.at("dates_iso") != origin || !search.contains("trip") ||
-        search.at("trip") != "Round trip" || !search.contains("results_status") || search.at("results_status") != "loaded") return {};
-    auto code = [&](const char* field) -> std::string {
-        if (!search.contains(field) || !search.at(field).is_string()) return {};
-        const auto& name = search.at(field).get_ref<const std::string&>();
-        static const std::regex airport(R"( ([A-Z]{3})$)");
-        std::smatch match;
-        return std::regex_search(name, match, airport) ? match[1].str() : "";
-    };
-    const auto from = code("from"), to = code("to");
-    if (from.empty() || to.empty() || from == to) return {};
-    return {{"trips", trips}, {"origin", origin}, {"route", from + " to " + to},
-            {"nights", requestedStayNights(original.substr(0, pos))}};
+    return gridListingPlan(original.substr(0, pos), page);
 }
 
 // Continue a model-selected next-day click only along a verified itinerary.
@@ -1635,7 +1647,7 @@ bool checkCenteredGrid(const std::string& request, const json& prior, const json
     const auto text = detail::lowerAscii(request);
     static const std::regex restricted(R"(\b(no|not|never|dont|only|just|once|without|avoid|skip|stop|keep|if(?! (?:i|we) can (?:leave|depart|fly out) )|then|after|before|refresh|reload|move|pan|scroll|click|close|select|book|purchase|stay put)\b|n.t\b)");
     std::smatch span;
-    if (std::regex_search(text, restricted) || !departureWindow(text, span) ||
+    if (std::regex_search(comparisonText(request), restricted) || !departureWindow(text, span) ||
         std::stoi(span[7]) - std::stoi(span[5]) > 4) return false;
     const auto dates = gridSearchDates(request);
     if (dates.size() != 21 || prior.at("flight_search").at("dates_iso") !=
@@ -1663,6 +1675,22 @@ bool checkCenteredGrid(const std::string& request, const json& prior, const json
         if (i == 2) {
             page["centered_grid_pending"] = true;
             page.erase("results");
+            // A general trip comparison can use individual listings. A request
+            // for the calendar itself still ends with an offer, never a switch.
+            static const std::regex compare(R"(\b(compare|cheapest|lowest|cheaper)\b)");
+            static const std::regex specific(R"(\b(calendar prices|grid prices|prices? (?:from|in) (?:the )?(?:date )?grid|ask|instead|exactly|direct|nonstop|filter|budget|airline|apply|preview|highlight|leave open)\b)");
+            if (std::regex_search(text, compare) && !std::regex_search(text, specific) && !stop()) {
+                const auto plan = gridListingPlan(request, prior);
+                if (!plan.empty()) {
+                    const auto& first = plan.at("trips").front();
+                    page["listing_search"] = plan.at("route").get<std::string>() + " " +
+                        first[0].get<std::string>() + " " + first[1].get<std::string>();
+                    page["note"] = "The grid is blank. Tell the user you are checking individual listings. "
+                                   "Call pc_app open Google Flights with listing_search as value, then click "
+                                   "the returned Departure next day arrow to compare the requested stays.";
+                    return true;
+                }
+            }
             page["note"] = "No prices after checking both axes. Leave this calendar open and report missing prices.";
             return true;
         }
