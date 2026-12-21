@@ -832,8 +832,19 @@ std::pair<std::string, std::string> documentPointerScope(const std::string& requ
     static const std::regex other(
         R"(\b(type|write|export|send|delete|email|download|upload|script|browser|terminal|shell|drag|scroll|paste|rename|copy|another window|other app|do not click|without clicking)\b)", std::regex::icase);
     std::smatch match;
-    if (!std::regex_match(request, match, scope) || std::regex_search(request, other)) return {};
-    return {match.str(2),match.str(1)};
+    if (std::regex_search(request, other)) return {};
+    if (std::regex_match(request, match, scope)) return {match.str(2),match.str(1)};
+
+    // A named app can have more than one document. Let the worker resolve
+    // the window or ask for clarification, never invent a document title.
+    static const std::regex table(
+        R"(^(?:please )?in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?), +(?:please )?(?:sort |(?:[a-z0-9 -]{1,80}selected[.,] +)?click (?:the )?sort )(?:[a-z0-9 .,?'-]+)$)",
+        std::regex::icase);
+    static const std::regex mixed(
+        R"(\b(launch|close|save|print|share|search|find|switch|run|edit|create|move|change|remove|browser|another|then open|and open)\b)",
+        std::regex::icase);
+    if (!std::regex_match(request, match, table) || std::regex_search(request, mixed)) return {};
+    return {match.str(1), {}};
 }
 
 // Treat a basename in an explicit observation request as a window title.
@@ -4257,7 +4268,10 @@ std::string GaiaAgent::getSystemPrompt() const {
                 }
                 return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                        safety + "\n==== SKILL: computer-use ====\n" + guide +
-                       "\nUse pc_app controls directly in " + doc.first + ". The window is already scoped. "
+                       "\nUse pc_app controls directly in " + doc.first +
+                       (doc.second.empty() ? ". Stop if multiple windows match. " : ". The window is already scoped. ") +
+                       "If the selection is ready, look up the exact button name and click once. "
+                       "After sorting, read the rows visually instead of searching for cell controls. "
                        "For tables start and finish with query 'visual question List visible row pairs in order'. "
                        "Use the exact returned app address and full control reference with brackets for actions. "
                        "Stop on unconfirmed input. Report only verified results in plain language.";
@@ -6009,6 +6023,13 @@ json GaiaAgent::currentListingTrips() const {
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
+    // A looser image question must not turn an incomplete table into a
+    // verified answer. Preserve the worker's actionable explanation.
+    if (error == "I couldn't verify the visible rows. Zoom in on one complete table and try again." ||
+        error == "I couldn't verify every row. Zoom in on the table." ||
+        error == "I couldn't verify every row. Zoom in on one table." ||
+        error == "Too much text to verify a ranking. Zoom in on one table.")
+        return error.get<std::string>();
     // A real takeover or OS prompt takes precedence over app-specific diagnostics.
     if (desktopInputError(error) && !result.contains("unconfirmed_change"))
         return options_.scheduledDesktop ? "I stopped because someone took control of the desktop." : kDesktopPause;
