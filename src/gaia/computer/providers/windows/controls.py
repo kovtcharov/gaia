@@ -2218,7 +2218,13 @@ class ControlProvider(Provider):
         menu = plan.words[:2] == ["visual", "menu"]
         overview = list(plan.words) == ["visual", "overview"]
         question = list(plan.words[:2]) == ["visual", "question"]
-        visual = question or overview or menu or icon or plan.words[:2] == ["visual", "label"]
+        visual = (
+            question
+            or overview
+            or menu
+            or icon
+            or plan.words[:2] == ["visual", "label"]
+        )
         if visual and len(open_) > 1:
             # Clock creates a separate XAML tooltip as the pointer arrives.
             # Only ignore it beside a single foreground application frame.
@@ -2235,7 +2241,11 @@ class ControlProvider(Provider):
             match = re.search(r"\bvisual\s+question\s+(.+)$", query, re.I)
             if len(open_) != 1 or open_[0].app == "managedchrome":
                 raise Refused("Choose one visible desktop app for the visual question.")
-            if not match or len(match[1]) > 240 or _words(match[1]) != list(plan.words[2:]):
+            if (
+                not match
+                or len(match[1]) > 240
+                or _words(match[1]) != list(plan.words[2:])
+            ):
                 raise Refused("Ask a short question about the window image.")
             return self._visual_question(open_[0], match[1])
         if overview:
@@ -2507,7 +2517,8 @@ class ControlProvider(Provider):
         match = re.fullmatch(
             r"(?:please )?(?:which|what) (tab|shape tool) is (?:currently )?"
             r"(?:selected|active) (?:in|on) (?:the )?[a-z0-9-]+(?: [a-z0-9-]+)? window[?.!]?",
-            question.strip(), re.I,
+            question.strip(),
+            re.I,
         )
         if not match:
             return None
@@ -2524,7 +2535,10 @@ class ControlProvider(Provider):
                 if state.get("offscreen") is not False:
                     continue
                 if tab:
-                    if item.control_type != TABITEM or state.get("selected") is not True:
+                    if (
+                        item.control_type != TABITEM
+                        or state.get("selected") is not True
+                    ):
                         continue
                 elif (
                     item.control_type != BUTTON
@@ -2844,7 +2858,9 @@ class ControlProvider(Provider):
             from gaia.computer.providers.windows import paint
 
             ident = self._com(lambda ui: paint.locate(ui, info.hwnd)[1])
-            gen, (n,) = self._table.register(info.hwnd, info.pid, info.class_name, [ident])
+            gen, (n,) = self._table.register(
+                info.hwnd, info.pid, info.class_name, [ident]
+            )
             return [
                 Resource(
                     control_address(info.hwnd, gen, n),
@@ -3440,7 +3456,9 @@ class ControlProvider(Provider):
                     raise Refused("Choose two tabs in the same window.")
             elif target_gen != gen:
                 raise Refused("The tabs changed. Inspect them again.")
-            return tabs.reorder(self, hwnd, ident, anchor, args.get("side"), target_hwnd)
+            return tabs.reorder(
+                self, hwnd, ident, anchor, args.get("side"), target_hwnd
+            )
         if action == "drag" and ident.canvas:
             from gaia.computer.providers.windows import paint
 
