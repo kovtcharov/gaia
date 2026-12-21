@@ -1081,14 +1081,13 @@ static bool departureWindow(const std::string& text, std::smatch& match) {
     // Dictation often supplies ordinals and omits a repeated month. "To"
     // could indicate the return date. A dictated day range may instead use
     // a dash, but only before an explicit year with a fixed stay length.
-    static const std::regex dashed(R"(\d{1,2} *(?:-|â[]) *\d{1,2},? 20\d\d)");
     static const std::regex window(std::string(R"(\b(?:leave|leaving|depart|departing|fly out) )") +
         "(?:(one|two|three|[123]) days? either side of " + month + " " + day +
         "|" + month + " " + day + "(?: through (?:" + month + " )?" +
-        R"(| *(?:-|\xE2\x80[\x93\x94]) *(?=\d{1,2},? 20\d\d\b))" + ")" + day + ")");
+        R"(| *(?:-|\xE2\x80[\x93\x94]) *(?=\d{1,2},? 20\d\d\b)))" + day + ")");
     static const std::regex conflict(R"(\b(not|never|except|exclude|avoid|can't|cannot|won't|instead|prefer|ideally|or|outside|also|all dates)\b)");
     return std::regex_search(text, match, window) && !std::regex_search(text, conflict) &&
-           (!std::regex_search(text, dashed) || requestedStayNights(text)) &&
+           (match[1].matched || match.str().find(" through ") != std::string::npos || requestedStayNights(text)) &&
            !std::regex_search(match.suffix().str(), window);
 }
 
