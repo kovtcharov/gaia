@@ -5061,6 +5061,13 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         result.contains("flight_search") && result.at("flight_search").contains("results_status") &&
         result.at("flight_search").at("results_status") == "error" && gridRangeComparison(turnRequest()))
         return "Google Flights returned a search error. I stopped because I couldn't verify all the requested prices.";
+    if (desktopLookup_ && !options_.scheduledDesktop &&
+        (error == "Windows did not bring the existing app to the front." ||
+         error == "The requested window is not in front." ||
+         error == "The app dialog changed before activation.")) {
+        if (const auto app = standaloneLaunch(turnRequest()); !app.empty())
+            return app + " is running, but I couldn't bring it to the front. I didn't open another window.";
+    }
     if (desktopLookup_ && !options_.scheduledDesktop && !settingsSearch(turnRequest()).empty()) {
         if (result.value("status", "") == "denied") return "I skipped the Settings search.";
         return "I couldn't verify the search in Windows Settings. I stopped without selecting a result.";
