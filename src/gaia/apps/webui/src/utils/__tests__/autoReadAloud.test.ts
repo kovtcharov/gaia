@@ -24,6 +24,19 @@ describe('automaticSpeech', () => {
         id: 1, type: 'tool', label: 'Tool', active: false, timestamp: 0, tool: 'pc_app',
         success: true, detail: JSON.stringify({ operation: 'controls', app: 'Paint' }),
     };
+    it('speaks verified listing prose without reciting the table unless requested', () => {
+        const step = { ...controls, detail: '{"operation":"open","query":"Google Flights"}' };
+        const text = '**SEA to LAS · Feb 25 to Feb 28, 2027**\n\n'
+            + 'Lowest listed round trip was **$112** on Frontier at 9:31 PM, nonstop. The Cheapest tab was still loading.\n\n'
+            + '| Airline | Depart | Arrive | Stops | Round trip |\n|---|---|---|---|---:|\n'
+            + '| Frontier | 9:31 PM | 12:21 AM (+1d) | Nonstop | $112 |';
+        const speak = (s: string) => automaticSpeech(s, [step], 'Show me flight listings');
+        expect(speak(text)).toBe('S E A to L A S, Feb 25 to Feb 28, 2027. Lowest listed round trip was 112 dollars on Frontier at 9:31 PM, nonstop. The Cheapest tab was still loading.');
+        for (const s of [text + '\nMore.', text.replace('$112', '$100'), text + '\n\nCaution.'])
+            expect(speak(s)).toBe(s);
+        expect(automaticSpeech(text, [step], 'Read all flights')).toBe(text);
+        expect(automaticSpeech(text, [{ ...step, success: false }], 'Show me flights')).toBe(text);
+    });
     it('speaks the minimum and ties only for complete weekend comparisons', () => {
         const step = { ...controls, detail: '{"operation":"weekend_fares"}' };
         const content = 'Google Flights · SEA to LAS round trip · Feb 2027 departures\n\n'

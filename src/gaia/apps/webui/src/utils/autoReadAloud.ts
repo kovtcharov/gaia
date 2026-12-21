@@ -36,6 +36,22 @@ export function automaticSpeech(content: string, steps: AgentStep[], request: st
     if (!request || /\b(all|each|every|everything|entire|full|verbatim|exactly|complete|enumerate|list|individually|one by one|read aloud)\b/i.test(request)
         || content.includes('~~~') || content.includes('```')) return content;
     const desktop = steps.filter(step => step.type === 'tool' && step.tool === 'pc_app');
+    if (desktop.length === 1 && desktop[0].success && desktopOperation(desktop[0].detail) === '_open'
+        && !/\b(read|recite|details|detailed|breakdown|times|airlines|table)\b/i.test(request)) {
+        // The native listing answer already names the low fare and nonstop
+        // in prose. Keep every caveat and leave the full table on screen.
+        const [heading, summary, table, ...extra] = content.split('\n\n');
+        const route = /^\*\*([A-Z]{3}) to ([A-Z]{3}) · ([A-Z][a-z]{2} \d\d? to [A-Z][a-z]{2} \d\d?, \d{4})\*\*$/.exec(heading);
+        const fare = /^Lowest listed round trip was \*\*(\$[1-9]\d{0,5})\*\* on /.exec(summary);
+        const rows = table?.split('\n') ?? [];
+        if (route && fare && !extra.length && rows.length >= 3 && rows.length <= 7
+            && rows[0] === '| Airline | Depart | Arrive | Stops | Round trip |' && rows[1] === '|---|---|---|---|---:|'
+            && rows[2].endsWith(' | ' + fare[1] + ' |')
+            && rows.slice(2).every(row => /^\| [a-zA-Z0-9 &'.-]+ \| \d\d?:\d\d [AP]M \| \d\d?:\d\d [AP]M(?: \([+-]\dd\))? \| (?:Nonstop|\d stops?) \| \$\d+ \|$/.test(row))) {
+            return route[1].split('').join(' ') + ' to ' + route[2].split('').join(' ') + ', ' + route[3]
+                + '. ' + summary.replace(/\*\*\$(\d+)\*\*/g, '$1 dollars');
+        }
+    }
     if (desktop.length === 1 && desktop[0].success && isWeekendComparison(desktop[0].detail)
         && !/\b(read|recite|details|detailed|breakdown)\b/i.test(request)) return spokenWeekend(content);
     if (!desktop.some(step => desktopOperation(step.detail) === '_controls')
