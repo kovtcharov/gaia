@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Read one managed flight listing through MSAA if Chrome exposes no UIA tree."""
 
+import time
 from types import SimpleNamespace
 
 from gaia.computer.errors import Refused
@@ -19,6 +20,25 @@ _ROLES = {
 _HIDDEN = 0x8000 | 0x10000 | 0x20000000
 
 
+class ListingPending(Refused):
+    """A fresh document is not populated yet. No input was sent."""
+
+
+def wait_for_document(controls, site, deadline):
+    """Avoid binding to Chrome's transient blank renderer during navigation."""
+    check = controls.input_guard.watch()
+    while True:
+        check()
+        if not site.owns(site.hwnd, controls.win.pid(site.hwnd)):
+            raise Refused("The dedicated Google Flights window changed.")
+        # Readiness only. The full trip is still verified independently.
+        if "Google Flights" in controls.win.text(site.hwnd):
+            return
+        if time.monotonic() >= deadline:
+            raise Refused("The Google Flights page did not finish opening.")
+        time.sleep(0.1)
+
+
 def _listing(nodes, flight):
     rows = []
     for role, flags, name, value in nodes:
@@ -30,6 +50,8 @@ def _listing(nodes, flight):
             item = SimpleNamespace(name=name, role=_ROLES[role], is_password=False)
             rows.append((item, {"value": value}))
     search = flight_search(rows)
+    if not search or (flight.matches(search) and not search.get("results_status")):
+        raise ListingPending("The Google Flights listing is still loading.")
     if (
         not flight.matches(search)
         or search.get("results_status") != "loaded"
@@ -59,7 +81,7 @@ def _nodes(ui, hwnd, check):
         )
         or not doc
     ):
-        raise Refused("Windows could not identify a single Google Flights document.")
+        raise ListingPending("Chrome has not exposed its document yet.")
     found = False
     stack = [(doc, False)]
     remaining = 2048
@@ -73,10 +95,10 @@ def _nodes(ui, hwnd, check):
         if flags & _HIDDEN:
             continue
         if role == 15:
-            if found or "Google Flights" not in (node.accName[0] or ""):
-                raise Refused(
-                    "Windows could not identify a single Google Flights document."
-                )
+            if found:
+                raise Refused("Chrome exposed more than one document.")
+            if "Google Flights" not in (node.accName[0] or ""):
+                raise ListingPending("The Google Flights document is still loading.")
             inside = found = True
         if (inside and role in _ROLES) or role == 18:
             name = node.accName[0] or ""
@@ -99,7 +121,9 @@ def _nodes(ui, hwnd, check):
             ole.AccessibleChildren(node, 0, count, children, ctypes.byref(actual))
             or actual.value != count
         ):
-            raise Refused("Google Flights changed during the accessibility read.")
+            raise ListingPending(
+                "Google Flights changed during the accessibility read."
+            )
         for i in reversed(range(count)):
             if children[i].vt != 9:  # VT_DISPATCH
                 raise Refused(

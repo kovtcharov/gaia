@@ -84,3 +84,30 @@ def test_listing_recovery_cannot_inject_click():
         "open",
         "controls",
     ]
+
+
+def test_wait_for_real_document_before_attaching(monkeypatch):
+    controls = Mock()
+    controls.win.text.side_effect = [
+        "",
+        "about:blank",
+        "Seattle to Las Vegas | Google Flights",
+    ]
+    site = Mock()
+    monkeypatch.setattr(access.time, "sleep", Mock())
+    access.wait_for_document(controls, site, access.time.monotonic() + 2)
+    assert site.owns.call_count == 3
+    assert controls.input_guard.watch.return_value.call_count == 3
+    controls.win.text.side_effect = ["about:blank"]
+    with pytest.raises(Refused, match="finish opening"):
+        access.wait_for_document(controls, site, 0)
+    site.owns.return_value = False
+    with pytest.raises(Refused, match="window changed"):
+        access.wait_for_document(controls, site, 0)
+
+
+def test_pending_document_is_distinct_from_wrong_trip():
+    with pytest.raises(access.ListingPending):
+        access._listing(ROWS[:-1], FLIGHT)
+    with pytest.raises(Refused, match="dated Google Flights listing"):
+        access._listing(ROWS, flight_request("SEA to LAS 2027-02-12 2027-02-15"))
