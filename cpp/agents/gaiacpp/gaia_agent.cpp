@@ -2651,6 +2651,12 @@ void GaiaAgent::registerTools() {
                     params.erase("_grid_view");
                     params["_day_arrows"] = true;
                 }
+                params.erase("_listing_cards");
+                if (flightOpen && params.contains("_new_dated_grid") && trips.empty() &&
+                    freshListingSample(turnRequest())) {
+                    params.erase("_grid_view");
+                    params["_listing_cards"] = true;
+                }
                 params.erase("_listing_origin");
                 if (flightOpen && !listingReply_.empty() && turnToolCalls().size() == listingStart_)
                     params["_listing_origin"] = listingReply_.at("origin");
@@ -4127,6 +4133,17 @@ std::string GaiaAgent::getSystemPrompt() const {
                    "\nUse pc_app controls with app 'LibreOffice Impress' and query '" + slide.query() + "'. "
                    "Then type once with the returned app address and full control reference, using value for the requested line. "
                    "Typing clicks and verifies. Stop on error.";
+        if (flightLookup_ && !options_.scheduledDesktop && !observeDesktopControls(request) &&
+            freshListingSample(request)) {
+            const auto guide = skills_->loadEffective("computer-use").body;
+            const auto start = guide.find("## Fresh flight listings");
+            if (start != std::string::npos) {
+                const auto end = guide.find("\n## ", start + 1);
+                return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                       "\n==== SKILL: computer-use ====\n" + guide.substr(start, end - start) +
+                       "\nRequested dates: " + newFlightDates(request);
+            }
+        }
         if (flightLookup_ && !options_.scheduledDesktop && comparisonMonth(request) && !observeDesktopControls(request))
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nCall pc_app " + comparisonOperation(request) +
@@ -4240,6 +4257,8 @@ std::string GaiaAgent::getSystemPrompt() const {
             !requestedFlightRefresh(turnRequest()) && !gridViewOnly(turnRequest()) &&
             previousManagedWindow(history());
         auto guide = skills_->loadEffective("computer-use").body;
+        const auto sample = guide.find("## Fresh flight listings");
+        if (sample != std::string::npos) guide.erase(sample);
         if (!flightLookup_) {
             const auto section = guide.find("## Google Flights");
             if (section != std::string::npos) {

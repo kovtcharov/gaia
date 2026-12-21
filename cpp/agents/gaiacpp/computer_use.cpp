@@ -1675,6 +1675,16 @@ std::string newFlightDates(const std::string& request) {
     return out + " " + back;
 }
 
+bool freshListingSample(const std::string& request) {
+    if (newFlightDates(request).empty()) return false;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex sample(R"(\b(flight listings|flight options|lowest listed|cheapest nonstop|show me the flights)\b)");
+    static const std::regex other(R"(\b(all|list every|filter|sort|arrows?|change|select|click|book|buy|reserve|then|email|schedule|track|alert|bags?|baggage|layover|business|premium|passengers?|cheapest tab|calendar|scroll|graph)\b)");
+    static const std::regex closed(R"(\bleave (the )?(date )?grid closed\b)");
+    return std::regex_search(text, sample) && !std::regex_search(text, other) &&
+           std::regex_replace(text, closed, "").find("grid") == std::string::npos;
+}
+
 std::string gridSearchDates(const std::string& request) {
     if (request.size() > 512) return {};
     const auto text = detail::lowerAscii(request);
