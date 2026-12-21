@@ -5110,6 +5110,10 @@ DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<
         static const std::regex question(R"(\b(what(?:'s| is| are)|how much|which|any)\b)");
         if (input.size() > 512 || !std::regex_search(input, flights) ||
             mixedFlightTask(input) || std::regex_search(input, otherSurface)) return false;
+        // A standalone search with exact travel dates is itself fare intent.
+        // Keep the usual web setting and managed Chrome availability checks.
+        if (input.find("search google flights ") != std::string::npos && freshListingSample(input))
+            return webEnabled && managedFlightSearchAvailable();
         const bool action = std::regex_search(input, flightAction);
         if (action && std::regex_search(input, chrome)) return true;
         if (!action && !std::regex_search(input, question)) return false;
