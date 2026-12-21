@@ -6039,6 +6039,10 @@ std::string GaiaAgent::completedToolAnswer() const {
             return stopwatchAnswer(page);
         return "I couldn't verify the Stopwatch tab in Clock. I didn't repeat the click.";
     }
+    if (flightLookup_ && turnToolCalls().size() == 1 && last.args.value("operation", "") == "open") {
+        const auto answer = listingSampleAnswer(turnRequest(), last.args, json::parse(last.output, nullptr, false));
+        if (!answer.empty()) return answer;
+    }
     if (isFareComparison(last.args.value("operation", ""))) {
         const auto page = json::parse(last.output, nullptr, false);
         if (!page.contains("confirmed") || page.at("confirmed") != true || page.contains("error") ||

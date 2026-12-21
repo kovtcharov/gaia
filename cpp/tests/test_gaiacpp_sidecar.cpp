@@ -8221,6 +8221,32 @@ TEST_F(GaiacppSidecar, DesktopLookupDeclinesImpressSlideWithoutRecovery) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupFlightSampleOneDecision) {
+    const json page = json::parse(R"({
+        "app":"app:managedchrome","confirmed":true,
+        "flight_search":{"trip":"Round trip","from":"Seattle SEA","to":"Las Vegas LAS","dates_iso":["2027-02-25","2027-02-28"],
+                         "results_status":"loaded","lowest_listed_round_trip_usd":112},
+        "listing_sample":[{"airline":"Frontier","depart":"9:31 PM","arrive":"12:21 AM (+1d)","stops":"Nonstop","round_trip_usd":112}]
+    })");
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", page.dump()}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "fares"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "open"}, {"query", "Google Flights"}, {"value", "SEA to LAS"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("fares", "Open a new Google Flights search in Chrome for Seattle to Las Vegas, round trip February 25 to February 28, 2027. Show me the flight listings. Leave the date grid closed.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("fares", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_NE(result->value("answer", "").find("$112"), std::string::npos) << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupFlexibleMonthOneDecision) {
     const json page = {{"confirmed", true}, {"more", false}, {"summary", "Sampled 150 date pairs."}};
     ASSERT_NO_FATAL_FAILURE(startSidecar({

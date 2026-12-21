@@ -1609,6 +1609,13 @@ bool finishListingRange(const json& trips, const json& prior, const json& params
     return true;
 }
 
+// Only pass ISO dates from the request parser, never page text.
+static std::string flightDateLabel(const std::string& iso, bool year) {
+    static const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    return std::string(months[std::stoi(iso.substr(5, 2)) - 1]) + " " +
+           std::to_string(std::stoi(iso.substr(8, 2))) + (year ? ", " + iso.substr(0, 4) : "");
+}
+
 std::string listingRangeAnswer(const json& trips, const json& page, bool fromGrid) {
     if (!trips.is_array() || !page.contains("listing_prices_usd")) return {};
     const auto& prices = page.at("listing_prices_usd");
@@ -1616,17 +1623,11 @@ std::string listingRangeAnswer(const json& trips, const json& page, bool fromGri
         (page.contains("error") && prices.size() == trips.size())) return {};
     int best = 1000000;
     std::string rows, winners;
-    // The date labels come from the request parser, never from the web page.
-    auto display = [](const std::string& iso, bool year) {
-        static const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-        return std::string(months[std::stoi(iso.substr(5, 2)) - 1]) + " " +
-               std::to_string(std::stoi(iso.substr(8, 2))) + (year ? ", " + iso.substr(0, 4) : "");
-    };
     for (size_t i = 0; i < prices.size(); ++i) {
         if (!prices[i].is_number_integer() || prices[i] <= 0 || prices[i] > 999999) return {};
         const auto start = trips[i][0].get<std::string>();
         const auto end = trips[i][1].get<std::string>();
-        const auto dates = display(start, start.substr(0, 4) != end.substr(0, 4)) + " to " + display(end, true);
+        const auto dates = flightDateLabel(start, start.substr(0, 4) != end.substr(0, 4)) + " to " + flightDateLabel(end, true);
         const int fare = prices[i].get<int>();
         if (fare < best) { best = fare; winners = dates; }
         else if (fare == best) winners += " and " + dates;
@@ -1683,6 +1684,84 @@ bool freshListingSample(const std::string& request) {
     static const std::regex closed(R"(\bleave (the )?(date )?grid closed\b)");
     return std::regex_search(text, sample) && !std::regex_search(text, other) &&
            std::regex_replace(text, closed, "").find("grid") == std::string::npos;
+}
+
+// Render only a self-contained listing request. Leave filters, follow-up
+// questions and other output formats to the normal model loop.
+std::string listingSampleAnswer(const std::string& request, const json& args, const json& page) {
+    if (!page.is_object() || !page.contains("listing_sample") || !page.contains("flight_search") ||
+        !page.contains("confirmed") || page.at("confirmed") != true ||
+        !page.contains("app") || page.at("app") != "app:managedchrome" ||
+        page.contains("error") || page.contains("status") || page.contains("observation_error") ||
+        page.contains("unconfirmed_change") || page.contains("reused") || page.contains("not_granted") ||
+        !freshListingSample(request)) return {};
+    const auto text = detail::lowerAscii(request);
+    static const std::regex plain(
+        R"(\b20\d\d[.?]?\s+(?:please |just )?(?:show|give)(?: me)? (?:the )?(flight listings|flight options|flights|lowest listed round[ -]trip(?: (?:fare|price))?(?: and (?:the )?cheapest nonstop(?: you see)?)?)[.?!]?(?: leave (?:the )?(?:date )?grid closed[.!]?)?\s*$)");
+    static const std::regex extra(
+        R"(\b(limit|under|over|via|airline|early|late|morning|evening|afternoon|night|stops?|nonstop|direct|between|economy|first|with|using|include|excluding|budget|class|adults?|kids?|children|only|and|plus|prefer|exclude|also|while|if)\b)");
+    std::smatch instruction;
+    if (!std::regex_search(text, instruction, plain) || std::regex_search(instruction.prefix().str(), extra)) return {};
+    const auto dates = newFlightDates(text);
+    const auto out = dates.substr(0, 10), back = dates.substr(11);
+    auto field = [](const json& obj, const char* key) -> std::string {
+        const auto it = obj.find(key);
+        return it != obj.end() && it->is_string() ? it->get<std::string>() : "";
+    };
+    const auto& search = page.at("flight_search");
+    const auto& sample = page.at("listing_sample");
+    if (!sample.is_array() || sample.empty() || sample.size() > 5 ||
+        field(search, "trip") != "Round trip" || field(search, "results_status") != "loaded" ||
+        !search.contains("dates_iso") || search.at("dates_iso") != json::array({out, back}) ||
+        !search.contains("lowest_listed_round_trip_usd") || field(args, "operation") != "open" ||
+        detail::lowerAscii(field(args, "query")) != "google flights") return {};
+    const auto value = field(args, "value");
+    static const std::regex route(R"([A-Z]{3} to [A-Z]{3})");
+    const auto codes = value.substr(0, 10);
+    if (!std::regex_match(codes, route) || (value != codes && value != codes + " " + dates)) return {};
+    auto matches = [](const std::string& name, const std::string& code) {
+        return name.size() > 4 && name.substr(name.size() - 4) == " " + code;
+    };
+    if (!matches(field(search, "from"), codes.substr(0, 3)) ||
+        !matches(field(search, "to"), codes.substr(7))) return {};
+
+    static const std::regex carrier(R"([A-Za-z0-9][A-Za-z0-9 &'.-]{0,59})");
+    static const std::regex clock(R"((?:[1-9]|1[0-2]):[0-5]\d [AP]M)");
+    static const std::regex arrival(R"((?:[1-9]|1[0-2]):[0-5]\d [AP]M(?: \((?:-1|\+1|\+2)d\))?)");
+    static const std::regex stops(R"(Nonstop|1 stop|[2-9] stops)");
+    std::string rows, first, direct;
+    int previous = 0;
+    for (const auto& option : sample) {
+        const auto airline = field(option, "airline"), depart = field(option, "depart");
+        const auto arrive = field(option, "arrive"), change = field(option, "stops");
+        const auto price = option.find("round_trip_usd");
+        if (!std::regex_match(airline, carrier) || !std::regex_match(depart, clock) ||
+            !std::regex_match(arrive, arrival) || !std::regex_match(change, stops) ||
+            price == option.end() || !price->is_number_integer() || *price <= 0 || *price > 999999 ||
+            *price < previous || (!previous && *price != search.at("lowest_listed_round_trip_usd"))) return {};
+        previous = price->get<int>();
+        const auto fare = "$" + std::to_string(previous);
+        const auto label = "**" + fare + "** on " + airline + " at " + depart;
+        if (first.empty()) first = label;
+        if (direct.empty() && change == "Nonstop") direct = label;
+        rows += "\n| " + airline + " | " + depart + " | " + arrive + " | " + change + " | " + fare + " |";
+    }
+    const bool pricesOnly = instruction[1].str().find("lowest") == 0;
+    const bool wantsDirect = instruction[1].str().find("nonstop") != std::string::npos;
+    if (wantsDirect && direct.empty()) return {};
+    auto answer = "**" + codes + " · " + flightDateLabel(out, false) + " to " + flightDateLabel(back, true) +
+                  "**\n\nLowest listed round trip was " + first;
+    if (first == direct) answer += ", nonstop";
+    answer += ".";
+    if (first != direct && !direct.empty() && (!pricesOnly || wantsDirect))
+        answer += " Lowest nonstop I saw was " + direct + ".";
+    if (search.contains("cheapest_pending") && search.at("cheapest_pending") == true)
+        answer += " The Cheapest tab was still loading.";
+    else if (search.contains("cheapest_tab_from_usd"))
+        answer += " The Cheapest tab advertised a lower fare that I haven't verified.";
+    if (!pricesOnly)
+        answer += "\n\n| Airline | Depart | Arrive | Stops | Round trip |\n|---|---|---|---|---:|" + rows;
+    return answer;
 }
 
 std::string gridSearchDates(const std::string& request) {
