@@ -2236,6 +2236,73 @@ def test_visual_observation_rejects_markup_and_controls(monkeypatch, content):
         icons.describe(None, "What color is the icon?")
 
 
+def test_highlighted_tool_does_not_inherit_selected_sidebar(monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import icons
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    provider._capture_window = lambda _: (Mock(), (0, 0), Mock())
+    provider._com = Mock(return_value=[])
+    reader = Mock(return_value="The symbol is unclear.")
+    monkeypatch.setattr(icons, "describe", reader)
+    (row,) = provider._visual_question(
+        WindowInfo(10, provider.win.pid(10), "editor"),
+        "Which drawing tool is highlighted in the editor window?",
+    )
+    assert row.properties["value"] == "The symbol is unclear."
+    assert "ignoring sidebar" in reader.call_args.args[1]
+
+
+def test_tool_outlines_use_native_pixels_and_window_origin():
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows.controls import BUTTON, ControlProvider
+
+    frame = Image.new("RGB", (120, 70), "black")
+    draw = ImageDraw.Draw(frame)
+    draw.rectangle((10, 10, 39, 39), outline="white")
+    draw.line((45, 10, 74, 10), fill="white")
+    rows = [
+        (
+            Identity(name=name, control_type=BUTTON, rect=(x - 120, 40, x - 90, 70)),
+            {"offscreen": False},
+            None,
+        )
+        for name, x in [("Ellipse", 10), ("Rectangle", 45), ("Line", 80)]
+    ]
+    assert ControlProvider._outlined_tools(frame, (-120, 30), rows) == [
+        ("Ellipse", (10, 10, 40, 40))
+    ]
+
+
+@pytest.mark.parametrize("answer", ["Ellipse", "Rectangle", "Unknown"])
+def test_tool_question_requires_an_outlined_name(monkeypatch, answer):
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    frame = Image.new("RGB", (1024, 640), "black")
+    provider._capture_window = lambda _: (frame, (0, 0), Mock())
+    provider._com = Mock(
+        return_value=[("Ellipse", (10, 10, 40, 40)), ("Panel", (50, 10, 80, 40))]
+    )
+    reader = Mock(return_value=answer)
+    monkeypatch.setattr(icons, "describe", reader)
+    (row,) = provider._visual_question(
+        WindowInfo(10, provider.win.pid(10), "editor"),
+        "Which drawing tool is highlighted in the editor window?",
+    )
+    assert reader.call_args.args[0].size == (224, 112)
+    if answer == "Ellipse":
+        assert row.properties["value"] == "The Ellipse button has a visible outline."
+    else:
+        assert "couldn't verify" in row.properties["value"]
+
+
 def test_visual_canvas_crop_clips_to_the_window(monkeypatch):
     from unittest.mock import Mock
 
