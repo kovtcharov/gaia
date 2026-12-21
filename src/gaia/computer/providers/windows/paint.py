@@ -108,7 +108,9 @@ def outline_description(frame, question):
     if not re.search(r"\b(canvas|drawing|picture)\b", question, re.IGNORECASE):
         return None
     if not re.search(
-        r"\b(what(?:'s| is| shapes)|describe|how many shapes)\b", question, re.IGNORECASE
+        r"\b(what(?:'s| is| shapes)|describe|how many shapes)\b",
+        question,
+        re.IGNORECASE,
     ):
         return None
     if re.search(
