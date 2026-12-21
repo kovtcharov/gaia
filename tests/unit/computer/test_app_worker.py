@@ -2684,3 +2684,51 @@ def test_composition_pins_the_original_presentation_and_checks_each_slide(monkey
     provider._target_now.side_effect = ComputerError("document changed")
     with pytest.raises(ComputerError, match="document changed"):
         session._bind_slide(edit, "simpress")
+
+
+@pytest.mark.parametrize("ready_after", [1, 2, 3])
+def test_missing_card_labels_get_one_read_only_recheck(monkeypatch, ready_after):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    monkeypatch.setattr(app_worker.time, "sleep", Mock())
+    pc = Mock()
+    pc.app_for.return_value = "managedchrome"
+    pc.needs_person.return_value = False
+    session = AppSession(pc)
+    session.site = Mock()
+    session.flight = flight_request("SEA to LAS 2027-01-22 2027-01-27")
+    session.apps.add("app:managedchrome")
+    session.controls = Mock(
+        calendar=None, calendar_pending=False, document_empty=False, date_picker=None
+    )
+
+    def find(*args, **kwargs):
+        price = 110 + pc.find.call_count
+        session.controls.flight_search = {
+            "trip": "Round trip",
+            "from": "Seattle SEA",
+            "to": "Las Vegas LAS",
+            "dates_iso": list(session.flight.dates),
+            "results_status": "loaded",
+            "lowest_listed_round_trip_usd": price,
+        }
+        session.controls.flight_sample = (
+            [{"round_trip_usd": price}] if pc.find.call_count >= ready_after else []
+        )
+        return {"results": []}
+
+    pc.find.side_effect = find
+    result = session.dispatch(
+        {"operation": "controls", "app": "app:managedchrome", "query": "flight"},
+        object(),
+        fresh_window=True,
+    )
+    assert pc.find.call_count == min(2, ready_after)
+    assert result["listing_sample"] == (
+        [{"round_trip_usd": 110 + ready_after}] if ready_after <= 2 else []
+    )
+    pc.act.assert_not_called()
