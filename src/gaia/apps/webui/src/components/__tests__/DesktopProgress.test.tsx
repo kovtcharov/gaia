@@ -385,10 +385,10 @@ it('names a single completed calendar read in the transcript', () => {
     expect(screen.getByText('Checked the date grid')).toBeTruthy();
     expect(screen.queryByText('Inspected controls')).toBeNull();
     rerender(<AgentActivity isActive={false} steps={[{ ...read, desktopObservation: 'pending' }]} />);
-    expect(screen.getByText('Calendar prices did not load')).toBeTruthy();
+    expect(screen.getByText('Prices were still loading at last check')).toBeTruthy();
     const opened = { ...read, id: 10, detail: 'operation: open\nquery: Google Flights', desktopObservation: 'search' as const };
     rerender(<AgentActivity isActive={false} steps={[opened, { ...read, desktopObservation: 'pending' }]} />);
-    const pending = screen.getByText('Calendar prices did not load').closest('button');
+    const pending = screen.getByText('Prices were still loading at last check').closest('button');
     expect(pending?.querySelector('.flow-steps-pending')).toBeTruthy();
     expect(pending?.querySelector('.flow-steps-done')).toBeNull();
     rerender(<AgentActivity isActive={false} steps={[
@@ -413,7 +413,7 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
         expect(stepsSummary([lookup('Cheapest'), { ...select, success: false }])).not.toBe('Checked flights');
     }
     expect(stepsSummary([{ ...lookup('Scroll'), detail: 'operation: controls\nquery: Scroll',
-        desktopObservation: 'pending' }])).toBe('Calendar prices did not load');
+        desktopObservation: 'pending' }])).toBe('Prices were still loading at last check');
     for (const direction of ['right', 'left', 'up', 'down']) {
         const label = 'Scroll ' + direction;
         expect(stepsSummary(consolidateSteps([lookup(label), click(label)], false))).toBe('Checked the date grid');
@@ -467,7 +467,7 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
     expect(stepsSummary([click('Departure previous day arrow')])).toBe('Changed departure date');
     expect(stepsSummary([{ ...compared, success: false }])).not.toBe('Compared round-trip fares');
     expect(stepsSummary([...reopen.slice(0, -1), { ...click('Date grid'), desktopObservation: 'pending' }]))
-        .toBe('Calendar prices did not load');
+        .toBe('Prices were still loading at last check');
     expect(stepsSummary(consolidateSteps([lookup('Close'), lookup('Cancel'), click('Cancel')], false)))
         .toBe('Closed the date grid');
     expect(stepsSummary([lookup('Jan 42')])).toBe('Inspected controls');
@@ -613,7 +613,7 @@ it('distinguishes live flight work and waiting from completed price comparisons'
         const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', success: true, data } as StreamEvent);
         const row = { ...live, detail, ...updates };
         expect(desktopProgress([row], false)?.label).toBe('Waiting for prices');
-        expect(stepsSummary([row])).toBe('Calendar prices did not load');
+        expect(stepsSummary([row])).toBe('Prices were still loading at last check');
         expect(desktopProgress([row], true)?.label).toBe('Waiting for your permission');
     }
 });
@@ -638,11 +638,11 @@ it('folds a rejected day change followed by a verified pending grid into one out
     const opened = { ...flight(2, 'operation: click\ncontrol: Date grid [aed8e0004275]'),
         desktopObservation: 'pending' as const };
     const pending = { ...flight(3, 'operation: controls\nquery: Scroll'), desktopObservation: 'pending' as const };
-    expect(transcriptSummary([rejected, opened, pending])).toBe('Calendar prices did not load (1 failed)');
+    expect(transcriptSummary([rejected, opened, pending])).toBe('Prices were still loading at last check (1 failed)');
     expect(transcriptSummary([rejected, opened, { ...pending, success: false }]))
-        .not.toContain('Calendar prices did not load');
+        .not.toContain('Prices were still loading at last check');
     expect(transcriptSummary([rejected, opened, { ...pending, declined: true }]))
-        .not.toBe('Calendar prices did not load (1 failed)');
+        .not.toBe('Prices were still loading at last check (1 failed)');
 });
 
 it('keeps the calendar outcome when a native call names Google Flights via app', () => {
@@ -650,9 +650,9 @@ it('keeps the calendar outcome when a native call names Google Flights via app',
     const grid = { ...reads[1], desktopObservation: 'pending' as const,
         detail: 'app: app:managedchrome\ncontrol: Date grid [123456789abc]\noperation: click' };
     expect(desktopProgress([{ ...open, active: true }], false)?.label).toBe('Opening Google Flights');
-    expect(transcriptSummary([open, grid])).toBe('Calendar prices did not load');
+    expect(transcriptSummary([open, grid])).toBe('Prices were still loading at last check');
     expect(transcriptSummary([{ ...open, detail: open.detail + '\nquery: Calendar' }, grid]))
-        .not.toBe('Calendar prices did not load');
+        .not.toBe('Prices were still loading at last check');
 });
 
 it('summarizes the fallback date change from saved steps without implying a verified price', () => {

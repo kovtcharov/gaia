@@ -997,6 +997,17 @@ bool requestedFlightRefresh(const std::string& request) {
 
 // A comparison in an already open grid needs a fresh observation, not
 // another navigation. Leave multi-action requests to the normal tool loop.
+// "On the Google Flights date grid" names the site, not necessarily
+// the currently open search. An explicit route and dated comparison can
+// require a different month. Preserve requests limited to the current view.
+bool newDatedGrid(const std::string& text) {
+    static const std::regex current(R"(\b(current|already|visible|this grid|that grid|existing|still open|without|(?:don't|do not|never)(?! book\b)|read.only)\b)");
+    return text.size() <= 512 && text.find("google flights") != std::string::npos &&
+           text.find(" from ") != std::string::npos && text.find(" to ") != std::string::npos &&
+           !std::regex_search(text, current) &&
+           !gridSearchDates(text).empty();
+}
+
 bool existingGridPrices(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     const auto text = detail::lowerAscii(request);
@@ -1004,7 +1015,7 @@ bool existingGridPrices(const std::string& request) {
     static const std::regex prices(R"(\b(prices?|fares?|cheapest|cheaper|less expensive|lowest|costs? less|costs?)\b)");
     static const std::regex action(R"(\b(refresh|reload|scroll|move|shift|later|earlier|next|previous|close|dismiss|cancel|click|select|preview|highlight|apply|instead|if (it|prices|the)|back to|results|listing|wait|retry)\b)");
     static const std::regex noClick(R"(\b(?:do not|don't|never|without|dont) click(?:ing)?\b)");
-    return std::regex_search(text, grid) &&
+    return std::regex_search(text, grid) && !newDatedGrid(text) &&
            (std::regex_search(text, prices) || (text.find("compare") != std::string::npos && requestedStayNights(text))) &&
            !std::regex_search(std::regex_replace(text, noClick, " "), action);
 }
@@ -4661,10 +4672,8 @@ json GaiaAgent::nativeToolSchemas() const {
     // A new dated route supersedes the grid from the previous turn. Offer
     // open first so the model does not pan the old month one day at a time.
     const bool datedGrid = flightLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop &&
-        request.find("google flights") != std::string::npos && request.find(" from ") != std::string::npos &&
-        request.find(" to ") != std::string::npos && !existingGridPrices(request) &&
         !requestedFlightRefresh(request) && !observeDesktopControls(request) &&
-        !gridViewOnly(request) && !gridSearchDates(request).empty();
+        !gridViewOnly(request) && newDatedGrid(request);
     if (datedGrid || (flightLookup_ && !currentListingTrips().empty() && turnToolCalls().size() <= 1)) {
         std::string ref;
         if (!turnToolCalls().empty()) {
@@ -5423,7 +5432,7 @@ void GaiaAgent::onTurnStart() {
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
             (!settingsSearch(turnRequest()).empty() || !tabRoute(turnRequest()).steps.empty() ||
              !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
-             (flightLookup_ && !currentListingTrips().empty()) ||
+             (flightLookup_ && (!currentListingTrips().empty() || newDatedGrid(detail::lowerAscii(turnRequest())))) ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
              inspectDesktopOnly(turnRequest()) ||
              !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
