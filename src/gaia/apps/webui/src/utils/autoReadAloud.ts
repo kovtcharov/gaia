@@ -58,10 +58,13 @@ export function automaticSpeech(content: string, steps: AgentStep[], request: st
         const route = /^\*\*([A-Z]{3}) to ([A-Z]{3}) · ([A-Z][a-z]{2} \d\d? to [A-Z][a-z]{2} \d\d?, \d{4})\*\*$/.exec(heading);
         const fare = /^Lowest listed round trip was \*\*(\$[1-9]\d{0,5})\*\* on /.exec(summary);
         const rows = table?.split('\n') ?? [];
-        if (route && fare && !extra.length && rows.length >= 3 && rows.length <= 7
+        // A price-only reply has no table. Pronounce the same airports
+        // and prices without dropping any of its text.
+        const validTable = rows.length >= 3 && rows.length <= 7
             && rows[0] === '| Airline | Depart | Arrive | Stops | Round trip |' && rows[1] === '|---|---|---|---|---:|'
-            && rows[2].endsWith(' | ' + fare[1] + ' |')
-            && rows.slice(2).every(row => /^\| [a-zA-Z0-9 &'.-]+ \| \d\d?:\d\d [AP]M \| \d\d?:\d\d [AP]M(?: \([+-]\dd\))? \| (?:Nonstop|\d stops?) \| \$\d+ \|$/.test(row))) {
+            && !!fare && rows[2].endsWith(' | ' + fare[1] + ' |')
+            && rows.slice(2).every(row => /^\| [a-zA-Z0-9 &'.-]+ \| \d\d?:\d\d [AP]M \| \d\d?:\d\d [AP]M(?: \([+-]\dd\))? \| (?:Nonstop|\d stops?) \| \$\d+ \|$/.test(row));
+        if (route && fare && !extra.length && (table === undefined || validTable)) {
             return spokenRoute(route[1], route[2]) + ', ' + route[3]
                 + '. ' + summary.replace(/\*\*\$(\d+)\*\*/g, '$1 dollars');
         }
