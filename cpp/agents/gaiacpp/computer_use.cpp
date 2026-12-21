@@ -1079,12 +1079,16 @@ static bool departureWindow(const std::string& text, std::smatch& match) {
     static const std::string month = R"((jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))";
     static const std::string day = R"(([1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\b)";
     // Dictation often supplies ordinals and omits a repeated month. "To"
-    // could indicate the return date, so only accept an explicit through range.
+    // could indicate the return date. A dictated day range may instead use
+    // a dash, but only before an explicit year with a fixed stay length.
+    static const std::regex dashed(R"(\d{1,2} *(?:-|â[]) *\d{1,2},? 20\d\d)");
     static const std::regex window(std::string(R"(\b(?:leave|leaving|depart|departing|fly out) )") +
         "(?:(one|two|three|[123]) days? either side of " + month + " " + day +
-        "|" + month + " " + day + " through (?:" + month + " )?" + day + ")");
+        "|" + month + " " + day + "(?: through (?:" + month + " )?" +
+        R"(| *(?:-|\xE2\x80[\x93\x94]) *(?=\d{1,2},? 20\d\d\b))" + ")" + day + ")");
     static const std::regex conflict(R"(\b(not|never|except|exclude|avoid|can't|cannot|won't|instead|prefer|ideally|or|outside|also|all dates)\b)");
     return std::regex_search(text, match, window) && !std::regex_search(text, conflict) &&
+           (!std::regex_search(text, dashed) || requestedStayNights(text)) &&
            !std::regex_search(match.suffix().str(), window);
 }
 
@@ -1355,11 +1359,7 @@ static bool preserveGridEdge(const json& args, json& result, const std::string& 
 // The model still selects the route and action. No system clock or inferred year.
 json listingRange(const std::string& request) {
     if (request.size() > 512) return {};
-    // Dictation renders "February six through ten" as "February 6-10".
-    // Normalize only a same-month day pair before an explicit year here.
-    // The departure, comparison and fixed-stay checks still apply below.
-    static const std::regex dictated(R"((\b\d{1,2}) *(?:-|\xE2\x80[\x93\x94]) *(\d{1,2})(?=,? 20\d\d\b))");
-    const auto text = std::regex_replace(detail::lowerAscii(request), dictated, "$1 through $2");
+    const auto text = detail::lowerAscii(request);
     static const std::regex compare(R"(\bcompare (?:the |individual |the individual )?listings\b)");
     static const std::regex excluded(R"(\b(only|if|then|without|instead|don't|dont|never|skip|keep|unchanged|calendar|grid|refresh|returning|arrive|stop|nonstop|non-stop|direct|one-way|filter|bags?|book|purchase|cheapest tab|before|after|under|below|avoid|except)\b|\$)");
     static const std::regex year(R"(^,? (20\d\d)\b)");
@@ -1552,7 +1552,7 @@ bool checkCenteredGrid(const std::string& request, const json& prior, const json
         page.value("address", "") != ref || pendingGridAnswer(params, page, false).empty() ||
         !gridRangeComparison(request)) return false;
     const auto text = detail::lowerAscii(request);
-    static const std::regex restricted(R"(\b(no|not|never|dont|only|just|once|without|avoid|skip|stop|keep|if|then|after|before|refresh|reload|move|pan|scroll|click|close|select|book|purchase|stay put)\b|n.t\b)");
+    static const std::regex restricted(R"(\b(no|not|never|dont|only|just|once|without|avoid|skip|stop|keep|if(?! (?:i|we) can (?:leave|depart|fly out) )|then|after|before|refresh|reload|move|pan|scroll|click|close|select|book|purchase|stay put)\b|n.t\b)");
     std::smatch span;
     if (std::regex_search(text, restricted) || !departureWindow(text, span) ||
         std::stoi(span[7]) - std::stoi(span[5]) > 4) return false;
