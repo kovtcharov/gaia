@@ -31,7 +31,8 @@ describe('automaticSpeech', () => {
             + '| Airline | Depart | Arrive | Stops | Round trip |\n|---|---|---|---|---:|\n'
             + '| Frontier | 9:31 PM | 12:21 AM (+1d) | Nonstop | $112 |';
         const speak = (s: string) => automaticSpeech(s, [step], 'Show me flight listings');
-        expect(speak(text)).toBe('S E A to L A S, Feb 25 to Feb 28, 2027. Lowest listed round trip was 112 dollars on Frontier at 9:31 PM, nonstop. The Cheapest tab was still loading.');
+        expect(speak(text)).toBe('Seattle Tacoma to Las Vegas Harry Reid, Feb 25 to Feb 28, 2027. Lowest listed round trip was 112 dollars on Frontier at 9:31 PM, nonstop. The Cheapest tab was still loading.');
+        expect(speak(text.replace('SEA to LAS', 'LGA to XYZ'))).toContain('New York LaGuardia to X, Y, Z, Feb');
         for (const s of [text + '\nMore.', text.replace('$112', '$100'), text + '\n\nCaution.'])
             expect(speak(s)).toBe(s);
         expect(automaticSpeech(text, [step], 'Read all flights')).toBe(text);
@@ -46,6 +47,7 @@ describe('automaticSpeech', () => {
             + '\n\nListing prices are the lowest I saw when the grid was unavailable. Fares may change.';
         const speak = (text: string) => automaticSpeech(text, [step], 'Compare prices');
         expect(speak(content)).toContain('93 dollars for Feb 5 to Feb 8 and 1 other weekend.');
+        expect(speak(content)).toContain('Seattle Tacoma to Las Vegas Harry Reid round trip');
         expect(speak(content)).toContain('Listing prices');
         for (const text of [content.replace('8 of', '7 of'), content + ' More.', content.replace('Feb 4 to Feb 7', 'Feb 5 to Feb 8'),
             content.replace('112', 'unknown'), content.replace('8 of 8', '9 of 9')]) expect(speak(text)).toBe(text);

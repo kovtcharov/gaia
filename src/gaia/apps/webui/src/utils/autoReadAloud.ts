@@ -6,6 +6,20 @@ import { desktopOperation, isWeekendComparison } from './agentActivity.core';
 
 export { readsAloudWhenDone } from './autoReadAloud.core';
 
+// A voice can blend consecutive initials across the word "to". Keep
+// the exact airport for cities served by multiple airports.
+const spokenAirports: Record<string, string> = {
+    SEA: 'Seattle Tacoma', LAS: 'Las Vegas Harry Reid', LAX: 'Los Angeles International',
+    SFO: 'San Francisco International', JFK: 'New York Kennedy', LGA: 'New York LaGuardia',
+    ORD: "Chicago O'Hare", MDW: 'Chicago Midway', EWR: 'Newark Liberty',
+    DFW: 'Dallas Fort Worth', DAL: 'Dallas Love Field', DEN: 'Denver International',
+};
+
+function spokenRoute(from: string, to: string): string {
+    const airport = (code: string) => spokenAirports[code] ?? code.split('').join(', ');
+    return airport(from) + ' to ' + airport(to);
+}
+
 // Only shorten a complete, machine-formatted comparison. Preserve extra
 // notes, partial results and ambiguous rows by reading the original instead.
 function spokenWeekend(content: string): string {
@@ -26,7 +40,7 @@ function spokenWeekend(content: string): string {
     const low = Math.min(...fares.values());
     const best = [...fares.keys()].filter(dates => fares.get(dates) === low);
     const tie = best.length > 1 ? ' and ' + (best.length - 1) + ' other ' + (best.length === 2 ? 'weekend' : 'weekends') : '';
-    return header + '\nOf ' + fares.size + ' three-night trips, the lowest was '
+    return header.replace(trip[1], spokenRoute(trip[1].slice(0, 3), trip[1].slice(-3))) + '\nOf ' + fares.size + ' three-night trips, the lowest was '
         + low + ' dollars for ' + best[0] + tie + '. ' + (note || 'Fares may change.') + ' The comparison is in chat.';
 }
 
@@ -48,7 +62,7 @@ export function automaticSpeech(content: string, steps: AgentStep[], request: st
             && rows[0] === '| Airline | Depart | Arrive | Stops | Round trip |' && rows[1] === '|---|---|---|---|---:|'
             && rows[2].endsWith(' | ' + fare[1] + ' |')
             && rows.slice(2).every(row => /^\| [a-zA-Z0-9 &'.-]+ \| \d\d?:\d\d [AP]M \| \d\d?:\d\d [AP]M(?: \([+-]\dd\))? \| (?:Nonstop|\d stops?) \| \$\d+ \|$/.test(row))) {
-            return route[1].split('').join(' ') + ' to ' + route[2].split('').join(' ') + ', ' + route[3]
+            return spokenRoute(route[1], route[2]) + ', ' + route[3]
                 + '. ' + summary.replace(/\*\*\$(\d+)\*\*/g, '$1 dollars');
         }
     }
