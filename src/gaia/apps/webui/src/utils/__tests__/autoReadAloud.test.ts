@@ -32,6 +32,9 @@ describe('automaticSpeech', () => {
             + '| Frontier | 9:31 PM | 12:21 AM (+1d) | Nonstop | $112 |';
         const speak = (s: string) => automaticSpeech(s, [step], 'Show me flight listings');
         expect(speak(text)).toBe('Seattle Tacoma to Las Vegas Harry Reid, Feb 25 to Feb 28, 2027. Lowest listed round trip was 112 dollars on Frontier at 9:31 PM, nonstop. The Cheapest tab was still loading.');
+        const brief = text.split('\n\n|')[0].replace(', nonstop.', ', 1 stop. Lowest nonstop I saw was **$158** on West at 5:00 AM.');
+        expect(speak(brief)).toBe('Seattle Tacoma to Las Vegas Harry Reid, Feb 25 to Feb 28, 2027. Lowest listed round trip was 112 dollars on Frontier at 9:31 PM, 1 stop. Lowest nonstop I saw was 158 dollars on West at 5:00 AM. The Cheapest tab was still loading.');
+        expect(speak(brief + '\n\nCheck the dates.')).toBe(brief + '\n\nCheck the dates.');
         expect(speak(text.replace('SEA to LAS', 'LGA to XYZ'))).toContain('New York LaGuardia to X, Y, Z, Feb');
         for (const s of [text + '\nMore.', text.replace('$112', '$100'), text + '\n\nCaution.'])
             expect(speak(s)).toBe(s);
