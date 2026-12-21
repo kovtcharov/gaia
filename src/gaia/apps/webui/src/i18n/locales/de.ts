@@ -1083,6 +1083,7 @@ const messages: Messages = {
     'activity.flightPreview': 'Datumsvorschau angezeigt',
     'activity.flightApply': 'Reisedaten übernommen',
     'activity.flightCheck': 'Flüge geprüft',
+    'activity.flightComparisonIssue': 'Problem beim Vergleichen der Preise für Hin- und Rückflüge',
     'activity.flightComparing': 'Vergleiche Hin- und Rückflugpreise',
     'activity.flightCompared': 'Hin- und Rückflugpreise verglichen',
     'activity.desktopPrices': 'Vergleiche Kalenderpreise',
