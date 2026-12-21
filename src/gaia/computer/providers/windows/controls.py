@@ -1493,12 +1493,17 @@ def _observe_day_step(step, read, owns):
         if remaining < 0.1:
             break
         try:
-            search = read(remaining)
+            search = read(min(remaining, 3.0))
         except NotFound:
             previous = None
             continue
         effect = day_step_effect(step, search)
         if effect and search.get("results_status") in {"loaded", "error"}:
+            # A slow accessibility read can consume most of the three
+            # seconds before an unchanged price is safe to count. Allow
+            # time for a second matching read, never another click.
+            if search.get("results_status") == "loaded":
+                deadline = started + 4.5
             # The date fields can advance while the old cards still appear
             # loaded for several frames. Only count later matching samples
             # for an unchanged fare. A changed fare takes the fast path.
