@@ -1488,6 +1488,12 @@ json acceptedListingOffer(const std::string& reply, const std::vector<Message>& 
     return gridListingPlan(original.substr(0, pos), page);
 }
 
+bool listingStartMatches(const json& trips, const json& page, const std::string& control) {
+    return trips.is_array() && trips.size() >= 2 && !control.empty() &&
+           gridArrowReference(page, "Departure next day arrow") == control &&
+           page.at("flight_search").at("dates_iso") == trips[0];
+}
+
 // Continue a model-selected next-day click only along a verified itinerary.
 // Each departure change temporarily shortens the stay. Never quote that price.
 bool finishListingRange(const json& trips, const json& prior, const json& params, json& result,

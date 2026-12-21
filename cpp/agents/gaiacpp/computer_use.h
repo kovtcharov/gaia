@@ -102,6 +102,7 @@ std::string pendingQuoteReview(const std::string& answer, const json& page);
 
 /// Resolve a grid Cancel or date arrow from one fresh managed-window read only.
 std::string gridArrowReference(const json& page, const std::string& direction);
+bool listingStartMatches(const json& trips, const json& page, const std::string& control);
 
 /// Match one displayed fare on the previous grid and again on a fresh button lookup.
 std::string gridFareQuery(const json& page, const std::string& label);

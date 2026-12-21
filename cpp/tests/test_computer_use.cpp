@@ -1655,6 +1655,11 @@ TEST(ComputerUseAgentTest, IndividualListingClicksRequireFreshRouteDatesAndStay)
         return json{{"flight_search", search}, {"results", json::array({arrow})}, {"app", "app:managedchrome"},
                     {"confirmed", true}, {"address", step % 2 ? dep : back}, {"stepped_dates", dates}};
     };
+    EXPECT_TRUE(listingStartMatches(trips, data(0), dep));
+    EXPECT_FALSE(listingStartMatches(trips, data(2), dep));
+    EXPECT_FALSE(listingStartMatches(trips, data(0), back));
+    EXPECT_FALSE(listingStartMatches(trips, data(0), "Departure next day arrow [000000000000]"));
+    EXPECT_FALSE(listingStartMatches(trips, json::object(), ""));
     for (int fault = 0; fault < 6; ++fault) {
         auto recovered = [&](int step) {
             auto page = data(step);
