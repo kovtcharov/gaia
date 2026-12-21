@@ -1628,9 +1628,11 @@ def test_loaded_departure_step_only_offers_verified_return_arrow(scenario, direc
 
 @pytest.mark.parametrize("back_to_start", [True, False])
 @pytest.mark.parametrize("interrupted", [True, False])
-@pytest.mark.parametrize("fixed", [True, False])
+@pytest.mark.parametrize(
+    "fixed,advance", [(True, None), (False, None), (True, 29), (True, 30), (False, 29)]
+)
 def test_day_arrow_error_permits_only_the_verified_new_search(
-    monkeypatch, interrupted, fixed, back_to_start
+    monkeypatch, interrupted, fixed, back_to_start, advance
 ):
     from unittest.mock import Mock
 
@@ -1699,6 +1701,9 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
         )
         assert session.flight == previous and session.site.url == previous.url
         pc.act.assert_not_called()
+    target = ["2027-01-23", f"2027-01-{advance}"] if advance else None
+    if target:
+        session.controls.flight_search.update(dates_iso=target, nights=6)
     # A cold Chrome document appears after the ordinary read deadline.
     clock = Mock()
     clock.monotonic.side_effect = [0, 3.1, 3.2]
@@ -1706,7 +1711,7 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
 
     def find(*args, **kwargs):
         session.controls.document_empty = pc.find.call_count == 1
-        if fixed:
+        if fixed and not target:
             assert args[1].endswith("Return next day arrow")
             return {
                 "results": [
@@ -1738,11 +1743,17 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
             app="app:managedchrome",
             control=control,
             _stay_nights=6 if fixed else None,
+            _listing_target=target,
         ),
         PersonApproval("test"),
     )
     pc.act.assert_called_once()
     assert not session.retry_dates
+    if target and (advance != 29 or not fixed):
+        launch.assert_not_called()
+        assert "did not match" in result["observation_error"]
+        assert "recovered_dates" not in result
+        return
     if interrupted:
         launch.assert_not_called()
         assert result["confirmed"] is True
@@ -1753,10 +1764,14 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
     else:
         launch.assert_called_once()
         assert pc.find.call_count == 2
+        if target:
+            value = "SEA to LAS 2027-01-23 2027-01-29"
+            assert result["stepped_dates"] == ["2027-01-23", "2027-01-28"]
+            assert result["recovered_dates"] == target
         assert launch.call_args.args[0].url == flight_request(value).url
         assert result["flight_search"]["lowest_listed_round_trip_usd"] == 111
         assert not session.verify_dates and control not in session.listed
-        if fixed:
+        if fixed and not target:
             ref = result["results"][0]["address"]
             assert result["app"] == "app:managedchrome"
             assert ref.startswith("Return next day arrow [")
