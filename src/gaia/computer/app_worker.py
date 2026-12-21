@@ -578,11 +578,20 @@ class AppSession:
                 raise Refused(
                     "Cannot verify the interrupted launch. Check the app before retrying."
                 )
+        # The direct host has already approved this app action. Settings has
+        # a confirmation floor even for launching its window. Bind the grant
+        # to this exact launch, never to edits or another app.
+        settings = address == "app:systemsettings"
         try:
+            if settings:
+                self.pc.approve_once("act", {"address": address, "action": "launch"})
             result = self.pc.act(address, "launch")
         except UserInterrupted:
             self.interrupted_launch = address
             raise
+        finally:
+            if settings:
+                self.pc.clear_approvals()
         self.interrupted_launch = None
         return result
 
@@ -1706,12 +1715,36 @@ class AppSession:
                 if self.pending_gesture:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")
                 self.pending_gesture = True
-            result = self.pc.act(
-                raw,
-                op,
-                args,
-                expected_toggle=previous[4] if op == "toggle" or toggle_click else None,
-            )
+            expected_label = request.get("_expected_label")
+            if expected_label is not None:
+                if (
+                    op != "click"
+                    or not previous[5]
+                    or not request.get("_image_request")
+                    or sys.platform != "win32"
+                    or simulated()
+                    or not isinstance(expected_label, str)
+                    or not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9 &-]{0,47}", expected_label
+                    )
+                ):
+                    raise Refused(
+                        "Choose a short label to verify after a window image click."
+                    )
+                provider = self.pc._providers_for("control")[0]
+                provider.expected_visual_label = expected_label
+            try:
+                result = self.pc.act(
+                    raw,
+                    op,
+                    args,
+                    expected_toggle=(
+                        previous[4] if op == "toggle" or toggle_click else None
+                    ),
+                )
+            finally:
+                if expected_label is not None:
+                    provider.expected_visual_label = None
             if op in {"drag", "reorder", "scroll"}:
                 if result.get("confirmed") is not True:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")
