@@ -9,7 +9,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from gaia.computer.errors import ComputerError
-from gaia.computer.providers.windows import visual
+from gaia.computer.providers.windows import icons, visual
 
 
 def line(text, x=40, y=20):
@@ -74,3 +74,33 @@ def test_enhancement_never_promotes_a_substring(monkeypatch):
     monkeypatch.setattr(visual, "_lines", reader)
     assert not visual.read(image, (0, 0), "Save").standalone
     reader.assert_called_once()
+
+
+def test_repeated_glyph_vetoes_even_a_confident_prediction(monkeypatch):
+    image = Image.new("RGB", (400, 200), "white")
+    draw = ImageDraw.Draw(image)
+    for x, y in [(40, 40), (210, 120)]:
+        draw.ellipse((x + 6, y + 6, x + 34, y + 34), fill="red")
+    box = {"bbox_2d": [100, 200, 200, 400]}
+    reader = Mock(side_effect=[box, box, "YES"])
+    monkeypatch.setattr(icons, "_read_image", reader)
+    with pytest.raises(ComputerError, match="Repeated icon"):
+        icons.locate(image, (-100, 60), "Record")
+    reader.assert_called_once()
+    draw.rectangle((210, 120, 250, 160), fill="white")
+    assert icons.locate(image, (-100, 60), "Record") == (-60, 100, -20, 140)
+
+
+@pytest.mark.parametrize("second", [None, "NO", "YES or NO", "yes"])
+def test_zoom_can_only_confirm_the_original_point(monkeypatch, second):
+    image = Image.new("RGB", (1200, 400), "white")
+    ImageDraw.Draw(image).rectangle((590, 190, 610, 210), fill="black")
+    reader = Mock(side_effect=[{"bbox_2d": [485, 450, 515, 550]}, second])
+    monkeypatch.setattr(icons, "_read_image", reader)
+    if second == "yes":
+        assert icons.locate(image, (-1200, 30), "Stop") == (-618, 210, -582, 250)
+    else:
+        with pytest.raises(ComputerError, match="closer view"):
+            icons.locate(image, (-1200, 30), "Stop")
+    assert reader.call_count == 2
+    assert reader.call_args.args[0].size == (168, 168)
