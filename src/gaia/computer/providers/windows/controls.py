@@ -287,6 +287,7 @@ class Identity:
     visual_selected: bool = False
     visual_toggle: Optional[int] = None
     pixel_checkbox: tuple[int, ...] = ()
+    radio_group: tuple = ()
     # OCR supplies the point. The menu peer supplies a checkable state.
     menu_open: Optional[bool] = None
     scroll_position: Optional[float] = None
@@ -603,7 +604,10 @@ def control_properties(
         props["vertical_percent"] = ident.scroll_position
     if ident.visual:
         props["source"] = "window image"
-        if ident.pixel_checkbox:
+        if ident.radio_group:
+            props["role"] = "radio button"
+            props["selected"] = ident.visual_selected
+        elif ident.pixel_checkbox:
             props["role"] = "checkbox"
             props["checked"] = bool(ident.pixel_checkbox[-1])
         elif ident.visual_toggle is not None:
@@ -637,7 +641,7 @@ def control_properties(
     if EXPAND in ident.patterns and expanded in EXPANDED:
         props["expanded"] = EXPANDED[expanded]
     # Pixels show the mark, not whether the app will accept input.
-    if not ident.pixel_checkbox or "enabled" in state:
+    if not (ident.pixel_checkbox or ident.radio_group) or "enabled" in state:
         props["enabled"] = bool(state.get("enabled", True))
     if state.get("offscreen"):
         props["offscreen"] = True
@@ -895,6 +899,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.visual_selected,
             ident.visual_toggle,
             ident.pixel_checkbox,
+            ident.radio_group,
             ident.slide_placeholder,
             ident.slide_bullet,
             ident.menu_open,
@@ -3569,7 +3574,9 @@ class ControlProvider(Provider):
                 peer = corroborate(ui) if ui is not None else self._com(corroborate)
             check_owner()
         toggle = None
-        if not (settings or chromium or bullet or peer):
+        if found.radio_group:
+            already_selected = bool(dict(found.radio_group)[found.text][-1])
+        if not (settings or chromium or bullet or peer or found.radio_group):
             # A checkbox next to a caption may be OCR'd as an extra letter
             # only in its unchecked state. Avoid a UIA walk for plain text.
             left, top, _, bottom = found.rect
@@ -3593,9 +3600,12 @@ class ControlProvider(Provider):
             name=found.text,
             visual_peer=peer,
             visual_toggle=toggle,
+            radio_group=found.radio_group,
             pixel_checkbox=(
                 visual.checkbox_pixels(frame, origin, found) or ()
-                if not (settings or bullet or peer or already_selected)
+                if not (
+                    settings or bullet or peer or already_selected or found.radio_group
+                )
                 else ()
             ),
             settings_navigation=settings and bool(peer),
@@ -3638,7 +3648,11 @@ class ControlProvider(Provider):
             ):
                 continue
             if (
-                not matches_words(words, label.text, "checkbox")
+                not matches_words(
+                    words,
+                    label.text,
+                    "radio button" if label.radio_group else "checkbox",
+                )
                 or looks_secret(label.text)
                 or re.search(r"\d{4}", label.text)
             ):
@@ -3648,9 +3662,11 @@ class ControlProvider(Provider):
                 rect=label.rect,
                 automation_id="visual label",
                 visual=True,
-                standalone=True,
+                standalone=not (label.radio_group and box[-1]),
                 visual_frame=(*origin, *frame.size),
-                pixel_checkbox=box,
+                pixel_checkbox=() if label.radio_group else box,
+                radio_group=label.radio_group,
+                visual_selected=bool(label.radio_group and box[-1]),
                 window_region=self._window_region(label.rect, origin, frame.size),
             )
             items.append((ident, label.above))
@@ -3659,8 +3675,14 @@ class ControlProvider(Provider):
         # No partial overview can authorize input. The ordinary visual click
         # path must still re-find this exact caption, shape and starting state.
         rows = []
+        group_ids = {}
         for item, above in items:
             row = self._visual_resource(info, item)[0]
+            if item.radio_group:
+                row.properties.pop("window_region", None)
+                row.properties["choice_group"] = group_ids.setdefault(
+                    item.radio_group, len(group_ids) + 1
+                )
             if (
                 not words
                 and above
@@ -5281,6 +5303,24 @@ class ControlProvider(Provider):
                         )
 
                     effect = True if self._com(observe_menu) else None
+                elif ident.radio_group:
+                    frame, origin = visual.capture(hwnd)
+                    if frame.size != ident.visual_frame[2:]:
+                        previous = None
+                        continue
+                    for item, box in visual.radio_labels(frame, origin):
+                        if (
+                            item.text == ident.name
+                            and box[-1]
+                            and visual.radio_transition(
+                                ident.radio_group, item.radio_group, ident.name
+                            )
+                        ):
+                            effect = (origin, item.radio_group)
+                            break
+                    else:
+                        previous = None
+                        continue
                 elif ident.pixel_checkbox:
                     frame, origin = visual.capture(hwnd)
                     found = visual.read(frame, origin, ident.name, verify=True)
@@ -5355,12 +5395,18 @@ class ControlProvider(Provider):
                         "now": "collapsed" if ident.menu_open else "expanded",
                         "detail": "Clicked the menu label once and verified its state twice. Do not repeat.",
                     }
-                if ident.pixel_checkbox:
+                if ident.pixel_checkbox or ident.radio_group:
                     if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
                         self.win.pid(hwnd),
                         self.win.class_name(hwnd),
                     ):
                         break
+                    if ident.radio_group:
+                        return {
+                            "confirmed": True,
+                            "now": "selected",
+                            "detail": "Verified the new radio selection and the previous option clearing twice.",
+                        }
                     return {
                         "confirmed": True,
                         "now": TOGGLE_STATES[effect[1][-1]],

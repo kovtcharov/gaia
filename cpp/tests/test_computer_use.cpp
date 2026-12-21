@@ -1914,7 +1914,7 @@ TEST(ComputerUseAgentTest, ExplicitInspectionRejectsPressAndOpenBeforeApproval) 
 TEST(ComputerUseAgentTest, ToggleSpellingUsesOnlyAnObservedClickOnlyDrawnCheckbox) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");
-    for (const std::string test : {"drawn", "native", "button", "unknown", "both", "wrong ref"}) {
+    for (const std::string test : {"drawn", "native", "button", "unknown", "both", "wrong ref", "radio", "active", "wrong action"}) {
         Rig rig;
         auto options = rig.options(false);
         options.interactiveApps = true;
@@ -1928,18 +1928,25 @@ TEST(ComputerUseAgentTest, ToggleSpellingUsesOnlyAnObservedClickOnlyDrawnCheckbo
         if (test == "unknown") row["properties"].erase("checked");
         if (test == "both") row["actions"].push_back("toggle");
         if (test == "wrong ref") row["address"] = "Grid [111111111111]";
+        const bool radio = test == "radio" || test == "active" || test == "wrong action";
+        if (radio) {
+            row["properties"].erase("checked");
+            row["properties"]["role"] = "radio button";
+            row["properties"]["selected"] = test == "active";
+        }
         observation.set(page.dump());
         agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
             return ToolConfirmResult::ALLOW_ONCE;
         });
         rig.mock.pushResponse(toolCall("pc_app", {{"operation","controls"}, {"app","app:widget"}}));
-        rig.mock.pushResponse(toolCall("pc_app", {{"operation","toggle"}, {"app","app:widget"},
+        const auto action = radio && test != "wrong action" ? "select" : "toggle";
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation",action}, {"app","app:widget"},
                                                   {"control","Grid [abcdef123456]"}}));
         rig.mock.pushResponse(answer("Finished."));
         agent.processQuery("Toggle the Grid checkbox in Widget.");
         const auto log = rig.starts();
         EXPECT_TRUE(contains(log, "\"operation\":\"controls\"")) << test << log;
-        EXPECT_EQ(contains(log, "\"operation\":\"click\""), test == "drawn") << test << log;
+        EXPECT_EQ(contains(log, "\"operation\":\"click\""), test == "drawn" || test == "radio") << test << log;
         if (test == "both") EXPECT_TRUE(contains(log, "\"operation\":\"toggle\"")) << log;
     }
 }

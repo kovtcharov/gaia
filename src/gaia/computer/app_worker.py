@@ -1506,6 +1506,17 @@ class AppSession:
                         "Click once only if "
                         "the requested state differs. The click verifies the new state."
                     )
+                if any(
+                    row.get("properties", {}).get("source") == "window image"
+                    and row["properties"].get("role") == "radio button"
+                    for row in page["results"]
+                ):
+                    page["note"] = (
+                        page.get("note", "")
+                        + " Rows with the same choice_group in this read are mutually exclusive. selected=true marks "
+                        "the active choice. To change it, click only the requested "
+                        "option once. The click verifies both states."
+                    ).strip()
                 if visual_identity:
                     page["resolved_app"] = visual_identity
                 if "not_granted" in page:

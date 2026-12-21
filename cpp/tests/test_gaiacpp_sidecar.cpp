@@ -7914,7 +7914,8 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualOptionsInUnfamiliarWindows) {
                              "In Wave Editor, which checkboxes are checked? Just look.",
                              "Which options are enabled in the project config? Just look.",
                              "Which settings are enabled in Studio? Turn off snapping.",
-                             "Which settings are enabled in the YAML file? Just look."}) {
+                             "Which settings are enabled in the YAML file? Just look.",
+                             "In Studio, which radio buttons are selected? Just look."}) {
         mock().pushResponse(answerReply("Unable to confirm."));
         Turn run(port_, queryBody("option-inventory-" + std::to_string(++n), task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
         ASSERT_TRUE(run.waitDone()) << run.describe();
@@ -7923,7 +7924,7 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualOptionsInUnfamiliarWindows) {
         const auto& tools = requests.back().at("tools");
         const bool narrowed = tools.size() == 1 &&
             tools.front().at("function").at("description").get<std::string>().find("List visible options") == 0;
-        EXPECT_EQ(narrowed, n <= 2) << task;
+        EXPECT_EQ(narrowed, n <= 2 || n == 6) << task;
         if (!narrowed) continue;
         const auto& fn = tools.front().at("function");
         EXPECT_EQ(fn.at("name"), "pc_app");
