@@ -2686,6 +2686,47 @@ def test_composition_pins_the_original_presentation_and_checks_each_slide(monkey
         session._bind_slide(edit, "simpress")
 
 
+def test_dated_search_recovers_empty_document_without_input(monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows import flight_accessibility as access
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    clock = Mock(monotonic=Mock(side_effect=[0, 2.1, 2.2, 2.3]))
+    monkeypatch.setattr(app_worker, "time", clock)
+    pc = Mock()
+    pc.app_for.return_value = "managedchrome"
+    pc.needs_person.return_value = False
+    pc.find.return_value = {"results": []}
+    session = AppSession(pc)
+    session.site = Mock()
+    session.flight = flight_request("SEA to LAS 2027-01-22 2027-01-27")
+    session.apps.add("app:managedchrome")
+    session.controls = Mock(document_empty=True, bags_dialog=False)
+    search = {"dates_iso": list(session.flight.dates)}
+    cards = [{"round_trip_usd": 129}]
+    read = Mock(return_value=(search, cards))
+    monkeypatch.setattr(access, "read_listing", read)
+    result = session.dispatch(
+        {"operation": "controls", "app": "app:managedchrome", "query": "flight"},
+        object(),
+        fresh_window=True,
+    )
+    assert result["listing_sample"] == cards
+    assert result["flight_search"] == search
+    assert not result["results"]
+    read.assert_called_once_with(
+        session.controls,
+        session.site,
+        session.flight,
+        session.controls.input_guard.watch.return_value,
+        include_cards=True,
+    )
+    pc.act.assert_not_called()
+
+
 @pytest.mark.parametrize("ready_after", [1, 2, 3])
 def test_missing_card_labels_get_one_read_only_recheck(monkeypatch, ready_after):
     from unittest.mock import Mock
