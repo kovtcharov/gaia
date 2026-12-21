@@ -1030,6 +1030,7 @@ class AppSession:
             }
         ):
             address = "app:managedchrome"
+        visual_identity = None
         if op == "open" or (
             op == "controls"
             and isinstance(address, str)
@@ -1039,6 +1040,20 @@ class AppSession:
             if not name.strip() or (offset and op == "open") or len(name) > 100:
                 raise Refused("Use a single, exact application name.")
             page = self.pc.find("app", name)
+            image_lookup = op == "controls" and query.casefold().startswith(
+                ("visual label ", "visual icon ")
+            )
+            # Try a speech-split executable only after an empty full-name
+            # search. Never collapse an actual multi-word display name.
+            if (
+                image_lookup
+                and " " in name.strip()
+                and not page["results"]
+                and "more" not in page
+                and "note" not in page
+            ):
+                name = name.replace(" ", "")
+                page = self.pc.find("app", name)
             matches = [
                 row
                 for row in page["results"]
@@ -1070,6 +1085,8 @@ class AppSession:
                     "No unique exact app match. Use find and ask which app to open."
                 )
             address = matches[0]["address"]
+            if image_lookup and matches[0].get("name"):
+                visual_identity = {"name": matches[0]["name"], "address": address}
             if op == "open":
                 if (
                     sys.platform == "win32"
@@ -1683,6 +1700,8 @@ class AppSession:
                             break
                     time.sleep(0.15)
                 page["app"] = address
+                if visual_identity:
+                    page["resolved_app"] = visual_identity
                 if "not_granted" in page:
                     raise Refused(
                         "The requested window could not be isolated. Check the app."

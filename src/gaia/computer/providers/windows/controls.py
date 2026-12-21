@@ -288,6 +288,7 @@ class Identity:
     visual_peer: tuple[int, ...] = ()
     settings_navigation: bool = False
     visual_selected: bool = False
+    visual_toggle: Optional[int] = None
     # OCR supplies the point. The menu peer supplies a checkable state.
     menu_open: Optional[bool] = None
     scroll_position: Optional[float] = None
@@ -843,6 +844,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.object_peers,
             ident.settings_navigation,
             ident.visual_selected,
+            ident.visual_toggle,
             ident.slide_placeholder,
             ident.slide_bullet,
             ident.menu_open,
@@ -3304,6 +3306,29 @@ class ControlProvider(Provider):
             rows.append(row)
         return rows
 
+    @staticmethod
+    def _visual_checkbox(ui, hwnd, name, rect):
+        """Use a checkbox only as evidence for the OCR point, never to redirect it."""
+        l, t, r, b = rect
+        matches = []
+        for item, state, _ in ui.walk(hwnd, listing=True):
+            if item.control_type != CHECKBOX or item.name.casefold() != name.casefold():
+                continue
+            x, y, right, bottom = item.rect
+            if x <= l < r <= right and y <= t < b <= bottom:
+                matches.append((item, state))
+        if len(matches) != 1:
+            return (), None
+        item, state = matches[0]
+        if (
+            item.pointer_toggle
+            and state.get("enabled") is True
+            and state.get("offscreen") is False
+            and state.get("toggle") in (0, 1)
+        ):
+            return item.runtime_id, state["toggle"]
+        return (), None
+
     def _visual_match(
         self, info, query, *, icon=False, menu=False, ui=None, hit_test=False
     ):
@@ -3505,9 +3530,31 @@ class ControlProvider(Provider):
             else:
                 peer = corroborate(ui) if ui is not None else self._com(corroborate)
             check_owner()
+        toggle = None
+        if not (settings or chromium or bullet or peer):
+            # A checkbox next to a caption may be OCR'd as an extra letter
+            # only in its unchecked state. Avoid a UIA walk for plain text.
+            left, top, _, bottom = found.rect
+            x, y = left - origin[0], top - origin[1]
+            height = bottom - top
+            if x >= height and height > 0:
+                strip = frame.crop((max(0, x - 2 * height), y, x, y + height))
+                low, high = strip.convert("L").getextrema()
+                if high - low >= 40:
+
+                    def checkbox(reader):
+                        return self._visual_checkbox(
+                            reader, info.hwnd, found.text, found.rect
+                        )
+
+                    peer, toggle = (
+                        checkbox(ui) if ui is not None else self._com(checkbox)
+                    )
+                    check_owner()
         return Identity(
             name=found.text,
             visual_peer=peer,
+            visual_toggle=toggle,
             settings_navigation=settings and bool(peer),
             visual_selected=already_selected,
             rect=found.rect,
@@ -5225,6 +5272,18 @@ class ControlProvider(Provider):
                         )
 
                     effect = True if self._com(observe_menu) else None
+                elif ident.visual_toggle is not None:
+                    peer, toggle = self._com(
+                        lambda ui: self._visual_checkbox(
+                            ui, hwnd, ident.name, ident.rect
+                        )
+                    )
+                    effect = (
+                        True
+                        if peer == ident.visual_peer
+                        and toggle == 1 - ident.visual_toggle
+                        else None
+                    )
                 elif ident.visual_peer:
                     selected = self._com(
                         lambda ui: self._selection_peer(
@@ -5270,6 +5329,12 @@ class ControlProvider(Provider):
                         "menu_click": True,
                         "now": "collapsed" if ident.menu_open else "expanded",
                         "detail": "Clicked the menu label once and verified its state twice. Do not repeat.",
+                    }
+                if ident.visual_toggle is not None:
+                    return {
+                        "confirmed": True,
+                        "now": TOGGLE_STATES[1 - ident.visual_toggle],
+                        "detail": "Clicked once and verified the new checkbox state twice.",
                     }
                 if ident.settings_navigation and ident.visual_peer:
                     return {

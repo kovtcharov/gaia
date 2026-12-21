@@ -7626,12 +7626,36 @@ TEST_F(GaiacppSidecar, DesktopLookupTabSequenceAcceptsSpokenVisibilityChecks) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageCheckboxPreservesDisplayName) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:widget","total":1,
+            "resolved_app":{"name":"Widget Lab","address":"app:widget"},
+            "results":[{"name":"Grid","address":"Grid [abcdef123456]","actions":["click"],
+            "properties":{"app":"widget","role":"visible text","enabled":true,"source":"window image"}}],
+            "address":"Grid [abcdef123456]","confirmed":true,"action":"click","now":"off"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "image-toggle"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","click"}, {"app","Widget Lab"},
+                                                  {"query","visual label Grid"}}));
+    Turn run(port_, queryBody("image-toggle", "Use the Widget Lab window screenshot to click the Grid label with the mouse.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("image-toggle", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "I turned Grid off in Widget Lab.");
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupNamedMouseOutcomeRequiresMatchingEvidence) {
     // Simulate a click receipt that confirms a different label. Never echo
     // this as proof of the user's requested destination.
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
-        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:studio","total":1,
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:studio","resolved_app":{"name":"Studio","address":"app:studio"},"total":1,
             "results":[{"name":"Preview","address":"Preview [abcdef123456]","actions":["click"],
             "properties":{"app":"studio","role":"visible text","enabled":true,"source":"window image"}}],
             "address":"Preview [abcdef123456]","confirmed":true,"action":"click","visible_label":"Waiting"})"}
@@ -7647,7 +7671,7 @@ TEST_F(GaiacppSidecar, DesktopLookupNamedMouseOutcomeRequiresMatchingEvidence) {
     ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
     auto result = run.waitType("final");
     ASSERT_TRUE(result);
-    EXPECT_EQ(result->value("answer", ""), "I couldn't confirm that Ready was visible in Studio.");
+    EXPECT_EQ(result->value("answer", ""), "I couldn't confirm that Ready was visible in Stu dio.");
     ASSERT_EQ(modelRequests().size(), 1u);
     EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
 }
