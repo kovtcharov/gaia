@@ -119,6 +119,8 @@ class ManagedSite:
                 for item, props, _ in ui.walk(hwnd, listing=True, document=True)
                 if item.name and not props.get("offscreen")
             ]
+            if flight and not grid_open and not rows:
+                return None
             current = flight_search(rows)
             if flight:
                 labels = [item.name for item, _ in rows]
@@ -147,6 +149,12 @@ class ManagedSite:
                 raise
             check()
             unchanged = controls._com(read, timeout=1.0)
+        if unchanged is None and flight and not grid_open and still_owned():
+            from gaia.computer.providers.windows.flight_accessibility import (
+                read_listing,
+            )
+
+            unchanged = flight.matches(read_listing(controls, self, flight, check))
         if not unchanged:
             return False
         api = _api()

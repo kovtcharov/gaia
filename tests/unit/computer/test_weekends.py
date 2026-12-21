@@ -92,7 +92,8 @@ def test_verified_grid_only_rereads_missing_prices(monkeypatch):
     result = task.step(session, request, None)
     assert session.controls.invoke_date_grid is False
     assert not result["more"]
-    assert "1 of 8" in result["summary"] and "Incomplete" in result["summary"]
+    assert "1 of 8" in result["summary"] and "Feb 4 to Feb 7" in result["summary"]
+    assert result["status"] == "error" and not result["confirmed"]
     assert [call.args[0]["operation"] for call in session.dispatch.call_args_list] == [
         "open",
         "click",
