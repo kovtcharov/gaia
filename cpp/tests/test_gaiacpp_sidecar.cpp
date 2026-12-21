@@ -8222,12 +8222,12 @@ TEST_F(GaiacppSidecar, DesktopLookupDeclinesImpressSlideWithoutRecovery) {
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupFlightSampleOneDecision) {
-    const json page = json::parse(R"({
+    const json page = json::parse(R"page({
         "app":"app:managedchrome","confirmed":true,
         "flight_search":{"trip":"Round trip","from":"Seattle SEA","to":"Las Vegas LAS","dates_iso":["2027-02-25","2027-02-28"],
                          "results_status":"loaded","lowest_listed_round_trip_usd":112},
         "listing_sample":[{"airline":"Frontier","depart":"9:31 PM","arrive":"12:21 AM (+1d)","stops":"Nonstop","round_trip_usd":112}]
-    })");
+    })page");
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
         {"FAKE_GAIA_DESKTOP_REPLY", page.dump()}
