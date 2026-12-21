@@ -8,7 +8,7 @@ import re
 import secrets
 import sys
 import time
-from datetime import date
+from datetime import date, timedelta
 
 from gaia.computer.errors import (
     Cancelled,
@@ -387,7 +387,7 @@ class AppSession:
                     "Report both listed prices now and distinguish any lower advertised price."
                 )
 
-    def _refresh_step(self, result, approval, nights=None):
+    def _refresh_step(self, result, approval, nights=None, listing_target=None):
         """Read one fresh listing for a verified day step, without replaying input."""
         dates = tuple(result.get("stepped_dates") or ())
         search = result.get("flight_search") or {}
@@ -462,6 +462,30 @@ class AppSession:
             and not os.getenv("GAIA_MANAGED_SITE_URL")
         ):
             return
+        # Chrome failed after a confirmed departure change. For a fixed
+        # stay comparison, recover directly to the requested pair instead
+        # of loading a shorter trip just to click its return arrow.
+        if listing_target is not None:
+            if len(self.flight.dates) != 2:
+                result["observation_error"] = "The original travel dates are missing."
+                return
+            departure, returning = map(date.fromisoformat, self.flight.dates)
+            tomorrow = timedelta(days=1)
+            if not (
+                continuing
+                and direction[1] == "next"
+                and result.get("confirmed") is True
+                and 2 <= nights <= 30
+                and (returning - departure).days == nights
+                and dates == ((departure + tomorrow).isoformat(), returning.isoformat())
+                and listing_target == [dates[0], (returning + tomorrow).isoformat()]
+            ):
+                result["observation_error"] = (
+                    "The requested stay did not match the confirmed date change."
+                )
+                return
+            dates = tuple(listing_target)
+            continuing = False
         previous = self.site
         check = self.controls.step_check
         self.controls.step_check = None
@@ -507,6 +531,8 @@ class AppSession:
         fresh = page.get("flight_search")
         if self.flight.matches(fresh) and fresh.get("results_status") == "loaded":
             result["flight_search"] = fresh
+            if listing_target is not None:
+                result["recovered_dates"] = list(dates)
             result["note"] = (
                 "Fresh search verified the new dates and fares. Old controls expired. "
                 "If another date must change, query arrow again first. Otherwise report now."
@@ -1655,7 +1681,12 @@ class AppSession:
 
         if owner == "managedchrome" and op == "click" and result.get("confirmed"):
             if result.get("stepped_dates"):
-                self._refresh_step(result, approval, request.get("_stay_nights"))
+                self._refresh_step(
+                    result,
+                    approval,
+                    request.get("_stay_nights"),
+                    request.get("_listing_target"),
+                )
                 if result.get("error"):
                     return result
                 self._compare_step(
