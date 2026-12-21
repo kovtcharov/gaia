@@ -136,6 +136,73 @@ def overview(image, origin):
             yield Label(text, (x + left, y + top, x + right, y + bottom), False)
 
 
+def _check_small_labels(gray, origin, hit):
+    """Magnify isolated fine print outside a proposed target. Veto only."""
+    from difflib import SequenceMatcher
+
+    from PIL import ImageChops, ImageOps
+
+    # Horizontal edges locate text bands without running OCR over another
+    # full-sized frame. Ignore the wraparound column from ImageChops.offset.
+    edges = ImageChops.difference(gray, ImageChops.offset(gray, 1, 0))
+    edges = edges.point([0] * 6 + [255] * 250)
+    edges.paste(0, (0, 0, 1, gray.height))
+    above = hit.rect[1] - origin[1]
+    below = hit.rect[3] - origin[1]
+    wanted = hit.text.casefold().split()
+    budget = 3
+    top = 0
+    for end, ink in enumerate(edges.getprojection()[1] + [0]):
+        if ink:
+            continue
+        start, top = top, end + 1
+        if not 4 <= end - start <= 11 or (start < below and end > above):
+            continue
+        box = edges.crop((0, start, gray.width, end)).getbbox()
+        if not box or not 8 <= box[2] - box[0] <= 320:
+            continue
+        crop = gray.crop(
+            (
+                max(0, box[0] - 12),
+                max(0, start - 10),
+                min(gray.width, box[2] + 12),
+                min(gray.height, end + 10),
+            )
+        )
+        lo, hi = crop.getextrema()
+        if hi - lo > 180:
+            continue
+        # A narrow word alone can be mistaken for noise. Add neutral
+        # margins without capturing unrelated text next to the band.
+        zoom = ImageOps.autocontrast(crop).convert("RGB")
+        if zoom.width < 96:
+            zoom = ImageOps.expand(
+                zoom, border=((97 - zoom.width) // 2, 0), fill=zoom.getpixel((0, 0))
+            )
+        rows, _ = _lines(zoom.resize((zoom.width * 2, zoom.height * 2)))
+        budget -= 1
+        # If OCR discarded the entire strip, use another scale within
+        # the same fixed call budget. Only allow a near match to veto.
+        retry = not any(rows) and budget > 0
+        if retry:
+            rows, _ = _lines(zoom.resize((zoom.width * 3, zoom.height * 3)))
+            budget -= 1
+        for row in rows:
+            words = [word.casefold() for word, _ in row]
+            for i in range(len(words) - len(wanted) + 1):
+                span = words[i : i + len(wanted)]
+                if span == wanted or (
+                    len(hit.text) >= (4 if retry else 6)
+                    and SequenceMatcher(None, " ".join(span), " ".join(wanted)).ratio()
+                    >= (0.75 if retry else 0.78)
+                ):
+                    raise ComputerError(
+                        "More than one visual match. Specify a longer label."
+                    )
+        if not budget:
+            break
+
+
 def read(image, origin, query, *, verify=False, whole_line=False, presence_only=False):
     lines, scaled = _lines(image)
     if verify and not any(lines):
@@ -157,7 +224,24 @@ def read(image, origin, query, *, verify=False, whole_line=False, presence_only=
             if found and found.standalone:
                 return found
         return None
-    return match(lines, query, origin, image.size, scaled)
+    found = match(lines, query, origin, image.size, scaled)
+    if whole_line:
+        return found
+    from PIL import ImageOps
+
+    if found and not found.standalone:
+        return found
+    gray = image.convert("L")
+    if found is None and max(image.size) <= 2200:
+        # Retry only an absent label. Never upgrade a substring into a click.
+        normalized = ImageOps.autocontrast(gray, cutoff=0.05).convert("RGB")
+        if max(image.size) < 1100:
+            normalized = normalized.resize((image.width * 2, image.height * 2))
+        rows, size = _lines(normalized)
+        found = match(rows, query, origin, image.size, size)
+    if found and found.standalone:
+        _check_small_labels(gray, origin, found)
+    return found
 
 
 BLANK_WINDOW = "The app window shows only a blank frame. Wait for its content to load before trying again."
