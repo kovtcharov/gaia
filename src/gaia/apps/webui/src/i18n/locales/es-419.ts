@@ -1220,6 +1220,7 @@ const messages: Messages = {
     'activity.flightPreview': 'Fechas previsualizadas',
     'activity.flightApply': 'Fechas aplicadas',
     'activity.flightCheck': 'Vuelos revisados',
+    'activity.flightComparing': 'Comparando tarifas de ida y vuelta',
     'activity.flightCompared': 'Se compararon tarifas de ida y vuelta',
     'activity.desktopPrices': 'Comparando precios del calendario',
     'activity.desktopPermission': 'Esperando tu permiso',
