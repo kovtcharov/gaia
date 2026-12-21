@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from gaia.computer.errors import Refused
+from gaia.computer.providers.windows.flight_accessibility import ListingPending
 from gaia.computer.providers.windows.weekends import (
     WeekendSearch,
     fares,
@@ -239,3 +240,31 @@ def test_empty_document_releases_only_its_own_client():
     assert provider._uia is client
     ControlProvider._release_empty_document(provider, client)
     assert provider._uia is None
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_loading_retry_is_read_only_and_once_per_search(changed):
+    task = WeekendSearch({"_turn": 1, "_month": 2, "value": "SEA to LAS"})
+    session = Mock()
+    site = session.site
+    site.hwnd = 42
+    pending = ListingPending("loading")
+
+    def observe(request, approval, **kwargs):
+        if request["operation"] == "open":
+            return {"confirmed": True}
+        assert request["operation"] == "controls" and kwargs["fresh_window"]
+        if changed:
+            site.hwnd += 1
+        raise pending
+
+    session.dispatch.side_effect = observe
+    for count in (2 if changed else 3, 2):
+        session.dispatch.reset_mock()
+        with pytest.raises(ListingPending):
+            task._open(session, None, date(2027, 2, 5), grid_open=True)
+        assert session.dispatch.call_count == count
+        assert [c.args[0]["operation"] for c in session.dispatch.call_args_list] == [
+            "open",
+            *(["controls"] * (count - 1)),
+        ]

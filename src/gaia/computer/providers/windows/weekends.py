@@ -6,6 +6,7 @@ import re
 from datetime import date, timedelta
 
 from gaia.computer.errors import NotFound, Refused, UserInterrupted
+from gaia.computer.providers.windows.flight_accessibility import ListingPending
 from gaia.computer.providers.windows.managed_site import (
     _MONTHS,
     _WEEKDAYS,
@@ -76,6 +77,7 @@ class WeekendSearch:
         self.previous = None
         self.listed = set()
         self.accessibility_reads = 0
+        self.rechecked_loading = False
 
     def step(self, session, request, approval):
         if (
@@ -243,16 +245,28 @@ class WeekendSearch:
         if opened.get("reused") or not opened.get("confirmed"):
             raise Refused("Could not verify a fresh Google Flights window.")
         if not opened.get("results"):
-            opened = session.dispatch(
-                {
-                    "operation": "controls",
-                    "app": "app:managedchrome",
-                    "query": "Date grid",
-                    "_weekend": True,
-                },
-                approval,
-                fresh_window=True,
-            )
+            # Chrome may expose a blank renderer beyond the initial read
+            # budget. Allow one extra observation per comparison, never
+            # replaying an open or click, or following a changed window.
+            site = session.site
+            hwnd = site.hwnd
+            query = {
+                "operation": "controls",
+                "app": "app:managedchrome",
+                "query": "Date grid",
+                "_weekend": True,
+            }
+            try:
+                opened = session.dispatch(query, approval, fresh_window=True)
+            except ListingPending:
+                if (
+                    self.rechecked_loading
+                    or session.site is not site
+                    or site.hwnd != hwnd
+                ):
+                    raise
+                self.rechecked_loading = True
+                opened = session.dispatch(query, approval, fresh_window=True)
         buttons = [
             row["address"]
             for row in opened.get("results", [])
