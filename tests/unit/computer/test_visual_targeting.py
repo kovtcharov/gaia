@@ -1,0 +1,76 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Exercise the image path with deterministic OCR responses."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from PIL import Image, ImageDraw
+
+from gaia.computer.errors import ComputerError
+from gaia.computer.providers.windows import visual
+
+
+def line(text, x=40, y=20):
+    return [(text, SimpleNamespace(x=x, y=y, width=20, height=12))]
+
+
+def frame(count=1):
+    image = Image.new("RGB", (280, 300), "white")
+    draw = ImageDraw.Draw(image)
+    for i in range(count):
+        draw.rectangle((82, 70 + i * 28, 110, 77 + i * 28), fill="#999999")
+    return image
+
+
+@pytest.mark.parametrize("faint", ["Undo", "Urdo", "Redo"])
+def test_faint_text_can_only_veto_a_click(monkeypatch, faint):
+    image = frame()
+    reader = Mock(
+        side_effect=[
+            ([line("Undo")], image.size),
+            ([], image.size),
+            ([line(faint)], image.size),
+        ]
+    )
+    monkeypatch.setattr(visual, "_lines", reader)
+    if faint == "Redo":
+        assert visual.read(image, (-300, 50), "Undo") == visual.Label(
+            "Undo", (-260, 70, -240, 82), True
+        )
+    else:
+        with pytest.raises(ComputerError, match="More than one"):
+            visual.read(image, (-300, 50), "Undo")
+    assert reader.call_count == 3
+
+
+def test_lots_of_fine_print_has_fixed_ocr_budget(monkeypatch):
+    image = frame(8)
+    reader = Mock(side_effect=[([line("Save")], image.size)] + [([], image.size)] * 3)
+    monkeypatch.setattr(visual, "_lines", reader)
+    assert visual.read(image, (0, 0), "Save").standalone
+    assert reader.call_count == 4
+
+
+def test_low_contrast_retry_maps_back_to_original_window(monkeypatch):
+    image = frame(0)
+    reader = Mock(
+        side_effect=[
+            ([], image.size),
+            ([line("Export")], (560, 600)),
+        ]
+    )
+    monkeypatch.setattr(visual, "_lines", reader)
+    assert visual.read(image, (-150, 80), "Export") == visual.Label(
+        "Export", (-130, 90, -120, 96), True
+    )
+    assert reader.call_args.args[0].size == (560, 600)
+
+
+def test_enhancement_never_promotes_a_substring(monkeypatch):
+    image = frame(0)
+    reader = Mock(return_value=([line("Save") + line("as", 65)], image.size))
+    monkeypatch.setattr(visual, "_lines", reader)
+    assert not visual.read(image, (0, 0), "Save").standalone
+    reader.assert_called_once()
