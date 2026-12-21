@@ -5329,6 +5329,12 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return options_.scheduledDesktop ? "I stopped because someone took control of the desktop." : kDesktopPause;
     if (error == kWindowsPromptBlocked)
         return "A Windows prompt needs your attention. I stopped so you can answer it.";
+    if (flightLookup_ && !options_.scheduledDesktop && weekendMonth(turnRequest()) &&
+        !turnToolCalls().empty() && turnToolCalls().back().args.value("operation", "") == "weekend_fares") {
+        if (result.value("status", "") == "denied")
+            return "I didn't run the Google Flights comparison.";
+        return "I couldn't verify the Google Flights date grid. I stopped before trying another date.";
+    }
     if (flightLookup_ && !options_.scheduledDesktop && result.contains("listing_prices_usd") &&
         error == "This control requires separate confirmation. The direct app tool cannot perform this action yet.") {
         const auto partial = listingRangeAnswer(currentListingTrips(), result);
