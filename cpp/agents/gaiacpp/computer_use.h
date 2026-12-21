@@ -177,7 +177,9 @@ void attachWindowArrow(json& result, const json& fresh);
 void compactGridHistory(json& messages, size_t liveResults);
 
 /// One reversible selection. The worker still revalidates the screenshot at the pointer.
-json navigateClock(const std::string& section, const std::function<json(const json&)>& dispatch);
+std::string openClockSection(const std::string& request);
+json navigateClock(const std::string& section, const std::function<json(const json&)>& dispatch,
+                   bool openFirst = false);
 
 json searchWindowsSettings(const std::string& topic, const std::function<json(const json&)>& dispatch);
 
