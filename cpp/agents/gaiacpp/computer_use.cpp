@@ -1506,6 +1506,25 @@ bool listingStartMatches(const json& trips, const json& page, const std::string&
            page.at("flight_search").at("dates_iso") == trips[0];
 }
 
+// A small model can announce the next step and then finish without
+// requesting it. Only continue from a confirmed observation in this turn.
+std::string pendingListingStep(const json& trips, const json& page, bool opened) {
+    if (!trips.is_array() || trips.size() < 2 || !page.is_object() || page.contains("error") ||
+        page.contains("unconfirmed_change") || page.contains("not_granted") || page.contains("observation_error") ||
+        page.value("app", "") != "app:managedchrome") return {};
+    if (!opened) {
+        if (page.contains("calendar") || !page.value("confirmed", false) ||
+            !page.value("centered_grid_pending", false) || page.value("calendar_status", "") != "loading" ||
+            !page.contains("listing_search") || !page.at("listing_search").is_string()) return {};
+        return "The comparison is unfinished. Call pc_app open Google Flights now using listing_search. "
+               "Do not just describe the next action.";
+    }
+    const auto ref = gridArrowReference(page, "Departure next day arrow");
+    if (!listingStartMatches(trips, page, ref)) return {};
+    return "Only the first listing is open. Call pc_app click with the observed Departure next day arrow "
+           "and query compare listings now. Do not just describe the next action.";
+}
+
 // Continue a model-selected next-day click only along a verified itinerary.
 // Each departure change temporarily shortens the stay. Never quote that price.
 bool finishListingRange(const json& trips, const json& prior, const json& params, json& result,
@@ -1705,9 +1724,7 @@ bool checkCenteredGrid(const std::string& request, const json& prior, const json
                     const auto& first = plan.at("trips").front();
                     page["listing_search"] = plan.at("route").get<std::string>() + " " +
                         first[0].get<std::string>() + " " + first[1].get<std::string>();
-                    page["note"] = "The grid is blank. Tell the user you are checking individual listings. "
-                                   "Call pc_app open Google Flights with listing_search as value, then click "
-                                   "the returned Departure next day arrow to compare the requested stays.";
+                    page["note"] = pendingListingStep(plan.at("trips"), page, false);
                     return true;
                 }
             }
