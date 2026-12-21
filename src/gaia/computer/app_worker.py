@@ -1690,14 +1690,7 @@ class AppSession:
                     and query == "flight"
                     and page.get("flight_search")
                 ):
-                    from gaia.computer.providers.windows.managed_site import (
-                        listing_sample,
-                    )
-
-                    # Use full labels before address substitution and truncation.
-                    page["listing_sample"] = listing_sample(
-                        page["results"], page["flight_search"]
-                    )
+                    page["listing_sample"] = self.controls.flight_sample
                 for row in page["results"]:
                     raw = row["address"]
                     full_label = " ".join(row.get("name", "").split())

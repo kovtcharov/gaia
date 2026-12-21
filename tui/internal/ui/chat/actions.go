@@ -209,6 +209,8 @@ func desktopCall(args json.RawMessage) callInfo {
 				info.Derived = "Find the grid exit"
 			case "arrow", "arrows":
 				info.Derived = "Find date arrows"
+			case "flight":
+				info.Derived = "Read flight listings"
 			case "flight_search":
 				info.Derived = "Check flight results"
 			}

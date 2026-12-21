@@ -2160,6 +2160,7 @@ class ControlProvider(Provider):
         self.document_empty = False
         self.title_bar_only = False
         self.flight_search = None
+        self.flight_sample = []
         self._pointer = TargetPointer()
         self._outline = WindowOutline()
         self._self_elevated: Optional[bool] = None
@@ -2412,6 +2413,7 @@ class ControlProvider(Provider):
         self.document_empty = False
         self.title_bar_only = False
         self.flight_search = None
+        self.flight_sample = []
         self.bags_dialog = False
         if self.managed_site and query.partition(" ")[0] == "managedchrome":
             windows = [
@@ -3525,6 +3527,7 @@ class ControlProvider(Provider):
                 calendar_ranges,
                 date_picker,
                 flight_search,
+                listing_sample,
                 pending_calendar,
             )
 
@@ -3553,6 +3556,17 @@ class ControlProvider(Provider):
                 if self.date_picker
                 else flight_search((item, props) for _, item, props in rows)
             )
+            # Build the sample before control filtering or pagination. Use only
+            # visible links from the snapshot that established the route.
+            if self.flight_search and list(words) == ["flight"]:
+                links = (
+                    {"name": item.name}
+                    for _, item, props in rows
+                    if item.role == "link"
+                    and not item.is_password
+                    and not props.get("offscreen")
+                )
+                self.flight_sample = listing_sample(links, self.flight_search)
             self.calendar_pending = pending_calendar(
                 [ident.name for _, ident, _ in rows]
             )
