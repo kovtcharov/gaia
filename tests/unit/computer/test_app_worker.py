@@ -801,6 +801,36 @@ def test_grid_view_offers_one_verified_button_without_clicking(op, state):
     session.pc.act.assert_not_called()
 
 
+@pytest.mark.parametrize("case", ["verified", "wrong date", "no cards", "pending"])
+def test_listing_sample_comes_from_one_fresh_observation(case):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    session = AppSession(Mock())
+    session.flight = flight_request("SEA to LAS 2027-02-25 2027-02-28")
+    search = dict(
+        trip="Round trip", dates_iso=list(session.flight.dates), results_status="loaded"
+    )
+    search.update({"from": "Seattle SEA", "to": "Las Vegas LAS"})
+    if case == "wrong date":
+        search["dates_iso"][0] = "2027-02-26"
+    if case == "pending":
+        search["results_status"] = "loading"
+    original = dict(confirmed=True, app="app:managedchrome")
+    page = dict(flight_search=search, results=[{"address": "private"}])
+    if case != "no cards":
+        page["listing_sample"] = [{"round_trip_usd": 100}]
+    session._dispatch = Mock(side_effect=[original, page])
+    result = session.dispatch(dict(operation="open", _listing_cards=True), object())
+    assert session._dispatch.call_count == 2
+    assert session._dispatch.call_args.args[0]["query"] == "flight"
+    assert session._dispatch.call_args.kwargs["fresh_window"]
+    assert ("listing_sample" in result) == (case == "verified")
+    assert "results" not in result and "listing_sample" not in original
+    session.pc.act.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "case",
     [

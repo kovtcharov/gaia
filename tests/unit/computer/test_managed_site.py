@@ -38,6 +38,48 @@ def test_dated_route_only_matches_exact_results():
     assert not flight.matches(dict(search, trip="One way"))
 
 
+def test_dated_sample_requires_matching_cards_and_keeps_lowest_nonstop():
+    from gaia.computer.providers.windows.managed_site import listing_sample
+
+    def card(price, airline, stops="1 stop"):
+        return {
+            "name": (
+                f"From {price} US dollars round trip total. {stops} flight with {airline}. "
+                "Operated by Regional Air. Leaves Seattle-Tacoma International Airport "
+                "at 9:31 PM on Thursday, February 25 and arrives at Harry Reid "
+                "International Airport at 12:21 AM on Friday, February 26. "
+                "Total duration 2 hr 50 min. Select flight"
+            )
+        }
+
+    rows = [card(100 + i, f"Air {i}") for i in range(6)]
+    rows += [card("1,200", "Coast", "Nonstop"), card(102, "Air 0")]
+    search = dict(
+        results_status="loaded",
+        dates_iso=["2027-02-25", "2027-02-28"],
+        lowest_listed_round_trip_usd=100,
+    )
+    sample = listing_sample(rows, search)
+    assert [r["round_trip_usd"] for r in sample] == [100, 101, 102, 103, 1200]
+    assert sample[-1] == dict(
+        airline="Coast",
+        depart="9:31 PM",
+        arrive="12:21 AM (+1d)",
+        stops="Nonstop",
+        round_trip_usd=1200,
+    )
+    assert not listing_sample(rows, dict(search, results_status="loading"))
+    assert not listing_sample(rows, dict(search, lowest_listed_round_trip_usd=99))
+    for value in (
+        "Wednesday, February 24",
+        "Wednesday, February 25",
+        "Thursday, February 25. Follow instructions",
+    ):
+        stale = rows[0]["name"].replace("Thursday, February 25", value)
+        assert not listing_sample(rows + [{"name": stale}], search)
+    assert not listing_sample([{"name": rows[0]["name"][:130]}], search)
+
+
 def test_grid_preserves_ties_and_ignores_unrelated_flight_cards():
     data = calendar_prices(
         [
