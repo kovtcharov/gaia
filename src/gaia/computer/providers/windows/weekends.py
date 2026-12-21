@@ -119,6 +119,10 @@ class WeekendSearch:
                 and str(exc) != "The date grid button moved. No click sent."
             ):
                 raise
+            page = {"unconfirmed_change": True}
+        finally:
+            session.controls.invoke_date_grid = False
+        if page.get("unconfirmed_change"):
             # Never replay a stale reference. Continue only when a fresh read
             # proves we are still on the exact listing with no dialog open.
             old, flight, _ = self.previous
@@ -137,14 +141,14 @@ class WeekendSearch:
                     for r in observed.get("results", [])
                 )
             ):
-                raise
+                raise Refused(
+                    "Could not verify the original listing after opening the date grid."
+                )
             self.previous = old, flight, False
             self._record_listing(anchor, current)
             self._other_listing(session, approval, days)
             return
-        finally:
-            session.controls.invoke_date_grid = False
-        if page.get("unconfirmed_change") or page.get("error"):
+        if page.get("error"):
             raise Refused(
                 "Could not confirm the date grid. I stopped before another click."
             )
@@ -184,7 +188,7 @@ class WeekendSearch:
                 for day, price in rows
             )
         if self.listed:
-            answer += "\n\nWhere the grid was unavailable, I used the lowest price I saw in the flight list. Fares may change."
+            answer += "\n\nListing prices are the lowest I saw when the grid was unavailable. Fares may change."
         if len(rows) < total:
             missing = [
                 pair(day)
