@@ -8258,20 +8258,31 @@ TEST_F(GaiacppSidecar, DesktopLookupFlightSampleSpokenSearch) {
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
         {"FAKE_GAIA_DESKTOP_REPLY", page.dump()}
     }));
-    const json opts = {{"surface", "agent_ui"}, {"session_id", "fares"}, {"model", "Qwen4-35B-A3B-GGUF"}};
-    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "open"}, {"query", "Google Flights"}, {"value", "SEA to LAS"}}));
-    mock().pushResponse(answerReply("Unexpected extra model call."));
-    Turn run(port_, queryBody("fares", "Open a new Google Flight Search from Seattle to Las Vegas, Round Trip, February 25 to February 28, 2027. Show me the flight listings.", opts));
-    auto card = run.waitType("needs_confirmation");
-    ASSERT_TRUE(card) << run.describe();
-    auto decision = decideFor("fares", "allow", (*card)["confirm_id"].get<std::string>());
-    ASSERT_TRUE(decision && decision->status == 200);
-    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
-    auto result = run.waitType("final");
-    ASSERT_TRUE(result) << run.describe();
-    EXPECT_NE(result->value("answer", "").find("$112"), std::string::npos) << run.describe();
-    ASSERT_EQ(modelRequests().size(), 1u);
-    EXPECT_NE(modelRequests().front().dump().find("Requested dates: 2027-02-25 2027-02-28"), std::string::npos);
+    const bool available = gaia::managedFlightSearchAvailable();
+    int index = 0;
+    for (const auto* request : {
+            "Open a new Google Flight Search from Seattle to Las Vegas, Round Trip, February 25 to February 28, 2027. Show me the flight listings.",
+            "Search Google Flights from Seattle to Las Vegas February 25-28, 2027."}) {
+        const auto id = "sample-" + std::to_string(++index);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        if (available)
+            mock().pushResponse(nativeToolReply("pc_app", {{"operation", "open"}, {"query", "Google Flights"}, {"value", "SEA to LAS"}}));
+        else
+            mock().pushResponse(answerReply("General route."));
+        Turn run(port_, queryBody(id, request, opts));
+        if (available) {
+            auto card = run.waitType("needs_confirmation");
+            ASSERT_TRUE(card) << run.describe();
+            auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+            ASSERT_TRUE(decision && decision->status == 200);
+        }
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto result = run.waitType("final");
+        ASSERT_TRUE(result) << run.describe();
+        EXPECT_NE(result->value("answer", "").find(available ? "$112" : "General route."), std::string::npos) << run.describe();
+        ASSERT_EQ(modelRequests().size(), static_cast<size_t>(index));
+        EXPECT_EQ(modelRequests().back().dump().find("Requested dates: 2027-02-25 2027-02-28") != std::string::npos, available);
+    }
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupFlexibleMonthOneDecision) {
