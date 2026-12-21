@@ -10,6 +10,13 @@ GAIA can find installed or running apps, open one and interact with controls
 that Windows exposes. It can also change system settings, arrange windows
 and control media.
 
+If an app draws its own buttons, ask GAIA to click a visible label in the
+window image and check the result. For example, “Click Mute in the mixer
+and check that it says Muted.” GAIA can retry faint text with more contrast
+and checks for competing labels before clicking. Tiny text, repeated labels
+and icons without text can still be hard to distinguish. Enlarge the window
+or specify a longer visible label if GAIA cannot identify a unique target.
+
 <Info>
 Windows only for now. On other systems the tools say that computer use is not
 available. A pip or source install needs the `computer` extra:
