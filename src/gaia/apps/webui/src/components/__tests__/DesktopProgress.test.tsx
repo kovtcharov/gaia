@@ -16,6 +16,16 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('summarizes a verified object drag without exposing control text', () => {
+    const read = { ...reads[0], detail: 'app: LibreOffice Draw\noperation: controls\nquery: visual object green' };
+    const drag = { ...reads[1], detail: 'app: app:sdraw\ncontrol: Move green ellipse [abcdef123456]\noperation: drag\nvalue: right' };
+    expect(stepsSummary([read, drag])).toBe('Moved the object right');
+    expect(desktopProgress([read, { ...drag, active: true }], false)?.label).toBe('Moving the object right');
+    expect(stepsSummary([read, { ...drag, success: false }])).not.toBe('Moved the object right');
+    expect(stepsSummary([read, { ...drag, detail: drag.detail.replace('green ellipse', 'private notes') }]))
+        .not.toMatch(/private|Moved the object/);
+});
+
 it('describes tab order without leaking filenames or assuming a move', () => {
     const inspect = { ...reads[0], detail: 'operation: controls, app: Notepad, query: tabs' };
     const move = { ...reads[1], detail: 'operation: reorder, app: app:notepad, control: private.txt' };
