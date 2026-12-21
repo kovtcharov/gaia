@@ -2274,6 +2274,116 @@ def test_tool_question_requires_an_outlined_name(monkeypatch, answer):
         assert "couldn't verify" in row.properties["value"]
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "transfer",
+        "hover",
+        "transient",
+        "moved",
+        "already",
+        "missing",
+        "different",
+        "no_ids",
+        "duplicate",
+        "same_box",
+    ],
+)
+def test_toolbar_transfer_requires_two_stable_frames(monkeypatch, case):
+    from unittest.mock import Mock
+
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows.controls import BUTTON
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    target = Identity(
+        name="Line", control_type=BUTTON, rect=(10, 10, 40, 40), runtime_id=(1,)
+    )
+    peer = Identity(
+        name="Oval", control_type=BUTTON, rect=(10, 40, 40, 70), runtime_id=(2,)
+    )
+    if case in ("no_ids", "duplicate", "same_box"):
+        from dataclasses import replace
+
+        target = replace(target, runtime_id=())
+        peer = replace(
+            peer,
+            runtime_id=(),
+            name=target.name if case == "duplicate" else peer.name,
+            rect=target.rect if case == "same_box" else peer.rect,
+        )
+    rows = [(item, {"offscreen": False}, None) for item in (target, peer)]
+
+    def sample(*active, origin=(0, 0)):
+        frame = Image.new("RGB", (100, 100), "black")
+        draw = ImageDraw.Draw(frame)
+        for item in active:
+            l, t, r, b = item.rect
+            draw.rectangle((l, t, r - 1, b - 1), outline="white")
+        return frame, origin, Mock()
+
+    provider._win = Mock()
+    provider.win.foreground.return_value = 10
+    provider.win.pid.return_value = 11
+    provider.win.class_name.return_value = "Window"
+    provider._table = Mock()
+    provider._table.owner.return_value = (11, "Window")
+    provider._require_visible = lambda hwnd: "editor"
+    ui = Mock()
+    ui.walk.return_value = rows
+    provider._com = lambda fn: fn(ui)
+    provider._capture_window = Mock(
+        side_effect=[
+            sample(target if case == "already" else peer),
+            sample(target, peer) if case == "hover" else sample(target),
+            (
+                sample()
+                if case == "transient"
+                else sample(target, origin=(1, 0) if case == "moved" else (0, 0))
+            ),
+        ]
+    )
+    before = provider._toolbar_sample(10, target)
+    if case == "missing":
+        rows.pop()
+    if case == "different":
+        rows[1] = (
+            Identity(
+                name="Other", control_type=BUTTON, rect=peer.rect, runtime_id=(3,)
+            ),
+            {"offscreen": False},
+            None,
+        )
+    assert provider._toolbar_transfer(10, target, before) is (
+        case in ("transfer", "no_ids")
+    )
+    provider.win.click.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "change", [None, {"confirmed": True}, {"confirmed": True, "changed": ["Insert Line"]}]
+)
+def test_toolbar_receipt_checks_pixels_once_without_retrying_input(monkeypatch, change):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import controls
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    target = Identity(name="Line", control_type=controls.BUTTON)
+    provider._com = lambda fn: fn(None)
+    provider._probe = Mock(return_value={"state": {}})
+    provider._toolbar_transfer = Mock(return_value=True)
+    monkeypatch.setattr(controls, "_judge", lambda *args: change)
+    monkeypatch.setattr(controls.time, "sleep", lambda _: None)
+    result = provider._confirm(
+        10, 1, 1, target, "click", "", {"toolbar": "baseline"}, ""
+    )
+    assert result["confirmed"] and result["toolbar_highlighted"] is True
+    provider._toolbar_transfer.assert_called_once_with(10, target, "baseline")
+    assert provider._probe.call_count == (1 if change else 3)
+
+
 def test_visual_canvas_crop_clips_to_the_window(monkeypatch):
     from unittest.mock import Mock
 
