@@ -1887,8 +1887,18 @@ void GaiaAgent::registerTools() {
                 }
             }
             if (args.at("app") == "app:managedchrome" &&
-                listingDayArrow(control.substr(0, control.find(" ["))) && gridRangeComparison(turnRequest()))
-                throw std::invalid_argument("Day arrows change the search dates. Use the date grid or report missing prices.");
+                listingDayArrow(control.substr(0, control.find(" ["))) && gridRangeComparison(turnRequest())) {
+                // Only the separate listing opened after both grid checks
+                // may start the verified range. Never move the grid's trip.
+                bool comparison = false;
+                if (listingStart_ && op == "click" && turnToolCalls().size() == listingStart_ + 1) {
+                    const auto& prior = turnToolCalls().back();
+                    comparison = prior.succeeded && prior.name == "pc_app" && prior.args.value("operation", "") == "open" &&
+                        listingStartMatches(currentListingTrips(), json::parse(prior.output, nullptr, false), control);
+                }
+                if (!comparison)
+                    throw std::invalid_argument("Day arrows change the search dates. Use the date grid or report missing prices.");
+            }
             if (closeGridKeepingDates(turnRequest())) {
                 static const std::regex cancel(R"(Cancel \[[a-f0-9]{12}\])");
                 if (op != "click" || args.at("app") != "app:managedchrome" ||
@@ -2032,9 +2042,7 @@ void GaiaAgent::registerTools() {
                     const auto& prior = turnToolCalls().back();
                     if (prior.succeeded && prior.name == "pc_app" && prior.args.value("operation", "") == "open") {
                         const auto page = json::parse(prior.output, nullptr, false);
-                        const auto ref = gridArrowReference(page, "Departure next day arrow");
-                        if (!ref.empty() && ref == params.value("control", "") && page.contains("flight_search") &&
-                            page.at("flight_search").contains("dates_iso") && page.at("flight_search").at("dates_iso") == trips[0])
+                        if (listingStartMatches(trips, page, params.value("control", "")))
                             params["_listing_target"] = trips[1];
                     }
                 }
@@ -4891,6 +4899,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     }
     // A changed reference may be resolved by one fresh listing. Repeated
     // refusals with newly minted IDs evade the normal identical-call check.
+    if (listingStart_ && error == "Argument validation failed: Day arrows change the search dates. Use the date grid or report missing prices.")
+        return "The grid didn't load and I couldn't verify the starting trip for the listings. I stopped before changing dates.";
     const bool missingTarget = error == "Argument validation failed: Use the app: address from controls and the full control reference.";
     if ((missingTarget || error == "Find the app's controls again and choose an available action.") &&
         !turnToolCalls().empty()) {
