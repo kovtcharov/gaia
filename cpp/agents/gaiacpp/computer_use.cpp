@@ -1631,9 +1631,45 @@ std::string listingRangeAnswer(const json& trips, const json& page, bool fromGri
     return summary + "\n" + rows + "\n\n" + source + " The Cheapest tab may show different fares.";
 }
 
+// Explicit replacement of a prior search, independent of grid comparisons.
+// Bind both dates before asking for desktop permission. Never infer a year
+// across New Year or interpret a flexible departure range as a return date.
+std::string newFlightDates(const std::string& request) {
+    if (request.size() > 512) return {};
+    const auto text = detail::lowerAscii(request);
+    static const std::regex start(R"(^((please |can you )?(open|start|run) (a )?(new|fresh) google flights search (in chrome )?(for |from ))([^,.\d]+ to [^,.\d]+))");
+    static const std::regex exclude(R"(\b(current|instead|already|without|existing|keep|unchanged|flexible|compare|or|not|never|dont|don.t|avoid|skip|nights?|days?|departures?|between|one.way|before|after|refresh|reload|except|only|until|through|either|earlier|later)\b)");
+    if (!std::regex_search(text, start) || std::regex_search(text, exclude)) return {};
+    static const std::string month = R"((jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))";
+    static const std::regex pair("\\b" + month + R"( ([0-3]?\d) to (?:)" + month + R"( )?([0-3]?\d),? (20\d\d)\b)");
+    std::smatch m;
+    if (!std::regex_search(text, m, pair)) return {};
+    static const std::regex digit(R"(\d)");
+    if (std::regex_search(m.prefix().str(), digit) || std::regex_search(m.suffix().str(), digit)) return {};
+    auto iso = [&](const std::string& name, int day) -> std::string {
+        static const std::string months = "janfebmaraprmayjunjulaugsepoctnovdec";
+        std::tm date{};
+        date.tm_year = std::stoi(m[5]) - 1900;
+        date.tm_mon = static_cast<int>(months.find(name.substr(0, 3)) / 3);
+        date.tm_mday = day;
+        date.tm_hour = 12;
+        date.tm_isdst = -1;
+        char value[11];
+        if (std::mktime(&date) == -1 || date.tm_mday != day ||
+            !std::strftime(value, sizeof value, "%Y-%m-%d", &date)) return {};
+        return value;
+    };
+    const auto out = iso(m[1], std::stoi(m[2]));
+    const auto back = iso(m[3].matched ? m[3].str() : m[1].str(), std::stoi(m[4]));
+    if (out.empty() || back <= out) return {};
+    return out + " " + back;
+}
+
 std::string gridSearchDates(const std::string& request) {
     if (request.size() > 512) return {};
     const auto text = detail::lowerAscii(request);
+    const auto explicitDates = newFlightDates(text);
+    if (!explicitDates.empty()) return explicitDates;
     if (text.find("date grid") == std::string::npos && !fareCalendar(text)) return {};
     const int nights = requestedStayNights(request);
     std::smatch anchor;
