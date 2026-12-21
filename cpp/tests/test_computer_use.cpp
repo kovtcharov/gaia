@@ -2082,6 +2082,25 @@ TEST(ComputerUseAgentTest, FlightSampleAnswerRequiresOneMatchingLiveTrip) {
         {"flight_search",{{"trip","Round trip"},{"from","Seattle SEA"},{"to","Las Vegas LAS"},
             {"dates_iso",{"2027-02-04","2027-02-07"}},{"results_status","loaded"},
             {"lowest_listed_round_trip_usd",112},{"cheapest_pending",true}}}};
+    for (const auto* natural : {"Search Google Flights from Seattle to Las Vegas March 4-7, 2027.",
+                                "Can you search Google Flights for a round trip from SEA to LAS, February 4–7, 2027?",
+                                "Search Google Flights from Seattle to Las Vegas for February 4 to 7, 2027."}) {
+        EXPECT_TRUE(freshListingSample(natural)) << natural;
+        const auto answer = listingSampleAnswer(natural, args, page);
+        if (std::string(natural).find("March") != std::string::npos) EXPECT_TRUE(answer.empty());
+        else EXPECT_NE(answer.find("| Coast Air |"), std::string::npos) << natural;
+    }
+    for (const auto* route : {"SEA to MIA", "Miami to Las Vegas", "Seattle to Las Vegas nonstop",
+                              "Seattle to Las Vegas via Denver", "Seattle to LAS economy"})
+        EXPECT_TRUE(listingSampleAnswer(std::string("Search Google Flights from ") + route +
+            " February 4 to 7, 2027.", args, page).empty()) << route;
+    auto tied = page;
+    tied["listing_sample"][1] = first;
+    tied["listing_sample"][1]["stops"] = "Nonstop";
+    tied["listing_sample"][1]["arrive"] = "11:59 PM";
+    const auto both = listingSampleAnswer(request, args, tied);
+    EXPECT_NE(both.find("9:31 PM, 1 stop."), std::string::npos);
+    EXPECT_NE(both.find("Lowest nonstop I saw"), std::string::npos);
     const auto table = listingSampleAnswer(request, args, page);
     EXPECT_NE(table.find("12:21 AM (+1d)"), std::string::npos);
     EXPECT_NE(table.find("Cheapest tab was still loading"), std::string::npos);
