@@ -3470,6 +3470,7 @@ TEST(ComputerUseAgentTest, NamedMenuDoesNotLaunchOrReverseTheRequestedChange) {
     observation.set(R"({"app":"app:notepad","results":[{"address":"View [123456abcdef]"}]})");
     for (const auto* request : {"In Notepad, close the View menu in the Budget.txt window.",
                                 "Close the View menu in Notepad without changing anything.",
+                                "Please close the View menu in Notepad without changing anything!",
                                 "Collapse the View menu in Notepad."}) {
         SCOPED_TRACE(request);
         for (const auto* operation : {"open", "expand", "collapse"}) {

@@ -1745,6 +1745,13 @@ bool desktopInventoryHint(const std::string& request) {
 bool observeDesktopControls(const std::string& request) {
     if (request.empty() || request.size() > 1024) return false;
     if (closeGridKeepingDates(request) || panGridKeepingDates(request)) return false;
+    // A standalone request to open or close a named menu may also ask
+    // to preserve the settings. Keep its reference for expand/collapse.
+    static const std::regex keepSettings(R"( +without +changing +anything[.!]?$)", std::regex::icase);
+    if (std::regex_search(request, keepSettings)) {
+        const auto op = namedMenuOperation(detail::lowerAscii(request));
+        if (op == "expand" || op == "collapse") return false;
+    }
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex noAction(
         R"(\b(do not|don't|without|never|dont) +(click(ing)?|press(ing)?|select(ing)?|activat(e|ing)|chang(e|ing)|mov(e|ing)|shift(ing)?|scroll(ing)?)\b)");
