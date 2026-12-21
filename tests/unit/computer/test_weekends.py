@@ -88,6 +88,7 @@ def test_verified_grid_only_rereads_missing_prices(monkeypatch):
     }
     session.dispatch.side_effect = [listing, page, page]
     result = task.step(session, request, None)
+    assert session.controls.invoke_date_grid is False
     assert result["more"]
     assert "1 of 8" in result["summary"] and "Incomplete" in result["summary"]
     assert [call.args[0]["operation"] for call in session.dispatch.call_args_list] == [

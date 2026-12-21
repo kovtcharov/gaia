@@ -2141,6 +2141,7 @@ class ControlProvider(Provider):
         self.expected_visual_label = None
         self.step_check = None
         self.managed_site = None
+        self.invoke_date_grid = False
         self._calculator_turn = None
         self.window_targets: Dict[str, Optional[WindowInfo]] = {}
         self._calculator_target = None
@@ -5287,7 +5288,31 @@ class ControlProvider(Provider):
             )
             check()
         self.step_check = None
-        if activation:
+        if managed and self.invoke_date_grid and ident.name == "Date grid" and guard:
+            # Results can repaint *after* the final hit test and put a flight
+            # card under the cursor. Bind the action to Chrome's live button.
+            def open_grid(ui):
+                el, current, props = self._fresh_or_refuse(
+                    ui, hwnd, gen, n, ident, "click", expected
+                )
+                if (
+                    not same_item(current)
+                    or current.control_type != BUTTON
+                    or current.centre() != (x, y)
+                    or props.get("offscreen")
+                    or win.foreground() != hwnd
+                    or not self.managed_site.owns(hwnd, win.pid(hwnd))
+                ):
+                    raise Refused("The date grid button moved. No click sent.")
+                button = ui.pattern(el, INVOKE)
+                check()
+                ui.cancel.check()
+                button.Invoke()
+
+            self._com(open_grid)
+            self._pointer.pulse(marker)
+            release = None
+        elif activation:
             release = win.click(
                 x, y, hwnd, on_sent=self._pointer.pulse, activate_toggle=activation
             )

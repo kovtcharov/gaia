@@ -115,9 +115,13 @@ class WeekendSearch:
             ):
                 raise Refused("The previous Google Flights window changed.")
         common = dict(app="app:managedchrome", _stay_nights=3)
-        page = session.dispatch(
-            dict(common, operation="click", control=buttons[0]), approval
-        )
+        session.controls.invoke_date_grid = True
+        try:
+            page = session.dispatch(
+                dict(common, operation="click", control=buttons[0]), approval
+            )
+        finally:
+            session.controls.invoke_date_grid = False
         if page.get("unconfirmed_change") or page.get("error"):
             raise Refused(
                 "Could not confirm the date grid. I stopped before another click."
