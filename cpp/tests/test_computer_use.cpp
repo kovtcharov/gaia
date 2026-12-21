@@ -3922,6 +3922,39 @@ TEST(ComputerUseAgentTest, ExplicitInspectionRejectsPressAndOpenBeforeApproval) 
     }
 }
 
+TEST(ComputerUseAgentTest, ToggleSpellingUsesOnlyAnObservedClickOnlyDrawnCheckbox) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    for (const std::string test : {"drawn", "native", "button", "unknown", "both", "wrong ref"}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        GaiaAgent agent(rig.config(), options);
+        auto page = json::parse(R"({"app":"app:widget","confirmed":true,"results":[{
+            "address":"Grid [abcdef123456]","actions":["click"],
+            "properties":{"source":"window image","role":"checkbox","checked":false}}]})");
+        auto& row = page["results"][0];
+        if (test == "native") row["properties"]["source"] = "Windows UI Automation";
+        if (test == "button") row["properties"]["role"] = "button";
+        if (test == "unknown") row["properties"].erase("checked");
+        if (test == "both") row["actions"].push_back("toggle");
+        if (test == "wrong ref") row["address"] = "Grid [111111111111]";
+        observation.set(page.dump());
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation","controls"}, {"app","app:widget"}}));
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation","toggle"}, {"app","app:widget"},
+                                                  {"control","Grid [abcdef123456]"}}));
+        rig.mock.pushResponse(answer("Finished."));
+        agent.processQuery("Toggle the Grid checkbox in Widget.");
+        const auto log = rig.starts();
+        EXPECT_TRUE(contains(log, "\"operation\":\"controls\"")) << test << log;
+        EXPECT_EQ(contains(log, "\"operation\":\"click\""), test == "drawn") << test << log;
+        if (test == "both") EXPECT_TRUE(contains(log, "\"operation\":\"toggle\"")) << log;
+    }
+}
+
 TEST(ComputerUseAgentTest, NoSuccessOrRetryWhenClickOnlyReturnsAListing) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");
