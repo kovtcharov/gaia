@@ -1585,8 +1585,28 @@ bool checkCenteredGrid(const std::string& request, const json& prior, const json
             page["note"] = "No prices after checking both axes. Leave this calendar open and report missing prices.";
             return true;
         }
-        auto controls = page;
-        controls["status"] = "loading";
+        // A repaint invalidates the arrow returned during the transition.
+        // Read once immediately before input. New prices supersede the pan.
+        if (stop()) return false;
+        const json read = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Scroll"},
+                           {"_turn", params.at("_turn")}, {"_stay_nights", requestedStayNights(request)}};
+        auto controls = dispatch(read);
+        page.erase("results");
+        if (!controls.is_object() || controls.contains("error") || controls.contains("observation_error") ||
+            controls.contains("not_granted") || controls.contains("lookup_only") ||
+            controls.value("app", "") != "app:managedchrome") {
+            page = std::move(controls);
+            return false;
+        }
+        if (controls.contains("calendar")) {
+            page = std::move(controls);
+            return false;
+        }
+        if (!controls.contains("visible_date_ranges") || controls.at("visible_date_ranges") != ranges ||
+            controls.value("status", "") != "loading") {
+            page = std::move(controls);
+            return false;
+        }
         const auto arrow = gridArrowReference(controls, i ? "Scroll down" : "Scroll right");
         if (arrow.empty() || stop()) return false;
         const json click = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", arrow},

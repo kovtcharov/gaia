@@ -1595,16 +1595,28 @@ TEST(ComputerUseAgentTest, CenteredCalendarChecksBothAxesOnlyWhileVerifiedAndBla
     const json blank = {{"app", "app:managedchrome"}, {"address", grid}, {"confirmed", true}, {"calendar_status", "loading"},
         {"visible_date_ranges", {{"departures", "Feb 5 to Feb 11"}, {"returns", "Feb 10 to Feb 16"}}},
         {"results", json::array({row(right)})}};
-    for (int fault = 0; fault <= 10; ++fault) {
+    for (int fault = 0; fault <= 12; ++fault) {
         auto before = prior, page = blank;
         std::string request = ask;
         if (fault == 1) request += " Don't scroll.";
         if (fault == 2) before["flight_search"]["dates_iso"][1] = "2027-02-14";
         if (fault == 3) page["visible_date_ranges"]["departures"] = "Feb 4 to Feb 10";
-        if (fault == 4) page["results"].push_back(row(right));
+        page["results"] = json::array({row("Scroll right [eeeeee012345]")});
         if (fault == 5) page["calendar"] = json::object();
-        int calls = 0;
+        int calls = 0, reads = 0;
         auto send = [&](const json& args) {
+            if (args.at("operation") == "controls") {
+                ++reads;
+                EXPECT_EQ(args.at("query"), "Scroll");
+                auto fresh = blank;
+                fresh["status"] = "loading";
+                fresh["visible_date_ranges"] = page.at("visible_date_ranges");
+                fresh["results"] = json::array({row(calls ? down : right)});
+                if (fault == 4) fresh["results"].push_back(row(right));
+                if (fault == 11) fresh["visible_date_ranges"]["returns"] = "Feb 11 to Feb 17";
+                if (fault == 12) fresh["calendar"] = {{"visible_pairs", 48}};
+                return fresh;
+            }
             ++calls;
             EXPECT_LE(calls, 2);
             EXPECT_EQ(args.at("control"), calls == 1 ? right : down);
@@ -1623,7 +1635,9 @@ TEST(ComputerUseAgentTest, CenteredCalendarChecksBothAxesOnlyWhileVerifiedAndBla
             return next;
         };
         EXPECT_EQ(checkCenteredGrid(request, before, params, page, send, [&] { return fault == 10 && calls; }), fault == 0);
-        EXPECT_EQ(calls, fault == 0 ? 2 : fault <= 5 ? 0 : 1) << fault;
+        EXPECT_EQ(calls, fault == 0 ? 2 : (fault <= 5 || fault > 10) ? 0 : 1) << fault;
+        EXPECT_LE(reads, 2);
+        if (fault == 12) EXPECT_EQ(page.at("calendar").at("visible_pairs"), 48);
         EXPECT_EQ(page.contains("centered_grid_pending"), fault == 0);
         if (fault == 7) EXPECT_EQ(page.at("calendar").at("visible_pairs"), 48);
     }
