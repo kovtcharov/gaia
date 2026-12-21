@@ -33,15 +33,20 @@ def pair(day):
 
 def fares(grid, days):
     anchor = days[-1]
-    if (
-        grid.get("selected") != pair(anchor)
-        or grid.get("year", anchor.year) != anchor.year
+    # The listing already proved both ISO dates. Chrome omits the grid
+    # year across month boundaries. Require weekday evidence in that case.
+    year = grid.get("year")
+    if grid.get("selected") != pair(anchor) or (
+        isinstance(year, int) and year != anchor.year
     ):
         return {}
+    headers = grid.get("weekday_headers", {})
     prices = {}
     for day in days:
         if any(
-            grid.get("weekday_headers", {}).get(_short_date(d), _WEEKDAYS[d.weekday()])
+            headers.get(
+                _short_date(d), _WEEKDAYS[d.weekday()] if year == anchor.year else None
+            )
             != _WEEKDAYS[d.weekday()]
             for d in (day, day + timedelta(days=3))
         ):
@@ -82,7 +87,9 @@ class WeekendSearch:
         self.index += 1
         anchor = days[-1]
         buttons, listing = self._open(session, approval, anchor, grid_open=True)
-        common = dict(app="app:managedchrome", _stay_nights=3)
+        # Filter exact date pairs in fares(). The generic stay filter cannot
+        # disambiguate leap years and would discard the selected February cell.
+        common = dict(app="app:managedchrome")
         session.controls.invoke_date_grid = True
         try:
             page = session.dispatch(

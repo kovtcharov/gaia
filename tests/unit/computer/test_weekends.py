@@ -41,6 +41,7 @@ def test_weekend_groups_across_calendar():
 def test_fares_require_exact_stay_currency_weekday_and_anchor():
     days = weekends(date(2027, 2, 1), 2)[0]
     grid = dict(
+        year=2027,
         selected="Feb 5 to Feb 8",
         lowest_first=[
             "$19, Feb 4 to Feb 8",
@@ -186,3 +187,27 @@ def test_retire_only_matching_comparison_page(monkeypatch):
     search["to"] = "Vegas LAS"
     assert old.retire_comparison(controls, flight, True, Mock())
     api.PostMessageW.assert_called_once_with(old.hwnd, windows.WM_CLOSE, 0, 0)
+
+
+def test_february_crossing_requires_both_weekdays():
+    days = weekends(date(2027, 2, 1), 2)[-1]
+    grid = dict(
+        year="Not verified. Omit year.",
+        selected="Feb 26 to Mar 1",
+        weekday_headers={
+            "Feb 25": "Thu",
+            "Feb 26": "Fri",
+            "Feb 28": "Sun",
+            "Mar 1": "Mon",
+        },
+        lowest_first=[
+            "$92, Feb 25 to Feb 26",
+            "$112, Feb 25 to Feb 28",
+            "$112, Feb 26 to Mar 1",
+        ],
+    )
+    assert fares(grid, days) == dict(zip(days, [112, 112]))
+    del grid["weekday_headers"]["Mar 1"]
+    assert fares(grid, days) == {days[0]: 112}
+    grid["weekday_headers"]["Feb 28"] = "Sat"
+    assert not fares(grid, days)
