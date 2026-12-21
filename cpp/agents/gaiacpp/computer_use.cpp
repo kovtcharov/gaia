@@ -2303,6 +2303,7 @@ json navigateClock(const std::string& section, const std::function<json(const js
     if (result.contains("error")) return result;
     if (!verify(false)) return failed;
     result["clock_section"] = section;
+    result["detail"] = "Verified " + section + " in Clock.";
     return result;
 }
 
