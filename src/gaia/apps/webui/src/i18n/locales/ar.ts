@@ -1213,6 +1213,7 @@ const messages: Messages = {
     'activity.objectMove.up.done': 'تم تحريك العنصر لأعلى',
     'activity.objectMove.down.active': 'جارٍ تحريك العنصر لأسفل',
     'activity.objectMove.down.done': 'تم تحريك العنصر لأسفل',
+    'activity.windowRead': 'تمت قراءة صورة النافذة',
     'activity.desktopObjectAmbiguous': 'عدة نتائج مطابقة · لم يتم تحريك أي عنصر',
     'activity.desktopPointerDrag.active': 'جارٍ السحب',
     'activity.desktopPointerDrag.done': 'تم السحب',

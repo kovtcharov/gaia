@@ -864,7 +864,6 @@ std::string visualQuestionApp(const std::string& request) {
     static const std::regex other(
         R"(\b(attached|saved|previous|uploaded|pasted|click|press|type|delete|send|close|open|save|select|toggle|change|download|then|password|secret|token|code)\b)",
         std::regex::icase);
-    if (!std::regex_search(text, visual)) return {};
     // Strip only a trailing read-only qualifier for classification. The
     // image reader still receives the original, unmodified user request.
     static const std::regex qualifier(
@@ -881,7 +880,22 @@ std::string visualQuestionApp(const std::string& request) {
     static const std::regex mixed(
         R"(\b(and then|or|also|switch|move|draw|make|create|edit|remove|resize|copy|paste|drag|run|write|print|share|compare|search|file|folder|browser|my|this|that|earlier|without|never|avoid|screenshot)\b)",
         std::regex::icase);
+    // Explicit observation scope supplies visual intent even when the
+    // question contains no known object names. Keep the user's original
+    // question for the image reader and bind only the named window.
+    static const std::regex scoped(
+        R"(^(?:please )?(?:look at|inspect) (?:my|the) [a-z0-9-]{2,24}(?: [a-z0-9-]{2,24})? in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +((?:what|which|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?(?: +(?:just tell me, )?leave (?:it|the [a-z0-9-]{2,24}) alone[.!]?)?$)",
+        std::regex::icase);
     std::smatch first;
+    if (std::regex_match(question, first, scoped)) {
+        static const std::regex unspecified(
+            R"(\b(app|window|this|that|it|browser|here|there|screen|desktop|and|or|my|the)\b)",
+            std::regex::icase);
+        if (std::regex_search(first.str(1), unspecified) || std::regex_search(first.str(2), mixed))
+            return {};
+        return first.str(1);
+    }
+    if (!std::regex_search(text, visual)) return {};
     if (std::regex_match(question, first, appFirst)) {
         const auto name = first.str(1);
         // Draw can name an editor. Preserve mixed-action checks in the question.
