@@ -269,6 +269,9 @@ class Identity:
     # A window-local OCR label is not an invokable UIA element.
     canvas: bool = False
     sheet_shape: str = ""
+    object_color: str = ""
+    object_shape: str = "object"
+    object_digest: bytes = b""
     visual: bool = False
     standalone: bool = False
     icon_pixels: bytes = field(default=b"", repr=False)
@@ -310,6 +313,8 @@ class Identity:
 
     @property
     def role(self) -> str:
+        if self.object_color:
+            return "canvas object"
         if self.sheet_shape:
             return "drawing canvas"
         if self.scroll_position is not None:
@@ -832,6 +837,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.icon_pixels,
             ident.visual_frame,
             ident.visual_peer,
+            ident.object_digest,
             ident.settings_navigation,
             ident.visual_selected,
             ident.slide_placeholder,
@@ -2502,6 +2508,17 @@ class ControlProvider(Provider):
             raise self._admin_error(readable[0].app)
         if self.input_guard and len(open_) == 1 and win.foreground() == open_[0].hwnd:
             self._outline.mark(open_[0].hwnd)
+        if list(plan.words[:2]) == ["visual", "object"]:
+            from . import objects
+
+            if (
+                len(open_) != 1
+                or len(plan.words) not in (3, 4)
+                or open_[0].app == "managedchrome"
+            ):
+                raise Refused("Choose one drawing window and one object color.")
+            item = objects.locate(self, open_[0], *plan.words[2:])
+            return self._visual_resource(open_[0], item)
         if len(plan.words) == 2 and plan.words[0] == "canvas":
             from . import sheet
 
@@ -3995,6 +4012,14 @@ class ControlProvider(Provider):
             if _semantic_key(live) != _semantic_key(ident):
                 raise Refused("The scroll area changed.")
             return el, live, state
+        if ident.object_color:
+            from . import objects
+
+            live = objects.locate(
+                self, self._window_info(hwnd), ident.object_color, ident.object_shape
+            )
+            objects.validate(ident, live)
+            return None, live, {"enabled": True, "offscreen": False}
         if ident.sheet_shape:
             from . import sheet
 
@@ -4389,6 +4414,10 @@ class ControlProvider(Provider):
             return tabs.reorder(
                 self, hwnd, ident, anchor, args.get("side"), target_hwnd
             )
+        if action == "drag" and ident.object_color:
+            from . import objects
+
+            return objects.move(self, hwnd, ident, args.get("value"))
         if action == "drag" and ident.sheet_shape:
             from . import sheet
 
