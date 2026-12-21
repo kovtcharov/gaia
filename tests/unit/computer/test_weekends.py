@@ -106,7 +106,7 @@ def test_verified_grid_only_rereads_missing_prices(monkeypatch):
     assert "stopped" in result["summary"]
 
 
-@pytest.mark.parametrize("stale", [False, True])
+@pytest.mark.parametrize("stale", ["loading", "moved", "unconfirmed", "changed_trip"])
 def test_masked_grid_uses_only_verified_listings(stale):
     request = {"_turn": 1, "_index": 0, "_month": 2, "value": "SEA to LAS"}
     task = WeekendSearch(request)
@@ -134,14 +134,22 @@ def test_masked_grid_uses_only_verified_listings(stale):
         {"status": "loading"},
         opened(thu, 148),
     ]
-    if stale:
+    if stale != "loading":
         session.dispatch.side_effect = [
             opened(fri, 208),
-            Refused("The date grid button moved. No click sent."),
-            opened(fri, 208),
+            (
+                Refused("The date grid button moved. No click sent.")
+                if stale == "moved"
+                else {"error": "Could not confirm", "unconfirmed_change": True}
+            ),
+            opened(thu if stale == "changed_trip" else fri, 208),
             opened(thu, 148),
         ]
     result = task.step(session, request, None)
+    if stale == "changed_trip":
+        assert "1 of 8" in result["summary"] and not result["confirmed"]
+        assert session.dispatch.call_count == 3
+        return
     assert "2 of 8" in result["summary"]
     assert result["summary"].index("148 (listing)") < result["summary"].index(
         "208 (listing)"
