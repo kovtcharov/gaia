@@ -2201,6 +2201,128 @@ def test_checkbox_heading_stops_at_group_boundary(monkeypatch, case):
     assert actual == {"Grid": "Layout", "Snap": second}
 
 
+def _radio_frame(selected, size=24, dark=False, prefix=True, duplicate=False):
+    from types import SimpleNamespace
+
+    from PIL import Image, ImageDraw
+
+    bg, fg = ("#1e2736", "white") if dark else ("white", "black")
+    frame = Image.new("RGB", (400, 10 * size), bg)
+    draw = ImageDraw.Draw(frame)
+    lines = []
+    for i, name in enumerate(("Fast", "Normal", "Best")):
+        x, y = size, size * (1 + 3 * i)
+        draw.ellipse(
+            (x, y, x + size - 1, y + size - 1), outline=fg, width=max(1, size // 12)
+        )
+        if i in selected:
+            d = size // 4
+            draw.ellipse((x + d, y + d, x + size - d - 1, y + size - d - 1), fill=fg)
+        if duplicate and i == 2:
+            name = "Fast"
+        row = [(name, SimpleNamespace(x=x + size + 10, y=y, width=60, height=size))]
+        if prefix:
+            row.insert(
+                0,
+                (
+                    "@" if i in selected else "O",
+                    SimpleNamespace(x=x, y=y, width=size, height=size),
+                ),
+            )
+        lines.append(row)
+    return frame, lines
+
+
+@pytest.mark.parametrize("size", [16, 20, 24, 32, 44])
+@pytest.mark.parametrize("dark", [False, True])
+@pytest.mark.parametrize("prefix", [False, True])
+def test_radio_inventory_reads_group_and_dot(size, dark, prefix):
+    from gaia.computer.providers.windows import visual
+
+    frame, lines = _radio_frame([1], size, dark, prefix)
+    rows = list(visual.radio_labels(frame, (50, 120), lines, frame.size))
+    assert [(l.text, box[-1]) for l, box in rows] == [
+        ("Fast", 0),
+        ("Normal", 1),
+        ("Best", 0),
+    ]
+    assert all(l.standalone and len(l.radio_group) == 3 for l, _ in rows)
+
+
+@pytest.mark.parametrize(
+    "case", ["empty", "multiple", "single", "duplicate", "other glyph"]
+)
+def test_ambiguous_radio_inventory_is_withheld(case):
+    from gaia.computer.providers.windows import visual
+
+    selected = {"empty": [], "multiple": [0, 1]}.get(case, [1])
+    frame, lines = _radio_frame(selected, duplicate=case == "duplicate")
+    if case == "single":
+        lines = lines[1:2]
+    if case == "other glyph":
+        lines[1][0] = ("B", lines[1][0][1])
+    assert list(visual.radio_labels(frame, (0, 0), lines, frame.size)) == []
+
+
+@pytest.mark.parametrize(
+    "case", ["normal", "ignored", "wrong", "both", "transient", "stale"]
+)
+def test_radio_click_verifies_peer_and_target_twice(monkeypatch, case):
+    from gaia.computer.providers.windows import visual
+
+    real_read = visual.read
+    provider, _, _ = _window_ocr(monkeypatch)
+    monkeypatch.setattr(visual, "read", real_read)
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    clicks, reads = [], []
+    provider._win.click = lambda x, y, h, **kw: clicks.append((x, y, h))
+
+    def capture(hwnd):
+        selected = [1]
+        if case == "stale" and reads:
+            selected = [2]
+        if clicks:
+            selected = {"ignored": [1], "wrong": [2], "both": [0, 1]}.get(case, [0])
+            if case == "transient" and any(reads):
+                selected = [1]
+        reads.append(bool(clicks))
+        frame, lines = _radio_frame(selected)
+        frame.info["ocr"] = lines
+        return frame, (0, 0)
+
+    monkeypatch.setattr(visual, "capture", capture)
+    monkeypatch.setattr(visual, "_lines", lambda frame: (frame.info["ocr"], frame.size))
+    (row,) = provider.find("control", "app visual label Fast")
+    assert row.properties["role"] == "radio button"
+    assert row.properties["selected"] is False
+    if case == "stale":
+        with pytest.raises(ComputerError):
+            provider.act(row.address, "click", {})
+        assert not clicks
+        return
+    result = provider.act(row.address, "click", {})
+    assert len(clicks) == 1
+    assert sum(reads) >= 2
+    assert result["confirmed"] is (case == "normal")
+    if case == "normal":
+        assert result["now"] == "selected"
+
+
+def test_radio_inventory_exposes_group_instead_of_screen_regions(monkeypatch):
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    frame, lines = _radio_frame([1])
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (50, 120)))
+    monkeypatch.setattr(visual, "_lines", lambda image: (lines, frame.size))
+    rows = provider._drawn_checkboxes(provider._window_info(10), [])
+    assert [r.name for r in rows] == ["Fast", "Normal", "Best"]
+    assert [r.actions for r in rows] == [["click"], [], ["click"]]
+    assert [r.properties["selected"] for r in rows] == [False, True, False]
+    assert {r.properties["choice_group"] for r in rows} == {1}
+    assert all("window_region" not in r.properties for r in rows)
+
+
 def _window_ocr(monkeypatch):
     from types import SimpleNamespace
 

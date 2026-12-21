@@ -17,6 +17,7 @@ class Label:
     rect: Tuple[int, int, int, int]
     standalone: bool
     above: str = ""
+    radio_group: tuple = ()
 
 
 def checkbox_pixels(frame, origin, label):
@@ -25,6 +26,10 @@ def checkbox_pixels(frame, origin, label):
     The box is evidence only. Coordinates are window-relative so moving a
     window does not look like a state change. Unknown artwork yields None.
     """
+    return _choice_pixels(frame, origin, label, radio=False)
+
+
+def _choice_pixels(frame, origin, label, *, radio):
     if not label.standalone:
         return None
     l, t, _, b = label.rect
@@ -64,6 +69,11 @@ def checkbox_pixels(frame, origin, label):
         remaining.remove((i, j))
         component.append((i, j))
         pending.extend(((i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)))
+        if radio:
+            # Thin rings can connect only at diagonal pixels.
+            pending.extend(
+                ((i - 1, j - 1), (i + 1, j - 1), (i - 1, j + 1), (i + 1, j + 1))
+            )
     xs, ys = zip(*component)
     x, y = min(xs), min(ys)
     width, size = max(xs) - x + 1, max(ys) - y + 1
@@ -74,6 +84,28 @@ def checkbox_pixels(frame, origin, label):
         or w - x - width > height
     ):
         return None
+    if radio:
+        # An annulus has an inked rim, clear corners, a clear gap and
+        # either a compact solid dot or a completely empty centre.
+        if width < 14 or size < 14:
+            return None
+        sectors = set()
+        core = []
+        for i in range(width):
+            for j in range(size):
+                dx = (2 * i + 1) / width - 1
+                dy = (2 * j + 1) / size - 1
+                radius = math.hypot(dx, dy)
+                marked = contrast(px[x + i, y + j], bg) >= 48
+                if marked and (radius > 1.09 or 0.62 <= radius <= 0.69):
+                    return None
+                if marked and radius > 0.75:
+                    sectors.add(int((math.atan2(dy, dx) + math.pi) * 12 / math.pi) % 24)
+                if radius < 0.29:
+                    core.append(marked)
+        if len(sectors) != 24 or not core or (any(core) and not all(core)):
+            return None
+        return left + x, top + y, width, size, int(all(core))
     # Require four long edges. A radio button, an underline or isolated
     # text strokes must not count as the unchecked state.
     edges = ([px[x + i, y + j] for i in range(width)] for j in (0, size - 1))
@@ -192,10 +224,109 @@ def _lines(image):
     return lines, scaled
 
 
+def radio_transition(before, after, name):
+    """Require the same choices and exactly one selection moving to the target."""
+    return (
+        len(before) == len(after)
+        and sum(box[-1] for _, box in before) == 1
+        and sum(box[-1] for _, box in after) == 1
+        and any(text == name and not box[-1] for text, box in before)
+        and all(
+            old == new
+            and bool(current[-1]) == (new == name)
+            and all(abs(a - b) <= 2 for a, b in zip(prior[:4], current[:4]))
+            for (old, prior), (new, current) in zip(before, after)
+        )
+    )
+
+
+def radio_labels(image, origin, lines=None, scaled=None):
+    """Return aligned groups with exactly one selected option, in window pixels."""
+    if lines is None:
+        lines, scaled = _lines(image)
+    if len(lines) > 256:
+        return
+    candidates = []
+    for line in lines:
+        if not 1 <= len(line) <= 7:
+            continue
+        # Windows OCR often includes the ring in the line. Strip a single
+        # candidate glyph only when an actual ring occupies that position.
+        prefix = len(line) > 1 and line[0][0] in ("O", "o", "0", "@", "•", "○", "◉")
+        words = line[1:] if prefix else line
+        name = " ".join(word for word, _ in words)
+        if not 2 <= len(name) <= 48 or not any(c.isalpha() for c in name):
+            continue
+        if not all(c.isalnum() or c in " &-+/" for c in name):
+            continue
+        try:
+            label = match(lines, name, origin, image.size, scaled)
+        except ComputerError:
+            continue
+        if not label or (not prefix and not label.standalone):
+            continue
+        if prefix:
+            label = match([words], name, origin, image.size, scaled)
+            if not label.standalone:
+                continue
+        box = _choice_pixels(image, origin, label, radio=True)
+        if not box:
+            continue
+        if prefix:
+            glyph = line[0][1]
+            cx = (glyph.x + glyph.width / 2) * image.width / scaled[0]
+            if abs(cx - box[0] - box[2] / 2) > box[2] / 3:
+                continue
+        candidates.append((label, box))
+        if len(candidates) > 12:
+            return
+    if not candidates:
+        return
+    captions = list(_short_labels(image, origin, lines, scaled))
+    groups = []
+    for label, box in sorted(candidates, key=lambda pair: pair[1][1]):
+        x, y, w, h, _ = box
+        for group in groups:
+            _, prev = group[-1]
+            if (
+                abs(prev[0] - x) <= 2
+                and abs(prev[2] - w) <= 2
+                and abs(prev[3] - h) <= 2
+                and h < y - prev[1] <= 4 * h
+                and not any(
+                    prev[1] + prev[3] <= text.rect[1] - origin[1]
+                    and text.rect[3] - origin[1] <= y
+                    and x - h <= text.rect[0] - origin[0] <= x + 2 * w
+                    for text in captions
+                )
+            ):
+                group.append((label, box))
+                break
+        else:
+            groups.append([(label, box)])
+    for group in groups:
+        if len(group) < 2 or sum(box[-1] for _, box in group) != 1:
+            continue
+        evidence = tuple((item.text, box) for item, box in group)
+        for item, box in group:
+            yield Label(item.text, item.rect, True, radio_group=evidence), box
+
+
 def checkbox_labels(image, origin):
-    """Locate candidate settings without exporting the window transcript."""
+    """Locate checkbox and radio settings without exporting a transcript."""
     lines, scaled = _lines(image)
-    boxes = list(_checkbox_candidates(image, origin, lines, scaled, retry=True))
+    radios = list(radio_labels(image, origin, lines, scaled))
+    yield from radios
+    boxes = list(
+        _checkbox_candidates(
+            image,
+            origin,
+            lines,
+            scaled,
+            retry=True,
+            skip={label.rect for label, _ in radios},
+        )
+    )
     if not boxes:
         return
     # Surface nearby heading text as context only. It must never identify
@@ -239,7 +370,7 @@ def checkbox_labels(image, origin):
         yield label, box
 
 
-def _checkbox_candidates(image, origin, lines, scaled, *, retry):
+def _checkbox_candidates(image, origin, lines, scaled, *, retry, skip=()):
     incomplete = []
     seen = set()
     # Limit both the comparison work and the number of visual references.
@@ -260,7 +391,7 @@ def _checkbox_candidates(image, origin, lines, scaled, *, retry):
         except ComputerError:
             # Ambiguous or invalid coordinates cannot produce a target.
             continue
-        if label and label.standalone:
+        if label and label.standalone and label.rect not in skip:
             box = checkbox_pixels(image, origin, label)
             if box:
                 seen.add(box[:4])
@@ -448,6 +579,13 @@ def read(image, origin, query, *, verify=False, whole_line=False, presence_only=
     found = match(lines, query, origin, image.size, scaled)
     if whole_line:
         return found
+    if found and _choice_pixels(
+        image, origin, Label(found.text, found.rect, True), radio=True
+    ):
+        for item, _ in radio_labels(image, origin, lines, scaled):
+            if item.rect == found.rect and item.text == found.text:
+                return item
+        return Label(found.text, found.rect, False)
     if found and not found.standalone:
         return found
     gray = image.convert("L")
