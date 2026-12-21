@@ -3,7 +3,7 @@
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { DictationButton, toPcm } from '../DictationButton';
+import { DictationButton, dictationDraft, toPcm } from '../DictationButton';
 import { dictate } from '../../services/speechApi';
 
 vi.mock('../../services/speechApi', () => ({ dictate: vi.fn() }));
@@ -24,6 +24,15 @@ function setup() {
     });
     return { stream, stop, getUserMedia };
 }
+
+it('repairs the spoken Flights date grid in a travel draft without altering dates or restrictions', () => {
+    const trip = "Compare five night trips from Seattle to Las Vegas leaving February 6-8, 2027. Check the ";
+    expect(dictationDraft(trip + "Google Flight State Grid. Don't book anything."))
+        .toBe(trip + "Google Flights date grid. Don't book anything.");
+    for (const other of ['Write Google Flight State Grid.', 'Show me the Google Flight State Grid.',
+        trip + 'State Grid.', trip + 'Google Flights date grid.', 'Quote ' + trip + 'Google Flight State Grid.'])
+        expect(dictationDraft(other)).toBe(other);
+});
 
 it('limits input and clips loud audio', () => {
     expect([...toPcm(new Float32Array([-2, 0, 2]))]).toEqual([-32767, 0, 32767]);

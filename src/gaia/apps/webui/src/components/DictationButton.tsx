@@ -35,6 +35,15 @@ function release(job: Capture) {
     job.stream?.getTracks().forEach((track) => track.stop());
 }
 
+// Local English dictation can split “Flights date” as “Flight State”.
+// Limit the correction to a trip search in the editable microphone draft.
+export function dictationDraft(text: string): string {
+    if (!/^\s*(?:compare|find|search|check|what(?:'s| is)|show me)\b/i.test(text) ||
+        !/\bfrom .+?\bto .+?\b(?:leav(?:e|ing)|depart(?:ing|ure)?)\b/i.test(text) ||
+        !/\b(?:nights?|trips?|fares?|prices?)\b/i.test(text)) return text;
+    return text.replace(/\bGoogle Flight State Grid\b/i, 'Google Flights date grid');
+}
+
 export function DictationButton({ onText }: { onText: (text: string) => void }) {
     const t = useT();
     const current = useRef<Capture | null>(null);
@@ -92,7 +101,7 @@ export function DictationButton({ onText }: { onText: (text: string) => void }) 
                     const audio = await ctx.decodeAudioData(await new Blob(parts).arrayBuffer());
                     const input = audio.getChannelData(0);
                     const text = await dictate(toPcm(input), job.controller.signal);
-                    if (current.current === job) onText(text);
+                    if (current.current === job) onText(dictationDraft(text));
                     finish(job.reachedLimit || input.length > sampleLimit ? t('composer.dictationLimit') : '');
                 } catch (e) {
                     finish(e instanceof Error ? e.message : t('composer.micError'));
