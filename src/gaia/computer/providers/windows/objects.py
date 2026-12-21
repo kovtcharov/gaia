@@ -101,8 +101,9 @@ def select(binary, boxes, shape, position):
             a, b = (first, other) if sign == 1 else (other, first)
             # Both edges must agree on the order. This allows staggered rows
             # without treating a larger object or snap jitter as a clear lead.
-            margin = max(8, min(a[axis + 2] - a[axis], b[axis + 2] - b[axis]) // 16)
-            if min(b[i] - a[i] for i in (axis, axis + 2)) < margin:
+            # Handle jitter is measured in physical pixels and does not
+            # scale with the size of the artwork.
+            if min(b[i] - a[i] for i in (axis, axis + 2)) < 8:
                 raise Refused("Multiple matching canvas objects.")
         matches = [first]
     if len(matches) != 1:

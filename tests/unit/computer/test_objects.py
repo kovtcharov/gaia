@@ -164,6 +164,20 @@ def test_staggered_rows_need_both_edges_and_a_visible_lead():
         o.identify(crowded(second_y=145), (0, 0), "green", "ellipse", "topmost")
 
 
+@pytest.mark.parametrize("lead", [0, 1, 7, 8, 13, 22])
+def test_large_staggered_circles_ignore_handle_jitter(lead):
+    frame = Image.new("RGB", (900, 500), "white")
+    draw = ImageDraw.Draw(frame)
+    draw.ellipse((75, 100 + lead, 301, 326 + lead), fill="red")
+    draw.ellipse((600, 100, 826, 326), fill="red")
+    if lead < 8:
+        with pytest.raises(Refused, match="Multiple"):
+            o.identify(frame, (0, 0), "red", "circle", "topmost")
+    else:
+        item = o.identify(frame, (0, 0), "red", "circle", "topmost")
+        assert item.rect == (600, 100, 827, 327)
+
+
 def test_filter_shape_before_resolving_duplicates():
     frame = crowded(other="rectangle")
     assert o.identify(frame, (0, 0), "green", "ellipse").rect[0] == 180

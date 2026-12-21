@@ -1032,6 +1032,7 @@ const messages: Messages = {
     'activity.objectMove.up.done': 'Objekt nach oben verschoben',
     'activity.objectMove.down.active': 'Verschiebe das Objekt nach unten',
     'activity.objectMove.down.done': 'Objekt nach unten verschoben',
+    'activity.desktopObjectAmbiguous': 'Mehrere Treffer · Nichts verschoben',
     'activity.desktopPointerDrag.active': 'Ziehen',
     'activity.desktopPointerDrag.done': 'Gezogen',
     'activity.desktop_drag.active': 'In Paint zeichnen',

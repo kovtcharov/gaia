@@ -16,6 +16,13 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('explains why a visual lookup stopped before a drag', () => {
+    const lookup = { ...reads[0], detail: 'app: LibreOffice Impress\noperation: controls\nquery: visual object red circle',
+        success: false, result: 'error: Multiple matching canvas objects.' };
+    expect(transcriptSummary([lookup])).toBe('Multiple matches · Nothing moved');
+    expect(transcriptSummary([{ ...lookup, result: 'error: Window unavailable' }])).not.toMatch(/Multiple matches/);
+});
+
 it('summarizes a verified object drag without exposing control text', () => {
     const read = { ...reads[0], detail: 'app: LibreOffice Draw\noperation: controls\nquery: visual object green' };
     const drag = { ...reads[1], detail: 'app: app:sdraw\ncontrol: Move green ellipse [abcdef123456]\noperation: drag\nvalue: right' };

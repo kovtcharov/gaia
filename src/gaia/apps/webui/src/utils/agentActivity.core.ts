@@ -163,6 +163,8 @@ function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined
         || step.skipped || step.declined || step.refused || step.timedOut || step.autoDeclined) return;
     const text = step.result?.trim().replace(/^error: /, '');
     const op = desktopOperation(step.detail);
+    if (op === '_controls' && text === 'Multiple matching canvas objects.')
+        return t('activity.desktopObjectAmbiguous');
     if (text === "I couldn't verify an active dialog in this window.") {
         const app = desktopAppName(step.detail ?? '');
         if (app) return t('activity.desktopDialogUnconfirmed', { app });

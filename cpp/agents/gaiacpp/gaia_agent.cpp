@@ -680,6 +680,23 @@ std::string wheelDirection(const std::string& request) {
     return wheelStep(request).direction;
 }
 
+// Narrow only a standalone directional nudge. Let the planner choose the
+// object and invoke the gesture from a fresh result on every turn.
+bool singleObjectMove(const std::string& request) {
+    if (request.size() > 180) return false;
+    auto text = detail::lowerAscii(detail::trim(request));
+    static const std::regex namedApp(
+        R"(^(?:please +)?in +[a-z0-9][a-z0-9 +_-]{0,48},? +(?=move |drag )| +in +[a-z0-9][a-z0-9 +_-]{0,48}[.!]?$)");
+    static const std::regex compound(R"(\b(and|then|or|also|after|before|except|without|unless|if|don't|not)\b)");
+    if (std::regex_search(text, compound)) return false;
+    std::smatch app;
+    if (!std::regex_search(text, app, namedApp)) return false;
+    text.erase(app.position(), app.length());
+    static const std::regex motion(
+        R"((?:please +)?(?:move|drag) (?:the )?(?:(?:leftmost|rightmost|topmost|bottommost) )?(?:red|orange|yellow|green|blue|purple|pink|cyan) (?:ellipse|oval|circle|rectangle|square|object|shape|tile|card|block) (?:a little |a bit |slightly )?(?:to the )?(?:left|right|up|down)(?: a little| a bit| slightly)?[.!]?)");
+    return std::regex_match(text, motion);
+}
+
 constexpr auto kWhichPane = "There are several areas I could scroll. Which one do you mean?";
 constexpr auto kSeveralPanes = "More than one visible area can scroll in that window.";
 
@@ -2322,7 +2339,8 @@ void GaiaAgent::registerTools() {
             if (op == "controls") {
                 // Preserve the requested silhouette if the model shortened
                 // "green ellipse" to a color-only visual lookup.
-                if (args.value("query", "").find("visual object ") == 0) {
+                if (args.value("query", "").find("visual object ") == 0 ||
+                    (desktopLookup_ && !options_.scheduledDesktop && singleObjectMove(turnRequest()))) {
                     static const std::regex objectName(
                         R"(\b(?:(leftmost|rightmost|topmost|bottommost) +)?(red|orange|yellow|green|blue|purple|pink|cyan) +(ellipse|oval|circle|rectangle|square|object|shape|tile|card|block)\b)");
                     const auto request = detail::lowerAscii(turnRequest());
@@ -4107,6 +4125,12 @@ std::string GaiaAgent::getSystemPrompt() const {
                        "\nResume using pc_app once with operation calculate, app Calculator, value " + resume.expression +
                        ". It checks the live display and clicks only remaining buttons. Stop on error.";
         }
+        if (!options_.scheduledDesktop && singleObjectMove(turnRequest()))
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   "\nUse pc_app controls directly in the named app with query 'visual object COLOR SHAPE' "
+                   "and append the position if specified. Only on a unique match, call pc_app drag once with "
+                   "the returned app and control addresses and the requested direction in value. Stop on error. "
+                   "Even if the command repeats, inspect again now. The previous move may have changed which object matches.";
         if (const auto topic = settingsSearch(turnRequest()); !topic.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app once now with operation settings_search and query '" + topic +
@@ -5365,6 +5389,23 @@ json GaiaAgent::nativeToolSchemas() const {
                 "For find/open use the app name.";
         }
     }
+    if (desktopLookup_ && !options_.scheduledDesktop && singleObjectMove(turnRequest())) {
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            fn["description"] = "Locate a visible object, then move it using its returned reference.";
+            auto& params = fn["parameters"];
+            params["properties"] = {
+                {"operation", {{"type", "string"}, {"enum", {"controls", "drag"}}}},
+                {"app", {{"type", "string"}, {"description", "Named app for controls, returned app address for drag."}}},
+                {"query", {{"type", "string"}, {"description", "For controls only, e.g. visual object red circle leftmost."}}},
+                {"control", {{"type", "string"}, {"description", "For drag only, the full address from this lookup."}}},
+                {"value", {{"type", "string"}, {"enum", {"left", "right", "up", "down"}}}}};
+            params["required"] = {"operation", "app"};
+            params["additionalProperties"] = false;
+        }
+        return schemas;
+    }
     const auto topic = settingsSearch(turnRequest());
     if (const auto route = activeTabRoute(turnRequest(), *this);
         desktopLookup_ && !options_.scheduledDesktop && (!route.steps.empty() || !topic.empty())) {
@@ -5981,7 +6022,7 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     if (error == "No matching canvas object." || error == "Multiple matching canvas objects." ||
         error == "The object does not match the requested shape.")
         return error == "Multiple matching canvas objects." ?
-            "I found several matching objects. I didn't move any of them." :
+            "I found several matches. Which one should I move? Please specify its position." :
             "I couldn't identify the requested object. I didn't drag anything.";
     if (error == "No readable short labels in the window image.")
         return "I couldn't read any labels in that window.";
@@ -6761,7 +6802,7 @@ void GaiaAgent::onTurnStart() {
             selectedTools_ = {"pc_app"};
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
             (!settingsSearch(turnRequest()).empty() || !activeTabRoute(turnRequest(), *this).steps.empty() ||
-             pointerInspection(turnRequest()) || !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
+             singleObjectMove(turnRequest()) || pointerInspection(turnRequest()) || !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
              (flightLookup_ && (comparisonMonth(turnRequest()) || !currentListingTrips().empty() || newDatedGrid(detail::lowerAscii(turnRequest())))) ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
              slideDraft(turnRequest()) || blankSlideEdit(turnRequest()) || insertImpressSlide(turnRequest()) || dismissImpressPicker(turnRequest()) || !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
@@ -11728,6 +11769,10 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         return "No click ran this turn. Reading controls does not click. If the user requested a click and a "
                "matching target is available, use pc_app click with its exact address. Otherwise report that "
                "no click occurred. Do not retry denied input.";
+    if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
+        singleObjectMove(turnRequest()))
+        return "No inspection or drag ran this turn. The user requested a new move. Call pc_app controls "
+               "on the current window now, even if the same command was completed previously.";
     if (desktopLookup_ && turnToolCalls().empty() && !wheelApp_.empty() && !isCancelled())
         return "The user chose the " + wheelPane_ + " pane. No action ran this turn. Call pc_app scroll with app " +
                wheelApp_ + " and value " + wheelDirection_ + ". The harness supplies the pane.";
@@ -12456,6 +12501,9 @@ bool GaiaAgent::turnMayHaveChangedFiles() const {
 }
 
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
+    if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
+        singleObjectMove(turnRequest()))
+        return ClaimGap{"I didn't check the window or move anything this time.", ClaimGap::Kind::NoAction};
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         !overviewApp(turnRequest()).empty())
         return ClaimGap{"I couldn't check the current window.", ClaimGap::Kind::NoAction};
