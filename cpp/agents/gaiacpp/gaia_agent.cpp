@@ -1886,12 +1886,6 @@ void GaiaAgent::registerTools() {
                     throw std::invalid_argument("Compare the requested weekends once using two airport codes.");
                 return args;
             }
-            if (desktopLookup_ && !options_.scheduledDesktop && turnToolCalls().empty()) {
-                const auto target = pointerDestination(turnRequest());
-                if (!target.empty() && (op != "controls" ||
-                    detail::lowerAscii(args.value("query", "")) != detail::lowerAscii(target)))
-                    throw std::invalid_argument("First check the requested destination with controls. Previous selections may have changed.");
-            }
             if (op == "compose_slide" || slideDraft(turnRequest())) {
                 if (!desktopLookup_ || options_.scheduledDesktop || !slideDraft(turnRequest()) ||
                     op != "compose_slide" || args.size() != 1 || !turnToolCalls().empty())
@@ -1951,6 +1945,14 @@ void GaiaAgent::registerTools() {
                     if (op != "click" && (op != "controls" ||
                         detail::lowerAscii(args.value("query", "")) != "visual label " + detail::lowerAscii(label)))
                         throw std::invalid_argument("Use controls with the exact visual label before clicking.");
+                }
+                // Match schema precedence. Direct navigation above performs
+                // its own live lookup and verification in a single call.
+                if (turnToolCalls().empty()) {
+                    const auto target = pointerDestination(turnRequest());
+                    if (!target.empty() && (op != "controls" ||
+                        detail::lowerAscii(args.value("query", "")) != detail::lowerAscii(target)))
+                        throw std::invalid_argument("First check the requested destination with controls. Previous selections may have changed.");
                 }
                 if (windowImageInspection(turnRequest())) {
                     const auto query = detail::lowerAscii(detail::trim(args.value("query", "")));
