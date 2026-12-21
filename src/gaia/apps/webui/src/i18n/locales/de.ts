@@ -992,6 +992,8 @@ const messages: Messages = {
     'activity.desktop_workflow_forget.done': 'Ablauf gelöscht',
     'activity.desktop_calculate.active': 'Tasten im Rechner werden angeklickt',
     'activity.desktop_calculate.done': 'Rechneranzeige überprüft',
+    'activity.settingSlideTitle': 'Lege den Folientitel in Impress fest',
+    'activity.setSlideTitle': 'Folientitel in Impress festgelegt',
     'activity.closingTemplatePicker': 'Schließe die Vorlagenauswahl in Impress',
     'activity.closedTemplatePicker': 'Vorlagenauswahl in Impress geschlossen',
     'activity.desktopDismissedIn': 'Dropdown in {app} geschlossen',

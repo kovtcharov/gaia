@@ -1186,6 +1186,8 @@ const messages: Messages = {
     'activity.desktop_workflow_forget.done': 'نسي سير العمل',
     'activity.desktop_calculate.active': 'النقر على أزرار الحاسبة',
     'activity.desktop_calculate.done': 'تم التحقق من شاشة الحاسبة',
+    'activity.settingSlideTitle': 'جارٍ تعيين عنوان الشريحة في Impress',
+    'activity.setSlideTitle': 'تم تعيين عنوان الشريحة في Impress',
     'activity.closingTemplatePicker': 'جارٍ إغلاق نافذة اختيار القالب في Impress',
     'activity.closedTemplatePicker': 'تم إغلاق نافذة اختيار القالب في Impress',
     'activity.desktopDismissedIn': 'تم إغلاق القائمة المنسدلة في {app}',
