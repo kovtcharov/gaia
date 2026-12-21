@@ -3105,7 +3105,9 @@ class ControlProvider(Provider):
             rows.append(row)
         return rows
 
-    def _visual_match(self, info, query, *, icon=False, menu=False, ui=None):
+    def _visual_match(
+        self, info, query, *, icon=False, menu=False, ui=None, hit_test=False
+    ):
         from gaia.computer.providers.windows import visual
 
         if not query or len(query) > 64 or not any(ch.isalnum() for ch in query):
@@ -3145,8 +3147,8 @@ class ControlProvider(Provider):
                     menu_open=expanded,
                     window_region=self._window_region(found.rect, origin, frame.size),
                 )
-                if ui is not None:
-                    # Only hit-test while aiming, after the app was raised.
+                if hit_test:
+                    # ElementFromPoint sees the foreground app, unlike window capture.
                     hit = reader.auto.ElementFromPoint(
                         reader.U.tagPOINT(*point.centre())
                     )
@@ -3731,7 +3733,9 @@ class ControlProvider(Provider):
             raise ComputerError("The captured window position is stale. Did not click.")
         return ident.in_visual_frame(frame)
 
-    def _locate(self, ui: _Uia, hwnd: int, gen: int, n: int, ident: Identity):
+    def _locate(
+        self, ui: _Uia, hwnd: int, gen: int, n: int, ident: Identity, *, hit_test=True
+    ):
         """The live element for the control, with its fresh identity and state."""
         ui.cancel.check()
         if ident.replay:
@@ -3770,7 +3774,11 @@ class ControlProvider(Provider):
             before = self.win.window_frame(hwnd)
             for attempt in range(2):
                 current = self._visual_match(
-                    info, ident.name, menu=ident.menu_open is not None, ui=ui
+                    info,
+                    ident.name,
+                    menu=ident.menu_open is not None,
+                    ui=ui,
+                    hit_test=hit_test,
                 )
                 check_owner()
                 after = self.win.window_frame(hwnd)
@@ -3900,7 +3908,11 @@ class ControlProvider(Provider):
         if ident.dialog_hwnd:
             self._check_dialog(self._window_info(hwnd), ident)
             return hwnd, app, ident, {"enabled": True}
-        _, found, state = self._com(lambda ui: self._locate(ui, hwnd, gen, n, ident))
+        # Ownership and read checks run before focus. Still validate the window,
+        # pixels and UIA identity here. Clicks repeat those checks with hit testing.
+        _, found, state = self._com(
+            lambda ui: self._locate(ui, hwnd, gen, n, ident, hit_test=False)
+        )
         return hwnd, app, found, state
 
     def observe_window(self, window: WindowInfo) -> List[Tuple[Identity, bool]]:
