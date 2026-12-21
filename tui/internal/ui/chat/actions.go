@@ -225,7 +225,7 @@ func desktopCall(args json.RawMessage) callInfo {
 			label := desktopRef.ReplaceAllString(argValue(args, "control"), "")
 			switch label {
 			case "Date grid":
-				info.Derived = "Open the date grid"
+				info.Derived = "Read the date grid"
 			case "Scroll right":
 				info.Derived = "Check later departures"
 			case "Scroll left":
@@ -236,6 +236,9 @@ func desktopCall(args json.RawMessage) callInfo {
 				info.Derived = "Check earlier returns"
 			case "Departure next day arrow":
 				info.Derived = "Move departure one day later"
+				if argValue(args, "query") == "compare listings" {
+					info.Derived = "Compare round-trip fares"
+				}
 			case "Departure previous day arrow":
 				info.Derived = "Move departure one day earlier"
 			case "Return next day arrow":

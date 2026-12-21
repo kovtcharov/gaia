@@ -334,6 +334,22 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 	if e.Tool == "pc_app" && toolResultSucceeded(e.Data) {
 		data := decodeObject(e.Data)
 		if data["unconfirmed_change"] != true && data["confirmed"] == true {
+			if data["centered_grid_pending"] == true && data["calendar_status"] == "loading" && data["calendar"] == nil {
+				return "Calendar prices did not load"
+			}
+			if fares, ok := data["listing_prices_usd"].([]interface{}); ok && len(fares) > 0 && len(fares) <= 5 {
+				for _, fare := range fares {
+					n, ok := fare.(json.Number)
+					amount, err := n.Int64()
+					if !ok || err != nil || amount < 1 || amount > 999999 {
+						return ""
+					}
+				}
+				if len(fares) == 1 {
+					return "Verified one round-trip fare"
+				}
+				return fmt.Sprintf("Verified %d round-trip fares", len(fares))
+			}
 			if data["action"] == "controls" && data["already_selected"] == true {
 				return "Already selected"
 			}
