@@ -2092,12 +2092,13 @@ void GaiaAgent::registerTools() {
                 // "green ellipse" to a color-only visual lookup.
                 if (args.value("query", "").find("visual object ") == 0) {
                     static const std::regex objectName(
-                        R"(\b(red|orange|yellow|green|blue|purple|pink|cyan) +(ellipse|oval|circle|rectangle|square|object|shape|tile|card|block)\b)");
+                        R"(\b(?:(leftmost|rightmost|topmost|bottommost) +)?(red|orange|yellow|green|blue|purple|pink|cyan) +(ellipse|oval|circle|rectangle|square|object|shape|tile|card|block)\b)");
                     const auto request = detail::lowerAscii(turnRequest());
                     std::smatch match;
                     if (std::regex_search(request, match, objectName) &&
                         !std::regex_search(match.suffix().first, request.cend(), objectName))
-                        args["query"] = "visual object " + match.str(1) + " " + match.str(2);
+                        args["query"] = "visual object " + match.str(2) + " " + match.str(3) +
+                                        (match[1].matched ? " " + match.str(1) : "");
                 }
                 if (!wheelDirection_.empty()) args["query"] = wheelQuery();
                 if (const auto label = pointerMenuLabel(turnRequest()); !label.empty())
@@ -5122,7 +5123,7 @@ std::string GaiaAgent::completedToolAnswer() const {
                 request.resize(request.size() - suffix.size());
             else return {};
             static const std::regex move(
-                R"((?:move|drag) (?:the )?([a-z]+ [a-z]+) (?:a little |a bit |slightly )?(?:to the )?(left|right|up|down)(?: a little| a bit| slightly)?)");
+                R"((?:move|drag) (?:the )?((?:(?:leftmost|rightmost|topmost|bottommost) )?[a-z]+ [a-z]+) (?:a little |a bit |slightly )?(?:to the )?(left|right|up|down)(?: a little| a bit| slightly)?)");
             std::smatch parts;
             if (std::regex_match(request, parts, move) && receipt["direction"] == parts.str(2) &&
                 receipt["address"].get<std::string>().rfind("Move " + parts.str(1) + " [", 0) == 0)

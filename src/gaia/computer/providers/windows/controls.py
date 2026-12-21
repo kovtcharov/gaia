@@ -268,6 +268,8 @@ class Identity:
     sheet_shape: str = ""
     object_color: str = ""
     object_shape: str = "object"
+    object_position: str = ""
+    object_peers: Tuple[Tuple[Tuple[int, ...], bytes], ...] = ()
     object_digest: bytes = b""
     visual: bool = False
     standalone: bool = False
@@ -828,6 +830,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.visual_frame,
             ident.visual_peer,
             ident.object_digest,
+            ident.object_peers,
             ident.settings_navigation,
             ident.visual_selected,
             ident.slide_placeholder,
@@ -2480,7 +2483,7 @@ class ControlProvider(Provider):
 
             if (
                 len(open_) != 1
-                or len(plan.words) not in (3, 4)
+                or len(plan.words) not in (3, 4, 5)
                 or open_[0].app == "managedchrome"
             ):
                 raise Refused("Choose one drawing window and one object color.")
@@ -3965,7 +3968,11 @@ class ControlProvider(Provider):
             from . import objects
 
             live = objects.locate(
-                self, self._window_info(hwnd), ident.object_color, ident.object_shape
+                self,
+                self._window_info(hwnd),
+                ident.object_color,
+                ident.object_shape,
+                ident.object_position,
             )
             objects.validate(ident, live)
             return None, live, {"enabled": True, "offscreen": False}

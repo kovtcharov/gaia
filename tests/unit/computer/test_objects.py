@@ -131,3 +131,76 @@ def test_shape_binding(shape):
 def test_missing():
     with pytest.raises(Refused, match="No matching"):
         o.identify(scene(), (0, 0), "red", "ellipse")
+
+
+def crowded(dx=0, second_x=500, second_y=140, other="ellipse"):
+    image = scene(180 + dx)
+    getattr(ImageDraw.Draw(image), other)(
+        (second_x, second_y, second_x + 119, second_y + 119), fill="green"
+    )
+    return image
+
+
+@pytest.mark.parametrize("position,x", [("leftmost", 180), ("rightmost", 500)])
+def test_extreme(position, x):
+    frame = crowded()
+    item = o.identify(frame, (0, 0), "green", "ellipse", position)
+    assert item.rect[0] == x
+    assert len(item.object_peers) == 1
+    assert item.name == f"Move {position} green ellipse"
+
+
+@pytest.mark.parametrize("position", ["", "topmost", "bottommost", "second"])
+def test_never_guess_between_overlapping_projections(position):
+    with pytest.raises(Refused):
+        o.identify(crowded(), (0, 0), "green", "ellipse", position)
+
+
+def test_staggered_rows_need_both_edges_and_a_visible_lead():
+    frame = crowded(second_y=204)
+    assert o.identify(frame, (0, 0), "green", "ellipse", "bottommost").rect[1] == 204
+    assert o.identify(frame, (0, 0), "green", "ellipse", "topmost").rect[1] == 140
+    with pytest.raises(Refused):
+        o.identify(crowded(second_y=145), (0, 0), "green", "ellipse", "topmost")
+
+
+def test_filter_shape_before_resolving_duplicates():
+    frame = crowded(other="rectangle")
+    assert o.identify(frame, (0, 0), "green", "ellipse").rect[0] == 180
+    assert o.identify(frame, (0, 0), "green", "rectangle").rect[0] == 500
+    with pytest.raises(Refused):
+        o.identify(frame, (0, 0), "green")
+
+
+@pytest.mark.parametrize(
+    "case", ["ok", "handle", "moved", "changed", "missing", "extra", "wrong", "copied"]
+)
+def test_peer_motion(case):
+    frame = crowded()
+    item = o.identify(frame, (0, 0), "green", "ellipse", "leftmost")
+    tile = o.mask(frame.crop(item.rect), "green")
+    after = crowded(dx=70)
+    draw = ImageDraw.Draw(after)
+    if case == "handle":
+        draw.rectangle((556, 138, 564, 140), fill="white")
+    if case == "moved":
+        after = crowded(dx=70, second_x=504)
+    if case == "changed":
+        draw.rectangle((550, 180, 570, 210), fill="#008a00")
+    if case == "missing":
+        after = scene(250)
+    if case == "extra":
+        draw.rectangle((40, 20, 120, 100), fill="green")
+    if case == "wrong":
+        after = crowded(second_x=560)
+    if case == "copied":
+        draw.ellipse(item.rect, fill="green")
+    result = o.displacement(after, "green", item.rect, tile, (60, 0), item.object_peers)
+    assert result == ((70, 0) if case in ("ok", "handle") else None)
+
+
+def test_peer_change_invalidates_lookup():
+    item = o.identify(crowded(), (0, 0), "green", "ellipse", "leftmost")
+    live = o.identify(crowded(second_x=507), (0, 0), "green", "ellipse", "leftmost")
+    with pytest.raises(Refused):
+        o.validate(item, live)
