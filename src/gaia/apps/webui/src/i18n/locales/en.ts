@@ -1280,6 +1280,7 @@ export const enMessages = {
     'activity.flightCheck': 'Checked flights',
     'activity.flightComparing': 'Comparing round-trip fares',
     'activity.flightCompared': 'Compared round-trip fares',
+    'activity.flightComparisonIssue': 'Trouble comparing round-trip fares',
     'activity.desktopPrices': 'Comparing calendar prices',
     'activity.desktopPermission': 'Waiting for your permission',
     'activity.desktopLookingFor': 'Looking for {app}',

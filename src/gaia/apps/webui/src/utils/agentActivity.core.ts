@@ -1237,6 +1237,14 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             if (row.success && last === 'activity.flightPending' && row.desktopObservation === 'pending')
                 verified = 'activity.flightPending';
         }
+        // A failed listing comparison can span the grid, a new search and
+        // several date controls. Keep the attempts in the expanded details.
+        if (!verified && failed.some(row => desktopArgs(row.detail).query === 'compare listings')
+            && rows.every(row => row.type === 'thinking' || flightSummary(row, 'activity.flightGrid'))) {
+            return t.compose(say => say('activity.someFailed', {
+                text: say('activity.flightComparisonIssue'), n: failed.reduce((n, r) => n + (r.count ?? 1), 0),
+            }));
+        }
         const summary = verified;
         if (summary)
             return t.compose(say => say('activity.someFailed', {

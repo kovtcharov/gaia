@@ -627,6 +627,11 @@ it('times the whole listing comparison without claiming a result from a single c
     });
     expect(desktopProgress([{ ...row, active: true }], true)?.urgent).toBe(true);
     expect(transcriptSummary([row])).not.toBe('Compared round-trip fares');
+    const failed = { ...row, success: false };
+    const refresh = { ...failed, detail: JSON.stringify({ operation: 'refresh', app: 'app:managedchrome' }) };
+    expect(stepsSummary([failed, refresh])).toBe('Trouble comparing round-trip fares (2 failed)');
+    const save = { ...failed, detail: JSON.stringify({ operation: 'click', app: 'app:paint', control: 'Save' }) };
+    expect(stepsSummary([failed, save])).not.toContain('Trouble comparing round-trip fares');
 });
 
 it('folds a rejected day change followed by a verified pending grid into one outcome', () => {
