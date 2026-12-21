@@ -65,17 +65,17 @@ def test_reader_rechecks_ownership_before_returning(monkeypatch):
 
 
 def test_listing_recovery_cannot_inject_click():
-    request = dict(_month=2, _index=0, _turn=1, value="SEA to LAS")
+    request = {"_month": 2, "_index": 0, "_turn": 1, "value": "SEA to LAS"}
     task = WeekendSearch(request)
     task.groups = [[date(2027, 2, 5)]]
     session = Mock()
     session.dispatch.side_effect = [
-        dict(confirmed=True),
-        dict(
-            source="MSAA listing",
-            flight_search=access._listing(ROWS, FLIGHT),
-            results=[],
-        ),
+        {"confirmed": True},
+        {
+            "source": "MSAA listing",
+            "flight_search": access._listing(ROWS, FLIGHT),
+            "results": [],
+        },
     ]
     result = task.step(session, request, None)
     assert result["msaa_listings"] == 1 and not result["more"]

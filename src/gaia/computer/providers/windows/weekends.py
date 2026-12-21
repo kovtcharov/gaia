@@ -101,7 +101,7 @@ class WeekendSearch:
         buttons, listing = self._open(session, approval, anchor, grid_open=True)
         # Filter exact date pairs in fares(). The generic stay filter cannot
         # disambiguate leap years and would discard the selected February cell.
-        common = dict(app="app:managedchrome")
+        common = {"app": "app:managedchrome"}
         self._record_listing(anchor, listing)
         if not buttons:
             self._other_listing(session, approval, days)
@@ -199,11 +199,11 @@ class WeekendSearch:
             )
         if stopped:
             answer += " I stopped when the page could no longer be verified."
-        result = dict(
-            confirmed=True,
-            more=not stopped and self.index < len(self.groups),
-            summary=answer,
-        )
+        result = {
+            "confirmed": True,
+            "more": not stopped and self.index < len(self.groups),
+            "summary": answer,
+        }
         if self.accessibility_reads:
             result["msaa_listings"] = self.accessibility_reads
         if not result["more"] and len(rows) < total:
@@ -228,24 +228,24 @@ class WeekendSearch:
         trip = f"{self.route} {anchor} {anchor + timedelta(days=3)}"
         flight = flight_request(trip)
         opened = session.dispatch(
-            dict(
-                operation="open",
-                query="Google Flights",
-                value=trip,
-                _new_dated_grid=True,
-            ),
+            {
+                "operation": "open",
+                "query": "Google Flights",
+                "value": trip,
+                "_new_dated_grid": True,
+            },
             approval,
         )
         if opened.get("reused") or not opened.get("confirmed"):
             raise Refused("Could not verify a fresh Google Flights window.")
         if not opened.get("results"):
             opened = session.dispatch(
-                dict(
-                    operation="controls",
-                    app="app:managedchrome",
-                    query="Date grid",
-                    _weekend=True,
-                ),
+                {
+                    "operation": "controls",
+                    "app": "app:managedchrome",
+                    "query": "Date grid",
+                    "_weekend": True,
+                },
                 approval,
                 fresh_window=True,
             )
