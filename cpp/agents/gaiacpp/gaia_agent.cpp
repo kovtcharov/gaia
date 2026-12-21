@@ -1781,6 +1781,17 @@ void GaiaAgent::registerTools() {
                 const auto trips = !options_.scheduledDesktop && !lookupOnly && !gridOnly &&
                     (flightOpen || (managed && args.at("operation") == "click")) ? listingRange(turnRequest()) : json{};
                 if (flightOpen && !trips.empty()) params["_day_arrows"] = true;
+                params.erase("_listing_target");
+                if (managed && trips.size() >= 2 && args.at("operation") == "click" && turnToolCalls().size() == 1) {
+                    const auto& prior = turnToolCalls().back();
+                    if (prior.succeeded && prior.name == "pc_app" && prior.args.value("operation", "") == "open") {
+                        const auto page = json::parse(prior.output, nullptr, false);
+                        const auto ref = gridArrowReference(page, "Departure next day arrow");
+                        if (!ref.empty() && ref == params.value("control", "") && page.contains("flight_search") &&
+                            page.at("flight_search").contains("dates_iso") && page.at("flight_search").at("dates_iso") == trips[0])
+                            params["_listing_target"] = trips[1];
+                    }
+                }
                 if (managed && !trips.empty() && params.value("query", "") == "compare listings")
                     params.erase("query");
                 if ((managed || flightOpen) && asksForCheapestTab(turnRequest())) params["_check_cheapest"] = true;

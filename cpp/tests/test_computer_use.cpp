@@ -1496,6 +1496,32 @@ TEST(ComputerUseAgentTest, IndividualListingClicksRequireFreshRouteDatesAndStay)
         return json{{"flight_search", search}, {"results", json::array({arrow})}, {"app", "app:managedchrome"},
                     {"confirmed", true}, {"address", step % 2 ? dep : back}, {"stepped_dates", dates}};
     };
+    for (int fault = 0; fault < 6; ++fault) {
+        auto recovered = [&](int step) {
+            auto page = data(step);
+            page["address"] = dep;
+            page["stepped_dates"] = data(step - 1).at("stepped_dates");
+            page["recovered_dates"] = trips[step / 2];
+            return page;
+        };
+        auto page = recovered(2);
+        if (fault == 1) page["stepped_dates"] = trips[1];
+        if (fault == 2) page["recovered_dates"] = trips[2];
+        if (fault == 3) page["flight_search"]["dates_iso"] = trips[0];
+        if (fault == 4) page["flight_search"]["to"] = "Los Angeles LAX";
+        if (fault == 5) page["observation_error"] = "User resumed";
+        int calls = 0;
+        auto dispatch = [&](const json& args) {
+            ++calls;
+            if (calls == 1) return data(2);
+            EXPECT_EQ(args.at("control"), dep);
+            EXPECT_EQ(args.at("_listing_target"), trips[2]);
+            return recovered(4);
+        };
+        EXPECT_TRUE(finishListingRange(trips, data(0), params, page, dispatch, [] { return false; }));
+        EXPECT_EQ(calls, fault ? 0 : 2);
+        EXPECT_EQ(page.at("listing_prices_usd"), fault ? json::array({114}) : json::array({114, 112, 110}));
+    }
     for (int fault = 0; fault < 7; ++fault) {
         int step = 1, reads = 0;
         auto page = data(1);
@@ -1513,6 +1539,7 @@ TEST(ComputerUseAgentTest, IndividualListingClicksRequireFreshRouteDatesAndStay)
                 return fresh;
             }
             EXPECT_EQ(args.at("control"), step % 2 ? back : dep);
+            EXPECT_EQ(args.contains("_listing_target"), step % 2 == 0);
             auto clicked = data(++step);
             clicked.erase("results");
             return clicked;

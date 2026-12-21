@@ -1423,9 +1423,17 @@ bool finishListingRange(const json& trips, const json& prior, const json& params
     auto page = result;
     for (size_t step = 1; step < 2 * trips.size() - 1; ++step) {
         const auto index = (step + 1) / 2;
-        const auto dates = json::array({trips[index][0], trips[step / 2][1]});
-        if (!matches(page, dates) || !page.value("confirmed", false) || page.value("address", "") != ref ||
+        auto dates = json::array({trips[index][0], trips[step / 2][1]});
+        if (!page.is_object() || !page.value("confirmed", false) || page.value("address", "") != ref ||
             !page.contains("stepped_dates") || page.at("stepped_dates") != dates) break;
+        // A failed departure search may recover directly to the full stay.
+        // Check both the physical step above and the replacement page below.
+        if (page.contains("recovered_dates")) {
+            if (step % 2 == 0 || page.at("recovered_dates") != trips[index]) break;
+            dates = trips[index];
+            ++step;
+        }
+        if (!matches(page, dates)) break;
         if (step % 2 == 0) {
             const auto fare = price(page.at("flight_search"));
             if (!fare) break;
@@ -1448,6 +1456,8 @@ bool finishListingRange(const json& trips, const json& prior, const json& params
         if (ref.empty()) break;
         auto click = params;
         click["control"] = ref;
+        click.erase("_listing_target");
+        if (step % 2 == 0) click["_listing_target"] = trips[index + 1];
         page = dispatch(click);
     }
     result = page;
