@@ -139,7 +139,15 @@ class ManagedSite:
                 and current == failed
             )
 
-        if not controls._com(read, timeout=1.0):
+        try:
+            unchanged = controls._com(read, timeout=1.0)
+        except NotFound:
+            # The previous page may still be repainting as Chrome loads fares.
+            if not flight or not still_owned():
+                raise
+            check()
+            unchanged = controls._com(read, timeout=1.0)
+        if not unchanged:
             return False
         api = _api()
         if not still_owned():
