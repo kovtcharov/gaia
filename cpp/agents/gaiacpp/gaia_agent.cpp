@@ -1666,11 +1666,23 @@ struct SlideDraft {
 
 // Only specialize a single, flexible, unconstrained month. Keep the
 // normal interactive flow for specific dates, filters and follow-ups.
-int weekendMonth(const std::string& request) {
+int comparisonMonth(const std::string& request) {
     auto text = detail::lowerAscii(request);
-    if (text.find("weekend") == std::string::npos || text.find("google flights") == std::string::npos ||
-        text.find(" to ") == std::string::npos || requestedStayNights(text) != 3 ||
+    const bool weekend = text.find("weekend") != std::string::npos;
+    if (text.find("google flights") == std::string::npos || text.find(" to ") == std::string::npos ||
         !comparedStayNights(text).empty() || gridViewOnly(request)) return 0;
+    if (weekend) {
+        if (requestedStayNights(text) != 3) return 0;
+    } else {
+        // Sampling is for unrestricted round trips only. Leave dates, stay
+        // lengths, scheduling and additional tasks on their respective paths.
+        static const std::regex trip(R"(\bround[ -]?trip\b)");
+        static const std::regex flexible(R"(\b(flexible|any dates?|anytime|any time)\b)");
+        static const std::regex limited(
+            R"(\d|\b(day|days|nights?|weeks?|weekdays?|hours?|overnight|morning|evening|afternoon|tonight|tomorrow|until|between|via|return|leave|arrive|stay|airlines?|every|daily|weekly|monthly|alert|notify|track|then|all|cheapest day|depart|send|email|save|exclude|luggage|economy|budget)\b)");
+        if (!std::regex_search(text, trip) || !std::regex_search(text, flexible) ||
+            std::regex_search(text, limited) || requestedStayNights(text)) return 0;
+    }
     static const std::regex exclude(
         R"(\b(book|buy|reserve|only|except|avoid|nonstop|stop|stops|direct|before|after|under|limit|first|last|next|second|third|fourth|one.way|without|don.t|do not|no|departing|returning|monday|tuesday|wednesday|thursday|friday|saturday|sunday|passengers?|adults?|bags?|children|business|premium|schedule|every day|[0-9]{2,}|[0-24-9])\b)");
     if (std::regex_search(text, exclude)) return 0;
@@ -1680,6 +1692,14 @@ int weekendMonth(const std::string& request) {
     static const std::vector<std::string> names = {"january","february","march","april","may","june",
         "july","august","september","october","november","december"};
     return static_cast<int>(std::find(names.begin(), names.end(), match.str()) - names.begin()) + 1;
+}
+
+std::string comparisonOperation(const std::string& request) {
+    return detail::lowerAscii(request).find("weekend") == std::string::npos ? "month_fares" : "weekend_fares";
+}
+
+bool isFareComparison(const std::string& op) {
+    return op == "weekend_fares" || op == "month_fares";
 }
 
 SlideDraft slideDraft(const std::string& request) {
@@ -2014,13 +2034,14 @@ void GaiaAgent::registerTools() {
                     throw std::invalid_argument("Saved workflow matched. Use pc_app operation workflow, value run, "
                                                 "query the exact name, no app. Do not infer other actions.");
             }
-            const bool weekend = flightLookup_ && !options_.scheduledDesktop && weekendMonth(turnRequest()) &&
+            const bool comparison = flightLookup_ && !options_.scheduledDesktop && comparisonMonth(turnRequest()) &&
                                  !observeDesktopControls(turnRequest());
-            if (op == "weekend_fares" || weekend) {
+            if (isFareComparison(op) || comparison) {
                 static const std::regex route(R"([A-Z]{3} to [A-Z]{3})");
-                if (!weekend || op != "weekend_fares" || args.size() != 2 || !turnToolCalls().empty() ||
+                if (!comparison || op != comparisonOperation(turnRequest()) || args.size() != 2 ||
+                    !turnToolCalls().empty() ||
                     !std::regex_match(args.value("value", ""), route))
-                    throw std::invalid_argument("Compare the requested weekends once using two airport codes.");
+                    throw std::invalid_argument("Compare the requested fares once using two airport codes.");
                 return args;
             }
             if (op == "compose_slide" || slideDraft(turnRequest())) {
@@ -2697,7 +2718,7 @@ void GaiaAgent::registerTools() {
                     return page;
                 }
                 if ((args.at("operation") == "click" || args.at("operation") == "navigate" ||
-                     args.at("operation") == "compose_slide" || args.at("operation") == "weekend_fares" ||
+                     args.at("operation") == "compose_slide" || isFareComparison(args.at("operation")) ||
                      args.at("operation") == "settings_search") && desktopLookup_ && !options_.scheduledDesktop &&
                     !args.contains("control")) {
                     auto dispatch = [&](json step) -> json {
@@ -2711,17 +2732,17 @@ void GaiaAgent::registerTools() {
                         step["_turn"] = params.at("_turn");
                         return pipe->sendRequest("app.dispatch", step).at("result");
                     };
-                    if (args.at("operation") == "weekend_fares") {
+                    if (isFareComparison(args.at("operation"))) {
                         json step = args;
-                        step["_month"] = weekendMonth(turnRequest());
-                        // At most five Thursday/Friday groups in one month.
+                        step["_month"] = comparisonMonth(turnRequest());
+                        // At most five weekly grids in one month.
                         for (int index = 0; index < 5; ++index) {
                             step["_index"] = index;
                             auto page = dispatch(step);
                             if (page.contains("error") || !page.value("confirmed", false) ||
                                 !page.at("more").get<bool>()) return page;
                         }
-                        return {{"status","error"},{"error","Could not verify the weekend range."}};
+                        return {{"status","error"},{"error","Could not verify the date range."}};
                     }
                     if (args.at("operation") == "compose_slide")
                         return composeSlide(slideDraft(turnRequest()), dispatch);
@@ -4105,10 +4126,11 @@ std::string GaiaAgent::getSystemPrompt() const {
                    "\nUse pc_app controls with app 'LibreOffice Impress' and query '" + slide.query() + "'. "
                    "Then type once with the returned app address and full control reference, using value for the requested line. "
                    "Typing clicks and verifies. Stop on error.";
-        if (flightLookup_ && !options_.scheduledDesktop && weekendMonth(request) && !observeDesktopControls(request))
+        if (flightLookup_ && !options_.scheduledDesktop && comparisonMonth(request) && !observeDesktopControls(request))
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
-                   "\nCall pc_app weekend_fares once. Translate the requested airports into IATA codes in value, "
-                   "formatted ORIGIN to DESTINATION. GAIA checks the requested month's three-night weekend date grids.";
+                   "\nCall pc_app " + comparisonOperation(request) +
+                   " once. Translate the requested airports into IATA codes in value, formatted ORIGIN to DESTINATION. "
+                   "GAIA checks live date grids in the requested month.";
         if (slideDraft(request) && !options_.scheduledDesktop)
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nCall pc_app once with operation compose_slide. It adds the slide and verifies both requested lines.";
@@ -5338,14 +5360,16 @@ json GaiaAgent::nativeToolSchemas() const {
     }
     const bool layout = !primaryScreenRequest(turnRequest()) && desktopLayoutRequest(turnRequest());
     const auto slide = blankSlideEdit(turnRequest());
-    if (flightLookup_ && !options_.scheduledDesktop && weekendMonth(turnRequest()) && !observeDesktopControls(turnRequest())) {
+    if (flightLookup_ && !options_.scheduledDesktop && comparisonMonth(turnRequest()) && !observeDesktopControls(turnRequest())) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
-            fn["description"] = "Compare three-night weekend fares on Google Flights in Chrome.";
+            fn["description"] = comparisonOperation(turnRequest()) == "month_fares"
+                ? "Compare flexible round trips across weekly Google Flights date grids in Chrome."
+                : "Compare three-night weekend fares on Google Flights in Chrome.";
             auto& params = fn["parameters"];
             params["properties"] = {
-                {"operation", {{"type", "string"}, {"enum", {"weekend_fares"}}}},
+                {"operation", {{"type", "string"}, {"enum", {comparisonOperation(turnRequest())}}}},
                 {"value", {{"type", "string"}, {"description", "IATA route, e.g. JFK to LAX"}}}};
             params["required"] = {"operation", "value"};
             params["additionalProperties"] = false;
@@ -5648,7 +5672,7 @@ bool GaiaAgent::readyToSummarize() const {
     // A failed sequence may have delivered part of the input already.
     if (call.name == "pc_app" && call.args.is_object() &&
         (call.args.value("operation", "") == "calculate" || call.args.value("operation", "") == "compose_slide" ||
-         call.args.value("operation", "") == "weekend_fares"))
+         isFareComparison(call.args.value("operation", ""))))
         return true;
     if (!call.succeeded || call.name != "pc_app" || !call.args.is_object()) return false;
     const auto page = json::parse(call.output, nullptr, false);
@@ -5680,11 +5704,12 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return options_.scheduledDesktop ? "I stopped because someone took control of the desktop." : kDesktopPause;
     if (error == kWindowsPromptBlocked)
         return "A Windows prompt needs your attention. I stopped so you can answer it.";
-    if (flightLookup_ && !options_.scheduledDesktop && weekendMonth(turnRequest()) &&
-        !turnToolCalls().empty() && turnToolCalls().back().args.value("operation", "") == "weekend_fares") {
+    if (flightLookup_ && !options_.scheduledDesktop && comparisonMonth(turnRequest()) &&
+        !turnToolCalls().empty() && isFareComparison(turnToolCalls().back().args.value("operation", ""))) {
         if (result.value("status", "") == "denied")
             return "I didn't run the Google Flights comparison.";
-        if (error == "Weekend comparison incomplete." && result.contains("summary") &&
+        if ((error == "Weekend comparison incomplete." || error == "Month comparison incomplete.") &&
+            result.contains("summary") &&
             result.at("summary").is_string() && result.contains("more") && result.at("more") == false)
             return result.at("summary").get<std::string>();
         return "I couldn't verify the Google Flights date grid. I stopped before trying another date.";
@@ -5989,11 +6014,11 @@ std::string GaiaAgent::completedToolAnswer() const {
             return stopwatchAnswer(page);
         return "I couldn't verify the Stopwatch tab in Clock. I didn't repeat the click.";
     }
-    if (last.args.value("operation", "") == "weekend_fares") {
+    if (isFareComparison(last.args.value("operation", ""))) {
         const auto page = json::parse(last.output, nullptr, false);
         if (!page.contains("confirmed") || page.at("confirmed") != true || page.contains("error") ||
             !page.contains("more") || page.at("more") != false || !page.contains("summary") || !page.at("summary").is_string())
-            return "I couldn't verify those Google Flights weekends.";
+            return "I couldn't verify those Google Flights dates.";
         return page.at("summary").get<std::string>();
     }
     if (slideDraft(turnRequest()) && last.args.value("operation", "") == "compose_slide") {
@@ -6537,7 +6562,7 @@ void GaiaAgent::onTurnStart() {
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
             (!settingsSearch(turnRequest()).empty() || !activeTabRoute(turnRequest(), *this).steps.empty() ||
              pointerInspection(turnRequest()) || !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
-             (flightLookup_ && (weekendMonth(turnRequest()) || !currentListingTrips().empty() || newDatedGrid(detail::lowerAscii(turnRequest())))) ||
+             (flightLookup_ && (comparisonMonth(turnRequest()) || !currentListingTrips().empty() || newDatedGrid(detail::lowerAscii(turnRequest())))) ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
              slideDraft(turnRequest()) || blankSlideEdit(turnRequest()) || insertImpressSlide(turnRequest()) || dismissImpressPicker(turnRequest()) || !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
              inspectDesktopOnly(turnRequest()) ||
@@ -11596,12 +11621,12 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
     }
     const auto lookup = detail::lowerAscii(turnRequest());
     if (flightLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop && !isCancelled() &&
-        weekendMonth(turnRequest()) && !observeDesktopControls(turnRequest())) {
+        comparisonMonth(turnRequest()) && !observeDesktopControls(turnRequest())) {
         static const std::regex live(R"(\b(check|find|search|look up|compare|refresh)\b)");
         static const std::regex recall(R"(\b(previous|earlier|remember|memory|already|recap|summarize|prior)\b)");
         static const std::regex price(R"(\$\s*\d|\busd\s*\d|\d+ (dollars|usd)\b)", std::regex::icase);
         if (std::regex_search(lookup, live) && !std::regex_search(lookup, recall) && std::regex_search(answer, price))
-            return "No live comparison ran this turn. Call pc_app weekend_fares with the requested IATA route "
+            return "No live comparison ran this turn. Call pc_app " + comparisonOperation(turnRequest()) + " with the requested IATA route "
                    "before reporting prices. If you cannot check, say so without quoting old prices.";
     }
     // A range seen earlier in this chat can have different live prices.
