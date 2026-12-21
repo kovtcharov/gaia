@@ -5173,6 +5173,30 @@ class ControlProvider(Provider):
             out["gone"] = True
         return out
 
+    def _row_order(self, hwnd):
+        from gaia.computer.providers.windows import icons
+
+        owner = self._table.owner(hwnd)
+        if not owner or self.win.foreground() != hwnd:
+            return None
+        try:
+            info = WindowInfo(
+                hwnd, owner[0], self._require_visible(hwnd), class_name=owner[1]
+            )
+            frame, origin, check_owner = self._capture_window(info)
+            header, labels = icons._compare_visible_rows(
+                frame, "row pairs", order_only=True
+            )
+            check_owner()
+        except (Cancelled, UserInterrupted, Refused):
+            raise
+        except ComputerError as exc:
+            logger.debug("Row order unavailable: %s", exc)
+            return None
+        if self.win.foreground() == hwnd:
+            return (owner, origin, frame.size, header), labels
+        return None
+
     def _toolbar_sample(self, hwnd, target):
         """Measure outlines only for visible peers in the same row or column."""
         left, top, right, bottom = target.rect
@@ -5291,6 +5315,27 @@ class ControlProvider(Provider):
                     "detail": f"{action} sent. Could not verify the result: {exc}",
                 }
             result = _judge(action, text, before, now)
+            if (
+                result is None
+                and action == "click"
+                and before.get("row_order")
+                and not now.get("gone")
+                and not now.get("closed")
+                and delay >= 0.12
+            ):
+                context, labels = before.pop("row_order")
+                after = self._row_order(hwnd)
+                if (
+                    after
+                    and after[0] == context
+                    and after[1] != labels
+                    and sorted(after[1]) == sorted(labels)
+                    and self._row_order(hwnd) == after
+                ):
+                    return {
+                        "confirmed": True,
+                        "detail": "Visible rows changed order. Verify the values and direction separately.",
+                    }
             if (
                 action == "click"
                 and not now.get("gone")
@@ -6193,6 +6238,14 @@ class ControlProvider(Provider):
                 except ComputerError as exc:
                     # Existing control-state verification remains available.
                     logger.debug("Toolbar baseline unavailable: %s", exc)
+
+            if (
+                guard
+                and not managed
+                and ident.control_type == BUTTON
+                and ident.name.casefold().partition(" ")[0] == "sort"
+            ):
+                before["row_order"] = self._row_order(hwnd)
 
         if not guard and not calendar_action and not navigation:
             capture_baseline()
