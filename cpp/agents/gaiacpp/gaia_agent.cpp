@@ -5948,6 +5948,26 @@ std::string GaiaAgent::completedToolAnswer() const {
             return stopwatchAnswer(page);
         return "I couldn't verify the Stopwatch tab in Clock. I didn't repeat the click.";
     }
+    // The first read may have dates and fares before Chrome supplies
+    // card labels. Only reuse the launch receipt, never the old fares.
+    if (flightLookup_ && turnToolCalls().size() == 2 &&
+        last.args.value("operation", "") == "controls" && last.args.value("query", "") == "flight" &&
+        last.args.value("app", "") == "app:managedchrome" && !last.args.contains("offset")) {
+        const auto& opened = turnToolCalls().front();
+        const auto receipt = json::parse(opened.output, nullptr, false);
+        auto page = json::parse(last.output, nullptr, false);
+        if (opened.succeeded && opened.name == "pc_app" && opened.args.is_object() &&
+            receipt.is_object() && receipt.contains("confirmed") && receipt.at("confirmed") == true &&
+            receipt.contains("app") && receipt.at("app") == "app:managedchrome" &&
+            receipt.contains("flight_search") && !receipt.contains("listing_sample") &&
+            !receipt.contains("error") && !receipt.contains("status") && !receipt.contains("observation_error") &&
+            !receipt.contains("reused") && !receipt.contains("unconfirmed_change") &&
+            page.is_object() && page.contains("listing_sample") && !page.contains("confirmed")) {
+            page["confirmed"] = true;
+            const auto answer = listingSampleAnswer(turnRequest(), opened.args, page);
+            if (!answer.empty()) return answer;
+        }
+    }
     if (flightLookup_ && turnToolCalls().size() == 1 && last.args.value("operation", "") == "open") {
         const auto answer = listingSampleAnswer(turnRequest(), last.args, json::parse(last.output, nullptr, false));
         if (!answer.empty()) return answer;

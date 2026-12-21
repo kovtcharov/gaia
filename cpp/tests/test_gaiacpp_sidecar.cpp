@@ -8247,6 +8247,39 @@ TEST_F(GaiacppSidecar, DesktopLookupFlightSampleOneDecision) {
     ASSERT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupRecoveredCardsFinishWithoutRefresh) {
+    json search = {{"trip", "Round trip"}, {"from", "Seattle SEA"}, {"to", "Las Vegas LAS"},
+                   {"dates_iso", {"2027-02-25", "2027-02-28"}}, {"results_status", "loaded"},
+                   {"lowest_listed_round_trip_usd", 112}};
+    const json opened = {{"app", "app:managedchrome"}, {"confirmed", true}, {"flight_search", search}};
+    search["lowest_listed_round_trip_usd"] = 157;
+    const json card = {{"airline", "Southwest"}, {"depart", "4:20 PM"}, {"arrive", "6:40 PM"},
+                       {"stops", "Nonstop"}, {"round_trip_usd", 157}};
+    const json read = {{"app", "app:managedchrome"}, {"flight_search", search},
+                       {"listing_sample", {card}}, {"results", json::array()}};
+    const json replies = {{"by_operation", {{"open", opened}, {"controls", read}}}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", replies.dump()}
+    }));
+    const json opts = {{"session_id", "recovered"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "open"}, {"query", "Google Flights"}, {"value", "SEA to LAS"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "flight"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("recovered", "Open a new Google Flights search in Chrome from Seattle to Las Vegas, round trip February 25 to February 28, 2027. Show me the flight listings.", opts));
+    auto prompt = run.waitType("needs_confirmation");
+    ASSERT_TRUE(prompt) << run.describe();
+    auto decision = decideFor("recovered", "allow", (*prompt)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    const auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    const auto answer = result->value("answer", "");
+    EXPECT_NE(answer.find("$157"), std::string::npos) << run.describe();
+    EXPECT_EQ(answer.find("$112"), std::string::npos);
+    EXPECT_EQ(modelRequests().size(), 2u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupFlightSampleSpokenSearch) {
     const json page = json::parse(R"page({
         "app":"app:managedchrome","confirmed":true,

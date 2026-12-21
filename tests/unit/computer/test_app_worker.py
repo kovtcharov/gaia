@@ -2760,7 +2760,8 @@ def test_missing_card_labels_get_one_read_only_recheck(monkeypatch, ready_after)
         session.controls.flight_sample = (
             [{"round_trip_usd": price}] if pc.find.call_count >= ready_after else []
         )
-        return {"results": []}
+        rows = [{"address": "control:1/2.3", "name": "Flight", "actions": []}]
+        return {"results": rows if session.controls.flight_sample else []}
 
     pc.find.side_effect = find
     result = session.dispatch(
@@ -2772,4 +2773,12 @@ def test_missing_card_labels_get_one_read_only_recheck(monkeypatch, ready_after)
     assert result["listing_sample"] == (
         [{"round_trip_usd": 110 + ready_after}] if ready_after <= 2 else []
     )
+    if ready_after == 3:
+        follow_up = session.dispatch(
+            {"operation": "controls", "app": "app:managedchrome", "query": "flight"},
+            object(),
+        )
+        assert pc.find.call_count == 3
+        assert follow_up["listing_sample"] == [{"round_trip_usd": 113}]
+        assert follow_up["flight_search"]["lowest_listed_round_trip_usd"] == 113
     pc.act.assert_not_called()
