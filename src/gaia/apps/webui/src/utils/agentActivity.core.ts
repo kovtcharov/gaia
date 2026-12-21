@@ -399,6 +399,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     const urgent = waiting || paused || last.success === false;
     if (waiting) return { label: t('activity.desktopPermission'), urgent };
     if (urgent) return { label: toolRowText(last, t), urgent };
+    if (!last.active && last.success && last.desktopObservation === 'unchanged_toggle')
+        return { label: t('activity.desktopNoChange'), urgent };
     if (last.active && desktopVisualRead(last.detail)) {
         if (primaryScreen(desktopArgs(last.detail)))
             return { label: t('activity.primaryScreen'), urgent, readingSince: last.timestamp };
@@ -790,6 +792,7 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         // A single completed tool row bypasses the grouped summary.
         if (step.success === true && !step.active && !step.skipped && !step.declined
             && !step.refused && !step.timedOut && !step.autoDeclined) {
+            if (step.desktopObservation === 'unchanged_toggle') return t('activity.desktopNoChange');
             const route = desktopRoute(step.detail);
             if (route) return t('activity.desktopChecked', { app: route });
             const section = desktopSection(step.detail);
@@ -1373,6 +1376,8 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         break;
     }
     if (pausedDesktopRun(rows)) return t('activity.desktopPaused');
+    if (rows.length === 1 && rows[0].tool === 'pc_app' && rows[0].desktopObservation === 'unchanged_toggle')
+        return toolRowText(rows[0], t);
     if (rows.length === 1 && rows[0].tool === 'pc_app' && desktopOperation(rows[0].detail) === '_click'
         && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);

@@ -1859,6 +1859,90 @@ def test_image_checkbox_verifies_same_peer_twice(monkeypatch, case):
         assert result["now"] == case
 
 
+def _draw_checkbox(state, size=24, dark=False, hover=False, shift=0):
+    from PIL import Image, ImageDraw
+
+    bg, fg = ("#192539", "white") if dark else ("white", "black")
+    image = Image.new("RGB", (320, 200), bg)
+    draw = ImageDraw.Draw(image)
+    x, y = 60 + shift, 60
+    box = (x, y, x + size - 1, y + size - 1)
+    if hover:
+        draw.rectangle((52, 49, 278, y + size + 10), outline=fg)
+    if state == "circle":
+        draw.ellipse(box, outline=fg)
+    elif state != "missing":
+        draw.rectangle(box, fill=fg if state in ("on", "solid") else bg, outline=fg)
+    if state == "on":
+        draw.line(
+            [
+                (x + int(a * size), y + int(b * size))
+                for a, b in ((0.22, 0.5), (0.4, 0.7), (0.8, 0.3))
+            ],
+            fill=bg,
+            width=max(2, size // 8),
+        )
+    if state == "dash":
+        draw.line((x + 5, y + size // 2, x + size - 6, y + size // 2), fg, 3)
+    if state == "cross":
+        draw.line(box, fg, 3)
+        draw.line((x, y + size - 1, x + size - 1, y), fg, 3)
+    return image
+
+
+@pytest.mark.parametrize("size", [16, 20, 24, 32, 48])
+@pytest.mark.parametrize("dark", [True, False])
+@pytest.mark.parametrize(
+    "state", ["on", "off", "solid", "dash", "circle", "cross", "missing"]
+)
+def test_pixel_checkbox_excludes_unrelated_glyphs(size, dark, state):
+    from gaia.computer.providers.windows import visual
+
+    frame = _draw_checkbox(state, size, dark, hover=True)
+    left = 60 + size + size // 2
+    label = visual.Label("Grid", (left, 60, left + 40, 60 + size), True)
+    result = visual.checkbox_pixels(frame, (0, 0), label)
+    if state in ("on", "off"):
+        assert result == (60, 60, size, size, int(state == "on"))
+    else:
+        assert result is None
+
+
+@pytest.mark.parametrize(
+    "case", ["on", "off", "hover", "moved", "transient", "missing"]
+)
+def test_checkbox_with_no_accessible_controls(monkeypatch, case):
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    label = visual.Label("Grid", (96, 60, 140, 84), True)
+    monkeypatch.setattr(visual, "read", lambda *args, **kw: label)
+    clicks, reads = [], []
+    provider._win.click = lambda x, y, h, **kw: clicks.append((x, y, h))
+
+    def capture(hwnd):
+        state = "on" if case == "off" else "off"
+        if clicks:
+            reads.append(hwnd)
+            if case == "missing":
+                state = "missing"
+            elif case != "hover" and (case != "transient" or len(reads) == 1):
+                state = "off" if state == "on" else "on"
+        shift = 5 if clicks and case == "moved" else 0
+        return _draw_checkbox(state, hover=bool(clicks), shift=shift), (0, 0)
+
+    monkeypatch.setattr(visual, "capture", capture)
+    (row,) = provider.find("control", "app visual label Grid")
+    assert row.properties["checked"] is (case == "off")
+    result = provider.act(row.address, "click", {})
+    assert clicks == [(118, 72, 10)]
+    assert len(reads) >= 2
+    assert result["confirmed"] is (case in ("on", "off"))
+    if result["confirmed"]:
+        assert result["now"] == case
+
+
 def _window_ocr(monkeypatch):
     from types import SimpleNamespace
 

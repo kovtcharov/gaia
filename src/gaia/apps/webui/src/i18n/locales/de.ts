@@ -1015,6 +1015,7 @@ const messages: Messages = {
     'activity.objectMove.up.done': 'Objekt nach oben verschoben',
     'activity.objectMove.down.active': 'Verschiebe das Objekt nach unten',
     'activity.objectMove.down.done': 'Objekt nach unten verschoben',
+    'activity.desktopNoChange': 'Bereits eingestellt · Kein Klick nötig',
     'activity.windowRead': 'Fensterbild gelesen',
     'activity.desktopObjectAmbiguous': 'Mehrere Treffer · Nichts verschoben',
     'activity.desktopPointerDrag.active': 'Ziehen',

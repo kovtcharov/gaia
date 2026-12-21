@@ -203,6 +203,18 @@ it('shows the requested Clock section without inventing clicks', () => {
         .not.toContain('Clicked');
 });
 
+it('shows that a matching checkbox needed no click in live and saved activity', () => {
+    const detail = 'operation: click, app: Editor, query: visual label Grid';
+    for (const now of ['on', 'off']) {
+        const data = { action: 'controls', confirmed: true, already_selected: true, now };
+        const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', data } as StreamEvent);
+        const row = { ...reads[0], detail, ...updates };
+        expect(transcriptSummary([row])).toBe('Already set · No click needed');
+        expect(desktopProgress([row], false)?.label).toBe('Already set · No click needed');
+        expect(stepsSummary([{ ...row, success: false }])).not.toMatch(/Already set/);
+    }
+});
+
 it('describes a Slack tab check without assuming it needed a click', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Slack', query: 'Files' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking Files in Slack');

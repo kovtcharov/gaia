@@ -7566,6 +7566,30 @@ TEST_F(GaiacppSidecar, DesktopLookupImageCheckboxPreservesDisplayName) {
     ASSERT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageCheckboxSkipsRequestedState) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:widget","total":1,
+            "resolved_app":{"name":"Widget Lab","address":"app:widget"},
+            "results":[{"name":"Grid","address":"Grid [abcdef123456]","actions":["click"],
+            "properties":{"app":"widget","role":"visible text","enabled":true,"checked":true,"source":"window image"}}],
+            "address":"Grid [abcdef123456]","confirmed":true,"action":"click","now":"off"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "image-same"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","click"}, {"app","Widget Lab"},
+                                                  {"query","visual label Grid"}}));
+    Turn run(port_, queryBody("image-same", "Turn on Grid in Widget Lab. Use the mouse.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("image-same", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "Grid is already on in Widget Lab. I didn't click.");
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupNamedMouseOutcomeRequiresMatchingEvidence) {
     // Simulate a click receipt that confirms a different label. Never echo
     // this as proof of the user's requested destination.
