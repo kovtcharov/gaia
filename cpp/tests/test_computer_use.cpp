@@ -1612,6 +1612,12 @@ TEST(ComputerUseAgentTest, ListingReplyUsesOnlyTheImmediatelyPrecedingVerifiedGr
     auto persisted = prior;
     persisted[0].content += "\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, whose message ends above]\n"
         "Current time: 2026-12-20T18:22:53-0800 (Sunday)\n[End GAIA Memory Context]";
+    auto expiredPage = page, expiredClick = click;
+    expiredPage["results"][0]["address"] = "Date grid";
+    expiredClick["control"] = "Date grid";
+    persisted[2].content = expiredPage.dump();
+    EXPECT_TRUE(acceptedListingOffer("yes", persisted).empty());
+    persisted[3].toolCalls[0].arguments = expiredClick.dump();
     EXPECT_EQ(acceptedListingOffer("Yes, please.", persisted), acceptedListingOffer("yes", prior));
     persisted[0].content += " Nonstop only.";
     EXPECT_TRUE(acceptedListingOffer("yes", persisted).empty());
