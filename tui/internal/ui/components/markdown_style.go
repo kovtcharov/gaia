@@ -97,6 +97,9 @@ func gaiaStyle(dark bool) ansi.StyleConfig {
 	base.CodeBlock.Chroma = gaiaChroma(p.syntax)
 
 	// Tables arrive from tool results often enough to be worth real rules.
+	// Reserve a cell at the right edge so Lip Gloss keeps the last
+	// character of right-aligned headings and prices.
+	base.Table.Margin = uintPtr(1)
 	base.Table.CenterSeparator = strPtr("┼")
 	base.Table.ColumnSeparator = strPtr("│")
 	base.Table.RowSeparator = strPtr("─")
