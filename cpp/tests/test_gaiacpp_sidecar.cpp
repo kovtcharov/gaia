@@ -8316,6 +8316,17 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
          {"content", R"({"address":"Date grid [111122223333]","results":[{"address":"Scroll right [abcdabcdabcd]"}],"note":"Fare [123456abcdef]"})"}},
         {{"role", "assistant"}, {"content", "Found."}}})});
     mock().pushResponse(answerReply("Checked."));
+    Turn changed(port_, queryBody("desktop-new-month",
+        "Now compare five-night trips from Seattle to Las Vegas leaving February 6 through 10, 2027 on the "
+        "Google Flights date grid. Show me the prices for each day. Don't book anything.", chat));
+    ASSERT_TRUE(changed.waitDone()) << changed.describe();
+    const auto shifted = modelRequests().back();
+    EXPECT_NE(shifted.dump().find("ORIGIN to DESTINATION 2027-02-08 2027-02-13"), std::string::npos);
+    ASSERT_EQ(shifted.at("tools").size(), 1u);
+    const auto& props = shifted.at("tools")[0].at("function").at("parameters").at("properties");
+    EXPECT_EQ(props.at("operation").at("enum"), json::array({"open"}));
+    EXPECT_EQ(props.at("query").at("enum"), json::array({"Google Flights"}));
+    mock().pushResponse(answerReply("Checked."));
     Turn dates(port_, queryBody("desktop-dates", "Apply those dates and check whether the $58 fare is still available.", chat));
     ASSERT_TRUE(dates.waitDone()) << dates.describe();
     EXPECT_NE(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);

@@ -4710,7 +4710,14 @@ json GaiaAgent::nativeToolSchemas() const {
         }
         return schemas;
     }
-    if (flightLookup_ && !currentListingTrips().empty() && turnToolCalls().size() <= 1) {
+    // A new dated route supersedes the grid from the previous turn. Offer
+    // open first so the model does not pan the old month one day at a time.
+    const bool datedGrid = flightLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop &&
+        request.find("google flights") != std::string::npos && request.find(" from ") != std::string::npos &&
+        request.find(" to ") != std::string::npos && !existingGridPrices(request) &&
+        !requestedFlightRefresh(request) && !observeDesktopControls(request) &&
+        !gridViewOnly(request) && !gridSearchDates(request).empty();
+    if (datedGrid || (flightLookup_ && !currentListingTrips().empty() && turnToolCalls().size() <= 1)) {
         std::string ref;
         if (!turnToolCalls().empty()) {
             const auto& last = turnToolCalls().back();
@@ -4723,7 +4730,9 @@ json GaiaAgent::nativeToolSchemas() const {
             if (fn.at("name") != "pc_app") continue;
             auto& params = fn["parameters"];
             if (ref.empty()) {
-                fn["description"] = "Open the first requested Google Flights listing in dedicated Chrome.";
+                fn["description"] = datedGrid
+                    ? "Open Google Flights for the requested route and dates. Do not scroll a previous search."
+                    : "Open the first requested Google Flights listing in dedicated Chrome.";
                 params["properties"] = {
                     {"operation", {{"type", "string"}, {"enum", {"open"}}}},
                     {"query", {{"type", "string"}, {"enum", {"Google Flights"}}}},
