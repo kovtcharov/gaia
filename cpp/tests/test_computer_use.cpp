@@ -1598,6 +1598,7 @@ TEST(ComputerUseAgentTest, CenteredCalendarChecksBothAxesOnlyWhileVerifiedAndBla
     for (int fault = 0; fault <= 12; ++fault) {
         auto before = prior, page = blank;
         std::string request = ask;
+        if (!fault) request = "What's the cheapest five-night trip from Seattle to Vegas if I can leave Feb 6 through 10, 2027? Check the Google Flights date grid.";
         if (fault == 1) request += " Don't scroll.";
         if (fault == 2) before["flight_search"]["dates_iso"][1] = "2027-02-14";
         if (fault == 3) page["visible_date_ranges"]["departures"] = "Feb 4 to Feb 10";
@@ -1648,6 +1649,8 @@ TEST(ComputerUseAgentTest, SpokenFareCalendarCentersDepartureRangeAndPreservesSt
     const std::string ask = route + "February 6th through 10th, 2027, and stay five nights. Compare the calendar prices.";
     EXPECT_EQ(gridSearchDates(ask), "2027-02-08 2027-02-13");
     EXPECT_TRUE(gridRangeComparison(ask));
+    EXPECT_EQ(gridSearchDates(route + "February 6-10, 2027. Five nights. Compare the calendar prices."), "2027-02-08 2027-02-13");
+    EXPECT_TRUE(gridSearchDates(route + "February 6-10. Five nights. Compare the calendar prices.").empty());
     EXPECT_TRUE(needsGridObservation({{"operation", "open"}, {"query", "Google Flights"}}, ask));
     EXPECT_EQ(gridSearchDates(route + "Dec 28 through Dec 31, 2027. Five nights. Use the fare calendar."),
               "2027-12-29 2028-01-03");
