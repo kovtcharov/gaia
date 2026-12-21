@@ -1568,7 +1568,7 @@ bool finishListingRange(const json& trips, const json& prior, const json& params
     return true;
 }
 
-std::string listingRangeAnswer(const json& trips, const json& page) {
+std::string listingRangeAnswer(const json& trips, const json& page, bool fromGrid) {
     if (!trips.is_array() || !page.contains("listing_prices_usd")) return {};
     const auto& prices = page.at("listing_prices_usd");
     if (!prices.is_array() || prices.empty() || prices.size() > trips.size() ||
@@ -1595,7 +1595,9 @@ std::string listingRangeAnswer(const json& trips, const json& page) {
         ? "**$" + std::to_string(best) + " round trip** for " + winners + " was the lowest listing I found."
         : "I verified " + std::to_string(prices.size()) + " of " + std::to_string(trips.size()) +
           " trips before stopping. I couldn't establish the lowest across all dates.";
-    return summary + "\n" + rows + "\n\nI checked individual Google Flights listings. The Cheapest tab may show different fares.";
+    const auto source = fromGrid ? "The date grid didn't load, so I checked individual listings."
+                                 : "I checked individual Google Flights listings.";
+    return summary + "\n" + rows + "\n\n" + source + " The Cheapest tab may show different fares.";
 }
 
 std::string gridSearchDates(const std::string& request) {

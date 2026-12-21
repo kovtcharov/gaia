@@ -136,7 +136,7 @@ inline constexpr char kListingOffer[] =
 json acceptedListingOffer(const std::string& reply, const std::vector<Message>& history);
 bool finishListingRange(const json& trips, const json& prior, const json& params, json& result,
                         const std::function<json(const json&)>& dispatch, const std::function<bool()>& stop);
-std::string listingRangeAnswer(const json& trips, const json& page);
+std::string listingRangeAnswer(const json& trips, const json& page, bool fromGrid = false);
 int requestedStayNights(const std::string& request);
 
 bool asksForCheapestTab(const std::string& request);
