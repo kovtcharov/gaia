@@ -233,6 +233,19 @@ function knownApp(target: unknown) {
         ? desktopApps.get(target.toLowerCase().replace(/^app:/, '').replace(/ /g, '')) : undefined;
 }
 
+// Only show a direction for the worker's bounded object references. Do
+// not echo control labels, app contents or raw gesture coordinates.
+function objectMotion(args: Record<string, unknown>) {
+    if (args.operation !== 'drag' || typeof args.control !== 'string'
+        || !/^Move (?:red|orange|yellow|green|blue|purple|pink|cyan) (?:object|shape|block|tile|card|ellipse|oval|circle|rectangle|square) \[[0-9a-f]{12}\]$/.test(args.control)) return;
+    const direction = args.value;
+    if (direction !== 'left' && direction !== 'right' && direction !== 'up' && direction !== 'down') return;
+    return {
+        label: ref(`activity.objectMove.${direction}.done`),
+        activeLabel: ref(`activity.objectMove.${direction}.active`),
+    };
+}
+
 function desktopAppName(detail: string) {
     return knownApp(desktopArgs(detail).app);
 }
@@ -590,6 +603,8 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             label: ref('activity.desktopTransferred'),
             activeLabel: ref('activity.desktop_reorder.active'),
         };
+        const motion = objectMotion(args);
+        if (motion) return motion;
         if (op === '_drag' && knownApp(args.app) !== 'Paint') return {
             label: ref('activity.desktopPointerDrag.done'),
             activeLabel: ref('activity.desktopPointerDrag.active'),
@@ -1279,6 +1294,11 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
         }
         if (dragRejected && args.operation !== 'controls' && args.operation !== 'drag') return;
         if (dragRejected && args.operation === 'controls' && row.success) located = true;
+        const motion = objectMotion(args);
+        if (motion && row === rows[rows.length - 1] && located && !performed && !typed
+            && !rejected && !failures && !dragRejected && !imageRequired && !launched
+            && row.success === true && row.desktopObservation !== 'unconfirmed' && (row.count ?? 1) === 1)
+            return t(motion.label.ref);
         if (args.operation === 'drag' && row === rows[rows.length - 1] && app === 'Paint'
             && located && !rejected && !failures && row.success === true
             && (!performed || (performed === 'click' && clicks === 1 && checked))) {
