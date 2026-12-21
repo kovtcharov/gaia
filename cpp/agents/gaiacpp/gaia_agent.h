@@ -652,6 +652,7 @@ private:
     std::atomic<bool> desktopLookup_{false};
     // Recomputed from this chat at each turn. No prior control reference is reused.
     std::string wheelDirection_, wheelPane_, wheelApp_, wheelTitle_;
+    std::string optionEditApp_;
     std::string wheelQuery() const {
         return wheelPane_.empty() ? "scroll area" : "scroll area " + wheelPane_;
     }
