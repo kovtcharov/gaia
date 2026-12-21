@@ -808,7 +808,22 @@ class AppSession:
             url = flight.url
             if sys.platform != "win32" or simulated():
                 raise Refused("Managed Chrome requires a live Windows desktop.")
-            if self.site and self.site.url != url:
+            # A confirmed follow-up to a blank grid opens the first
+            # requested listing separately. Keep the original grid intact,
+            # including when its center is also the first departure.
+            origin = request.get("_listing_origin")
+            comparison = bool(
+                origin
+                and request.get("_day_arrows") is True
+                and self.flight
+                and self.flight.dates
+                and list(self.flight.dates) == origin
+                and flight.codes == self.flight.codes
+                and flight.dates
+            )
+            if origin and self.site and not comparison:
+                raise Refused("The calendar trip changed before the comparison.")
+            if self.site and (self.site.url != url or comparison):
                 if os.getenv("GAIA_MANAGED_SITE_URL"):
                     raise Refused("A different managed site is in use.")
                 if self.site.process and self.site.process.poll() is None:
@@ -829,7 +844,11 @@ class AppSession:
                         return self._resume_site()
                     if not (
                         self.flight
-                        and (not self.flight.dates or flight.dates == self.retry_dates)
+                        and (
+                            comparison
+                            or not self.flight.dates
+                            or flight.dates == self.retry_dates
+                        )
                         and flight.dates
                         and self.flight.codes == flight.codes
                     ):

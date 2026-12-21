@@ -676,6 +676,56 @@ def test_new_dated_search_offers_live_arrows_without_operating_them(case):
     session.pc.act.assert_not_called()
 
 
+@pytest.mark.parametrize("first", ["2027-02-06 2027-02-11", "2027-02-08 2027-02-13"])
+def test_grid_listing_reply_preserves_original_and_requires_same_route(
+    monkeypatch, first
+):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.managed_site import ManagedSite
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setattr(app_worker.sys, "platform", "win32")
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    pc = Mock()
+    controls = Mock()
+    controls.win.foreground.return_value = None
+    pc._providers_for.return_value = [controls]
+    session = AppSession(pc)
+    monkeypatch.setattr(ManagedSite, "open", Mock())
+    monkeypatch.setattr(session, "_attach_flight_observation", Mock())
+    request = dict(
+        operation="open",
+        query="Google Flights",
+        value="SEA to LAS 2027-02-08 2027-02-13",
+    )
+    session.dispatch(request, None)
+    original = session.site
+    original.process = Mock(pid=31)
+    original.process.poll.return_value = None
+    session.listed["old"] = ("app:managedchrome",)
+    comparison = dict(
+        request,
+        value="SEA to LAS " + first,
+        _day_arrows=True,
+        _listing_origin=["2027-02-08", "2027-02-13"],
+    )
+    for wrong in (
+        dict(comparison, value="SEA to LAX " + first),
+        dict(comparison, _day_arrows=False),
+        dict(comparison, _listing_origin=["2027-02-09", "2027-02-14"]),
+    ):
+        with pytest.raises(ComputerError, match="calendar trip changed"):
+            session.dispatch(wrong, None)
+    assert "old" in session.listed and session.site is original
+    assert session.dispatch(comparison, None)["confirmed"]
+    assert session.site is not original and not session.listed
+    assert session.flight.dates == tuple(first.split())
+    original.process.terminate.assert_not_called()
+    session._attach_flight_observation.assert_called_once()
+
+
 def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
     from unittest.mock import Mock
 
