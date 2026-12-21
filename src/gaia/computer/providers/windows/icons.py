@@ -300,7 +300,7 @@ def locate(image, origin, description):
     return l + ox, t + oy, r + ox, b + oy
 
 
-def _compare_visible_rows(image, question):
+def _compare_visible_rows(image, question, *, order_only=False):
     """Cross-check a short, two-column ranking at native resolution."""
     direction = re.findall(
         r"\b(most|highest|largest|fewest|lowest|smallest)\b", question, re.I
@@ -416,6 +416,9 @@ def _compare_visible_rows(image, question):
         t.lower() in ("total", "subtotal", "average") for _, t in rows
     ):
         raise ComputerError(failure)
+    if order_only:
+        # Local OCR only. A permutation proves a redraw, never numeric order.
+        return tuple(t for _, t in header), tuple(t for _, t in rows)
     # Require an independent label for every row and check all legible digits.
     # OCR often omits single digits. Two different crops must agree on them.
     expected = []
