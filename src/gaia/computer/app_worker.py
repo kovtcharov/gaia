@@ -1050,6 +1050,21 @@ class AppSession:
             known = "app:" + name.strip().casefold()
             if op == "controls" and not matches and known in self.apps:
                 matches = [{"address": known}]
+            # A user can name a suite component by its last word. Accept
+            # that shorthand only for a read-only window question, never a
+            # launch or input. The complete result set must be unambiguous.
+            if (
+                op == "controls"
+                and not matches
+                and query.strip().casefold().startswith("visual question ")
+                and len(page["results"]) == 1
+                and len(name.strip()) >= 4
+                and page["results"][0]
+                .get("name", "")
+                .casefold()
+                .endswith(" " + name.strip().casefold())
+            ):
+                matches = page["results"]
             if len(matches) != 1 or "more" in page or "note" in page:
                 raise Refused(
                     "No unique exact app match. Use find and ask which app to open."

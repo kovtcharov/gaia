@@ -578,7 +578,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             };
             const app = knownApp(args.app);
             return {
-                label: app ? ref('activity.desktopChecked', { app }) : ref('activity.desktop_controls.done'),
+                label: app ? ref('activity.desktopChecked', { app })
+                    : /^visual (?:overview|question)(?:\s|$)/i.test(windowQuery(args.query))
+                        ? ref('activity.windowRead') : ref('activity.desktop_controls.done'),
                 activeLabel: ref('activity.desktopScreen'),
             };
         }
@@ -850,9 +852,9 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
                 if (opened) return t('activity.desktop_open.done') + ' · ' + opened;
             }
             const imageApp = knownApp(argsForImage.app);
-            if (imageApp && argsForImage.operation === 'controls' &&
+            if (!primaryScreen(argsForImage) && argsForImage.operation === 'controls' &&
                 /^visual (?:overview$|question(?:\s|$))/i.test(windowQuery(argsForImage.query)))
-                return t('activity.desktopChecked', { app: imageApp });
+                return imageApp ? t('activity.desktopChecked', { app: imageApp }) : t('activity.windowRead');
             const match = visualMatchLabel(step, t);
             if (!match && step.windowRegion == null) {
                 const args = desktopArgs(step.detail);
