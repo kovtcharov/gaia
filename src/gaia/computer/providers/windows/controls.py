@@ -265,6 +265,7 @@ class Identity:
     date_step: Optional[DayStep] = None
     # A window-local OCR label is not an invokable UIA element.
     canvas: bool = False
+    sheet_shape: str = ""
     visual: bool = False
     standalone: bool = False
     icon_pixels: bytes = field(default=b"", repr=False)
@@ -306,6 +307,8 @@ class Identity:
 
     @property
     def role(self) -> str:
+        if self.sheet_shape:
+            return "drawing canvas"
         if self.scroll_position is not None:
             return "scroll area"
         if self.visual:
@@ -2452,6 +2455,19 @@ class ControlProvider(Provider):
             raise self._admin_error(readable[0].app)
         if self.input_guard and len(open_) == 1 and win.foreground() == open_[0].hwnd:
             self._outline.mark(open_[0].hwnd)
+        if len(plan.words) == 2 and plan.words[0] == "canvas":
+            from . import sheet
+
+            shape = sheet.SHAPES.get(plan.words[1])
+            if (
+                not shape
+                or len(open_) != 1
+                or open_[0].app in {"managedchrome", "mspaint"}
+            ):
+                raise Refused(
+                    "Choose one drawing window and shape. For Paint query canvas."
+                )
+            return self._visual_resource(open_[0], sheet.locate(self, open_[0], shape))
         icon = plan.words[:2] == ["visual", "icon"]
         menu = plan.words[:2] == ["visual", "menu"]
         overview = list(plan.words) == ["visual", "overview"]
@@ -3914,6 +3930,13 @@ class ControlProvider(Provider):
             if _semantic_key(live) != _semantic_key(ident):
                 raise Refused("The scroll area changed.")
             return el, live, state
+        if ident.sheet_shape:
+            from . import sheet
+
+            live = sheet.locate(self, self._window_info(hwnd), ident.sheet_shape, ui=ui)
+            if ident.in_visual_frame(live.visual_frame).rect != live.rect:
+                raise Refused("The canvas moved. Inspect again.")
+            return None, live, {"enabled": True, "offscreen": False}
         if ident.canvas:
             from gaia.computer.providers.windows import paint
 
@@ -4237,6 +4260,10 @@ class ControlProvider(Provider):
             return tabs.reorder(
                 self, hwnd, ident, anchor, args.get("side"), target_hwnd
             )
+        if action == "drag" and ident.sheet_shape:
+            from . import sheet
+
+            return sheet.draw(self, hwnd, ident, args.get("value"))
         if action == "drag" and ident.canvas:
             from gaia.computer.providers.windows import paint
 

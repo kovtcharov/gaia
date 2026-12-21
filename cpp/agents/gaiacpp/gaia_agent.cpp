@@ -1818,7 +1818,7 @@ void GaiaAgent::registerTools() {
                           "listed for a returned control. For type and click copy app and control (full address). "
                           "Use value for typed text. Omit query on actions. Verify the result. Never retry an uncertain action.";
         app.parameters = {
-            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (listed dropdown or template picker), type, focus, click, scroll (controls query scroll area, value up/down), reorder (tabs only), drag (listed Paint canvas only), calculate (Calculator only)"},
+            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (listed dropdown or template picker), type, focus, click, scroll (controls query scroll area, value up/down), reorder (tabs only), drag (listed canvas only, query canvas in Paint or canvas rectangle/oval/line on a blank drawing page), calculate (Calculator only)"},
             {"app", ToolParamType::STRING, false, "Required for controls: app name. For actions use exact app: address from results"},
             {"query", ToolParamType::STRING, false, "App name for open or find, label for controls"},
             {"offset", ToolParamType::INTEGER, false, "Next page offset"},
@@ -4453,6 +4453,12 @@ bool desktopLookupRequest(const std::string& request) {
     static const std::regex tabWord(R"(\btabs?\b)");
     const bool reorder = std::regex_search(text, tabMove) && std::regex_search(text, tabContext) &&
                          std::regex_search(text, tabWord);
+    // Bind explicit drawing requests to a named editor, including
+    // unfamiliar apps. Leave compound workflows to the mixed-task check.
+    static const std::regex pageShape(
+        R"(^(?:please +)?(?:in +[a-z0-9][a-z0-9 +_-]{0,48},? +draw +|draw +.{1,95}\b(?:in|using) +[a-z0-9]))");
+    static const std::regex shapeWord(R"(\b(?:rectangle|oval|ellipse|straight line)\b)");
+    const bool drawPage = std::regex_search(text, pageShape) && std::regex_search(text, shapeWord);
     const bool drawingTool = std::regex_search(text, paintApp) &&
         (std::regex_search(text, paintTool) || std::regex_search(text, paintShape));
     // A trailing no-save constraint on a canvas gesture needs no file tools.
@@ -4461,7 +4467,7 @@ bool desktopLookupRequest(const std::string& request) {
     // the explicit window name, leaving other file and web tasks intact.
     const auto document = desktopWindowTitle(text);
     const bool namedMenu = !namedMenuOperation(text).empty();
-    auto scope = drawingTool ? std::regex_replace(text, leaveUnsaved, "") :
+    auto scope = (drawingTool || drawPage) ? std::regex_replace(text, leaveUnsaved, "") :
                        reorder ? std::regex_replace(text, tabLabel, "document") : text;
     if (!document.empty()) {
         const auto pos = scope.find(document);
@@ -4473,7 +4479,7 @@ bool desktopLookupRequest(const std::string& request) {
         static const std::regex menuLabel(R"(\b(?:edit|file) +menu\b)");
         scope = std::regex_replace(scope, menuLabel, "menu");
     }
-    return (image || namedMenu || section || pointer || std::regex_search(text, utilitySearch) || media || drawingTool || reorder || (inspect && std::regex_search(text, appContext)) ||
+    return (image || namedMenu || section || pointer || std::regex_search(text, utilitySearch) || media || drawingTool || drawPage || reorder || (inspect && std::regex_search(text, appContext)) ||
             ((std::regex_search(text, starts) || inspect) &&
              std::regex_search(text, target))) &&
            !std::regex_search(std::regex_replace(scope, claudeCode, "claude"), mixed);
