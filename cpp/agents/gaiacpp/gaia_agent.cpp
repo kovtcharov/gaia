@@ -822,6 +822,20 @@ bool primaryScreenRequest(const std::string& request) {
     return std::regex_match(detail::trim(request), screen);
 }
 
+// Read the scope from the user's sentence. The planner still chooses
+// the controls, actions and observations from the live document.
+std::pair<std::string, std::string> documentPointerScope(const std::string& request) {
+    if (request.size() > 480) return {};
+    static const std::regex scope(
+        R"(^(?:please )?in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) window in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?), +(?:please )?(?:sort|click|select|toggle|choose|switch|press|check|uncheck) .+$)",
+        std::regex::icase);
+    static const std::regex other(
+        R"(\b(type|write|export|send|delete|email|download|upload|script|browser|terminal|shell|drag|scroll|paste|rename|copy|another window|other app|do not click|without clicking)\b)", std::regex::icase);
+    std::smatch match;
+    if (!std::regex_match(request, match, scope) || std::regex_search(request, other)) return {};
+    return {match.str(2),match.str(1)};
+}
+
 // Treat a basename in an explicit observation request as a window title.
 // Never send a path, a guessed title or a model-generated selector.
 std::pair<std::string, std::string> documentObservation(const std::string& request) {
@@ -2468,7 +2482,11 @@ void GaiaAgent::registerTools() {
                     args["query"] = "visual menu " + label;
                 else if (const auto target = mouseMenuLookup(turnRequest(), args); !target.empty())
                     args["query"] = "visual menu " + target;
-                const auto title = wheelApp_.empty() ? desktopWindowTitle(turnRequest()) : wheelTitle_;
+                const auto doc = desktopLookup_ && !options_.scheduledDesktop
+                    ? documentPointerScope(turnRequest()) : std::pair<std::string,std::string>{};
+                if (!doc.first.empty()) args["app"] = doc.first;
+                const auto title = !doc.second.empty() ? doc.second :
+                    (wheelApp_.empty() ? desktopWindowTitle(turnRequest()) : wheelTitle_);
                 if (!title.empty()) {
                     auto label = args.value("query", "");
                     if (detail::lowerAscii(label).rfind("window ", 0) == 0 && label.find('|') != std::string::npos)
@@ -4207,6 +4225,23 @@ std::string GaiaAgent::getSystemPrompt() const {
     }
     if (desktopLookup_) {
         const auto request = detail::lowerAscii(turnRequest());
+        if (!options_.scheduledDesktop) {
+            const auto doc = documentPointerScope(turnRequest());
+            if (!doc.first.empty()) {
+                auto guide = skills_->loadEffective("computer-use").body;
+                const auto start = guide.find("## Targeting a visible item");
+                if (start != std::string::npos) {
+                    const auto end = guide.find("\n## ",start);
+                    guide = guide.substr(start,end-start);
+                }
+                return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
+                       safety + "\n==== SKILL: computer-use ====\n" + guide +
+                       "\nUse pc_app controls directly in " + doc.first + ". The window is already scoped. "
+                       "For tables start and finish with query 'visual question List visible row pairs in order'. "
+                       "Use the exact returned app address and full control reference with brackets for actions. "
+                       "Stop on unconfirmed input. Report only verified results in plain language.";
+            }
+        }
         if (resumeRequest(request)) {
             if (!options_.scheduledDesktop && pausedStopwatch(request, history()))
                 return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
@@ -5493,6 +5528,20 @@ json GaiaAgent::nativeToolSchemas() const {
                 "For controls use 'visual label <exact words>' for text or 'visual icon <description>' for icons. "
                 "If the label is unreadable, use an icon only if it is clearly identifiable. "
                 "For find/open use the app name.";
+        }
+    }
+    if (desktopLookup_ && !options_.scheduledDesktop && !documentPointerScope(turnRequest()).first.empty()) {
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            fn["description"] = "Inspect or operate the requested document window. Observe again after changes.";
+            auto& params = fn["parameters"];
+            params["properties"] = {
+                {"operation", {{"type","string"}, {"enum",{"controls","click","press","select","toggle","dismiss"}}}},
+                {"app", {{"type","string"}, {"description","Named app for controls, returned app: address for actions."}}},
+                {"query", {{"type","string"}, {"description","Only for controls. Button name, visual label TEXT or visual question QUESTION."}}},
+                {"control", {{"type","string"}, {"description","For actions only. Full control reference with brackets."}}}};
+            params["required"] = {"operation","app"};
         }
     }
     if (desktopLookup_ && !options_.scheduledDesktop && singleObjectMove(turnRequest())) {
@@ -6879,7 +6928,8 @@ void GaiaAgent::onTurnStart() {
             listingReply_ = acceptedListingOffer(turnRequest(), priorMessages);
         if (!listingReply_.empty())
             route = DesktopRoute::Flights;
-        else if (paneReply || !optionEditApp_.empty())
+        else if (paneReply || !optionEditApp_.empty() ||
+                 (!options_.scheduledDesktop && !documentPointerScope(turnRequest()).first.empty()))
             route = DesktopRoute::Native;
         else if (resume)
             route = previousManagedWindow(priorMessages) ? DesktopRoute::Flights : DesktopRoute::Native;
@@ -6907,7 +6957,8 @@ void GaiaAgent::onTurnStart() {
              (flightLookup_ && (comparisonMonth(turnRequest()) || !currentListingTrips().empty() || newDatedGrid(detail::lowerAscii(turnRequest())))) ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
              slideDraft(turnRequest()) || blankSlideEdit(turnRequest()) || insertImpressSlide(turnRequest()) || dismissImpressPicker(turnRequest()) || !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
-             !optionEditApp_.empty() || inspectDesktopOnly(turnRequest()) ||
+             !optionEditApp_.empty() || !documentPointerScope(turnRequest()).first.empty() ||
+             inspectDesktopOnly(turnRequest()) ||
              !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
              !calculatorExpression(turnRequest()).empty() ||
              !calculatorAmount(turnRequest()).empty())) {

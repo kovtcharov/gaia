@@ -285,6 +285,7 @@ class Identity:
     visual_peer: tuple[int, ...] = ()
     settings_navigation: bool = False
     visual_selected: bool = False
+    label_evidence: tuple = field(default=(), repr=False, compare=False)
     visual_toggle: Optional[int] = None
     pixel_checkbox: tuple[int, ...] = ()
     radio_group: tuple = ()
@@ -598,6 +599,9 @@ def control_properties(
     """What the model sees about a control. Never includes a secret's value."""
     role = ident.role
     props: Dict[str, Any] = {"role": role}
+    if ident.dialog_hwnd and ControlProvider._welcome(ident.name):
+        props["role"] = "welcome dialog"
+        props["blocks_window"] = True
     if app == "systemsettings" and _settings_query(ident):
         props["settings_search"] = True
     if ident.scroll_position is not None:
@@ -1837,6 +1841,35 @@ def _wait_for_preview(arrived: threading.Event):
         logger.debug("Pointer preview timed out before target revalidation")
 
 
+def _caption_close_point(ui, popup, frame):
+    x, y, width, height = frame
+    matches = []
+    for item, state, _ in ui.walk(popup, listing=True):
+        if (
+            item.control_type != BUTTON
+            or item.automation_id != "Close"
+            or item.name != "Close"
+            or item.is_password
+            or not item.runtime_id
+            or not item.rect
+            or state.get("enabled") is not True
+            or state.get("offscreen") is not False
+        ):
+            continue
+        l, t, r, b = item.rect
+        if (
+            x <= l < r <= x + width
+            and y <= t < b <= y + min(80, height // 4)
+            and x + width - r <= 32
+            and 10 <= r - l <= 120
+            and 10 <= b - t
+        ):
+            matches.append(item.centre())
+    if len(matches) != 1:
+        raise Refused("I couldn't identify the welcome window's Close button.")
+    return matches[0]
+
+
 def _preview_click(aim, show, check, can_reaim, initial=None, during_preview=None):
     """Follow one verified layout shift before sending any mouse input."""
     check()
@@ -2558,6 +2591,15 @@ class ControlProvider(Provider):
             raise self._admin_error(readable[0].app)
         if self.input_guard and len(open_) == 1 and win.foreground() == open_[0].hwnd:
             self._outline.mark(open_[0].hwnd)
+        if (
+            len(open_) == 1
+            and open_[0].app != "managedchrome"
+            and list(plan.words[:2])
+            not in (["visual", "question"], ["visual", "overview"])
+        ):
+            welcome = ControlProvider._welcome_dialog(self, open_[0])
+            if welcome:
+                return welcome
         if list(plan.words[:2]) == ["visual", "object"]:
             from . import objects
 
@@ -3101,11 +3143,39 @@ class ControlProvider(Provider):
         row.properties["source"] = "Windows UI Automation"
         return [row]
 
-    def _active_dialog(self, info):
+    @staticmethod
+    def _welcome(title):
+        return isinstance(title, str) and bool(
+            re.fullmatch(r"Welcome to [\w][\w .&-]{0,48}!?", title, re.I)
+        )
+
+    def _welcome_dialog(self, info):
+        # A first-run window can stay above its document even while the
+        # user is typing in GAIA. Inspect only, without activating either.
+        popup = self.win.user32.GetLastActivePopup(info.hwnd)
+        if (
+            not isinstance(popup, int)
+            or not popup
+            or popup == info.hwnd
+            or not self.win.user32.IsWindowVisible(popup)
+            or self.win.pid(popup) != info.pid
+            or self.win.user32.GetAncestor(popup, 3) != info.hwnd
+            or not ControlProvider._welcome(self.win.text(popup))
+        ):
+            return None
+        handle, title = self._active_dialog(info, owned=popup)
+        if handle != popup or not ControlProvider._welcome(title):
+            raise Refused("The welcome window changed. Check the app again.")
+        return self._visual_resource(
+            info,
+            Identity(name=title, dialog_hwnd=handle, automation_id=f"dialog-{handle}"),
+        )
+
+    def _active_dialog(self, info, *, owned=0):
         """Read only an active, visible dialog owned by this exact frame."""
         win = self.win
         check = self._window_guard(info)
-        popup = win.foreground()
+        popup = owned or win.foreground()
         missing = "I couldn't verify an active dialog in this window."
 
         def verify():
@@ -3113,7 +3183,7 @@ class ControlProvider(Provider):
             if (
                 not popup
                 or popup == info.hwnd
-                or win.foreground() != popup
+                or (not owned and win.foreground() != popup)
                 or win.user32.GetAncestor(popup, 3) != info.hwnd
                 or win.pid(popup) != info.pid
                 or not win.user32.IsWindowVisible(popup)
@@ -3137,7 +3207,7 @@ class ControlProvider(Provider):
         verify()
         if (
             not isinstance(title, str)
-            or not re.fullmatch(r"[\w][\w &'().,-]{0,78}", title)
+            or not re.fullmatch(r"[\w][\w &'().,-]{0,78}!?", title)
             or win.text(popup) != title
         ):
             raise ComputerError(missing)
@@ -3622,6 +3692,12 @@ class ControlProvider(Provider):
             ),
             settings_navigation=settings and bool(peer),
             visual_selected=already_selected,
+            label_evidence=(
+                visual.label_outline(frame, origin, found.rect)
+                if found.standalone
+                and not (peer or settings or chromium or found.radio_group or bullet)
+                else ()
+            ),
             rect=found.rect,
             automation_id="visual label",
             visual_frame=(*origin, *frame.size),
@@ -4340,10 +4416,13 @@ class ControlProvider(Provider):
         return el, found, state
 
     def _check_dialog(self, info, ident):
-        if info.app != "simpress" or self._active_dialog(info) != (
-            ident.dialog_hwnd,
-            ident.name,
-        ):
+        if ControlProvider._welcome(ident.name) and info.app != "managedchrome":
+            current = self._active_dialog(info, owned=ident.dialog_hwnd)
+        elif info.app == "simpress" and ident.name == "Select a Template":
+            current = self._active_dialog(info)
+        else:
+            raise Refused("This dialog requires your attention.")
+        if current != (ident.dialog_hwnd, ident.name):
             raise Refused("The active dialog changed. Find it again.")
 
     def _slide_position(self, info):
@@ -4357,16 +4436,54 @@ class ControlProvider(Provider):
     def _dismiss_dialog(self, info, ident):
         win = self.win
         popup = ident.dialog_hwnd
-        guard = self.input_guard.checkpoint()[1] if self.input_guard else None
+        checkpoint = self.input_guard.checkpoint() if self.input_guard else None
+        guard = checkpoint[1] if checkpoint else None
 
         def check():
             self._check_dialog(info, ident)
             if guard:
                 guard()
 
-        # One Escape only. A nested menu may consume it without closing the
-        # chooser, so require both disappearance and return to the same frame.
-        win.dismiss(popup, check)
+        if ControlProvider._welcome(ident.name) and win.foreground() != popup:
+            if (
+                not self.focus_window(popup, check, activation_only=True)
+                or win.foreground() != popup
+            ):
+                raise Refused("Bring the welcome window to the front to continue.")
+        if ControlProvider._welcome(ident.name):
+            # Some first-run windows ignore Escape. Use only the popup's
+            # native caption button, never a Close control on its owner.
+            frame = win.window_frame(popup)
+
+            def aim():
+                check()
+                if win.foreground() != popup or win.window_frame(popup) != frame:
+                    raise Refused("The welcome window moved or lost focus.")
+                return self._com(lambda ui: _caption_close_point(ui, popup, frame))
+
+            if checkpoint:
+                point = _preview_click(
+                    aim,
+                    lambda x, y: self._pointer.show(
+                        x, y, checkpoint[0], label="Dismiss"
+                    ),
+                    guard,
+                    lambda: False,
+                )
+            else:
+                point = aim()
+            check()
+            release = win.click(
+                *point,
+                popup,
+                on_sent=self._pointer.pulse if checkpoint else None,
+                visual_frame=frame,
+            )
+            if checkpoint and type(release) is int:
+                self.input_guard.note_click(release)
+        else:
+            win.dismiss(popup, check)
+        # Both disappearance and return to the same frame are required.
         watch = self.input_guard.watch() if self.input_guard else None
         owner = self._window_guard(info)
         for delay in (0, 0.04, 0.08, 0.16, 0.24, 0.32):
@@ -5411,8 +5528,23 @@ class ControlProvider(Provider):
                         "Chrome_WidgetWin"
                     ) and visual.blank_content(frame):
                         break
-                    found = visual.read(frame, origin, ident.name, verify=True)
-                    effect = True if found is None else None
+                    # A selected value may also appear in a formula bar or
+                    # property panel. Check the original patch before OCR.
+                    effect = None
+                    if (
+                        ident.label_evidence
+                        and ident.label_evidence[0]
+                        and not ident.label_evidence[1]
+                        and (*origin, *frame.size) == ident.visual_frame
+                    ):
+                        digest, outline = visual.label_outline(
+                            frame, origin, ident.rect
+                        )
+                        if outline and digest == ident.label_evidence[0]:
+                            effect = ("outline", outline)
+                    if not effect:
+                        found = visual.read(frame, origin, ident.name, verify=True)
+                        effect = True if found is None else None
                 if effect is None or previous != effect:
                     previous = effect
                     continue
@@ -5485,6 +5617,12 @@ class ControlProvider(Provider):
                             "the changed controls and inspect the window if unclear. "
                             "Report only the requested outcome and any uncertainty."
                         ),
+                    }
+                if isinstance(effect, tuple) and effect[0] == "outline":
+                    return {
+                        "confirmed": True,
+                        "now": "outlined",
+                        "detail": "A new outline surrounds the unchanged target in two frames. Verify the requested operation separately.",
                     }
                 return {
                     "confirmed": True,

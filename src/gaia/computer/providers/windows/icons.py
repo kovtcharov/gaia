@@ -302,7 +302,16 @@ def _compare_visible_rows(image, question):
     direction = re.findall(
         r"\b(most|highest|largest|fewest|lowest|smallest)\b", question, re.I
     )
-    if not direction or not re.search(r"\b(which|what)\b", question, re.I):
+    pairs = not direction and re.search(
+        r"\b(row pairs|rows in order|rows from top to bottom|"
+        r"visible (?:spreadsheet |table |data )?rows?\b[^?.]{0,110}\b(?:pairs|values|in order)|"
+        r"column headers and (?:the )?(?:first few )?rows of data)\b",
+        question,
+        re.I,
+    )
+    if not pairs and (
+        not direction or not re.search(r"\b(which|what)\b", question, re.I)
+    ):
         return None
     from . import visual
 
@@ -319,7 +328,12 @@ def _compare_visible_rows(image, question):
     candidates = []
     table_seen = False
     for head, x, y, _, h in words:
-        if head.lower() not in terms or not head.isalpha() or h < 5:
+        if (not pairs and head.lower() not in terms) or not head.isalpha() or h < 5:
+            continue
+        if pairs and not any(
+            left > x + h and abs(mid - y) < h / 2 and t.isalpha()
+            for t, left, mid, _, _ in words
+        ):
             continue
         labels = sorted(
             (cy, t)
@@ -337,6 +351,9 @@ def _compare_visible_rows(image, question):
             if abs(cy - y - step * (len(rows) + 1)) > step * 0.32:
                 break
             rows.append((cy, t))
+            # OCR baselines vary with character shapes. Avoid accumulating
+            # the first line's rounding error over the entire column.
+            step = (cy - y) / len(rows)
         if len(rows) < 2:
             continue
         if len(rows) < len(labels) and labels[len(rows)][0] < rows[-1][0] + 3 * step:
@@ -367,11 +384,15 @@ def _compare_visible_rows(image, question):
             not header
             or header[0][1] != head
             or len(header) < 2
-            or not any(
-                t.lower() in terms
-                or (t[0].lower() in "li1|" and t[1:].lower() in terms)
-                for _, t in header[1:]
-                if t
+            or (pairs and not all(t.isalpha() for _, t in header))
+            or (
+                not pairs
+                and not any(
+                    t.lower() in terms
+                    or (t[0].lower() in "li1|" and t[1:].lower() in terms)
+                    for _, t in header[1:]
+                    if t
+                )
             )
         ):
             continue
@@ -383,7 +404,7 @@ def _compare_visible_rows(image, question):
             raise ComputerError("I couldn't verify every row. Zoom in on one table.")
         return None
     failure = "I couldn't verify the visible rows. Zoom in on one complete table and try again."
-    if len(candidates) != 1 or len(direction) != 1:
+    if len(candidates) != 1 or (not pairs and len(direction) != 1):
         raise ComputerError(failure)
     rows, cells, header, x, y, step, edge, h = candidates[0]
     if len({t.lower() for _, t in rows}) != len(rows):
@@ -438,7 +459,7 @@ def _compare_visible_rows(image, question):
         observed = " ".join(t for _, t in header[1:]).casefold()
         # A grid divider can merge with the first header glyph. Permit
         # that one mark only when the user supplied the full metric.
-        suffix = question.lower().split(direction[0].lower(), 1)[1]
+        suffix = "" if pairs else question.lower().split(direction[0].lower(), 1)[1]
         requested = re.split(r"[,?.!]|\s+(?:and|in|on|among|of)\s+", suffix, 1)[
             0
         ].strip()
@@ -470,7 +491,12 @@ def _compare_visible_rows(image, question):
         answers.append((records[0], values))
     if answers[0] != answers[1]:
         raise ComputerError(failure)
-    _, values = answers[0]
+    headings, values = answers[0]
+    if pairs:
+        listing = ", ".join(f"{name} {n}" for (_, name), n in zip(rows, values))
+        if len(listing) > 240:
+            raise ComputerError(failure)
+        return f"Visible rows ({' / '.join(headings)}) in order: {listing}."
     high = direction[0].lower() in ("most", "highest", "largest")
     value = (max if high else min)(values)
     winners = [name for (_, name), n in zip(rows, values) if n == value]

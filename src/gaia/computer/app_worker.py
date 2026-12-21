@@ -1657,6 +1657,13 @@ class AppSession:
                         "the active choice. To change it, click only the requested "
                         "option once. The click verifies both states."
                     ).strip()
+                if any(
+                    row.get("properties", {}).get("blocks_window") is True
+                    for row in page["results"]
+                ):
+                    page["note"] = (
+                        "A welcome dialog covers this window. For a requested edit, dismiss it once with this reference, then read the controls again. For inspection only, leave it open."
+                    )
                 if visual_identity:
                     page["resolved_app"] = visual_identity
                 if "not_granted" in page:

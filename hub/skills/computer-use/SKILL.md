@@ -7,6 +7,14 @@ version: 1.0.0
 
 # Desktop apps
 
+## Targeting a visible item
+
+For a requested change, check the target window first. If a welcome dialog blocks it and offers dismiss, use its fresh reference once and inspect again. Never dismiss a decision prompt.
+
+For a visible value or text painted inside a grid or canvas, go straight to pc_app controls with query "visual label " followed by the exact displayed text, including a number. Use its returned click reference. An outline confirms where the click landed. For a named toolbar action, query the button by name and click its fresh reference. Avoid typing into a selection field. Never infer rows from coordinates.
+
+For a table sort, first read the visible rows with query "visual question " followed by a short request to list row pairs in order. Click one unique value in the requested column, then the matching sort button. Verify the order and intact pairs from the resulting image before reporting success.
+
 ## App inventory
 
 Interpret the whole request in its language. An inspection or status question authorizes observation only. Never activate a control to verify it. If the intended change is unclear, ask before acting.

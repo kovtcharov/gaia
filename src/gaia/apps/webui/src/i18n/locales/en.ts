@@ -1195,6 +1195,8 @@ export const enMessages = {
     'activity.composedSlide': 'Created and verified the slide in Impress',
     'activity.addingSlide': 'Adding a slide in Impress',
     'activity.addedSlide': 'Added a slide in Impress',
+    'activity.closingWelcome': 'Closing the welcome window',
+    'activity.closedWelcome': 'Closed the welcome window',
     'activity.closingTemplatePicker': 'Closing the Impress template picker',
     'activity.closedTemplatePicker': 'Closed the Impress template picker',
     'activity.desktopDismissedIn': 'Dismissed the dropdown in {app}',
