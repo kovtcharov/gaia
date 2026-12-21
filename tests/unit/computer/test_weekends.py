@@ -10,8 +10,11 @@ import pytest
 from gaia.computer.errors import Refused
 from gaia.computer.providers.windows.flight_accessibility import ListingPending
 from gaia.computer.providers.windows.weekends import (
+    FlexibleMonthSearch,
     WeekendSearch,
     fares,
+    month_grids,
+    month_prices,
     pair,
     weekends,
 )
@@ -268,3 +271,83 @@ def test_loading_retry_is_read_only_and_once_per_search(changed):
             "open",
             *(["controls"] * (count - 1)),
         ]
+
+
+def test_month_rechecks_loading_without_a_second_click(monkeypatch):
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return date(2027, 2, 1)
+
+    monkeypatch.setattr("gaia.computer.providers.windows.weekends.date", Today)
+    request = {"_turn": 1, "_index": 0, "_month": 2, "value": "SEA to LAS"}
+    task = FlexibleMonthSearch(request)
+    session = Mock()
+    listing = {
+        "confirmed": True,
+        "flight_search": {
+            "from": "Seattle SEA",
+            "to": "Vegas LAS",
+            "trip": "Round trip",
+            "dates_iso": ["2027-02-04", "2027-02-07"],
+        },
+        "results": [{"address": "Date grid [abcdef123456]", "actions": ["click"]}],
+    }
+    page = {
+        "calendar": {
+            "year": 2027,
+            "selected": "Feb 4 to Feb 7",
+            "lowest_first": ["$144, Feb 4 to Feb 7", "$90, Feb 1 to Feb 6"],
+        }
+    }
+    session.dispatch.side_effect = [listing, {"status": "loading"}, page]
+    result = task.step(session, request, None)
+    assert result["more"]
+    assert "2 distinct date pairs across 1 of 4" in result["summary"]
+    assert result["summary"].index("USD 90") < result["summary"].index("USD 144")
+    assert [call.args[0]["operation"] for call in session.dispatch.call_args_list] == [
+        "open",
+        "click",
+        "controls",
+    ]
+    with pytest.raises(Refused):
+        task.step(session, request, None)
+    stopped = task._summary(task.groups[0][0], stopped="changed")
+    assert not stopped["confirmed"] and not stopped["more"]
+    assert "USD 90" in stopped["summary"]
+
+
+def test_month_dates_and_evidence():
+    for year in range(2024, 2050):
+        for month in range(1, 13):
+            today = date(year, month, 1)
+            groups = month_grids(today, month)
+            assert 4 <= len(groups) <= 5
+            for (day,) in groups:
+                assert today <= day and (day + timedelta(days=3)).month == month
+    today = date(2026, 12, 20)
+    days = month_grids(today, 2)[0]
+    grid = dict(
+        year=2027,
+        selected="Feb 4 to Feb 7",
+        lowest_first=[
+            "$91, Feb 1 to Feb 4",
+            "$1, Jan 31 to Feb 4",
+            "$2, Feb 4 to Feb 11",
+            "$6, Feb 5 to Feb 4",
+            "$7, Feb 5 to Feb 5",
+            "$7, Feb 4 to Feb 6",
+            "$8, Feb 4 to Feb 6",
+            "€1, Feb 1 to Feb 5",
+            "$9, Feb 1 to Feb 3",
+        ],
+    )
+    expected = {(date(2027, 2, 1), date(2027, 2, 4)): 91}
+    assert month_prices(grid, days, today) == expected
+    assert not month_prices(dict(grid, year=2028), days, today)
+    assert not month_prices(dict(grid, selected="Feb 1 to Feb 4"), days, today)
+    assert not month_prices(grid, days, date(2027, 2, 2))
+    grid.pop("year")
+    assert not month_prices(grid, days, today)
+    grid["weekday_headers"] = {"Feb 1": "Mon", "Feb 4": "Thu"}
+    assert month_prices(grid, days, today) == expected
