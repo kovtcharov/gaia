@@ -1787,7 +1787,9 @@ void GaiaAgent::registerTools() {
                     if (!gridOnly && !lookupOnly && !options_.scheduledDesktop && keepCheaperTripOpen(turnRequest()))
                         params["_keep_cheaper"] = true;
                     const auto lengths = comparedStayNights(turnRequest());
-                    if (!lengths.empty())
+                    if (!listingReply_.empty() && !trips.empty())
+                        params["_stay_nights"] = listingReply_.at("nights");
+                    else if (!lengths.empty())
                         params["_compare_nights"] = lengths;
                     else if (const int nights = requestedStayNights(turnRequest()))
                         params["_stay_nights"] = nights;

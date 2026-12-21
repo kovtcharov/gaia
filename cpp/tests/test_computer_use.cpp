@@ -1604,6 +1604,7 @@ TEST(ComputerUseAgentTest, ListingReplyUsesOnlyTheImmediatelyPrecedingVerifiedGr
         auto result = acceptedListingOffer(reply, prior);
         ASSERT_FALSE(result.empty()) << reply;
         EXPECT_EQ(result.at("route"), "SEA to LAS");
+        EXPECT_EQ(result.at("nights"), 5);
         EXPECT_EQ(result.at("trips").size(), 5u);
         EXPECT_EQ(result.at("trips").front(), json::array({"2027-02-06", "2027-02-11"}));
         EXPECT_EQ(result.at("origin"), result.at("trips")[2]);
