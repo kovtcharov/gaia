@@ -5,7 +5,7 @@
 import re
 from datetime import date, timedelta
 
-from gaia.computer.errors import Refused, UserInterrupted
+from gaia.computer.errors import NotFound, Refused, UserInterrupted
 from gaia.computer.providers.windows.managed_site import (
     _MONTHS,
     _WEEKDAYS,
@@ -89,7 +89,7 @@ class WeekendSearch:
             self._compare(session, approval, days)
         except UserInterrupted:
             raise
-        except Refused as exc:
+        except (Refused, NotFound) as exc:
             if not self.prices:
                 raise
             return self._summary(days[-1], stopped=str(exc))
@@ -101,11 +101,43 @@ class WeekendSearch:
         # Filter exact date pairs in fares(). The generic stay filter cannot
         # disambiguate leap years and would discard the selected February cell.
         common = dict(app="app:managedchrome")
+        self._record_listing(anchor, listing)
         session.controls.invoke_date_grid = True
         try:
             page = session.dispatch(
                 dict(common, operation="click", control=buttons[0]), approval
             )
+        except UserInterrupted:
+            raise
+        except (NotFound, Refused) as exc:
+            if (
+                not isinstance(exc, NotFound)
+                and str(exc) != "The date grid button moved. No click sent."
+            ):
+                raise
+            # Never replay a stale reference. Continue only when a fresh read
+            # proves we are still on the exact listing with no dialog open.
+            old, flight, _ = self.previous
+            observed = session.dispatch(
+                dict(common, operation="controls", query="Date grid"), approval
+            )
+            current = observed.get("flight_search")
+            if (
+                session.site is not old
+                or not flight.matches(current)
+                or current.get("results_status") != "loaded"
+                or observed.get("calendar")
+                or observed.get("dialog")
+                or not any(
+                    r["address"].startswith("Date grid [")
+                    for r in observed.get("results", [])
+                )
+            ):
+                raise
+            self.previous = old, flight, False
+            self._record_listing(anchor, current)
+            self._other_listing(session, approval, days)
+            return
         finally:
             session.controls.invoke_date_grid = False
         if page.get("unconfirmed_change") or page.get("error"):
@@ -124,17 +156,18 @@ class WeekendSearch:
         if not loading and grid.get("selected") != pair(anchor):
             raise Refused("Could not verify the selected dates in Google Flights.")
         self.prices.update(prices)
-        # Never interpret a loading mask as a price. Use the verified listing
-        # captured before opening the dialog, and check the other day separately.
-        if loading:
-            self._record_listing(anchor, listing)
-            if len(days) == 2:
-                _, other = self._open(session, approval, days[0], grid_open=False)
-                self._record_listing(days[0], other)
+        self.listed.difference_update(prices)
+        if len(days) == 2 and days[0] not in prices:
+            self._other_listing(session, approval, days)
+
+    def _other_listing(self, session, approval, days):
+        if len(days) == 2:
+            _, other = self._open(session, approval, days[0], grid_open=False)
+            self._record_listing(days[0], other)
 
     def _summary(self, anchor, stopped=""):
         total = sum(map(len, self.groups))
-        rows = sorted(self.prices.items(), key=lambda item: item[1])
+        rows = sorted(self.prices.items(), key=lambda item: (item[1], item[0]))
         name = f"{_MONTHS[anchor.month-1]} {anchor.year}"
         answer = (
             f"Google Flights · {self.route} round trip · {name} departures\n\n"
@@ -147,7 +180,7 @@ class WeekendSearch:
                 for day, price in rows
             )
         if self.listed:
-            answer += "\n\nSome grids stayed blurry. Listing prices are the lowest I saw for those dates, and may change."
+            answer += "\n\nWhere the grid was unavailable, I used the lowest price I saw in the flight list. Fares may change."
         if len(rows) < total:
             answer += "\n\nIncomplete coverage. Other dates may be cheaper."
         if stopped:

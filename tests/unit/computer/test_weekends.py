@@ -88,26 +88,25 @@ def test_verified_grid_only_rereads_missing_prices(monkeypatch):
             "lowest_first": ["$144, Feb 5 to Feb 8"],
         }
     }
-    session.dispatch.side_effect = [listing, page, page]
+    session.dispatch.side_effect = [listing, page, page, listing]
     result = task.step(session, request, None)
     assert session.controls.invoke_date_grid is False
-    assert result["more"]
+    assert not result["more"]
     assert "1 of 8" in result["summary"] and "Incomplete" in result["summary"]
     assert [call.args[0]["operation"] for call in session.dispatch.call_args_list] == [
         "open",
         "click",
         "controls",
+        "open",
     ]
     with pytest.raises(Refused):
         task.step(session, request, None)
-    session.dispatch.side_effect = [listing]
-    partial = task.step(session, dict(request, _index=1), None)
-    assert not partial["more"] and "route" in partial["observation_error"]
-    assert "1 of 8" in partial["summary"] and "stopped" in partial["summary"]
-    assert session.dispatch.call_count == 4
+    assert "route" in result["observation_error"]
+    assert "stopped" in result["summary"]
 
 
-def test_masked_grid_uses_only_verified_listings():
+@pytest.mark.parametrize("stale", [False, True])
+def test_masked_grid_uses_only_verified_listings(stale):
     request = dict(_turn=1, _index=0, _month=2, value="SEA to LAS")
     task = WeekendSearch(request)
     task.groups = weekends(date(2027, 2, 1), 2)
@@ -134,6 +133,13 @@ def test_masked_grid_uses_only_verified_listings():
         dict(status="loading"),
         opened(thu, 148),
     ]
+    if stale:
+        session.dispatch.side_effect = [
+            opened(fri, 208),
+            Refused("The date grid button moved. No click sent."),
+            opened(fri, 208),
+            opened(thu, 148),
+        ]
     result = task.step(session, request, None)
     assert "2 of 8" in result["summary"]
     assert result["summary"].index("148 (listing)") < result["summary"].index(
