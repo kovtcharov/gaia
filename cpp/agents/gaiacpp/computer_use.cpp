@@ -393,6 +393,15 @@ const char* computerUseNeedsLargerModel() {
            "model brings the tools back.";
 }
 
+// People often ask for "calendar prices" without knowing the button's
+// name. A personal calendar or an instruction to avoid the grid is different.
+static bool fareCalendar(const std::string& text) {
+    static const std::regex prices(R"(\b(calendar (prices?|fares?)|(?:price|fare) calendar|(?:prices?|fares?) (?:on|in) the calendar)\b)");
+    static const std::regex excluded(R"(\b(no|without|avoid|not|don't|never|skip|instead|outlook|appointment|event)\b)");
+    return text.find("google flights") != std::string::npos &&
+           std::regex_search(text, prices) && !std::regex_search(text, excluded);
+}
+
 bool needsGridObservation(const json& args, const std::string& request) {
     // Both operations replace the page. A button from before a refresh
     // cannot be used, even when the route and dates remain the same.
@@ -401,7 +410,7 @@ bool needsGridObservation(const json& args, const std::string& request) {
           (op == "refresh" && args.value("app", "") == "app:managedchrome"))) return false;
     const auto text = detail::lowerAscii(request);
     return text.find("date grid") != std::string::npos ||
-           (text.find("grid") != std::string::npos && requestedStayNights(text));
+           ((text.find("grid") != std::string::npos || fareCalendar(text)) && requestedStayNights(text));
 }
 
 bool gridButton(const std::string& ref) {
@@ -1091,7 +1100,7 @@ bool gridRangeComparison(const std::string& request) {
     const auto text = detail::lowerAscii(request);
     static const std::regex listing(R"(\b(listings?|next day|previous day|day arrows?)\b)");
     std::smatch range;
-    return text.find("grid") != std::string::npos && !std::regex_search(text, listing) &&
+    return (text.find("grid") != std::string::npos || fareCalendar(text)) && !std::regex_search(text, listing) &&
            requestedStayNights(request) && departureWindow(text, range) && shortDepartureRange(range);
 }
 
@@ -1181,7 +1190,7 @@ bool guideTripWindow(const json& args, json& page, const std::string& request, b
     // imperative so negatives and explicit step instructions still opt out.
     static const std::regex destination(R"((^|[.?!] +)(?:please )?move (?:back )?to (?:those|these) dates(?=[.?!]| and |$))");
     const auto constraints = std::regex_replace(instruction, destination, " ", std::regex_constants::format_first_only);
-    if (!nights || text.find("grid") == std::string::npos || std::regex_search(constraints, restricted) ||
+    if (!nights || (text.find("grid") == std::string::npos && !fareCalendar(text)) || std::regex_search(constraints, restricted) ||
         !departureWindow(text, range) || !shortDepartureRange(range)) return false;
     const int first = std::stoi(range[5]), last = std::stoi(range[7]);
     const auto month = range[4].str().substr(0, 3);
@@ -1317,7 +1326,7 @@ static bool preserveGridEdge(const json& args, json& result, const std::string& 
         result.erase("total");
         result.erase("more");
         // A grid comparison does not authorize changing the trip to force a reload.
-        if (text.find("date grid") != std::string::npos && text.find("compare") != std::string::npos &&
+        if ((text.find("date grid") != std::string::npos || fareCalendar(text)) && text.find("compare") != std::string::npos &&
             text.find("if ") == std::string::npos && text.find("then ") == std::string::npos)
             result["grid_recovery_exhausted"] = true;
         result["note"] = "Departure window centered. Prices still loading. Report visible ranges. Do not reverse the scroll.";
@@ -1347,10 +1356,14 @@ static bool preserveGridEdge(const json& args, json& result, const std::string& 
 std::string gridSearchDates(const std::string& request) {
     if (request.size() > 512) return {};
     const auto text = detail::lowerAscii(request);
-    if (text.find("date grid") == std::string::npos) return {};
+    if (text.find("date grid") == std::string::npos && !fareCalendar(text)) return {};
     const int nights = requestedStayNights(request);
     std::smatch anchor;
-    if (!nights || !departureWindow(text, anchor) || !anchor[1].matched) return {};
+    if (!nights || !departureWindow(text, anchor)) return {};
+    // Center a new search on a short inclusive departure range. A range
+    // without an explicit year remains a follow-up in the existing grid.
+    const bool span = !anchor[1].matched;
+    if (span && (!shortDepartureRange(anchor) || !gridRangeComparison(request))) return {};
     static const std::regex year(R"(^,? (20\d\d)\b)");
     static const std::regex other(R"(\b(returning|come back|arrive|instead|start with|keep|unchanged|20\d\d)\b)");
     const auto suffix = anchor.suffix().str();
@@ -1358,17 +1371,22 @@ std::string gridSearchDates(const std::string& request) {
     if (!std::regex_search(suffix, y, year) || std::regex_search(anchor.prefix().str(), other) ||
         std::regex_search(y.suffix().str(), other)) return {};
     static const std::string months = "janfebmaraprmayjunjulaugsepoctnovdec";
-    const auto month = months.find(anchor[2].str().substr(0, 3));
+    const auto month = months.find(anchor[span ? 4 : 2].str().substr(0, 3));
     if (month == std::string::npos) return {};
     std::tm date{};
     date.tm_year = std::stoi(y[1]) - 1900;
     date.tm_mon = static_cast<int>(month / 3);
-    date.tm_mday = std::stoi(anchor[3]);
+    const int last = std::stoi(anchor[span ? 7 : 3]);
+    date.tm_mday = last;
     date.tm_hour = 12;
     date.tm_isdst = -1;
-    const auto expected = date.tm_mday;
+    // Validate the last day before computing the midpoint (Feb 27–30
+    // must not turn into a plausible Feb 28 search).
+    if (std::mktime(&date) == -1 || date.tm_mday != last) return {};
+    if (span) date.tm_mday = (std::stoi(anchor[5]) + last) / 2;
+    date.tm_isdst = -1;
     char start[11], end[11];
-    if (std::mktime(&date) == -1 || date.tm_mday != expected ||
+    if (std::mktime(&date) == -1 ||
         !std::strftime(start, sizeof start, "%Y-%m-%d", &date)) return {};
     date.tm_mday += nights;
     date.tm_isdst = -1;
@@ -1732,7 +1750,7 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
     // observation. No second tree scan or automatic click is needed.
     if (!gridOnly && !lookupOnly && args.value("operation", "") == "open" &&
         detail::lowerAscii(args.value("query", "")) == "google flights" &&
-        detail::lowerAscii(request).find("date grid") != std::string::npos &&
+        needsGridObservation(args, request) &&
         result.value("app", "") == "app:managedchrome" && result.value("confirmed", false) &&
         result.contains("flight_search") && result.contains("results") &&
         result.at("results").is_array() && result.at("results").size() == 1 &&

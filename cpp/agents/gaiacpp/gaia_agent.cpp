@@ -1521,6 +1521,13 @@ void GaiaAgent::registerTools() {
                         detail::lowerAscii(parts[1].str()) == detail::lowerAscii(parts[2].str()) ||
                         (parts[3].matched && parts[3].str() > parts[4].str()))
                         throw std::invalid_argument("Use JFK to LAX format with optional departure and return YYYY-MM-DD dates.");
+                    // Bind the initial search before approval. A route-only
+                    // model call would otherwise open Chrome's default dates.
+                    if (turnToolCalls().empty() && !options_.scheduledDesktop) {
+                        const auto dates = gridSearchDates(turnRequest());
+                        if (!dates.empty())
+                            args["value"] = parts[1].str() + " to " + parts[2].str() + " " + dates;
+                    }
                 }
                 args["operation"] = "open";
                 args["query"] = name;
