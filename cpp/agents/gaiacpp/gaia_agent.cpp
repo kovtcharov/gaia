@@ -2764,8 +2764,21 @@ void GaiaAgent::registerTools() {
         struct Worker {
             std::mutex lock;
             std::unique_ptr<StdioTransport> pipe;
+            bool pointerHeld = false;
         };
         auto worker = std::make_shared<Worker>();
+        releaseDesktopPointer_ = [worker] {
+            std::lock_guard<std::mutex> lock(worker->lock);
+            if (!worker->pointerHeld) return;
+            worker->pointerHeld = false;
+            try {
+                if (worker->pipe && worker->pipe->isConnected())
+                    worker->pipe->sendNotification("app.releasePointer", json::object());
+            } catch (const std::exception& error) {
+                std::cerr << "gaiacpp: desktop pointer release failed: " << error.what() << std::endl;
+                worker->pipe.reset();
+            }
+        };
         resetDesktopWorker_ = [worker] {
             std::lock_guard<std::mutex> lock(worker->lock);
             worker->pipe.reset();
@@ -2776,6 +2789,14 @@ void GaiaAgent::registerTools() {
                 !computerUseFitsModel())
                 return {{"status", "error"}, {"error", "Desktop control requires an active interactive chat."}};
             auto& pipe = worker->pipe;
+            // Negotiate with the worker. An older worker never receives
+            // a notification and keeps its short per-action preview.
+            auto dispatchApp = [&](json request) -> json {
+                request["_hold_pointer"] = true;
+                auto response = pipe->sendRequest("app.dispatch", request);
+                worker->pointerHeld = response.value("pointerHeld", false);
+                return std::move(response.at("result"));
+            };
             if (!pipe || !pipe->isConnected()) {
                 const auto cli = computerUseCli(realComputerUseHost());
                 if (cli.empty()) throw std::runtime_error("The GAIA desktop worker is missing.");
@@ -2886,7 +2907,7 @@ void GaiaAgent::registerTools() {
                     // inspection and confirm only the already selected section.
                     const json read = {{"operation", "controls"}, {"app", "Clock"},
                                        {"query", "clock navigation"}, {"_turn", params.at("_turn")}};
-                    auto page = pipe->sendRequest("app.dispatch", read).at("result");
+                    auto page = dispatchApp(read);
                     if (page.contains("error")) return page;
                     if (!page.is_object() || page.contains("unconfirmed_change") || page["app"] != "app:time" ||
                         !page["navigation_open"].is_boolean() || page["section"] != "Stopwatch")
@@ -2909,7 +2930,7 @@ void GaiaAgent::registerTools() {
                                 step["_expected_label"] = check.expected;
                         }
                         step["_turn"] = params.at("_turn");
-                        return pipe->sendRequest("app.dispatch", step).at("result");
+                        return dispatchApp(step);
                     };
                     if (isFareComparison(args.at("operation"))) {
                         json step = args;
@@ -2958,7 +2979,7 @@ void GaiaAgent::registerTools() {
                         [&](json step) -> json {
                             if (isCancelled()) throw std::runtime_error("Stopped during Calculator input.");
                             step["_turn"] = params.at("_turn");
-                            return pipe->sendRequest("app.dispatch", step).at("result");
+                            return dispatchApp(step);
                         }, resume.clicks);
                 }
                 // A model sometimes supplies just the visible direction. Do
@@ -2974,7 +2995,7 @@ void GaiaAgent::registerTools() {
                             const json current = {{"operation", "controls"}, {"app", "app:managedchrome"},
                                                   {"query", "Scroll"}, {"_turn", params.at("_turn")},
                                                   {"_keep_cheaper", true}};
-                            query = gridFareQuery(pipe->sendRequest("app.dispatch", current).at("result"), label);
+                            query = gridFareQuery(dispatchApp(current), label);
                             if (isCancelled()) return {{"status", "error"}, {"error", "Stopped before fare lookup."}};
                         } else if (!turnToolCalls().empty()) {
                             const auto& last = turnToolCalls().back();
@@ -2985,7 +3006,7 @@ void GaiaAgent::registerTools() {
                             return {{"status", "error"}, {"error", "No click sent. Read the grid again and check the current selection."}};
                         const json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
                                            {"query", query}, {"_turn", params.at("_turn")}};
-                        const auto ref = gridFareReference(pipe->sendRequest("app.dispatch", read).at("result"), label);
+                        const auto ref = gridFareReference(dispatchApp(read), label);
                         if (ref.empty() || isCancelled())
                             return {{"status", "error"}, {"error", "No click sent. The live fare could not be verified."}};
                         params["control"] = ref;
@@ -2995,7 +3016,7 @@ void GaiaAgent::registerTools() {
                                      {"query", listingDayArrow(label) ? "arrow" : label == "Cancel" ? "Cancel" : "Scroll"},
                                      {"_turn", params.at("_turn")}};
                         if (params.contains("_keep_cheaper")) read["_keep_cheaper"] = true;
-                        const auto page = pipe->sendRequest("app.dispatch", read).at("result");
+                        const auto page = dispatchApp(read);
                         const auto ref = gridArrowReference(page, label);
                         if (ref.empty() || isCancelled())
                             return {{"status", "error"}, {"error", "No click sent. The requested date control could not be verified."}};
@@ -3008,7 +3029,7 @@ void GaiaAgent::registerTools() {
                     const auto query = title.empty() ? area : "window " + title + " | " + area;
                     const json lookup = {{"operation", "controls"}, {"app", args.at("app")},
                                          {"query", query}, {"_turn", params.at("_turn")}};
-                    const auto page = pipe->sendRequest("app.dispatch", lookup).at("result");
+                    const auto page = dispatchApp(lookup);
                     if (page.contains("error")) return page;
                     if (!page.contains("results") || !page.at("results").is_array() ||
                         page.at("results").size() != 1 || page.value("more", false) ||
@@ -3020,7 +3041,7 @@ void GaiaAgent::registerTools() {
                     if (isCancelled() || (unattendedCheck_ && unattendedCheck_()))
                         return {{"status", "error"}, {"error", "Stopped before scrolling."}};
                 }
-                auto result = pipe->sendRequest("app.dispatch", params).at("result");
+                auto result = dispatchApp(params);
                 if (!trips.empty() && flightOpen && !gridArrowReference(result, "Departure next day arrow").empty()) {
                     result["note"] = "To compare the requested individual listings, click the full Departure next day arrow "
                                      "reference once. GAIA checks both dates for each requested trip and stops on any mismatch.";
@@ -3030,7 +3051,7 @@ void GaiaAgent::registerTools() {
                     const auto& prior = turnToolCalls().back();
                     if (prior.succeeded && prior.name == "pc_app" && prior.args.value("operation", "") == "open" &&
                         finishListingRange(trips, json::parse(prior.output, nullptr, false), params, result,
-                            [&](const json& step) { return pipe->sendRequest("app.dispatch", step).at("result"); },
+                            [&](const json& step) { return dispatchApp(step); },
                             [&] { return isCancelled() || (unattendedCheck_ && unattendedCheck_()); })) return result;
                 }
                 if (navigate && result.contains("calendar_status") && turnToolCalls().size() == 1) {
@@ -3038,7 +3059,7 @@ void GaiaAgent::registerTools() {
                     const auto opened = json::parse(prior.output, nullptr, false);
                     if (prior.succeeded && prior.name == "pc_app" && prior.args.value("operation", "") == "open" &&
                         checkCenteredGrid(turnRequest(), opened, params, result,
-                            [&](const json& step) { return pipe->sendRequest("app.dispatch", step).at("result"); },
+                            [&](const json& step) { return dispatchApp(step); },
                             [&] { return isCancelled() || (unattendedCheck_ && unattendedCheck_()); })) {
                         if (result.contains("listing_search")) {
                             listingReply_ = gridListingPlan(turnRequest(), opened);
@@ -3112,7 +3133,7 @@ void GaiaAgent::registerTools() {
                 const bool filtered = continuingWindow
                     ? finishTripPan(priorWindow, params, result, turnRequest(), [&](const json& next) -> json {
                           try {
-                              return pipe->sendRequest("app.dispatch", next).at("result");
+                              return dispatchApp(next);
                           } catch (const std::exception& e) {
                               pipe.reset();
                               return {{"status", "error"}, {"error", std::string("Desktop observation or action failed. "
@@ -3133,7 +3154,7 @@ void GaiaAgent::registerTools() {
                                            {"query", "Scroll"}, {"_turn", params.at("_turn")},
                                            {"_grid_view", true}, {"_stay_nights", nights}};
                         try {
-                            return pipe->sendRequest("app.dispatch", read).at("result");
+                            return dispatchApp(read);
                         } catch (const std::exception& e) {
                             // The click was already confirmed. Do not replay it.
                             pipe.reset();
@@ -3148,7 +3169,7 @@ void GaiaAgent::registerTools() {
                                        {"query", "Scroll"}, {"_turn", params.at("_turn")},
                                        {"_stay_nights", result.at("calendar").at("nights")}};
                     try {
-                        const auto fresh = pipe->sendRequest("app.dispatch", read).at("result");
+                        const auto fresh = dispatchApp(read);
                         attachWindowArrow(result, fresh);
                     } catch (const std::exception& e) {
                         // The first click already succeeded. A failed read is not
@@ -5259,6 +5280,7 @@ void GaiaAgent::compactNativePrompt(json& messages) const {
 }
 
 void GaiaAgent::onTurnEnd() {
+    if (releaseDesktopPointer_) releaseDesktopPointer_();
     if (browserPane_) browserPane_->releaseDialogsIfTouched();
     turnBrowserBrief_.clear();
     if (!turnResearchBrief_.empty()) {
