@@ -1291,6 +1291,20 @@ bool windowImageInspection(const std::string& request) {
     return namedWindowImage(text) && desktopImageRequest(text) && inspectDesktopOnly(request);
 }
 
+// Only standalone launches with a known Windows identity. A file, extra
+// action or qualifier must retain normal planning and tool selection.
+std::string standaloneLaunch(const std::string& request) {
+    if (request.size() > 96) return {};
+    static const std::regex command(
+        R"(^(?:please |can you |could you )?(?:open|launch|start) (?:the )?(?:windows )?(calculator|clock|notepad|paint)(?: app)?[.!?]?$)");
+    const auto text = detail::lowerAscii(detail::trim(request));
+    std::smatch match;
+    if (!std::regex_match(text, match, command)) return {};
+    auto app = match[1].str();
+    app.front() = static_cast<char>(std::toupper(app.front()));
+    return app;
+}
+
 // Do not route service, job or mixed requests to a desktop-only lookup.
 std::string runningAppName(const std::string& request) {
     if (request.size() > 120) return {};
@@ -1585,6 +1599,11 @@ void GaiaAgent::registerTools() {
                     if (op != "find" || args.size() != 2 || args.value("query", "") != "desktop layout" ||
                         !turnToolCalls().empty())
                         throw std::invalid_argument("Check the desktop layout once using find.");
+                    return args;
+                }
+                if (const auto app = standaloneLaunch(turnRequest()); !app.empty()) {
+                    if (op != "open" || args.size() != 2 || args.value("query", "") != app || !turnToolCalls().empty())
+                        throw std::invalid_argument("Open only the requested app once.");
                     return args;
                 }
                 const auto name = runningAppName(turnRequest());
@@ -3404,6 +3423,9 @@ std::string GaiaAgent::getSystemPrompt() const {
         if (desktopLayoutRequest(request))
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nCall pc_app find once with query 'desktop layout' to check current app windows by display.";
+        if (const auto app = standaloneLaunch(request); !app.empty() && !options_.scheduledDesktop)
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   "\nUse pc_app once with operation open and query " + app + ". Stop on error.";
         if (!runningAppName(request).empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app find once for the requested app. Report only verified running status. "
@@ -4352,7 +4374,7 @@ DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<
     if (!calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
         !overviewApp(request).empty() ||
         !settingsSearch(request).empty() || !tabRoute(request).steps.empty() || !navigationLabel(request).empty() || !visualOutcome(request).expected.empty() ||
-        desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
+        !standaloneLaunch(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
         !wheelDirection(request).empty()) return DesktopRoute::Native;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|where is|select|switch|click|press|toggle|which apps|what apps|list)\b)");
@@ -4598,15 +4620,17 @@ json GaiaAgent::nativeToolSchemas() const {
         return schemas;
     }
     const bool layout = !primaryScreenRequest(turnRequest()) && desktopLayoutRequest(turnRequest());
-    if (const auto name = layout ? std::string("desktop layout") : runningAppName(turnRequest());
+    const auto launch = standaloneLaunch(turnRequest());
+    if (const auto name = !launch.empty() ? launch : layout ? std::string("desktop layout") : runningAppName(turnRequest());
         desktopLookup_ && !options_.scheduledDesktop && !name.empty()) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
-            fn["description"] = layout ? "Check current app windows by display." : "Check current app status.";
+            fn["description"] = !launch.empty() ? "Open the requested desktop app." :
+                                 layout ? "Check current app windows by display." : "Check current app status.";
             auto& params = fn["parameters"];
             params["properties"] = {
-                {"operation", {{"type", "string"}, {"enum", {"find"}}}},
+                {"operation", {{"type", "string"}, {"enum", {launch.empty() ? "find" : "open"}}}},
                 {"query", {{"type", "string"}, {"enum", {name}}}}
             };
             params["required"] = {"operation", "query"};
@@ -4826,6 +4850,11 @@ json GaiaAgent::currentListingTrips() const {
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
+    // A real takeover or OS prompt takes precedence over app-specific diagnostics.
+    if (desktopInputError(error) && !result.contains("unconfirmed_change"))
+        return options_.scheduledDesktop ? "I stopped because someone took control of the desktop." : kDesktopPause;
+    if (error == kWindowsPromptBlocked)
+        return "A Windows prompt needs your attention. I stopped so you can answer it.";
     if (flightLookup_ && !options_.scheduledDesktop && result.contains("listing_prices_usd") &&
         error == "This control requires separate confirmation. The direct app tool cannot perform this action yet.") {
         const auto partial = listingRangeAnswer(currentListingTrips(), result);
@@ -4837,8 +4866,6 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         result.at("flight_search").at("results_status") == "error" && gridRangeComparison(turnRequest()))
         return "Google Flights returned a search error. I stopped because I couldn't verify all the requested prices.";
     if (desktopLookup_ && !options_.scheduledDesktop && !settingsSearch(turnRequest()).empty()) {
-        if (desktopInputError(error)) return kDesktopPause;
-        if (error == kWindowsPromptBlocked) return kWindowsPromptBlocked;
         if (result.value("status", "") == "denied") return "I skipped the Settings search.";
         return "I couldn't verify the search in Windows Settings. I stopped without selecting a result.";
     }
@@ -4987,8 +5014,6 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "I couldn't reach the tab. Nothing moved. Uncover both tabs and try again.";
     if (error == "Choose two tabs in the same window.")
         return "Those tabs are in different windows. I can only reorder tabs within one window.";
-    if (error == kWindowsPromptBlocked)
-        return "A Windows prompt needs your attention. I stopped so you can answer it.";
     if (result.contains("unconfirmed_change") && result.at("unconfirmed_change") == true) {
         if (flightLookup_ && !options_.scheduledDesktop && result.contains("listing_prices_usd")) {
             const auto partial = listingRangeAnswer(currentListingTrips(), result);
@@ -5021,6 +5046,16 @@ std::string GaiaAgent::completedToolAnswer() const {
             return kListingOffer;
         const auto summary = listingRangeAnswer(currentListingTrips(), page, listingStart_ != 0);
         if (!summary.empty()) return summary;
+    }
+    if (const auto app = standaloneLaunch(turnRequest()); !app.empty()) {
+        const auto page = json::parse(last.output, nullptr, false);
+        const std::string address = app == "Calculator" ? "app:calculatorapp" : app == "Clock" ? "app:time" :
+                                    app == "Paint" ? "app:mspaint" : "app:notepad";
+        if (last.args.value("operation", "") == "open" && page.is_object() && !page.contains("error") &&
+            !page.contains("unconfirmed_change") && page.contains("confirmed") && page.at("confirmed") == true &&
+            page.contains("address") && page.at("address") == address)
+            return app + " is open.";
+        return "I couldn't verify that " + app + " opened.";
     }
     if (last.args.value("operation", "") == "settings_search") {
         auto page = json::parse(last.output, nullptr, false);
@@ -5472,6 +5507,7 @@ void GaiaAgent::onTurnStart() {
              !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
              (flightLookup_ && (!currentListingTrips().empty() || newDatedGrid(detail::lowerAscii(turnRequest())))) ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
+             !standaloneLaunch(turnRequest()).empty() ||
              inspectDesktopOnly(turnRequest()) ||
              !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
              !calculatorExpression(turnRequest()).empty() ||
