@@ -26,8 +26,8 @@ function spokenWeekend(content: string): string {
     const low = Math.min(...fares.values());
     const best = [...fares.keys()].filter(dates => fares.get(dates) === low);
     const tie = best.length > 1 ? ' and ' + (best.length - 1) + ' other ' + (best.length === 2 ? 'weekend' : 'weekends') : '';
-    return trip[1] + ' round trip, ' + trip[2] + '. Of ' + fares.size + ' three-night trips, the lowest was USD '
-        + low + ' for ' + best[0] + tie + '. ' + (note || 'Fares may change.') + ' The comparison is in chat.';
+    return header + '\nOf ' + fares.size + ' three-night trips, the lowest was '
+        + low + ' dollars for ' + best[0] + tie + '. ' + (note || 'Fares may change.') + ' The comparison is in chat.';
 }
 
 // Automatic playback only. Leave the written reply and manual Read Aloud

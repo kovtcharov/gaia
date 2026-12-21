@@ -11150,6 +11150,15 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         }
     }
     const auto lookup = detail::lowerAscii(turnRequest());
+    if (flightLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop && !isCancelled() &&
+        weekendMonth(turnRequest()) && !observeDesktopControls(turnRequest())) {
+        static const std::regex live(R"(\b(check|find|search|look up|compare|refresh)\b)");
+        static const std::regex recall(R"(\b(previous|earlier|remember|memory|already|recap|summarize|prior)\b)");
+        static const std::regex price(R"(\$\s*\d|\busd\s*\d|\d+ (dollars|usd)\b)", std::regex::icase);
+        if (std::regex_search(lookup, live) && !std::regex_search(lookup, recall) && std::regex_search(answer, price))
+            return "No live comparison ran this turn. Call pc_app weekend_fares with the requested IATA route "
+                   "before reporting prices. If you cannot check, say so without quoting old prices.";
+    }
     // A range seen earlier in this chat can have different live prices.
     // An explicit request to use the grid needs a new observation even
     // when the model acknowledges that it reused the previous answer.
