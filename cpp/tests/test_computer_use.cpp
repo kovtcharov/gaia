@@ -1849,6 +1849,14 @@ TEST(ComputerUseAgentTest, SpokenFareCalendarCentersDepartureRangeAndPreservesSt
 }
 
 TEST(ComputerUseAgentTest, CenterGridOnExplicitDateAcrossMonthAndYearBoundaries) {
+    EXPECT_EQ(gridSearchDates("Find me the cheapest five-night round trip from Seattle to Las Vegas on Google Flights. "
+                              "I can leave up to three days either side of January 23, 2027. Check the date grid and "
+                              "tell me how many dates you compared. Don't book anything."), "2027-01-23 2027-01-28");
+    const std::string radius = "Leave up to 3 days on either side of January 23, 2027. Check the date grid. Do not book.";
+    EXPECT_EQ(gridSearchDates("Five nights. " + radius), "2027-01-23 2027-01-28");
+    EXPECT_TRUE(gridSearchDates("Up to five nights. " + radius).empty());
+    EXPECT_TRUE(gridSearchDates("Five nights, except Jan 22. " + radius).empty());
+    EXPECT_TRUE(gridSearchDates("Five nights. Do not " + radius).empty());
     const std::string ask = "Compare five-night trips in the date grid. I can leave two days either side of ";
     EXPECT_EQ(gridSearchDates(ask + "February 8, 2027."), "2027-02-08 2027-02-13");
     EXPECT_EQ(gridSearchDates(ask + "Feb 26th 2028."), "2028-02-26 2028-03-02");
@@ -1874,7 +1882,8 @@ TEST(ComputerUseAgentTest, FlexibleDepartureWindowIsNotTheCheapestFiveRows) {
     EXPECT_EQ(filtered.at("lowest_first").front(), "$111, Feb 6 to Feb 11");
     EXPECT_EQ(filtered.at("lowest_first").back(), "$209, Feb 10 to Feb 15");
     for (const auto& range : {"February 6th through 10th", "Feb 6 through February 10",
-                              "two days either side of Feb 8th"}) {
+                              "two days either side of Feb 8th", "up to two days either side of Feb 8th",
+                              "up to 2 days on either side of February 8"}) {
         json spoken = {{"calendar", grid}};
         filterDesktopObservation(args, spoken, false, false,
             std::string("Compare five night trips leaving ") + range + ". Don't book anything.");
