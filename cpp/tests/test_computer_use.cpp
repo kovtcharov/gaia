@@ -2069,6 +2069,16 @@ TEST(ComputerUseAgentTest, SpokenFareCalendarCentersDepartureRangeAndPreservesSt
     EXPECT_TRUE(gridSearchDates(route + "Feb 6 through 10, 2027. Five nights. Skip calendar prices.").empty());
 }
 
+TEST(ComputerUseAgentTest, FlightSampleKeepsGridAndAdditionalActionsSeparate) {
+    const std::string ask = "Open a new Google Flights search in Chrome for Seattle to Las Vegas, round trip February 4 to February 7, 2027. ";
+    EXPECT_TRUE(freshListingSample(ask + "Show me the flight listings. Leave the date grid closed."));
+    EXPECT_TRUE(freshListingSample(ask + "Show me the lowest listed fare and cheapest nonstop."));
+    for (const auto* tail : {"Open the grid.", "Show me all flight listings.", "Flight listings and calendar.",
+                             "Show flight listings. Click the date grid.", "Sort flight listings by duration.",
+                             "Show flight listings and email the results.", "Flight listings. Show the Cheapest tab."})
+        EXPECT_FALSE(freshListingSample(ask + tail)) << tail;
+}
+
 TEST(ComputerUseAgentTest, ExplicitNewFlightListingBindsBothDates) {
     const std::string ask = "Open a new Google Flights search in Chrome for Seattle to Las Vegas, round trip ";
     EXPECT_EQ(gridSearchDates(ask + "February 4 to February 7, 2027. Show me the flight listings. Leave the date grid closed."),
