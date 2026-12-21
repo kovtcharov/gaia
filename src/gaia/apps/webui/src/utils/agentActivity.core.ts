@@ -773,7 +773,7 @@ export function desktopPermissionTarget(args: Record<string, unknown>): string |
         if (trip[3] >= trip[4] || dates.some((day, i) => !Number.isFinite(day.getTime())
             || day.toISOString().slice(0, 10) !== trip[i + 3])) return 'Google Flights';
         const format = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
-        return route + ' · ' + format.formatRange(dates[0], dates[1]);
+        return route + ' · ' + dates.map(day => format.format(day)).join(' – ');
     }
     const section = knownSection(args);
     if (args.operation === 'click' && !args.control && typeof args.query === 'string'
