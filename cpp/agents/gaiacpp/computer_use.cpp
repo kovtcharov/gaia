@@ -12,6 +12,7 @@
 #include <sstream>
 
 #include <gaia/process.h>
+#include <gaia/types.h>
 #include <gaia/utf8.h>
 #include <gaia/visible_text.h>
 
@@ -1356,7 +1357,7 @@ static bool preserveGridEdge(const json& args, json& result, const std::string& 
 
 // Supply dates for a new grid search, never for a follow-up or a booking.
 // The model still selects the route and action. No system clock or inferred year.
-json listingRange(const std::string& request) {
+static json listingTrips(const std::string& request, bool calendar) {
     if (request.size() > 512) return {};
     const auto text = detail::lowerAscii(request);
     static const std::regex compare(R"(\bcompare (?:the |individual |the individual )?listings\b)");
@@ -1364,8 +1365,12 @@ json listingRange(const std::string& request) {
     static const std::regex year(R"(^,? (20\d\d)\b)");
     static const std::regex extraYear(R"(\b20\d\d\b)");
     std::smatch range, y;
-    if (text.find("google flights") == std::string::npos || !std::regex_search(text, compare) ||
-        std::regex_search(text, excluded) || !departureWindow(text, range) || !shortDepartureRange(range)) return {};
+    if (text.find("google flights") == std::string::npos || !departureWindow(text, range) ||
+        !shortDepartureRange(range)) return {};
+    if (calendar) {
+        static const std::regex limits(R"(\b(nonstop|non-stop|direct|one-way|filter|bags?|book|purchase|under|below|avoid|except)\b|\$)");
+        if (!gridRangeComparison(request) || std::regex_search(text, limits)) return {};
+    } else if (!std::regex_search(text, compare) || std::regex_search(text, excluded)) return {};
     const auto suffix = range.suffix().str();
     if (!std::regex_search(suffix, y, year) || std::regex_search(range.prefix().str(), extraYear) ||
         std::regex_search(y.suffix().str(), extraYear)) return {};
@@ -1392,6 +1397,59 @@ json listingRange(const std::string& request) {
         trips.push_back(json::array({start, end}));
     }
     return trips;
+}
+
+json listingRange(const std::string& request) {
+    return listingTrips(request, false);
+}
+
+// Only the immediately preceding confirmed two-call grid search can
+// supply the itinerary. No controls, prices or page instructions carry over.
+json acceptedListingOffer(const std::string& reply, const std::vector<Message>& history) {
+    static const std::regex accept(R"((?:yes|yes,? please|please do|go ahead|(?:yes,? )?(?:please )?(?:check|compare) (?:the )?(?:individual )?listings(?: for those dates)?)[.!]?)");
+    if (history.size() < 6 || reply.size() > 96 ||
+        !std::regex_match(detail::lowerAscii(detail::trim(reply)), accept)) return {};
+    const auto* m = history.data() + history.size() - 6;
+    if (m[0].role != MessageRole::USER || m[5].role != MessageRole::ASSISTANT ||
+        !m[5].toolCalls.empty() || m[5].content != kListingOffer) return {};
+    for (int i : {1, 3}) {
+        if (m[i].role != MessageRole::ASSISTANT || m[i].toolCalls.size() != 1 ||
+            m[i + 1].role != MessageRole::TOOL || m[i].toolCalls[0].name != "pc_app" ||
+            m[i].toolCalls[0].id.empty() || m[i].toolCalls[0].id != m[i + 1].toolCallId) return {};
+    }
+    auto parse = [](const std::string& s) { return json::parse(s, nullptr, false); };
+    const auto open = parse(m[1].toolCalls[0].arguments), click = parse(m[3].toolCalls[0].arguments);
+    const auto page = parse(m[2].content), grid = parse(m[4].content);
+    if (!open.is_object() || !click.is_object() || !page.is_object() || !grid.is_object() ||
+        !open.contains("operation") || open.at("operation") != "open" ||
+        !open.contains("query") || open.at("query") != "Google Flights" ||
+        !click.contains("operation") || click.at("operation") != "click" ||
+        !click.contains("app") || click.at("app") != "app:managedchrome" ||
+        !click.contains("control") || !click.at("control").is_string() ||
+        !gridButton(click.at("control").get<std::string>()) ||
+        !grid.contains("centered_grid_pending") || grid.at("centered_grid_pending") != true ||
+        !grid.contains("app") || grid.at("app") != "app:managedchrome" ||
+        !grid.contains("confirmed") || grid.at("confirmed") != true || grid.contains("calendar") ||
+        grid.contains("unconfirmed_change") || grid.contains("not_granted") ||
+        grid.contains("error") || grid.contains("observation_error") ||
+        !grid.contains("calendar_status") || grid.at("calendar_status") != "loading" ||
+        !page.contains("confirmed") || page.at("confirmed") != true ||
+        gridArrowReference(page, "Date grid") != click.at("control")) return {};
+    const auto trips = listingTrips(m[0].content, true);
+    if (trips.empty()) return {};
+    const auto& search = page.at("flight_search");
+    const auto& origin = trips[(trips.size() - 1) / 2];
+    if (search.at("dates_iso") != origin || !search.contains("trip") || search.at("trip") != "Round trip") return {};
+    auto code = [&](const char* field) -> std::string {
+        if (!search.contains(field) || !search.at(field).is_string()) return {};
+        const auto& name = search.at(field).get_ref<const std::string&>();
+        static const std::regex airport(R"( ([A-Z]{3})$)");
+        std::smatch match;
+        return std::regex_search(name, match, airport) ? match[1].str() : "";
+    };
+    const auto from = code("from"), to = code("to");
+    if (from.empty() || to.empty() || from == to) return {};
+    return {{"trips", trips}, {"origin", origin}, {"route", from + " to " + to}};
 }
 
 // Continue a model-selected next-day click only along a verified itinerary.

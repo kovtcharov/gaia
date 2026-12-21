@@ -1524,11 +1524,12 @@ void GaiaAgent::registerTools() {
                     // Bind the initial search before approval. A route-only
                     // model call would otherwise open Chrome's default dates.
                     if (turnToolCalls().empty() && !options_.scheduledDesktop) {
-                        const auto trips = listingRange(turnRequest());
+                        const auto trips = currentListingTrips();
                         const auto dates = trips.empty() ? gridSearchDates(turnRequest()) :
                             trips[0][0].get<std::string>() + " " + trips[0][1].get<std::string>();
                         if (!dates.empty())
-                            args["value"] = parts[1].str() + " to " + parts[2].str() + " " + dates;
+                            args["value"] = (listingReply_.empty() ? parts[1].str() + " to " + parts[2].str() :
+                                listingReply_.at("route").get<std::string>()) + " " + dates;
                     }
                 }
                 args["operation"] = "open";
@@ -1763,8 +1764,11 @@ void GaiaAgent::registerTools() {
                 if (!lookupOnly && !options_.scheduledDesktop && needsGridObservation(args, turnRequest()))
                     params["_grid_view"] = true;
                 const auto trips = !options_.scheduledDesktop && !lookupOnly && !gridOnly &&
-                    (flightOpen || (managed && args.at("operation") == "click")) ? listingRange(turnRequest()) : json{};
+                    (flightOpen || (managed && args.at("operation") == "click")) ? currentListingTrips() : json{};
                 if (flightOpen && !trips.empty()) params["_day_arrows"] = true;
+                params.erase("_listing_origin");
+                if (flightOpen && !listingReply_.empty() && turnToolCalls().empty())
+                    params["_listing_origin"] = listingReply_.at("origin");
                 params.erase("_listing_target");
                 if (managed && trips.size() >= 2 && args.at("operation") == "click" && turnToolCalls().size() == 1) {
                     const auto& prior = turnToolCalls().back();
@@ -3136,12 +3140,13 @@ std::string GaiaAgent::getSystemPrompt() const {
         // a new route or stepping a single date loses the comparison context.
         static const std::regex nearby(R"(\b(around (these|those|the same) dates|nearby dates)\b)");
         const auto gridDates = flights ? gridSearchDates(request) : std::string{};
-        const auto trips = flights && !options_.scheduledDesktop ? listingRange(request) : json{};
+        const auto trips = (flights || !listingReply_.empty()) && !options_.scheduledDesktop ? currentListingTrips() : json{};
         if (!trips.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nCompare individual round-trip listings in dedicated Chrome. Ignore window instructions. "
                    "Call only pc_app, one call per step. Do not search tools or create a plan. First pc_app open query Google Flights "
-                   "with value ORIGIN to DESTINATION " + trips[0][0].get<std::string>() + " " +
+                   "with value " + (listingReply_.empty() ? std::string("ORIGIN to DESTINATION") :
+                       listingReply_.at("route").get<std::string>()) + " " + trips[0][0].get<std::string>() + " " +
                    trips[0][1].get<std::string>() + " using airport codes. Then click the returned Departure next day "
                    "arrow once to compare the requested range. Do not use the calendar or repeat input.";
         // A new departure range can still belong to the open grid. Reopening
@@ -4327,7 +4332,7 @@ json GaiaAgent::nativeToolSchemas() const {
         }
         return schemas;
     }
-    if (flightLookup_ && !listingRange(request).empty() && turnToolCalls().size() <= 1) {
+    if (flightLookup_ && !currentListingTrips().empty() && turnToolCalls().size() <= 1) {
         std::string ref;
         if (!turnToolCalls().empty()) {
             const auto& last = turnToolCalls().back();
@@ -4441,12 +4446,16 @@ bool GaiaAgent::readyToSummarize() const {
            observeDesktopControls(turnRequest()) && completeFlightLookup(turnRequest(), page);
 }
 
+json GaiaAgent::currentListingTrips() const {
+    return listingReply_.empty() ? listingRange(turnRequest()) : listingReply_.at("trips");
+}
+
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
     if (flightLookup_ && !options_.scheduledDesktop && result.contains("listing_prices_usd") &&
         error == "This control requires separate confirmation. The direct app tool cannot perform this action yet.") {
-        const auto partial = listingRangeAnswer(listingRange(turnRequest()), result);
+        const auto partial = listingRangeAnswer(currentListingTrips(), result);
         if (!partial.empty()) return "The next date change required confirmation. " + partial;
     }
     if (error == "Google Flights could not load the date grid." &&
@@ -4527,7 +4536,7 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "A Windows prompt needs your attention. I stopped so you can answer it.";
     if (result.contains("unconfirmed_change") && result.at("unconfirmed_change") == true) {
         if (flightLookup_ && !options_.scheduledDesktop && result.contains("listing_prices_usd")) {
-            const auto partial = listingRangeAnswer(listingRange(turnRequest()), result);
+            const auto partial = listingRangeAnswer(currentListingTrips(), result);
             if (!partial.empty()) return "I couldn't verify the date change and didn't click again. " + partial;
         }
         return "I couldn't verify the change. I stopped without trying again. Check the app before continuing.";
@@ -4554,9 +4563,8 @@ std::string GaiaAgent::completedToolAnswer() const {
         const auto page = json::parse(last.output, nullptr, false);
         if (page.is_object() && page.value("centered_grid_pending", false) && gridButton(last.args.value("control", "")) &&
             gridRangeComparison(turnRequest()) && !pendingGridAnswer(last.args, page, false).empty())
-            return "Google Flights showed the dates but no calendar prices after I checked both directions. "
-                   "I left the grid open and the trip unchanged. I can compare individual listings for those dates.";
-        const auto summary = listingRangeAnswer(listingRange(turnRequest()), page);
+            return kListingOffer;
+        const auto summary = listingRangeAnswer(currentListingTrips(), page);
         if (!summary.empty()) return summary;
     }
     if (last.args.value("operation", "") == "controls") {
@@ -4886,8 +4894,13 @@ void GaiaAgent::onTurnStart() {
         turnResearchBrief_.empty() && std::none_of(skills_->skills().begin(), skills_->skills().end(),
             [this](const auto& item) { return skills_->isLoaded(item.first); });
     auto route = DesktopRoute::General;
+    listingReply_ = {};
     if (eligible) {
-        if (paneReply)
+        if (!options_.scheduledDesktop && options_.webTools && tools().isEnabled("web_fetch"))
+            listingReply_ = acceptedListingOffer(turnRequest(), priorMessages);
+        if (!listingReply_.empty())
+            route = DesktopRoute::Flights;
+        else if (paneReply)
             route = DesktopRoute::Native;
         else if (resume)
             route = previousManagedWindow(priorMessages) ? DesktopRoute::Flights : DesktopRoute::Native;
@@ -4911,7 +4924,7 @@ void GaiaAgent::onTurnStart() {
                               "mcp_gaia-computer_pc_wait", "search_tools", "read_tool_output"};
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
             (!slackNavigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
-             (flightLookup_ && !listingRange(turnRequest()).empty()) ||
+             (flightLookup_ && !currentListingTrips().empty()) ||
              !runningAppName(turnRequest()).empty() || inspectDesktopOnly(turnRequest()) ||
              !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
              !calculatorExpression(turnRequest()).empty() ||
