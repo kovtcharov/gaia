@@ -24,6 +24,22 @@ describe('automaticSpeech', () => {
         id: 1, type: 'tool', label: 'Tool', active: false, timestamp: 0, tool: 'pc_app',
         success: true, detail: JSON.stringify({ operation: 'controls', app: 'Paint' }),
     };
+    it('speaks the minimum and ties only for complete weekend comparisons', () => {
+        const step = { ...controls, detail: '{"operation":"weekend_fares"}' };
+        const content = 'Google Flights · SEA to LAS round trip · Feb 2027 departures\n\n'
+            + 'Verified 8 of 8 three-night trips (Thu–Sun or Fri–Mon).\n\n'
+            + [4, 5, 11, 12, 18, 19, 25, 26].map(day => '- Feb ' + day + ' to '
+                + (day === 26 ? 'Mar 1' : 'Feb ' + (day + 3)) + ' — USD ' + (day % 5 ? 112 : 93) + ' (listing)').join('\n')
+            + '\n\nListing prices are the lowest I saw when the grid was unavailable. Fares may change.';
+        const speak = (text: string) => automaticSpeech(text, [step], 'Compare prices');
+        expect(speak(content)).toContain('USD 93 for Feb 5 to Feb 8 and 1 other weekend.');
+        expect(speak(content)).toContain('Listing prices');
+        for (const text of [content.replace('8 of', '7 of'), content + ' More.', content.replace('Feb 4 to Feb 7', 'Feb 5 to Feb 8'),
+            content.replace('112', 'unknown'), content.replace('8 of 8', '9 of 9')]) expect(speak(text)).toBe(text);
+        expect(automaticSpeech(content, [step], 'Read every price')).toBe(content);
+        expect(automaticSpeech(content, [{ ...step, success: false }], 'Compare')).toBe(content);
+    });
+
     const request = 'Which shapes are visible in Paint?';
     const labels = '- Line, Curve\n- Oval, Rectangle, Rounded rectangle, Polygon\n- Right arrow, Up arrow, Heart, Lightning';
     const content = '**Shapes group** (10 shapes)\n' + labels + '\n\nSelected: Rectangle.';

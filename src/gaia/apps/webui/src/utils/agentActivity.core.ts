@@ -34,6 +34,10 @@ function desktopArgs(detail = ''): Record<string, unknown> {
 }
 
 /** Only operation names become UI labels. App content, text to type and opaque IDs stay out of them. */
+export function isWeekendComparison(detail = ''): boolean {
+    return desktopArgs(detail).operation === 'weekend_fares';
+}
+
 export function desktopOperation(detail = ''): string {
     return operationKey(desktopArgs(detail));
 }
@@ -1318,7 +1322,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);
     if (rows.length === 1 && rows[0].tool === 'pc_app'
-        && (['compose_slide', 'weekend_fares'].includes(desktopArgs(rows[0].detail).operation ?? '') || desktopOperation(rows[0].detail) === '_open'
+        && (['compose_slide', 'weekend_fares'].includes(String(desktopArgs(rows[0].detail).operation ?? '')) || desktopOperation(rows[0].detail) === '_open'
             || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail)))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);
