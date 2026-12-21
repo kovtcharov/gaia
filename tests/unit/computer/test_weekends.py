@@ -142,3 +142,47 @@ def test_masked_grid_uses_only_verified_listings():
         "controls",
         "open",
     ]
+
+
+def test_retire_only_matching_comparison_page(monkeypatch):
+    from gaia.computer.providers.windows import managed_site, windows
+
+    flight = managed_site.flight_request("SEA to LAS 2027-02-05 2027-02-08")
+    old = managed_site.ManagedSite(flight.url)
+    new = managed_site.ManagedSite(flight.url)
+    for site, hwnd in [(old, 11), (new, 22)]:
+        site.hwnd = hwnd
+        site.process = Mock(pid=100 + hwnd)
+        site.process.poll.return_value = None
+    controls = Mock(managed_site=new)
+    controls.win.pid.side_effect = lambda hwnd: 100 + hwnd
+    controls.win.foreground.return_value = new.hwnd
+    ui = Mock()
+    controls._com.side_effect = lambda read, timeout: read(ui)
+    search = {
+        "trip": "Round trip",
+        "from": "Seattle SEA",
+        "to": "Vegas LAS",
+        "dates_iso": list(flight.dates),
+    }
+    monkeypatch.setattr(managed_site, "flight_search", lambda rows: search)
+    monkeypatch.setattr(managed_site, "date_picker", lambda rows: None)
+    api = Mock()
+    monkeypatch.setattr(windows, "_api", lambda: api)
+
+    def show(*labels):
+        ui.walk.return_value = [(Mock(), {}, None) for _ in labels]
+        for row, label in zip(ui.walk.return_value, labels):
+            row[0].name = label
+
+    show("Date grid")
+    assert not old.retire_comparison(controls, flight, True, Mock())
+    show("$139, Feb 4 to Feb 7, selected", "Cancel")
+    assert not old.retire_comparison(controls, flight, True, Mock())
+    show("Dates", "Departure", "Return", "Cancel", *(["0000"] * 7))
+    search["to"] = "Other LAX"
+    assert not old.retire_comparison(controls, flight, True, Mock())
+    api.PostMessageW.assert_not_called()
+    search["to"] = "Vegas LAS"
+    assert old.retire_comparison(controls, flight, True, Mock())
+    api.PostMessageW.assert_called_once_with(old.hwnd, windows.WM_CLOSE, 0, 0)

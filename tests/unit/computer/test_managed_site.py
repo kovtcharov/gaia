@@ -1041,7 +1041,13 @@ def test_retire_only_unchanged_failed_window(monkeypatch):
     controls.win.pid.side_effect = lambda h: h + 100
     controls.win.foreground.return_value = fresh.hwnd
     failed = {"results_status": "error", "departure": "Sat, Jan 23"}
-    controls._com.return_value = failed
+    from gaia.computer.providers.windows import managed_site
+
+    ui = Mock()
+    ui.walk.return_value = []
+    snapshot = Mock(return_value=failed)
+    monkeypatch.setattr(managed_site, "flight_search", snapshot)
+    controls._com.side_effect = lambda read, timeout: read(ui)
     api = Mock()
     monkeypatch.setattr(windows, "_api", lambda: api)
     sample = Mock(return_value=(1, 0.1))
@@ -1060,9 +1066,9 @@ def test_retire_only_unchanged_failed_window(monkeypatch):
         dict(failed, results_status="loaded"),
         dict(failed, departure="Mon, Jan 25"),
     ):
-        controls._com.return_value = changed
+        snapshot.return_value = changed
         assert not old.retire_failed(controls, failed, check)
-    controls._com.return_value = failed
+    snapshot.return_value = failed
     sample.side_effect = [(1, 2), (2, 0)]
     with pytest.raises(Refused, match="User input"):
         old.retire_failed(controls, failed, check)
