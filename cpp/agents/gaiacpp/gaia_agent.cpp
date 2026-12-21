@@ -11180,6 +11180,15 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
 }
 
 std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answer) {
+    if (listingStart_ && !options_.scheduledDesktop && !isCancelled() &&
+        (turnToolCalls().size() == listingStart_ || turnToolCalls().size() == listingStart_ + 1)) {
+        const auto& last = turnToolCalls().back();
+        const bool opened = turnToolCalls().size() > listingStart_;
+        if (last.succeeded && last.name == "pc_app" && last.args.value("operation", "") == (opened ? "open" : "click")) {
+            const auto note = pendingListingStep(currentListingTrips(), json::parse(last.output, nullptr, false), opened);
+            if (!note.empty()) return note;
+        }
+    }
     if (asksForNoAction(turnRequest())) return std::nullopt;
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output});

@@ -1660,6 +1660,12 @@ TEST(ComputerUseAgentTest, IndividualListingClicksRequireFreshRouteDatesAndStay)
                     {"confirmed", true}, {"address", step % 2 ? dep : back}, {"stepped_dates", dates}};
     };
     EXPECT_TRUE(listingStartMatches(trips, data(0), dep));
+    EXPECT_FALSE(pendingListingStep(trips, data(0), true).empty());
+    EXPECT_TRUE(pendingListingStep(trips, data(2), true).empty());
+    EXPECT_TRUE(pendingListingStep(trips, data(0), false).empty());
+    auto stopped = data(0);
+    stopped["error"] = "User resumed";
+    EXPECT_TRUE(pendingListingStep(trips, stopped, true).empty());
     EXPECT_FALSE(listingStartMatches(trips, data(2), dep));
     EXPECT_FALSE(listingStartMatches(trips, data(0), back));
     EXPECT_FALSE(listingStartMatches(trips, data(0), "Departure next day arrow [000000000000]"));
@@ -1853,7 +1859,13 @@ TEST(ComputerUseAgentTest, CenteredCalendarChecksBothAxesOnlyWhileVerifiedAndBla
         EXPECT_EQ(checkCenteredGrid(request, before, params, page, send, [&] { return fault == 10 && calls; }), complete) << fault;
         EXPECT_EQ(calls, complete ? 2 : (fault <= 5 || fault > 10) ? 0 : 1) << fault;
         EXPECT_EQ(page.contains("listing_search"), fault == 0 || fault == 13) << fault;
-        if (page.contains("listing_search")) EXPECT_EQ(page.at("listing_search"), "SEA to LAS 2027-02-06 2027-02-11");
+        if (page.contains("listing_search")) {
+            EXPECT_EQ(page.at("listing_search"), "SEA to LAS 2027-02-06 2027-02-11");
+            EXPECT_NE(page.at("note").get<std::string>().find("pc_app open"), std::string::npos);
+            const auto trips = gridListingPlan(request, before).at("trips");
+            page["calendar"] = json::object();
+            EXPECT_TRUE(pendingListingStep(trips, page, false).empty());
+        }
         EXPECT_LE(reads, 2);
         if (fault == 12) EXPECT_EQ(page.at("calendar").at("visible_pairs"), 48);
         EXPECT_EQ(page.contains("centered_grid_pending"), complete);
