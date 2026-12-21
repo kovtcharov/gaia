@@ -1482,6 +1482,17 @@ TEST(ComputerUseAgentTest, IndividualListingsRequireExplicitBoundedTripDates) {
         EXPECT_TRUE(listingRange(ask + dates).empty()) << dates;
 }
 
+TEST(ComputerUseAgentTest, DictatedListingRangePreservesExplicitStayAndDepartureIntent) {
+    const std::string ask = "On Google Flights, compare individual listings for five-night round trips from Seattle to Las Vegas. I can ";
+    const auto expected = listingRange(ask + "leave February 6 through 10, 2027.");
+    ASSERT_EQ(expected.size(), 5u);
+    for (const auto* dash : {"-", " - ", "\xE2\x80\x93", "\xE2\x80\x94"})
+        EXPECT_EQ(listingRange(ask + "leave February 6" + dash + "10, 2027. Which dates have the lowest listed price?"), expected);
+    for (const auto* invalid : {"travel February 6-10, 2027.", "leave February 6-10.", "leave February 6-12, 2027.",
+                                "leave February 6-10, 2027 returning February 12.", "leave February 10-6, 2027."})
+        EXPECT_TRUE(listingRange(ask + invalid).empty());
+}
+
 TEST(ComputerUseAgentTest, ListingSummaryKeepsBothYearsForNewYearAndIncludesTies) {
     const auto trips = listingRange("On Google Flights compare individual listings for five nights. Leave Dec 26 through 28, 2027.");
     ASSERT_EQ(trips.size(), 3u);
