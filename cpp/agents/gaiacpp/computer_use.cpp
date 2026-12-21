@@ -2549,8 +2549,24 @@ json clickWindowLabel(const std::string& app, const std::string& label,
     const auto page = dispatch({{"operation", "controls"}, {"app", app}, {"query", (icon ? "visual icon " : "visual label ") + label}});
     if (page.contains("error")) return page;
     const bool settings = app == "Settings";
-    const auto owner = settings ? "systemsettings" : app == "Paint" ? "mspaint" :
+    auto owner = settings ? "systemsettings" : app == "Paint" ? "mspaint" :
                        app == "Clock" ? "time" : app == "Calculator" ? "calculatorapp" : detail::lowerAscii(app);
+    // The installed display name often differs from the process key.
+    // Bind the worker's unique inventory match to both page and row.
+    if (page.contains("resolved_app")) {
+        const auto& match = page.at("resolved_app");
+        auto compact = app;
+        compact.erase(std::remove(compact.begin(), compact.end(), ' '), compact.end());
+        static const std::regex address(R"(app:[a-zA-Z0-9_.+-]+)");
+        if (!match.is_object() || !match.contains("name") || !match.at("name").is_string() ||
+            (detail::lowerAscii(match.at("name").get<std::string>()) != detail::lowerAscii(app) &&
+             detail::lowerAscii(match.at("name").get<std::string>()) != detail::lowerAscii(compact)) ||
+            !match.contains("address") || !match.at("address").is_string() ||
+            !std::regex_match(match.at("address").get<std::string>(), address) ||
+            (settings && match.at("address") != "app:systemsettings"))
+            return {{"status", "error"}, {"error", "Window identity did not match the requested app."}};
+        owner = match.at("address").get<std::string>().substr(4);
+    }
     if (!icon && page.is_object() && page.contains("app") && page.at("app") == "app:" + owner &&
         page.contains("total") && page.at("total") == 0 && page.contains("results") &&
         page.at("results") == json::array() && (!page.contains("more") || page.at("more") == false))

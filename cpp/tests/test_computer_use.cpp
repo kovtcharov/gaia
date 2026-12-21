@@ -992,6 +992,31 @@ TEST(ComputerUseAgentTest, ImageIconChecksTargetAndReadsPaneWithoutRepeatingInpu
     EXPECT_TRUE(run(bad, true, 1).contains("error"));
 }
 
+TEST(ComputerUseAgentTest, ImageLabelBindsInventoryNameToExecutableAndRow) {
+    const std::string ref = "Reset [abcdef123456]";
+    for (const std::string mode : {"exact", "missing", "address", "row", "name"}) {
+        const json row = {{"address", ref}, {"name", "Reset"}, {"actions", {"click"}},
+            {"properties", {{"app", mode == "row" ? "other" : "charmap"}, {"source", "window image"},
+                            {"role", "visible text"}, {"enabled", true}}}};
+        json page = {{"app", "app:charmap"}, {"total", 1}, {"results", json::array({row})}};
+        if (mode != "missing")
+            page["resolved_app"] = {{"name", mode == "name" ? "Other App" : "Character Map"},
+                                    {"address", mode == "address" ? "app:other" : "app:charmap"}};
+        int calls = 0;
+        auto result = clickWindowLabel("Character Map", "Reset", [&](const json& step) -> json {
+            if (++calls == 1) {
+                EXPECT_EQ(step.at("app"), "Character Map");
+                return page;
+            }
+            EXPECT_EQ(step.at("app"), "app:charmap");
+            EXPECT_EQ(step.at("control"), ref);
+            return {{"action", "click"}, {"address", ref}, {"confirmed", true}};
+        });
+        EXPECT_EQ(calls, mode == "exact" ? 2 : 1) << mode;
+        EXPECT_EQ(result.contains("error"), mode != "exact") << mode;
+    }
+}
+
 TEST(ComputerUseAgentTest, ImageLabelRequiresMatchingAppPixelsAndFreshReference) {
     const std::string ref = "Files [abcdef123456]";
     const json row = {{"address", ref}, {"name", "Files"}, {"actions", {"click"}},

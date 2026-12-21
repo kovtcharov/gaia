@@ -1269,12 +1269,10 @@ VisualOutcome visualOutcome(const std::string& request) {
                                      std::regex::icase);
     if (std::regex_search(m.str(2), compound) || std::regex_search(m.str(3), compound) ||
         detail::lowerAscii(m.str(2)) == detail::lowerAscii(m.str(3))) return {};
-    // Speech recognition can split a single executable name into words.
-    // The worker still requires one exact app match and the visual lookup
-    // independently checks its owner before it can send any pointer input.
+    // Preserve display names. Only inventory lookup can distinguish
+    // speech segmentation from real spaces in an installed app name.
     auto app = m.str(1);
     if (std::regex_search(app, compound)) return {};
-    app.erase(std::remove(app.begin(), app.end(), ' '), app.end());
     for (const std::string name : {"Clock", "Settings", "Calculator", "Paint"})
         if (detail::lowerAscii(app) == detail::lowerAscii(name)) app = name;
     return {app, m.str(2), m.str(3)};
@@ -1288,10 +1286,12 @@ std::string screenshotIcon(const std::string& request) {
     const auto text = detail::lowerAscii(detail::trim(request));
     if (text.find(" icon") == std::string::npos) return {};
     static const std::regex single(
-        R"(^(?:please )?use (?:the )?(clock|calculator|slack|paint|notepad|claude|chrome)(?: window)? (?:image|screenshot) to find (?:the )?([a-z0-9 -]{1,48}) icon and click it once[.!]?$)");
+        R"(^(?:please )?use (?:the )?(clock|calculator|slack|paint|notepad|claude|chrome|[a-z0-9-]+(?: [a-z0-9-]+)? window)(?: window)? (?:image|screenshot) to find (?:the )?([a-z0-9 -]{1,48}) icon and click it once[.!]?$)");
     static const std::regex mixed(R"(\b(and|then|not|except|or|click|press|type|never|instead)\b)");
     std::smatch m;
     if (!std::regex_match(text, m, single)) return {};
+    static const std::regex ambiguous(R"(\b(this|that|my|the|current|live|open|saved|uploaded|attached|previous|earlier|and|or)\b)");
+    if (std::regex_search(m.str(1), ambiguous)) return {};
     // The Windows provider tokenizes icon descriptions at punctuation.
     static const std::regex separators("[- ]+");
     const auto label = detail::trim(std::regex_replace(m[2].str(), separators, " "));
@@ -1317,6 +1317,7 @@ std::string screenshotClickLabel(const std::string& request) {
     static const std::regex mixed(R"(\b(?:and then|then|click|press|type|open|close|save|send|toggle|select|delete)\b)",
                                   std::regex::icase);
     const auto label = detail::trim(match[1].str());
+    if (detail::lowerAscii(label) == "select") return label;
     return std::regex_search(label, mixed) ? std::string{} : label;
 }
 
@@ -1327,7 +1328,7 @@ std::string screenshotClickApp(const std::string& request) {
     if (!settingsNavigationLabel(request).empty()) return "Settings";
     if (screenshotClickLabel(request).empty()) return {};
     static const std::regex target(
-        R"(^(?:please +)?use +(?:the +)?(?:live +|current +|open +)?(windows settings|[a-z0-9-]+)(?: +window)? +(?:screenshot|image) )");
+        R"(^(?:please +)?use +(?:the +)?(?:live +|current +|open +)?(windows settings|[a-z0-9-]+(?: +[a-z0-9-]+)??)(?: +window)? +(?:screenshot|image) )");
     const auto text = detail::lowerAscii(detail::trim(request));
     std::smatch m;
     if (!std::regex_search(text, m, target)) return {};
@@ -1340,7 +1341,7 @@ std::string screenshotClickApp(const std::string& request) {
     if (m[1] == "calculator") return "Calculator";
     if (m[1] == "chrome") return "Chrome";
     if (m[1] == "window") return {};
-    return m[1].str();
+    return detail::trim(request).substr(m.position(1), m.length(1));
 }
 
 // A screenshot request still needs the live Clock pane opened before OCR
@@ -2131,13 +2132,18 @@ void GaiaAgent::registerTools() {
                 }
                 if (const auto label = screenshotClickLabel(turnRequest()); !label.empty()) {
                     if (const auto target = screenshotClickApp(turnRequest()); !target.empty()) {
-                        if (detail::lowerAscii(args.value("app", "")) != detail::lowerAscii(target) ||
+                        auto compact = target;
+                        compact.erase(std::remove(compact.begin(), compact.end(), ' '), compact.end());
+                        if ((detail::lowerAscii(args.value("app", "")) != detail::lowerAscii(target) &&
+                             detail::lowerAscii(args.value("app", "")) != detail::lowerAscii(compact)) ||
                             op != "click" || args.size() != 3 ||
                             detail::lowerAscii(args.value("query", "")) != visualQueryPrefix(turnRequest()) + detail::lowerAscii(label))
                             throw std::invalid_argument("Use click with only " + target + " and the requested visual query.");
                         if (!turnToolCalls().empty())
                             throw std::invalid_argument("Visual click already attempted. Do not repeat.");
-                        return args;
+                        auto bound = args;
+                        bound["app"] = target;
+                        return bound;
                     }
                     if (op != "click" && (op != "controls" ||
                         detail::lowerAscii(args.value("query", "")) != "visual label " + detail::lowerAscii(label)))
@@ -5995,6 +6001,13 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         if (reason.find("Did not click: another window is in front") == 0)
             return "Another window covered the target or took focus. I didn't click.";
     }
+    if (error == "The requested window could not be isolated. Check the app." &&
+        !screenshotClickApp(turnRequest()).empty())
+        return "I couldn't find one visible " + screenshotClickApp(turnRequest()) + " window. I didn't click.";
+    if (error == "Window identity did not match the requested app." ||
+        (error == "No unique exact app match. Use find and ask which app to open." &&
+         !screenshotClickApp(turnRequest()).empty()))
+        return "I couldn't identify one matching app window. I didn't click.";
     if (error == "Exact screenshot label not found.")
         return "I couldn't locate that exact label in the window. I didn't click.";
     if (error == "No unique clickable label in the window image.")
@@ -6444,6 +6457,9 @@ std::string GaiaAgent::completedToolAnswer() const {
                     answer += result["navigation_open"] == true ? " The pane is open." : " The pane is closed.";
                 return answer;
             }
+            if (result["now"] == "on" || result["now"] == "off")
+                return "I turned " + address.substr(0, suffix) + " " + result["now"].get<std::string>() +
+                       " in " + target + ".";
             if (result["navigation_selected"] != true && result["now"] != "selected")
                 return "I clicked " + address.substr(0, suffix) + " in " + target +
                        ", but couldn't verify what opened.";
