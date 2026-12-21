@@ -1482,6 +1482,15 @@ TEST(ComputerUseAgentTest, IndividualListingsRequireExplicitBoundedTripDates) {
         EXPECT_TRUE(listingRange(ask + dates).empty()) << dates;
 }
 
+TEST(ComputerUseAgentTest, ListingSummaryKeepsBothYearsForNewYearAndIncludesTies) {
+    const auto trips = listingRange("On Google Flights compare individual listings for five nights. Leave Dec 26 through 28, 2027.");
+    ASSERT_EQ(trips.size(), 3u);
+    auto summary = listingRangeAnswer(trips, {{"listing_prices_usd", json::array({92, 92, 112})}});
+    EXPECT_EQ(summary.find("**$92 round trip** for Dec 26 to Dec 31, 2027 and Dec 27, 2027 to Jan 1, 2028"), 0u);
+    EXPECT_NE(summary.find("- $112 for Dec 28, 2027 to Jan 2, 2028"), std::string::npos);
+    EXPECT_NE(summary.find("Cheapest tab"), std::string::npos);
+}
+
 TEST(ComputerUseAgentTest, IndividualListingClicksRequireFreshRouteDatesAndStay) {
     const auto trips = listingRange("On Google Flights compare individual listings for five nights. Leave Feb 6 through 8, 2027.");
     ASSERT_EQ(trips.size(), 3u);

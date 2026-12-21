@@ -1473,24 +1473,26 @@ std::string listingRangeAnswer(const json& trips, const json& page) {
     int best = 1000000;
     std::string rows, winners;
     // The date labels come from the request parser, never from the web page.
-    auto display = [](const std::string& iso) {
+    auto display = [](const std::string& iso, bool year) {
         static const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
         return std::string(months[std::stoi(iso.substr(5, 2)) - 1]) + " " +
-               std::to_string(std::stoi(iso.substr(8, 2))) + ", " + iso.substr(0, 4);
+               std::to_string(std::stoi(iso.substr(8, 2))) + (year ? ", " + iso.substr(0, 4) : "");
     };
     for (size_t i = 0; i < prices.size(); ++i) {
         if (!prices[i].is_number_integer() || prices[i] <= 0 || prices[i] > 999999) return {};
-        const auto dates = display(trips[i][0].get<std::string>()) + " to " + display(trips[i][1].get<std::string>());
+        const auto start = trips[i][0].get<std::string>();
+        const auto end = trips[i][1].get<std::string>();
+        const auto dates = display(start, start.substr(0, 4) != end.substr(0, 4)) + " to " + display(end, true);
         const int fare = prices[i].get<int>();
         if (fare < best) { best = fare; winners = dates; }
         else if (fare == best) winners += " and " + dates;
-        rows += "\n- " + dates + " for $" + prices[i].dump();
+        rows += "\n- $" + prices[i].dump() + " for " + dates;
     }
     const auto summary = prices.size() == trips.size()
-        ? "The lowest visible round-trip listing was $" + std::to_string(best) + " for " + winners + "."
+        ? "**$" + std::to_string(best) + " round trip** for " + winners + " was the lowest listing I found."
         : "I verified " + std::to_string(prices.size()) + " of " + std::to_string(trips.size()) +
           " trips before stopping. I couldn't establish the lowest across all dates.";
-    return summary + " These are individual Google Flights listings. The Cheapest tab may show different fares.\n" + rows;
+    return summary + "\n" + rows + "\n\nI checked individual Google Flights listings. The Cheapest tab may show different fares.";
 }
 
 std::string gridSearchDates(const std::string& request) {
