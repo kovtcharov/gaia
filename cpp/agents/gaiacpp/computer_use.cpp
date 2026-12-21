@@ -891,6 +891,9 @@ std::string stayText(const std::string& request) {
     static const std::regex followUp(R"(^\s*(?:what|how) about\s+)");
     auto text = std::regex_replace(detail::lowerAscii(request), action, " ");
     text = std::regex_replace(text, followUp, " ");
+    // "Up to" can bound departure flexibility independently of the stay.
+    static const std::regex radius(R"(\bup to (?=(?:one|two|three|[123]) days? (?:on )?either side of ))");
+    text = std::regex_replace(text, radius, "");
     return std::regex_replace(text, dates, " ");
 }
 int stayNumberValue(const std::string& token) {
@@ -1085,10 +1088,10 @@ static bool departureWindow(const std::string& text, std::smatch& match) {
     // could indicate the return date. A dictated day range may instead use
     // a dash, but only before an explicit year with a fixed stay length.
     static const std::regex window(std::string(R"(\b(?:leave|leaving|depart|departing|fly out) )") +
-        "(?:(one|two|three|[123]) days? either side of " + month + " " + day +
+        "(?:(?:up to )?(one|two|three|[123]) days? (?:on )?either side of " + month + " " + day +
         "|" + month + " " + day + "(?: through (?:" + month + " )?" +
         R"(| *(?:-|\xE2\x80[\x93\x94]) *(?=\d{1,2},? 20\d\d\b)))" + day + ")");
-    static const std::regex conflict(R"(\b(not|never|except|exclude|avoid|can't|cannot|won't|instead|prefer|ideally|or|outside|also|all dates)\b)");
+    static const std::regex conflict(R"(\b(not(?! book\b)|never|except|exclude|avoid|can't|cannot|won't|instead|prefer|ideally|or|outside|also|all dates)\b)");
     return std::regex_search(text, match, window) && !std::regex_search(text, conflict) &&
            (match[1].matched || match.str().find(" through ") != std::string::npos || requestedStayNights(text)) &&
            !std::regex_search(match.suffix().str(), window);
