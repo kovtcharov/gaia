@@ -175,7 +175,7 @@ bool finishTripPan(const json& prior, json params, json& result, const std::stri
 void settleTripWindow(json& result, const std::string& request, const std::function<json(int)>& read,
                       bool alreadyClosed = false);
 void attachWindowArrow(json& result, const json& fresh);
-void compactGridHistory(json& messages, size_t liveResults);
+void compactGridHistory(json& messages, size_t liveResults, bool freshSearch = false);
 
 /// One reversible selection. The worker still revalidates the screenshot at the pointer.
 std::string openClockSection(const std::string& request);

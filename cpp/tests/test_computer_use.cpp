@@ -2236,6 +2236,35 @@ TEST(ComputerUseAgentTest, HistoryProjectsSupersededGridReadsButKeepsLivePairsAn
     }
 }
 
+TEST(ComputerUseAgentTest, NewSearchDropsOldFlightCardsOnlyFromPairedSuccessfulReads) {
+    const json user = {{"role", "user"}, {"content", "New search"}};
+    const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"controls","app":"app:managedchrome","query":"flight"})"}};
+    const json call = {{"id", "prior"}, {"type", "function"}, {"function", fn}};
+    const json assistant = {{"role", "assistant"}, {"tool_calls", {call}}};
+    const json answer = {{"role", "assistant"}, {"content", "Earlier answer"}};
+    const json reply = {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", "prior"},
+                        {"content", R"({"results":["old card"],"flight_search":{"from":"SEA"}})"}};
+    auto current = assistant;
+    current["tool_calls"][0]["id"] = "live";
+    auto result = reply;
+    result["tool_call_id"] = "live";
+    const auto original = json::array({user, assistant, reply, answer, user, current, result, user});
+    auto messages = original;
+    compactGridHistory(messages, 1);
+    EXPECT_EQ(messages, original);
+    compactGridHistory(messages, 1, true);
+    EXPECT_EQ(messages, json::array({user, answer, user, current, result, user}));
+    for (auto key : {"error", "not_granted", "status", "observation_error", "unconfirmed_change"}) {
+        messages = original;
+        auto page = json::parse(reply.at("content").get<std::string>());
+        page[key] = "stopped";
+        messages[2]["content"] = page.dump();
+        const auto before = messages;
+        compactGridHistory(messages, 1, true);
+        EXPECT_EQ(messages, before);
+    }
+}
+
 TEST(ComputerUseAgentTest, RefreshingAComparisonAlsoNeedsANewGridButton) {
     const json refresh = {{"operation", "refresh"}, {"app", "app:managedchrome"}};
     const std::string ask = "Refresh this Google Flights search once, then open the date grid again. "

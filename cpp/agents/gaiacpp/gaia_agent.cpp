@@ -4991,6 +4991,11 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::compactNativePrompt(json& messages) const {
+    if (flightLookup_ && !options_.scheduledDesktop &&
+        (comparisonMonth(turnRequest()) || !newFlightDates(turnRequest()).empty())) {
+        compactGridHistory(messages, turnToolCalls().size(), true);
+        return;
+    }
     if (desktopLookup_ && requestedStayNights(turnRequest()) &&
         detail::lowerAscii(turnRequest()).find("grid") != std::string::npos)
         compactGridHistory(messages, turnToolCalls().size());

@@ -1116,8 +1116,9 @@ bool gridRangeComparison(const std::string& request) {
 // Calendar snapshots are useful while navigating, but replaying every
 // transient matrix teaches the next turn stale prices and stale controls.
 // Keep one historical observation per turn and every user-facing answer.
-// Only drop intact, single-call pairs for successful grid reads and pans.
-void compactGridHistory(json& messages, size_t liveResults) {
+// Project earlier observations only in the model request. Session history,
+// prior answers and live results remain intact.
+void compactGridHistory(json& messages, size_t liveResults, bool freshSearch) {
     bool previous = false, retained = false;
     std::vector<bool> skip(messages.size());
     for (size_t i = messages.size(); i-- > 1;) {
@@ -1145,9 +1146,18 @@ void compactGridHistory(json& messages, size_t liveResults) {
         const auto args = json::parse(fn.at("arguments").get_ref<const std::string&>(), nullptr, false);
         if (!args.contains("app") || args.at("app") != "app:managedchrome" || !args.contains("operation")) continue;
         const auto page = json::parse(reply.at("content").get_ref<const std::string&>(), nullptr, false);
-        if (!page.contains("calendar") || !page.at("calendar").is_object() ||
-            page.contains("error") || page.contains("observation_error") || page.contains("not_granted") ||
-            page.contains("applied") || (page.contains("app") && page.at("app") != "app:managedchrome")) continue;
+        if (!page.is_object() || page.contains("error") || page.contains("observation_error") ||
+            page.contains("not_granted") || page.contains("applied") || page.contains("unconfirmed_change") ||
+            (page.contains("app") && page.at("app") != "app:managedchrome")) continue;
+        // A fresh search cannot reuse a prior listing's control references,
+        // flight cards or calendar cells. Keep failures for recovery context.
+        if (freshSearch && args.at("operation") == "controls" && page.contains("results") &&
+            page.at("results").is_array() && !page.contains("status") &&
+            (page.contains("flight_search") || page.contains("calendar"))) {
+            skip[i] = skip[i - 1] = true;
+            continue;
+        }
+        if (!page.contains("calendar") || !page.at("calendar").is_object()) continue;
         if (args.at("operation") == "click") {
             static const std::regex navigation(R"((?:Date grid|Scroll (?:right|left|up|down))(?: \[[0-9a-f]{12}\])?)");
             if (!page.contains("confirmed") || page.at("confirmed") != true || !args.contains("control") ||
