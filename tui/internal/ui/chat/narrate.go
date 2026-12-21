@@ -335,6 +335,9 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 		data := decodeObject(e.Data)
 		if data["unconfirmed_change"] != true && data["confirmed"] == true {
 			if data["centered_grid_pending"] == true && data["calendar_status"] == "loading" && data["calendar"] == nil {
+				if search, ok := data["listing_search"].(string); ok && search != "" {
+					return "No grid prices yet. Checking individual listings"
+				}
 				return "Calendar prices did not load"
 			}
 			if fares, ok := data["listing_prices_usd"].([]interface{}); ok && len(fares) > 0 && len(fares) <= 5 {
