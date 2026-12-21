@@ -1117,6 +1117,7 @@ bool requestedFlightRefresh(const std::string& request) {
 // the currently open search. An explicit route and dated comparison can
 // require a different month. Preserve requests limited to the current view.
 bool newDatedGrid(const std::string& text) {
+    if (!newFlightDates(text).empty()) return true;
     static const std::regex current(R"(\b(current|already|visible|this grid|that grid|existing|still open|without|(?:don't|do not|never)(?! book\b)|read.only)\b)");
     return text.size() <= 512 && text.find("google flights") != std::string::npos &&
            text.find(" from ") != std::string::npos && text.find(" to ") != std::string::npos &&

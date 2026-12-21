@@ -2070,6 +2070,19 @@ TEST(ComputerUseAgentTest, SpokenFareCalendarCentersDepartureRangeAndPreservesSt
     EXPECT_TRUE(gridSearchDates(route + "Feb 6 through 10, 2027. Five nights. Skip calendar prices.").empty());
 }
 
+TEST(ComputerUseAgentTest, ExplicitNewFlightListingBindsBothDates) {
+    const std::string ask = "Open a new Google Flights search in Chrome for Seattle to Las Vegas, round trip ";
+    EXPECT_EQ(gridSearchDates(ask + "February 4 to February 7, 2027. Show me the flight listings. Leave the date grid closed."),
+              "2027-02-04 2027-02-07");
+    EXPECT_EQ(newFlightDates(ask + "Feb 27 to 29, 2028"), "2028-02-27 2028-02-29");
+    EXPECT_EQ(newFlightDates(ask + "Apr 30 to May 3, 2027"), "2027-04-30 2027-05-03");
+    for (auto dates : {"Feb 4 to Feb 7", "Feb 27 to 29, 2027", "Dec 31 to Jan 3, 2027",
+                       "Feb 10 to 7, 2027", "Feb 4 to 7, 2027 or Feb 9", "Feb 4 to 7, 2027 for five nights",
+                       "Feb 4 to 7, 2027. Keep the current search."})
+        EXPECT_TRUE(newFlightDates(ask + dates).empty()) << dates;
+    EXPECT_TRUE(newFlightDates("Don't " + ask + "Feb 4 to 7, 2027").empty());
+}
+
 TEST(ComputerUseAgentTest, CenterGridOnExplicitDateAcrossMonthAndYearBoundaries) {
     EXPECT_EQ(gridSearchDates("Find me the cheapest five-night round trip from Seattle to Las Vegas on Google Flights. "
                               "I can leave up to three days either side of January 23, 2027. Check the date grid and "
