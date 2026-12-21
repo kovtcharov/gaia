@@ -1151,6 +1151,8 @@ const messages: Messages = {
     'activity.desktop_workflow_forget.done': 'Fluxo de trabalho excluído',
     'activity.desktop_calculate.active': 'Clicando nos botões da Calculadora',
     'activity.desktop_calculate.done': 'Visor da Calculadora verificado',
+    'activity.closingTemplatePicker': 'Fechando o seletor de modelos do Impress',
+    'activity.closedTemplatePicker': 'Seletor de modelos do Impress fechado',
     'activity.desktopDismissedIn': 'Lista suspensa fechada em {app}',
     'activity.desktop_dismiss.active': 'Fechando lista suspensa',
     'activity.desktop_dismiss.done': 'Lista suspensa fechada',
