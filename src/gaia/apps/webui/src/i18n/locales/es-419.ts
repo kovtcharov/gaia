@@ -1174,6 +1174,7 @@ const messages: Messages = {
     'activity.objectMove.up.done': 'Se movió el objeto hacia arriba',
     'activity.objectMove.down.active': 'Moviendo el objeto hacia abajo',
     'activity.objectMove.down.done': 'Se movió el objeto hacia abajo',
+    'activity.windowRead': 'Se leyó la imagen de la ventana',
     'activity.desktopObjectAmbiguous': 'Varias coincidencias · No se movió nada',
     'activity.desktopPointerDrag.active': 'Arrastrando',
     'activity.desktopPointerDrag.done': 'Se arrastró',

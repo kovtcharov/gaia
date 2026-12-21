@@ -87,6 +87,13 @@ it('folds Paint selection and verification into one private summary', () => {
     expect(desktopProgress([{ ...click, active: true }], false)?.label).toBe('Clicking in Paint');
 });
 
+it('describes a visual read in an unfamiliar app without exposing the question', () => {
+    const row = { ...reads[0], detail: 'operation: controls, app: UnknownEditor, query: visual question private' };
+    expect(stepsSummary([row])).toBe('Read the window image');
+    expect(transcriptSummary([row])).toBe('Read the window image');
+    expect(stepsSummary([{ ...row, success: false }])).not.toBe('Read the window image');
+});
+
 it('summarizes a single read by app without repeating the private query', () => {
     const row = { ...reads[0], detail: 'app: app:time, operation: controls, query: sensitive text' };
     expect(stepsSummary([row])).toBe('Checked Clock');

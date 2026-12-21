@@ -1211,6 +1211,7 @@ export const enMessages = {
     'activity.objectMove.up.done': 'Moved the object up',
     'activity.objectMove.down.active': 'Moving the object down',
     'activity.objectMove.down.done': 'Moved the object down',
+    'activity.windowRead': 'Read the window image',
     'activity.desktopObjectAmbiguous': 'Multiple matches · Nothing moved',
     'activity.desktopPointerDrag.active': 'Dragging',
     'activity.desktopPointerDrag.done': 'Dragged',

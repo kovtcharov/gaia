@@ -38,6 +38,28 @@ def test_managed_flights_disabled_by_default(monkeypatch, flag):
         session.pc.close()
 
 
+@pytest.mark.parametrize(
+    "case", ["unique", "two", "partial", "incomplete", "open", "ordinary"]
+)
+def test_suite_shorthand_only_for_unique_visual_question(app, monkeypatch, case):
+    rows = [{"name": "Acme Studio", "address": "app:settings"}]
+    if case == "two":
+        rows.append({"name": "Other Studio", "address": "app:other"})
+    page = {"results": rows}
+    if case == "incomplete":
+        page["more"] = True
+    monkeypatch.setattr(Computer, "find", lambda *_: page)
+    name = "udio" if case == "partial" else "Studio"
+    # The simulator rejects image capture after a successful app resolution.
+    expected = "visible Windows desktop app" if case == "unique" else "unique exact"
+    with pytest.raises(ComputerError, match=expected):
+        if case == "open":
+            app("open", query=name)
+        else:
+            query = "" if case == "ordinary" else "visual question What is visible?"
+            app("controls", target=name, query=query)
+
+
 @pytest.fixture
 def app(monkeypatch):
     monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")

@@ -7843,6 +7843,33 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionRecognizesWindowFirstAndPreser
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionScopesContentAcrossEditors) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"Look at my slide in Impress. Which of the two red dots is closer to the bottom edge? Just tell me, leave the slide alone.", "Impress"},
+        {"Inspect the timeline in Video Studio, how many tracks are visible?", "Video Studio"},
+        {"Look at my document in LibreOffice Draw. Where is the legend? Leave it alone.", "LibreOffice Draw"},
+        {"Look at my project in Studio. Is the clip visible and then move it?", ""},
+        {"Inspect the artwork in this app. What is visible?", ""},
+        {"Look at the chart in Studio. What is visible? Save a copy.", ""}};
+    int n = 0;
+    for (const auto& [task, app] : cases) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("scoped-" + std::to_string(++n), task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto tools = modelRequests().back().at("tools");
+        if (app.empty()) {
+            EXPECT_EQ(tools.dump().find(R"("enum":["visual question"])"), std::string::npos) << task;
+            continue;
+        }
+        ASSERT_EQ(tools.size(), 1u) << task;
+        const auto& props = tools.front().at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
+        EXPECT_EQ(props.at("app").at("enum"), json::array({app}));
+        EXPECT_EQ(props.at("query").at("enum"), json::array({"visual question"}));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionUsesLocalObservationWithoutSecondCall) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
