@@ -1171,6 +1171,8 @@ const messages: Messages = {
     'activity.composedSlide': 'Diapositiva creada y verificada en Impress',
     'activity.addingSlide': 'Agregando una diapositiva en Impress',
     'activity.addedSlide': 'Diapositiva agregada en Impress',
+    'activity.closingWelcome': 'Cerrando la ventana de bienvenida',
+    'activity.closedWelcome': 'Se cerró la ventana de bienvenida',
     'activity.closingTemplatePicker': 'Cerrando el selector de plantillas de Impress',
     'activity.closedTemplatePicker': 'Se cerró el selector de plantillas de Impress',
     'activity.desktopDismissedIn': 'Se cerró la lista desplegable en {app}',
