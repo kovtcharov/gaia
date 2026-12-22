@@ -156,3 +156,54 @@ def test_zoom_can_only_confirm_the_original_point(monkeypatch, second):
             icons.locate(image, (-1200, 30), "Stop")
     assert reader.call_count == 2
     assert reader.call_args.args[0].size == (168, 168)
+
+
+@pytest.mark.parametrize("case", ["same", "neighbor", "absent", "malformed", "unscoped"])
+def test_icon_zoom_never_redirects_to_a_neighbor(monkeypatch, case):
+    image = Image.new("RGB", (1200, 400), "white")
+    # 400x400 sidebar. Original point (100, 100) is (64, 64) in the zoom.
+    original = {"bbox_2d": [225, 225, 275, 275]}
+    replies = {
+        "same": {"bbox_2d": [390, 400, 610, 600]},
+        "neighbor": {"bbox_2d": [390, 710, 610, 900]},
+        "absent": {},
+        "malformed": {"bbox_2d": [1, 2]},
+    }
+    reader = Mock(side_effect=[original, "NO", replies.get(case)])
+    monkeypatch.setattr(icons, "_read_image", reader)
+    label = "menu" if case == "unscoped" else "left sidebar menu"
+    with pytest.raises(ComputerError) as error:
+        icons.locate(image, (-700, 80), label)
+    if case == "same":
+        assert isinstance(error.value, icons.PartialIcon)
+        assert error.value.rect == (-610, 170, -590, 190)
+    else:
+        assert not isinstance(error.value, icons.PartialIcon)
+    assert reader.call_count == (2 if case == "unscoped" else 3)
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_tiny_repeated_corner_requires_a_unique_full_icon_and_a_peer(
+    monkeypatch, duplicate
+):
+    image = Image.new("RGB", (1200, 400), "white")
+    draw = ImageDraw.Draw(image)
+    for x in (100, 200):
+        draw.line((x - 8, 100, x + 6, 100), fill="black", width=2)
+        if x == 100 or duplicate:
+            draw.line((x - 7, 88, x - 7, 106), fill="black", width=2)
+    reader = Mock(
+        side_effect=[
+            {"bbox_2d": [235, 235, 265, 265]},
+            {"bbox_2d": [375, 375, 625, 625]},
+        ]
+    )
+    monkeypatch.setattr(icons, "_read_image", reader)
+    with pytest.raises(ComputerError) as failure:
+        icons.locate(image, (-100, 50), "left sidebar files")
+    assert reader.call_count == 2
+    if duplicate:
+        assert "Repeated icon" in str(failure.value)
+    else:
+        assert isinstance(failure.value, icons.PartialIcon)
+        assert failure.value.rect == (-6, 144, 6, 156)

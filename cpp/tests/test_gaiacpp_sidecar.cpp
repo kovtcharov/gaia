@@ -7353,6 +7353,10 @@ TEST_F(GaiacppSidecar, DesktopLookupImageIconBindsUserRegionAndApp) {
     int i = 0;
     for (const auto& prompt : {
         "Click the magnifying glass icon in the top toolbar of Paint.",
+        "Click the search icon in the left sidebar of Visual Studio Code.",
+        "In VS Code, click the search icon on the left sidebar.",
+        "Can you click on the search icon in the left sidebar of Visual Studio Code?",
+        "Click the magnifying glass icon in the top toolbar of Paint twice.",
         "Click the magnifying glass icon in the top toolbar of Paint and save.",
         "Click the magnifying glass icon in the top toolbar of Paint only if active.",
         "Click the magnifying glass icon in the top toolbar of Paint or Clock."}) {
@@ -7363,12 +7367,13 @@ TEST_F(GaiacppSidecar, DesktopLookupImageIconBindsUserRegionAndApp) {
         const auto app = std::find_if(tools.begin(), tools.end(), [](const json& tool) {
             return tool.at("function").at("name") == "pc_app";
         });
-        if (i == 1) {
-            ASSERT_NE(app, tools.end());
+        if (i <= 4) {
+            ASSERT_NE(app, tools.end()) << prompt;
             const auto& props = app->at("function").at("parameters").at("properties");
             EXPECT_EQ(props.at("operation").at("enum"), json::array({"click"}));
-            EXPECT_EQ(props.at("app").at("enum"), json::array({"Paint"}));
-            EXPECT_EQ(props.at("query").at("enum"), json::array({"visual icon top toolbar magnifying glass"}));
+            EXPECT_EQ(props.at("app").at("enum"), json::array({i == 1 ? "Paint" : "Visual Studio Code"}));
+            EXPECT_EQ(props.at("query").at("enum"), json::array({i == 1 ?
+                "visual icon top toolbar magnifying glass" : "visual icon left sidebar search"}));
         } else {
             EXPECT_EQ(tools.dump().find("visual icon top toolbar magnifying glass"), std::string::npos);
         }
