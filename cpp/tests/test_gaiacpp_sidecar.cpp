@@ -7538,6 +7538,56 @@ TEST_F(GaiacppSidecar, DesktopLookupImageAmbiguousIconWindowStopsAfterOneAttempt
     ASSERT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageUnconfirmedToolbarSelectionStopsAfterOneAttempt) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"error":"Toolbar selection was not confirmed.","status":"error"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "icon-veto"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Paint"},
+                                                   {"query", "visual icon top toolbar eraser"}}));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("icon-veto",
+        "In Paint, click the eraser icon in the top toolbar.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("icon-veto", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("couldn't verify its selection"), std::string::npos) << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupImageToolbarSelectionReportsBothSteps) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_operation":{
+            "controls":{"app":"app:mspaint","total":1,"results":[{
+                "name":"top toolbar eraser","address":"top toolbar eraser [abcdef123456]",
+                "properties":{"app":"mspaint","enabled":true,"source":"window image","role":"visual icon"},
+                "actions":["click"]}]},
+            "click":{"confirmed":true,"action":"click","address":"top toolbar eraser [abcdef123456]",
+                     "toolbar_selected":true,"now":"selected"}}})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "icon-veto"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Paint"},
+                                                   {"query", "visual icon top toolbar eraser"}}));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("icon-veto",
+        "In Paint, click the eraser icon in the top toolbar.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("icon-veto", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("opened the collapsed toolbar in Paint and selected the eraser tool"), std::string::npos) << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json options = {{"session_id", "image-schema"}, {"model", "Qwen4-35B-A3B-GGUF"}};

@@ -1619,16 +1619,29 @@ class AppSession:
                 rechecked_sample = False
                 while True:
                     previous_listing, pending_listing = pending_listing, None
+                    toolbar = (
+                        request.get("_toolbar") is True
+                        and not managed
+                        and not offset
+                        and query.startswith("visual icon top toolbar ")
+                    )
+                    if toolbar:
+                        controls = self.pc._providers_for("control")[0]
+                        controls.toolbar_request = query[len("visual icon ") :]
                     try:
-                        page = self.pc.find(
-                            "control",
-                            term,
-                            offset=offset,
-                            limit=25 if managed else 10,
-                            # Word-by-word retries drop the app prefix and
-                            # may search an unrelated foreground window.
-                            closest_matches=False,
-                        )
+                        try:
+                            page = self.pc.find(
+                                "control",
+                                term,
+                                offset=offset,
+                                limit=25 if managed else 10,
+                                # Word-by-word retries drop the app prefix and
+                                # may search an unrelated foreground window.
+                                closest_matches=False,
+                            )
+                        finally:
+                            if toolbar:
+                                controls.toolbar_request = None
                     except NotFound:
                         if time.monotonic() >= deadline:
                             raise
