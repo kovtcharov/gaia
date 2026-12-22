@@ -7424,8 +7424,11 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             return "I couldn't check every matching row in Calc, so I left out the total. Try a more specific identifier.";
         return "I couldn't verify an exact identifier and a whole number on every matching row. Check the headings and values in Calc.";
     }
-    if (sheetRow(turnRequest()).statistic == "filter_rows" && !desktopInputError(error) && error != kWindowsPromptBlocked)
+    if (sheetRow(turnRequest()).statistic == "filter_rows" && !desktopInputError(error) && error != kWindowsPromptBlocked) {
+        if (error == "Clear existing filters and hidden rows first.")
+            return "Some rows are already hidden. I left the sheet unchanged. Clear any filters and unhide the rows in Calc, then try again.";
         return "I couldn't verify the filter. Check the open sheet and its dropdown before trying again.";
+    }
     if (!sheetRow(sheetRequest()).statistic.empty() && !desktopInputError(error) &&
         error != kWindowsPromptBlocked && !result.contains("hint"))
         return "I couldn't verify the column summary against the matching rows in Calc. Check the selection and status bar.";
@@ -8105,8 +8108,13 @@ std::string GaiaAgent::completedToolAnswer() const {
             !result["visible"].is_number_unsigned() || !result["total"].is_number_unsigned() ||
             result["visible"] == 0 || result["visible"] >= result["total"] || result["total"] > 1048575)
             return "I couldn't verify the filtered rows.";
-        return row.fields + " filtered to " + row.key + ". " + result["visible"].dump() + " of " +
-               result["total"].dump() + " rows are visible. I left the workbook open without saving.";
+        auto count = [](const json& number) {
+            auto digits = number.dump();
+            for (auto i = digits.size(); i > 3; i -= 3) digits.insert(i - 3, 1, ',');
+            return digits;
+        };
+        return row.fields + " filtered to " + row.key + ". " + count(result["visible"]) + " of " +
+               count(result["total"]) + " rows are visible. I left the workbook open without saving.";
     }
     if (sheetOperation(last.args)) return verifiedSheetAnswer(last.output);
     if (last.args.value("operation", "") == "controls") {
