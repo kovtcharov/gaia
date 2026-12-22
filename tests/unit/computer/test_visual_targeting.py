@@ -12,6 +12,26 @@ from gaia.computer.errors import ComputerError
 from gaia.computer.providers.windows import icons, visual
 
 
+@pytest.mark.parametrize("heading", ["Team", "Owner", "Agent"])
+def test_who_ranking_requires_matching_metric(monkeypatch, heading):
+    def word(text, x, y):
+        return text, SimpleNamespace(x=x, y=y, width=30, height=12)
+
+    lines = [
+        [word(heading, 20, 10), word("Cases", 100, 10)],
+        [word("North", 20, 30), word("22", 100, 30)],
+        [word("South", 20, 50), word("18", 100, 50)],
+    ]
+    monkeypatch.setattr(visual, "_lines", lambda image: (lines, (160, 90)))
+    compare = icons._compare_visible_rows
+    assert compare(None, "Who has the most cases?", order_only=True) == (
+        (heading, "Cases"),
+        ("North", "South"),
+    )
+    with pytest.raises(ComputerError, match="verify every row"):
+        compare(None, "Who has the fewest returns?", order_only=True)
+
+
 def _sidebar_fixture(selected, x=13):
     image = Image.new("RGB", (720, 410), "white")
     draw = ImageDraw.Draw(image)
