@@ -2085,6 +2085,14 @@ def _caption_close_point(ui, popup, frame):
     return matches[0]
 
 
+class _SidebarMoved(Refused):
+    """A translation during the first hover, before any button press."""
+
+    def __init__(self, frame):
+        super().__init__("The window moved. Inspect it again.")
+        self.frame = frame
+
+
 def _preview_click(aim, show, check, can_reaim, initial=None, during_preview=None):
     """Follow one verified layout shift before sending any mouse input."""
     check()
@@ -5969,6 +5977,8 @@ class ControlProvider(Provider):
                 break
             image, origin = visual.capture(hwnd)
             if (*origin, *image.size) != ident.visual_frame:
+                if not neighbor and image.size == ident.visual_frame[2:]:
+                    raise _SidebarMoved((*origin, *image.size))
                 break
             heading = icons.tooltip_heading(
                 image, origin, ident.rect, ident.name, baseline=baseline
@@ -6050,11 +6060,18 @@ class ControlProvider(Provider):
 
         if guard:
             marker, check = guard
+            glides = 0
+
+            def show(x, y):
+                nonlocal glides
+                glides += 1
+                return self._pointer.show(
+                    x, y, marker, label="Inspect" if ident.needs_tooltip else "Click"
+                )
+
             point = _preview_click(
                 aim,
-                lambda x, y: self._pointer.show(
-                    x, y, marker, label="Inspect" if ident.needs_tooltip else "Click"
-                ),
+                show,
                 check,
                 # _locate already compared the fresh target to the original
                 # relative position. Only one corrective glide is allowed.
@@ -6093,9 +6110,51 @@ class ControlProvider(Provider):
                     marker = self.win.hover_button(hwnd, point, check)
                     self._pointer.acknowledge_hover(marker)
                     if ident.needs_tooltip:
-                        search = not self._verify_tooltip(
-                            hwnd, ident, marker, baseline=baseline
-                        )
+                        try:
+                            search = not self._verify_tooltip(
+                                hwnd, ident, marker, baseline=baseline
+                            )
+                        except _SidebarMoved as moved:
+                            # The real hover advanced the input marker. Reuse
+                            # the same correction budget as the initial glide.
+                            if glides != 1:
+                                raise
+                            target = ident.in_visual_frame(moved.frame)
+
+                            def stable():
+                                self.input_guard.check_since(marker)
+                                if (
+                                    self.win.foreground() != hwnd
+                                    or self.win.window_frame(hwnd)
+                                    != target.visual_frame
+                                    or self._table.owner(hwnd)
+                                    != (self.win.pid(hwnd), self.win.class_name(hwnd))
+                                ):
+                                    raise Refused("The window moved. Inspect it again.")
+
+                            # aim rechecks the original pixels and navigation peer.
+                            point = _preview_click(aim, show, stable, lambda: False)
+                            frame, origin = visual.capture(hwnd)
+                            if (
+                                ident.rect != target.rect
+                                or (*origin, *frame.size) != target.visual_frame
+                                or icons.sidebar_column(
+                                    frame, origin, ident.rect, ident.name
+                                )
+                                != sidebar
+                                or icons.tooltip_heading(
+                                    frame, origin, ident.rect, ident.name
+                                )
+                            ):
+                                raise Refused(
+                                    "The sidebar changed during preview. Did not click."
+                                )
+                            baseline = frame
+                            marker = self.win.hover_button(hwnd, point, stable)
+                            self._pointer.acknowledge_hover(marker)
+                            search = not self._verify_tooltip(
+                                hwnd, ident, marker, baseline=baseline
+                            )
                     else:
                         time.sleep(0.08)
                 if search:

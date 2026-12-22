@@ -312,6 +312,91 @@ def test_nearby_sidebar_only_previews_unselected_peers(monkeypatch, case):
     owner.win.click.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "case", ["move", "twice", "resize", "input", "owner", "focus", "changed", "stale"]
+)
+def test_tooltip_translation_before_press(monkeypatch, case):
+    from gaia.computer.providers.windows import controls
+
+    frame = _sidebar_fixture([4])
+    rect = (13, 144, 45, 176)
+    ident = controls.Identity(
+        name="left sidebar move",
+        rect=rect,
+        visual_frame=(0, 0, *frame.size),
+        icon_pixels=icons.fingerprint(frame, (0, 0), rect),
+        needs_tooltip=True,
+    )
+    offset = (-810, -38)
+    moved = ident.in_visual_frame((*offset, *frame.size))
+    owner = Mock()
+    owner._table.owner.return_value = (1, "window")
+    owner.win.pid.side_effect = [1, 2] if case == "owner" else lambda _: 1
+    owner.win.class_name.return_value = "window"
+    owner.win.foreground.side_effect = [1, 2] if case == "focus" else lambda: 1
+    owner.win.window_frame.return_value = moved.visual_frame
+    owner._com.side_effect = [
+        [],
+        (ident, None),
+        (ident, None),
+        (moved, None),
+        (moved, None),
+    ]
+    owner.win.hover_button.side_effect = [10, 11]
+    owner._verify_tooltip.side_effect = (
+        lambda *a, **kw: controls.ControlProvider._verify_tooltip(owner, *a, **kw)
+    )
+    if case == "input":
+        owner.input_guard.check_since.side_effect = [
+            None,
+            controls.UserInterrupted("Stop"),
+        ]
+    fresh = _sidebar_fixture([5]) if case == "changed" else frame
+    shots = [
+        (frame, (0, 0)),
+        (frame.resize((710, 410)) if case == "resize" else frame, offset),
+        (fresh, offset),
+        (fresh, (4, 6) if case == "twice" else offset),
+        (fresh, offset),
+        (fresh, offset),
+    ]
+    monkeypatch.setattr(controls.time, "sleep", Mock())
+    monkeypatch.setattr(visual, "capture", Mock(side_effect=shots))
+    heading = (3, 5)
+    monkeypatch.setattr(
+        icons,
+        "tooltip_heading",
+        Mock(
+            side_effect=[
+                None,
+                heading if case == "stale" else None,
+                heading,
+                heading,
+                heading,
+            ]
+        ),
+    )
+    owner.win.click.side_effect = RuntimeError("press boundary")
+    error = (
+        RuntimeError
+        if case == "move"
+        else controls.UserInterrupted if case == "input" else controls.Refused
+    )
+    with pytest.raises(error):
+        controls.ControlProvider._visual_click(owner, 1, 1, 1, ident, None, (9, Mock()))
+    if case == "move":
+        owner.win.click.assert_called_once_with(
+            *moved.centre(),
+            1,
+            on_sent=owner._pointer.pulse,
+            visual_frame=moved.visual_frame,
+        )
+        assert owner._pointer.show.call_count == 2
+        assert owner.win.hover_button.call_count == 2
+    else:
+        owner.win.click.assert_not_called()
+
+
 @pytest.mark.parametrize("stale", [True, False])
 def test_uncertain_active_icon_is_never_pressed(monkeypatch, stale):
     from gaia.computer.providers.windows import controls

@@ -7227,7 +7227,9 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             return "The window resized before I could verify the target. I didn't click.";
         if (reason.find("The visual label changed or moved. Find it again.") != std::string::npos)
             return "I couldn't confirm the label at the same spot in the window. I didn't click.";
-        if (reason == "The window moved during capture. Did not click." ||
+        if (reason == "The window moved. Inspect it again." ||
+            reason == "The sidebar changed during preview. Did not click." ||
+            reason == "The window moved during capture. Did not click." ||
             reason == "The window moved after the preview. Did not click." ||
             reason == "The control moved during the preview. Did not click." ||
             reason == "The captured window position is stale. Did not click.")
