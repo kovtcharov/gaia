@@ -278,6 +278,7 @@ class Identity:
     standalone: bool = False
     icon_pixels: bytes = field(default=b"", repr=False)
     toolbar_group: tuple = ()
+    toolbar_button: tuple = ()
     # Physical screen origin and pixel dimensions of the captured window.
     visual_frame: tuple[int, ...] = ()
     dismissible: bool = False
@@ -910,6 +911,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.standalone,
             ident.icon_pixels,
             ident.toolbar_group,
+            ident.toolbar_button,
             ident.visual_frame,
             ident.visual_peer,
             ident.object_digest,
@@ -2755,6 +2757,20 @@ class ControlProvider(Provider):
                 and frames[0].hwnd == win.foreground()
             ):
                 open_ = frames
+        if icon and len(open_) > 1 and self.input_guard:
+            from . import toolbar
+
+            target = " ".join(_image_terms(query, plan.words))
+            if (
+                target.startswith("top toolbar ")
+                and getattr(self, "toolbar_request", None) == target
+            ):
+                anchor = toolbar.uncovered_button(self, open_, target)
+                if anchor:
+                    frame, button = anchor
+                    ident = self._visual_match(frame, target, icon=True)
+                    if ident and (*ident.toolbar_button, ident.rect) == button:
+                        return self._visual_resource(frame, ident)
         if visual and len(open_) > 1:
             raise ComputerError("More than one window matches. Choose a single window.")
         if question:
@@ -3608,8 +3624,28 @@ class ControlProvider(Provider):
             # control. Only discovery can retry, never an approved click.
             for attempt in range(2):
                 peer = ()
+                button = None
+                if (
+                    query.startswith("top toolbar ")
+                    and self.input_guard
+                    and getattr(self, "toolbar_request", None) == query
+                ):
+                    from . import toolbar
+
+                    button = self._com(
+                        lambda reader: toolbar.visible_button(
+                            reader, info.hwnd, query, (*origin, *frame.size)
+                        )
+                    )
                 try:
-                    rect = icons.locate(frame, origin, query)
+                    if button:
+                        rect = button[2]
+                        names = self._com(
+                            lambda reader: toolbar.peer_names(reader, info.hwnd, rect)
+                        )
+                        toolbar.verify_icon(frame, origin, query, rect, names)
+                    else:
+                        rect = icons.locate(frame, origin, query)
                 except icons.PartialIcon as partial:
                     check_owner()
                     rect = partial.rect
@@ -3645,6 +3681,7 @@ class ControlProvider(Provider):
                 rect=rect,
                 automation_id="visual icon",
                 visual_peer=peer,
+                toolbar_button=button[:2] if button else (),
                 visual=True,
                 standalone=True,
                 icon_pixels=pixels,
@@ -4502,6 +4539,14 @@ class ControlProvider(Provider):
             self._check_window(hwnd)
             frame, origin = visual.capture(hwnd)
             live = self._translated_visual(hwnd, ident, (*origin, *frame.size))
+            if ident.toolbar_button:
+                from . import toolbar
+
+                if toolbar.visible_button(ui, hwnd, ident.name, live.visual_frame) != (
+                    *ident.toolbar_button,
+                    live.rect,
+                ):
+                    raise Refused("The toolbar button changed. Did not click.")
             if ident.toolbar_group:
                 from . import toolbar
 
@@ -5898,6 +5943,16 @@ class ControlProvider(Provider):
                         )
                     )
                     effect = True if selected == ident.visual_peer else None
+                elif ident.toolbar_button:
+                    from . import toolbar
+
+                    rid, initial = ident.toolbar_button
+                    current = self._com(
+                        lambda ui: toolbar.visible_button(
+                            ui, hwnd, ident.name, ident.visual_frame
+                        )
+                    )
+                    effect = True if current == (rid, 1 - initial, ident.rect) else None
                 elif slider:
                     effect = _slider_change(slider, slider_state(), adjustment[1])
                 elif ident.icon_pixels:
@@ -5982,6 +6037,12 @@ class ControlProvider(Provider):
                     return {
                         "confirmed": True,
                         "detail": "Clicked once. The same item now reads as selected. Do not click again.",
+                    }
+                if ident.toolbar_button:
+                    return {
+                        "confirmed": True,
+                        "now": TOGGLE_STATES[1 - ident.toolbar_button[1]],
+                        "detail": "Clicked once and verified the new toolbar button state in two checks.",
                     }
                 if isinstance(effect, bytes):
                     if self.win.foreground() != hwnd or self._table.owner(hwnd) != (

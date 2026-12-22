@@ -183,3 +183,170 @@ def test_popup_requires_one_exact_enabled_toggle(monkeypatch, case):
     rows = [item, item] if case == "duplicate" else [item]
     monkeypatch.setattr(toolbar, "_items", Mock(side_effect=[[group], rows]))
     assert toolbar._button(ui, 10, "pencil", "Tools") is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "match",
+        "disabled",
+        "duplicate",
+        "hidden",
+        "outside",
+        "unknown",
+        "no id",
+        "other",
+    ],
+)
+def test_visible_toolbar_button_requires_unique_live_toggle(case):
+    ui = Mock()
+    rect = (-80, 20, -48, 52) if case != "outside" else (-80, 150, -48, 182)
+    item = controls.Identity(
+        name="Fill" if case == "other" else "Color picker",
+        runtime_id=() if case == "no id" else (23,),
+        control_type=controls.BUTTON,
+        rect=rect,
+    )
+    state = {
+        "enabled": case != "disabled",
+        "toggle": 2 if case == "unknown" else 0,
+        "offscreen": case == "hidden",
+    }
+    ui.walk.return_value = [(item, state, None)] * (2 if case == "duplicate" else 1)
+    args = ui, 10, "top toolbar eyedropper", (-100, 10, 450, 360)
+    if case == "match":
+        assert toolbar.visible_button(*args) == ((23,), 0, rect)
+        state["toggle"] = 1
+        assert toolbar.visible_button(*args) == ((23,), 1, rect)
+    elif case in ("outside", "hidden", "other"):
+        assert toolbar.visible_button(*args) is None
+    else:
+        with pytest.raises(Refused):
+            toolbar.visible_button(*args)
+
+
+@pytest.mark.parametrize("reply", ["Color Sampler Tool", "Fill", "UNKNOWN", ""])
+def test_icon_verification_excludes_neighbors_and_withholds_answer(monkeypatch, reply):
+    frame = Image.new("RGB", (400, 300), "red")
+    frame.paste("white", (20, 10, 52, 42))
+
+    def identify(image, prompt, *, box):
+        assert not box and image.size == (224, 224)
+        assert image.getpixel((0, 0)) == image.getpixel((223, 223)) == (255, 255, 255)
+        assert "eyedropper" not in prompt.lower()
+        return reply
+
+    monkeypatch.setattr(toolbar.icons, "_read_image", identify)
+    args = frame, (-100, 10), "top toolbar eyedropper", (-80, 20, -48, 52)
+    if reply == "Color Sampler Tool":
+        toolbar.verify_icon(*args)
+    else:
+        with pytest.raises(Refused, match="No distinct icon"):
+            toolbar.verify_icon(*args)
+
+
+@pytest.mark.parametrize(
+    "case", ["palette", "overlap", "same label", "foreign", "not owned", "two frames"]
+)
+def test_anchored_toolbar_with_palette(monkeypatch, case):
+    provider = Mock()
+    ui = Mock()
+    provider._com.side_effect = lambda f: f(ui)
+    provider.win.foreground.return_value = 99  # Agent UI during discovery
+    provider.win.owner.return_value = 9 if case == "not owned" else 10
+    provider.win.window_frame.side_effect = lambda hwnd: (
+        (0, 0, 400, 360)
+        if hwnd == 10
+        else (51 if case == "overlap" else 52, 20, 150, 90)
+    )
+    frame = SimpleNamespace(hwnd=10, pid=2, app="editor", class_name="Editor")
+    popup = SimpleNamespace(
+        hwnd=11,
+        pid=3 if case == "foreign" else 2,
+        app="editor",
+        class_name="Editor" if case == "two frames" else controls.WINUI_POPUP,
+    )
+    item = SimpleNamespace(name="Color picker" if case == "same label" else "Font")
+    ui.walk.return_value = [(item, {}, None)]
+    button = ((23,), 0, (20, 20, 52, 52))
+    monkeypatch.setattr(toolbar, "visible_button", Mock(return_value=button))
+    result = toolbar.uncovered_button(
+        provider, [frame, popup], "top toolbar eyedropper"
+    )
+    if case == "palette":
+        assert result == (frame, button)
+    else:
+        assert result is None
+
+
+@pytest.mark.parametrize("case", ["stable", "flicker", "replaced", "moved", "missing"])
+def test_toolbar_click_requires_same_button_twice_without_reclick(monkeypatch, case):
+    monkeypatch.setattr(controls.time, "sleep", lambda _: None)
+    rect = (20, 20, 52, 52)
+    item = controls.Identity(
+        name="top toolbar pencil",
+        visual=True,
+        rect=rect,
+        icon_pixels=b"glyph",
+        toolbar_button=((23,), 0),
+        visual_frame=(0, 0, 400, 300),
+    )
+    provider = Mock()
+    provider.win.foreground.return_value = 10
+    provider.win.class_name.return_value = "Editor"
+    provider.win.pid.return_value = 5
+    provider._table.owner.return_value = (5, "Editor")
+    ui = Mock()
+    ui.fingerprint.return_value = []
+    provider._com.side_effect = lambda fn: fn(ui)
+    provider._fresh_or_refuse.return_value = (None, item, {})
+    provider.expected_visual_label = None
+    good = ((23,), 1, rect)
+    other = {
+        "stable": good,
+        "flicker": ((23,), 0, rect),
+        "replaced": ((24,), 1, rect),
+        "moved": ((23,), 1, (21, 20, 53, 52)),
+        "missing": None,
+    }[case]
+    sample = Mock(side_effect=[good, other, good, other])
+    monkeypatch.setattr(toolbar, "visible_button", sample)
+    receipt = controls.ControlProvider._visual_click(
+        provider, 10, 1, 1, item, controls.Risk.REVERSIBLE, None
+    )
+    provider.win.click.assert_called_once()
+    assert receipt["confirmed"] is (case == "stable")
+    if case == "stable":
+        assert receipt["now"] == "on"
+        assert sample.call_count == 2
+
+
+def test_peer_names_are_local_and_independent_of_target(monkeypatch):
+    ui = Mock()
+    rows = []
+    for idx, name in enumerate(("Pen", "Fill", "Crop", "Far", "Hidden", "Odd?")):
+        x = idx * 40 if name != "Far" else 900
+        item = controls.Identity(
+            name=name, rect=(x, 20, x + 32, 52), control_type=controls.BUTTON
+        )
+        rows.append((item, {"offscreen": name == "Hidden", "toggle": 0}, None))
+    ui.walk.return_value = rows
+    prompts = []
+    frame = Image.new("RGB", (1000, 300), "white")
+
+    def identify(image, prompt, *, box):
+        prompts.append(prompt)
+        return "Pen"
+
+    monkeypatch.setattr(toolbar.icons, "_read_image", identify)
+    for item, _, _ in rows[:2]:
+        names = toolbar.peer_names(ui, 10, item.rect)
+        assert names == ["Crop", "Fill", "Pen"]
+        args = frame, (0, 0), "top toolbar " + item.name, item.rect, names
+        if item.name == "Pen":
+            toolbar.verify_icon(*args)
+        else:
+            with pytest.raises(Refused, match="No distinct icon"):
+                toolbar.verify_icon(*args)
+    assert prompts[0] == prompts[1]
+    assert "Crop, Fill, Pen" in prompts[0]
