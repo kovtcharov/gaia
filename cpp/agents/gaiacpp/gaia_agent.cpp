@@ -904,15 +904,23 @@ std::string priorSheetRequest(const std::string& content) {
     return detail::trim(content.substr(0, pos));
 }
 
-// A new literal key can continue a verified total. Never resolve a workbook
+SheetRow sheetRow(const std::string& request);
+
+// A new literal key can continue a verified total. A request for the other
+// tied row can reuse only the immediately preceding verified two-way tie. Never resolve a workbook
 // from model prose, a failed action, a stale turn or a different identifier.
-std::string sheetContinuation(const std::string& request, const std::vector<Message>& history) {
+std::string sheetContinuation(const std::string& request, const std::vector<Message>& history,
+                              std::string& tie) {
+    static const std::regex other(
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:show me|go to|select|jump to|what is|what's|which is) the (?:other|second) tied (?:row|record|line|invoice|entry)[.?!]?$)",
+        std::regex::icase);
     if (request.size() > 100) return {};
     static const std::regex follow(
         R"(^(?:how about|what about|and|and for|same for) (stock code|[a-z][a-z0-9_]{0,30}) ([a-z0-9][a-z0-9_-]{1,31})[.?!]?$)", std::regex::icase);
     std::smatch m;
-    if (!std::regex_match(request, m, follow)) return {};
-    auto term = detail::lowerAscii(m.str(1));
+    const bool tied = std::regex_match(request, other);
+    if (!tied && !std::regex_match(request, m, follow)) return {};
+    auto term = tied ? std::string{} : detail::lowerAscii(m.str(1));
     if (term == "stock code") term = "stockcode";
     const Message* result = nullptr;
     bool paired = false;
@@ -922,8 +930,20 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
             const auto page = json::parse(result->content, nullptr, false);
             if (!page.is_object() || page.contains("error") || !page.contains("confirmed") ||
                 page.at("confirmed") != true || !page.contains("key") ||
-                !page.contains("statistic") || page.at("statistic") != "sum") return {};
+                !page.contains("statistic")) return {};
             const auto text = priorSheetRequest(it->content);
+            if (tied) {
+                const auto prior = sheetRow(text);
+                if ((prior.statistic != "prefix_min" && prior.statistic != "prefix_max" &&
+                     prior.statistic != "cancellation") ||
+                    page.at("statistic") != prior.statistic || page.at("key") != prior.key ||
+                    !page.contains("tie_id") || !page.at("tie_id").is_string()) return {};
+                const auto id = page.at("tie_id").get<std::string>();
+                if (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != std::string::npos) return {};
+                tie = id;
+                return text;
+            }
+            if (page.at("statistic") != "sum") return {};
             // Resolve a chain only through consecutive successful lookups.
             std::smatch intermediate;
             if (text.size() <= 100 && std::regex_match(text, intermediate, follow)) {
@@ -2484,7 +2504,7 @@ void GaiaAgent::registerTools() {
                 return args;
             }
             if (args.contains("_sheet_row") || args.contains("_sheet_fields") ||
-                args.contains("_sheet_key") || args.contains("_sheet_stat"))
+                args.contains("_sheet_key") || args.contains("_sheet_stat") || args.contains("_sheet_tie"))
                 throw std::invalid_argument("Only the user can choose a spreadsheet row.");
             if (const auto appName = overviewApp(turnRequest()); !appName.empty()) {
                 // Local models sometimes paraphrase a window question despite the
@@ -3171,6 +3191,7 @@ void GaiaAgent::registerTools() {
                     params["_sheet_fields"] = row.fields;
                     if (!row.key.empty()) params["_sheet_key"] = row.key;
                     if (!row.statistic.empty()) params["_sheet_stat"] = row.statistic;
+                    if (!sheetTie_.empty()) params["_sheet_tie"] = sheetTie_;
                 }
                 if (args.at("operation") == "controls" && !visualQuestionApp(turnRequest()).empty()) {
                     const auto title = documentObservation(turnRequest()).second;
@@ -6389,6 +6410,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "I couldn't identify one visible window with that title. Which window should I use?";
     if (error == "Could not focus the spreadsheet." && !sheetRow(sheetRequest()).app.empty())
         return "I couldn't bring the spreadsheet into focus. Check Calc for an open dialog, then try again.";
+    if (!sheetTie_.empty() && error == "The tied rows changed.")
+        return "The sheet or tied rows changed. Please repeat the original comparison.";
     if (sheetRow(sheetRequest()).statistic == "most_rows" && !desktopInputError(error) &&
         error != kWindowsPromptBlocked && !result.contains("hint"))
         return "I couldn't verify every matching row in Calc. Check the column names and exact filter value.";
@@ -7015,6 +7038,7 @@ std::string GaiaAgent::completedToolAnswer() const {
             page["confirmed"] != true || page["row"] != row.number ||
             (!row.key.empty() && page["key"] != row.key) ||
             (!row.statistic.empty() && page["statistic"] != row.statistic) ||
+            (!sheetTie_.empty() && page["selected_tie"] != sheetTie_) ||
             !page["observation"].is_string()) return "I couldn't verify the requested row.";
         const auto text = detail::trim(page["observation"].get<std::string>());
         if (text.empty() || text.size() > 400 || text.find_first_of("\r\n<>[]") != std::string::npos ||
@@ -7420,7 +7444,9 @@ void GaiaAgent::onTurnStart() {
     // Re-select after tier and privacy switches. Search can expand this set until the next turn.
     // A user skill with the same name must never be implicitly executed as the built-in guide.
     const auto priorMessages = history();
-    sheetFollowUp_ = options_.scheduledDesktop ? std::string{} : sheetContinuation(turnRequest(), priorMessages);
+    sheetTie_.clear();
+    sheetFollowUp_ = options_.scheduledDesktop ? std::string{} :
+                     sheetContinuation(turnRequest(), priorMessages, sheetTie_);
     optionEditApp_ = options_.scheduledDesktop || inspectDesktopOnly(turnRequest())
         ? std::string{} : optionEditAfterRead(turnRequest(), priorMessages);
     const auto step = options_.scheduledDesktop ? WheelStep{} : wheelStep(turnRequest());
