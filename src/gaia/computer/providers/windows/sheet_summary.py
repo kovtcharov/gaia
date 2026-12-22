@@ -480,8 +480,26 @@ def reconcile(provider, info, fields, key):
         del remaining[: len(group)]
     positive = sum(x for x in quantities if x > 0)
     negative = sum(x for x in quantities if x < 0)
-    return (
-        f"{labels[identifier]} {key} — net {labels[measure]} {positive+negative:,}. "
-        f"Positive {positive:,}, negative {negative:,} across {len(rows)} matching "
-        + ("row." if len(rows) == 1 else "rows.")
+    return _total_answer(
+        labels[identifier], key, labels[measure], positive, negative, len(rows)
     )
+
+
+def _total_answer(identifier, key, measure, positive, negative, count):
+    """Lead with the verified total. Only explain offsets when both signs occur."""
+    label = {
+        "invoiceno": "Invoice",
+        "orderno": "Order",
+        "stockcode": "Stock code",
+    }.get(identifier.casefold(), identifier)
+    net = positive + negative
+    if measure.casefold() in {"quantity", "units"}:
+        unit = "unit" if abs(net) == 1 else "units"
+        total = f"{net:,} {unit}"
+    else:
+        total = f"{measure} totals {net:,}"
+    rows = "row" if count == 1 else "rows"
+    answer = f"{total} across {count:,} {rows} for {label} {key}."
+    if positive and negative:
+        answer += f" Positive entries total {positive:,} and negative entries total {negative:,}."
+    return answer

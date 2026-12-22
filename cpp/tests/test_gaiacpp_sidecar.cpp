@@ -8207,7 +8207,7 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetQuestionWithWorkbookFirst) 
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
     mock().pushResponse(answerReply("Unexpected additional model call."));
     Turn run(port_, queryBody("sheet-first",
-        "Can you check Inventory.xlsx in Calc and tell me how many units are on invoice XY42?", opts));
+        "Can you check inventory.xlsx in calc, and tell me how many units are on invoice XY42?", opts));
     auto card = run.waitType("needs_confirmation");
     ASSERT_TRUE(card) << run.describe();
     auto decision = decideFor("sheet-first", "allow", (*card)["confirm_id"].get<std::string>());
