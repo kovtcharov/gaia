@@ -216,6 +216,22 @@ def test_prefix_scan_filters_before_ranking(metric, expected, monkeypatch):
     monkeypatch.setattr(bulk, "_last_row", lambda tab: 6)
     args = (tab, {"A": "Number", "B": "Score"}, "C", Mock())
     assert bulk._read(*args, metric=metric) == expected
+    if metric == "cancellation":
+        data.append(["Country", "DE", "FR", "FR", " de ", "", "DE"])
+        cols = {**args[1], "C": "Country"}
+        assert bulk._read(tab, cols, "C:DE", Mock(), metric=metric) == (
+            -14,
+            5,
+            "C30",
+            1,
+            None,
+        )
+        assert bulk._read(tab, cols, "C:IT", Mock(), metric=metric) is None
+        with pytest.raises(ComputerError, match="filters"):
+            bulk._read(tab, args[1], "C:DE", Mock(), metric=metric)
+        data[-1][-1] = None
+        with pytest.raises(ComputerError, match="Country"):
+            bulk._read(tab, cols, "C:DE", Mock(), metric=metric)
     for invalid in ("", None, True, 1.5, 2**53, float("nan"), float("inf")):
         data[1][2] = invalid
         with pytest.raises(ComputerError):
@@ -250,6 +266,14 @@ def test_prefix_rechecks_selected_row(monkeypatch, case):
     monkeypatch.setattr(summary, "_table_rows", Mock(return_value=[record]))
     info = SimpleNamespace(pid=8, hwnd=13, title="Work.xlsx")
     args = (provider, info, "cancellation", "Quantity,InvoiceNo", "C")
+    if case == "valid":
+        labels["E"] = "Country"
+        record["E"] = "France"
+        filtered = (*args[:-1], "C:France")
+        assert "for France" in summary.prefix_extreme(*filtered)["observation"]
+        record["E"] = "Spain"
+        with pytest.raises(Refused, match="country"):
+            summary.prefix_extreme(*filtered)
     if case == "empty":
         scan.return_value = None
         assert (

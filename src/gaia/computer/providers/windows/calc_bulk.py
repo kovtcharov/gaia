@@ -76,12 +76,23 @@ def _read(tab, columns, key, check, *, metric=None, fold_status=False):
 
     verify()
     counts = Counter()
+    country = ""
+    if metric == "cancellation":
+        key, _, country = key.partition(":")
     best = second = None
     ties = 0
     for start in range(1, last + 1, 16384):
         end = min(last, start + 16383)
-        filters, groups = (read(i, start, end) for i in indices)
+        filters, groups, *extra = (read(i, start, end) for i in indices)
+        if len(extra) != int(bool(country)):
+            raise ComputerError("Cannot verify the requested spreadsheet filters.")
         for number, ((value,), (group,)) in enumerate(zip(filters, groups), start + 1):
+            if country:
+                region = extra[0][number - start - 1][0]
+                if not isinstance(region, str):
+                    raise ComputerError("Unreadable Country column.")
+                if region.strip().casefold() != country.casefold():
+                    continue
             if metric:
                 # Prefixes start with a letter. Numeric cells cannot match.
                 if type(value) in (int, float):
@@ -147,7 +158,7 @@ def _read(tab, columns, key, check, *, metric=None, fold_status=False):
 
 
 def scan_columns(provider, info, name, columns, key, *, metric=None, fold_status=False):
-    """Read just the two bound columns. Never open a file or switch documents."""
+    """Read just the bound columns. Never open a file or switch documents."""
     from comtypes.client import CreateObject
 
     watch = provider.input_guard.watch()

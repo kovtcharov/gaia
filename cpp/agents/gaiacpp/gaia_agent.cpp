@@ -1017,6 +1017,13 @@ SheetRow sheetRow(const std::string& request) {
         return {m.str(1), m.str(6), "", m.str(3) + "," + m.str(4), m.str(5),
                 metric == "lowest" || metric == "minimum" ? "prefix_min" : "prefix_max"};
     }
+    // Bind both predicates before ranking. A country qualifier must never
+    // be dropped and silently produce the global winner.
+    static const std::regex countryCancellation(
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's) (?:the )?(?:largest|biggest) (?:single )?cancellation by (?:quantity|units) for ([a-z][a-z -]{0,29}[a-z]) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?$)",
+        std::regex::icase);
+    if (std::regex_match(text, m, countryCancellation))
+        return {m.str(1), m.str(3), "", "Quantity,InvoiceNo", "C:" + m.str(2), "cancellation"};
     static const std::regex extreme(
         R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's|which row has) (?:the )?(?:(?:largest|biggest) (?:single )?(return|cancellation) by (?:quantity|units)|(lowest|smallest|minimum|highest|largest|maximum) ([a-z][a-z0-9_]{0,30})) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:show me|include|tell me) (?:the )?invoice(?: number)?(?:,? (?:item )?description)? and (?:quantity|item|description)[.?!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
         std::regex::icase);
