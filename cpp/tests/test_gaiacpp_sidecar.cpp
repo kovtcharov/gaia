@@ -7560,7 +7560,7 @@ TEST_F(GaiacppSidecar, DesktopLookupImageIconResumeRebindsOnlyInterruptedSelecti
 
 TEST_F(GaiacppSidecar, DesktopLookupImageIconFollowUpRequiresConfirmedApp) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
-    for (const std::string mode : {"selected", "checked", "chain", "failed", "unpaired", "wrong-app",
+    for (const std::string mode : {"selected", "checked", "chain", "short", "app-switch", "zoom", "failed", "unpaired", "wrong-app",
                                    "changed", "topic", "mixed", "off", "orphan"}) {
         auto turn = [&](std::string text, std::string tool) {
             const json args = {{"operation", "click"}, {"app", mode == "wrong-app" ? "Editor" : "Paint"},
@@ -7580,22 +7580,26 @@ TEST_F(GaiacppSidecar, DesktopLookupImageIconFollowUpRequiresConfirmedApp) {
         auto turns = json::array({turn(mode == "orphan" ? "Select the eraser tool." :
                                       "Choose the eraser tool in Paint.", "eraser")});
         if (mode == "chain") turns.push_back(turn("Now switch to the pencil tool.", "pencil"));
+        if (mode == "short") turns.push_back(turn("Now switch to Rotate.", "rotate"));
         if (mode == "topic") turns.push_back(json::array({{{"role", "user"}, {"content", "What time is it?"}},
                                                          {{"role", "assistant"}, {"content", "No clock."}}}));
         const json opts = {{"session_id", "palette-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
                            {"turns_complete", true}, {"turns", turns}};
         const auto before = modelRequests().size();
         mock().pushResponse(answerReply("Unable to confirm."));
-        const bool valid = mode == "checked" || mode == "selected" || mode == "chain";
+        const bool valid = mode == "checked" || mode == "selected" || mode == "chain" || mode == "short";
         if (valid) mock().pushResponse(answerReply("No action taken."));
         Turn run(port_, queryBody("palette-" + mode, mode == "mixed" ?
-            "Now switch to the move tool and save." : "Now switch to the move tool.", opts));
+            "Now switch to the move tool and save." : mode == "app-switch" ? "Now switch to Slack." :
+            mode == "zoom" ? "Now switch to Zoom." :
+            mode == "short" || mode == "unpaired" ? "Now switch to Move." : "Now switch to the move tool.", opts));
         ASSERT_TRUE(run.waitDone()) << run.describe();
         const auto requests = modelRequests();
         ASSERT_GT(requests.size(), before);
         const auto tools = requests[before].at("tools");
-        EXPECT_EQ(tools.dump().find("visual icon tool palette move") != std::string::npos, valid) << mode;
+        EXPECT_EQ(tools.dump().find("visual icon tool palette ") != std::string::npos, valid) << mode;
         if (valid) {
+            EXPECT_NE(tools.dump().find("visual icon tool palette move"), std::string::npos) << mode;
             const auto& props = tools.front().at("function").at("parameters").at("properties");
             EXPECT_EQ(props.at("app").at("enum"), json::array({"Paint"}));
         }

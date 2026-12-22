@@ -1887,16 +1887,27 @@ std::string paletteContinuation(const std::string& request, const std::vector<Me
         static const std::regex follow(
             R"(^(?:now,? |then |and )?((?:(?:can|could|would) you )?(?:please )?(?:switch to|select|choose|pick|activate) [a-z0-9 -]{1,44} tool)[.?!]?$)",
             std::regex::icase);
+        // A bare app name after "switch to" must remain an app switch.
+        // Infer an omitted "tool" only for editing actions in a verified palette.
+        static const std::regex editing(
+            R"(^(?:now,? |then |and )?(?:(?:can|could|would) you )?(?:please )?switch to (?:the )?(rotate|scale|move|transform|select box|pan|crop|eraser|pencil|brush|eyedropper|annotate|measure)[.?!]?$)",
+            std::regex::icase);
         std::smatch m;
-        if (!std::regex_match(text, m, follow)) return {};
-        const auto scoped = m.str(1) + " in " + app;
+        std::string scoped;
+        if (std::regex_match(text, m, follow)) scoped = m.str(1) + " in " + app;
+        else if (std::regex_match(text, m, editing)) scoped = "Switch to the " + m.str(1) + " tool in " + app;
+        else return {};
         const auto parsed = regionalIcon(scoped);
         return parsed.first == app && parsed.second.find("tool palette ") == 0 ? scoped : std::string{};
     };
     const auto current = detail::trim(request);
     const bool resume = resumeRequest(current) && desktopWasPaused(history);
-    if (!resume && (current.size() > 100 || detail::lowerAscii(current).find(" tool") == std::string::npos ||
-                    !regionalIcon(current).first.empty())) return {};
+    if (!resume) {
+        if (current.size() > 100) return {};
+        const auto lower = detail::lowerAscii(current);
+        if ((lower.find(" tool") == std::string::npos && lower.find("switch to ") == std::string::npos) ||
+            !regionalIcon(current).first.empty()) return {};
+    }
     std::string pausedSelection, resumedQuery;
     const Message* receipt = nullptr;
     json args;
