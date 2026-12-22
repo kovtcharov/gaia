@@ -852,6 +852,107 @@ struct SheetRow {
     std::string key{}, statistic{};
 };
 
+// Scope and question are independent so the user can name the workbook
+// before or after asking about it. Bind every operand to literal user text.
+SheetRow sheetTotal(const std::string& text) {
+    if (text.size() > 260) return {};
+    static const std::regex scopeFirst(
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:check|look at|in|using) (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)? in (LibreOffice Calc|Calc)(?:,| and)? (.+)$)", std::regex::icase);
+    static const std::regex scopeLast(
+        R"(^(.+) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)? in (LibreOffice Calc|Calc)[.?!]?$)", std::regex::icase);
+    static const std::regex splitScope(
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(.+) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?$)", std::regex::icase);
+    std::smatch m;
+    SheetRow row;
+    std::string question;
+    if (std::regex_match(text, m, splitScope)) {
+        row.app = m.str(1);
+        question = m.str(2);
+        row.title = m.str(3);
+    } else if (std::regex_match(text, m, scopeFirst)) {
+        row.title = m.str(1);
+        row.app = m.str(2);
+        question = m.str(3);
+    } else if (std::regex_match(text, m, scopeLast)) {
+        question = m.str(1);
+        row.title = m.str(2);
+        row.app = m.str(3);
+    } else return {};
+    static const std::regex total(
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:(?:what is|what's|show me|tell me|calculate|find) (?:the )?)?(?:(?:net|total|sum|reconcile) (?:of )?(?:the )?([a-z][a-z0-9_]{0,30})|how many (units|pieces)(?: in total)?(?: are| were)?) (?:for|on|in|where) (?:the )?(stock code|invoice number|order number|[a-z][a-z0-9_]{0,30}) (?:is |equals )?([a-z0-9][a-z0-9_-]{1,31})[.?!]?$)", std::regex::icase);
+    if (!std::regex_match(question, m, total)) return {};
+    auto identifier = detail::lowerAscii(m.str(3));
+    if (identifier == "stock code") identifier = "stockcode";
+    if (identifier == "invoice number" || identifier == "order number")
+        identifier.resize(identifier.find(' '));
+    row.fields = (m[2].matched ? "quantity" : m.str(1)) + "," + identifier;
+    row.key = m.str(4);
+    row.statistic = "sum";
+    return row;
+}
+
+// Persisted messages can end with the clock and memory block appended by
+// the agent. Do not use any of that block as a user operand.
+std::string priorSheetRequest(const std::string& content) {
+    static const std::string fence = "\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, whose message ends above]\n";
+    static const std::string end = "\n[End GAIA Memory Context]";
+    const auto pos = content.find(fence);
+    if (pos != std::string::npos && (content.find(end, pos) != content.size() - end.size() ||
+                                    content.find(fence, pos + 1) != std::string::npos)) return {};
+    return detail::trim(content.substr(0, pos));
+}
+
+// A new literal key can continue a verified total. Never resolve a workbook
+// from model prose, a failed action, a stale turn or a different identifier.
+std::string sheetContinuation(const std::string& request, const std::vector<Message>& history) {
+    if (request.size() > 100) return {};
+    static const std::regex follow(
+        R"(^(?:how about|what about|and|and for|same for) (stock code|[a-z][a-z0-9_]{0,30}) ([a-z0-9][a-z0-9_-]{1,31})[.?!]?$)", std::regex::icase);
+    std::smatch m;
+    if (!std::regex_match(request, m, follow)) return {};
+    auto term = detail::lowerAscii(m.str(1));
+    if (term == "stock code") term = "stockcode";
+    const Message* result = nullptr;
+    bool paired = false;
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+        if (it->role == MessageRole::USER) {
+            if (!paired || !result) return {};
+            const auto page = json::parse(result->content, nullptr, false);
+            if (!page.is_object() || page.contains("error") || !page.contains("confirmed") ||
+                page.at("confirmed") != true || !page.contains("key") ||
+                !page.contains("statistic") || page.at("statistic") != "sum") return {};
+            const auto text = priorSheetRequest(it->content);
+            // Resolve a chain only through consecutive successful lookups.
+            std::smatch intermediate;
+            if (text.size() <= 100 && std::regex_match(text, intermediate, follow)) {
+                auto column = detail::lowerAscii(intermediate.str(1));
+                if (column == "stock code") column = "stockcode";
+                if (column != term || page.at("key") != intermediate.str(2)) return {};
+                result = nullptr;
+                paired = false;
+                continue;
+            }
+            const auto prior = sheetTotal(text);
+            if (prior.app.empty() || prior.fields.substr(prior.fields.find(',') + 1) != term ||
+                page.at("key") != prior.key) return {};
+            return "In Calc, sum " + prior.fields.substr(0, prior.fields.find(',')) +
+                   " for " + term + " " + m.str(2) + " in " + prior.title;
+        }
+        if (it->role == MessageRole::TOOL) {
+            if (result || it->name != "pc_app") return {};
+            result = &*it;
+        }
+        if (it->toolCalls.empty()) continue;
+        const auto& call = it->toolCalls.back();
+        if (paired || it->toolCalls.size() != 1 || !result || call.name != "pc_app" ||
+            call.id.empty() || result->toolCallId != call.id) return {};
+        const auto args = json::parse(call.arguments, nullptr, false);
+        if (!args.contains("operation") || args.at("operation") != "go_to_row") return {};
+        paired = true;
+    }
+    return {};
+}
+
 // Bind an explicit workbook and a decimal row or literal identifier. Never pass
 // an arbitrary cell formula, shortcut or model-selected location to the worker.
 SheetRow sheetRow(const std::string& request) {
@@ -868,15 +969,7 @@ SheetRow sheetRow(const std::string& request) {
         std::regex::icase);
     // Calc computes over the selected column. Only accept a literal heading
     // from the request, never a model-supplied range or spreadsheet formula.
-    // Bind the measure, matching column and literal independently. A model
-    // must never supply an address, formula or replacement identifier.
-    static const std::regex total(
-        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:(?:what is|what's|show me|calculate|find) (?:the )?)?(?:(?:net|total|sum|reconcile) (?:of )?(?:the )?([a-z][a-z0-9_]{0,30})|how many (units|pieces)(?: in total)?) (?:for|on|where) (?:the )?([a-z][a-z0-9_]{0,30}) (?:is |equals )?([a-z0-9][a-z0-9_-]{1,31}) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?$)",
-        std::regex::icase);
-    if (std::regex_match(text, m, total)) {
-        const auto field = m[3].matched ? "quantity" : m.str(2);
-        return {m.str(1), m.str(6), "", field + "," + m.str(4), m.str(5), "sum"};
-    }
+    if (const auto total = sheetTotal(text); !total.app.empty()) return total;
     static const std::regex extreme(
         R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's|which row has) (?:the )?(?:(largest|biggest) (?:single )?(?:return|cancellation) by (?:quantity|units)|(lowest|smallest|minimum|highest|largest|maximum) ([a-z][a-z0-9_]{0,30})) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:show me|include|tell me) (?:the )?invoice(?: number)?(?:,? (?:item )?description)? and (?:quantity|item|description)[.?!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
         std::regex::icase);
@@ -2288,8 +2381,8 @@ void GaiaAgent::registerTools() {
                 throw std::invalid_argument("Screen capture scope is set by the desktop harness.");
             if (primaryScreenRequest(turnRequest()) && (!desktopLookup_ || options_.scheduledDesktop))
                 throw std::invalid_argument("Screen images require an interactive desktop request.");
-            if (op == "go_to_row" || !sheetRow(turnRequest()).app.empty()) {
-                const auto row = sheetRow(turnRequest());
+            if (op == "go_to_row" || !sheetRow(sheetRequest()).app.empty()) {
+                const auto row = sheetRow(sheetRequest());
                 if (!desktopLookup_ || options_.scheduledDesktop || row.app.empty() ||
                     op != "go_to_row" || args.size() != 1 || !turnToolCalls().empty())
                     throw std::invalid_argument("Use go_to_row once for the requested workbook.");
@@ -2966,7 +3059,7 @@ void GaiaAgent::registerTools() {
                         params["_stay_nights"] = nights;
                 }
                 if (args.at("operation") == "go_to_row") {
-                    const auto row = sheetRow(turnRequest());
+                    const auto row = sheetRow(sheetRequest());
                     if (row.app.empty() || options_.scheduledDesktop)
                         throw std::invalid_argument("No interactive row request.");
                     params["operation"] = "controls";
@@ -4487,7 +4580,7 @@ std::string GaiaAgent::getSystemPrompt() const {
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app find once for the requested app. Report only verified running status. "
                    "A missing or ambiguous match is inconclusive.";
-        if (!sheetRow(turnRequest()).app.empty())
+        if (!sheetRow(sheetRequest()).app.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                    safety + "\nCall pc_app once with operation go_to_row. The harness verifies the requested row, identifier or column statistic in Calc.";
         if (const auto app = visualQuestionApp(turnRequest()); !app.empty())
@@ -5844,7 +5937,7 @@ json GaiaAgent::nativeToolSchemas() const {
         }
         return schemas;
     }
-    if (inspectDesktopOnly(turnRequest())) {
+    if (inspectDesktopOnly(sheetRequest())) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
@@ -5866,7 +5959,7 @@ json GaiaAgent::nativeToolSchemas() const {
                 fn["parameters"]["additionalProperties"] = false;
                 continue;
             }
-            if (!sheetRow(turnRequest()).app.empty()) {
+            if (!sheetRow(sheetRequest()).app.empty()) {
                 fn["description"] = "Verify the requested row or calculation in the named Calc workbook.";
                 auto& params = fn["parameters"];
                 params["properties"] = {{"operation", {{"type","string"}, {"enum", {"go_to_row"}}}}};
@@ -6148,18 +6241,18 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     const auto& error = result.at("error");
     if (error == "No unique visible window matches that title. Check the title or bring the document into view.")
         return "I couldn't identify one visible window with that title. Which window should I use?";
-    if (sheetRow(turnRequest()).statistic == "sum" && !desktopInputError(error) &&
+    if (sheetRow(sheetRequest()).statistic == "sum" && !desktopInputError(error) &&
         error != kWindowsPromptBlocked && !result.contains("hint")) {
         if (error == "Could not verify every search result." || error == "Too many separated matches.")
             return "I couldn't check every matching row in Calc, so I left out the total. Try a more specific identifier.";
         return "I couldn't verify an exact identifier and a whole number on every matching row. Check the headings and values in Calc.";
     }
-    if (!sheetRow(turnRequest()).statistic.empty() && !desktopInputError(error) &&
+    if (!sheetRow(sheetRequest()).statistic.empty() && !desktopInputError(error) &&
         error != kWindowsPromptBlocked && !result.contains("hint"))
         return "I couldn't verify the column summary against the matching rows in Calc. Check the selection and status bar.";
-    if (!sheetRow(turnRequest()).key.empty() && error == "Calc did not show verified search results.")
+    if (!sheetRow(sheetRequest()).key.empty() && error == "Calc did not show verified search results.")
         return "Calc did not show a results list. I couldn't confirm a match for that identifier.";
-    if (!sheetRow(turnRequest()).app.empty() && !desktopInputError(error) &&
+    if (!sheetRow(sheetRequest()).app.empty() && !desktopInputError(error) &&
         error != kWindowsPromptBlocked && !result.contains("hint"))
         return "I couldn't verify the requested spreadsheet row. Check the workbook and its address field.";
     if (error == "Repeated empty desktop lookup.")
@@ -6692,7 +6785,7 @@ std::string GaiaAgent::completedToolAnswer() const {
         return tabRouteAnswer(activeTabRoute(turnRequest(), *this), json::parse(last.output, nullptr, false));
     if (last.args.value("operation", "") == "go_to_row") {
         const auto page = json::parse(last.output, nullptr, false);
-        const auto row = sheetRow(turnRequest());
+        const auto row = sheetRow(sheetRequest());
         if (row.app.empty() || !page.is_object() || page.contains("error") ||
             page["confirmed"] != true || page["row"] != row.number ||
             (!row.key.empty() && page["key"] != row.key) ||
@@ -7102,6 +7195,7 @@ void GaiaAgent::onTurnStart() {
     // Re-select after tier and privacy switches. Search can expand this set until the next turn.
     // A user skill with the same name must never be implicitly executed as the built-in guide.
     const auto priorMessages = history();
+    sheetFollowUp_ = options_.scheduledDesktop ? std::string{} : sheetContinuation(turnRequest(), priorMessages);
     optionEditApp_ = options_.scheduledDesktop || inspectDesktopOnly(turnRequest())
         ? std::string{} : optionEditAfterRead(turnRequest(), priorMessages);
     const auto step = options_.scheduledDesktop ? WheelStep{} : wheelStep(turnRequest());
@@ -7131,7 +7225,7 @@ void GaiaAgent::onTurnStart() {
         else if (resume)
             route = previousManagedWindow(priorMessages) ? DesktopRoute::Flights : DesktopRoute::Native;
         else
-            route = desktopLookupRequest(turnRequest(), priorMessages,
+            route = desktopLookupRequest(sheetRequest(), priorMessages,
                 options_.webTools && tools().hasTool("web_fetch") && tools().isEnabled("web_fetch"));
     }
     flightLookup_ = route == DesktopRoute::Flights;
@@ -7149,7 +7243,7 @@ void GaiaAgent::onTurnStart() {
                               "mcp_gaia-computer_pc_set", "mcp_gaia-computer_pc_batch",
                               "mcp_gaia-computer_pc_wait", "search_tools", "read_tool_output"};
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
-            (!settingsSearch(turnRequest()).empty() || !activeTabRoute(turnRequest(), *this).steps.empty() ||
+            (!sheetFollowUp_.empty() || !settingsSearch(turnRequest()).empty() || !activeTabRoute(turnRequest(), *this).steps.empty() ||
              singleObjectMove(turnRequest()) || pointerInspection(turnRequest()) || !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
              (flightLookup_ && (comparisonMonth(turnRequest()) || !currentListingTrips().empty() || newDatedGrid(detail::lowerAscii(turnRequest())))) ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
@@ -12138,8 +12232,8 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         turnToolCalls().empty())
         return "No click occurred. Use controls with the requested visual label, then click the returned target once.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
-        !overviewApp(turnRequest()).empty())
-        return !sheetRow(turnRequest()).app.empty() ? "Call pc_app go_to_row once." :
+        (!sheetFollowUp_.empty() || !overviewApp(turnRequest()).empty()))
+        return !sheetRow(sheetRequest()).app.empty() ? "Call pc_app go_to_row once." :
                "No live image checked. Call pc_app controls once with " + imageQuery(turnRequest()) + ".";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         (!optionEditApp_.empty() || (inspectDesktopOnly(turnRequest()) &&
