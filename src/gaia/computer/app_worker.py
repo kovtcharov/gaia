@@ -1439,7 +1439,17 @@ class AppSession:
                         raise Refused("Choose a single editable desktop app window.")
                     row = request["_sheet_row"]
                     entry = Entry(
-                        "act", address, "go_to_row", None, None, False, restorable=False
+                        "act",
+                        address,
+                        (
+                            "filter_rows"
+                            if request.get("_sheet_stat") == "filter_rows"
+                            else "go_to_row"
+                        ),
+                        None,
+                        None,
+                        False,
+                        restorable=False,
                     )
                     self.listed.clear()
                     try:

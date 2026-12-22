@@ -2254,6 +2254,7 @@ class _Uia:
             U.UIA_IsKeyboardFocusablePropertyId,
             U.UIA_HasKeyboardFocusPropertyId,
             U.UIA_ToggleToggleStatePropertyId,
+            U.UIA_LegacyIAccessibleStatePropertyId,
             U.UIA_ValueValuePropertyId,
             U.UIA_ValueIsReadOnlyPropertyId,
             U.UIA_SelectionItemIsSelectedPropertyId,
@@ -2340,6 +2341,12 @@ class _Uia:
         }
         if TOGGLE in patterns:
             state["toggle"] = cached(U.UIA_ToggleToggleStatePropertyId)
+        elif ident.control_type == BUTTON and INVOKE in patterns:
+            # Some toolbars expose only Invoke plus MSAA pressed/checked
+            # bits. Ignore focus, hover, and unsupported property values.
+            legacy = cached(U.UIA_LegacyIAccessibleStatePropertyId)
+            if type(legacy) is int:
+                state["legacy_mark"] = legacy & 0x18
         if VALUE in patterns and not is_password:
             state["value"] = value
         if SELECT in patterns:
@@ -5754,6 +5761,7 @@ class ControlProvider(Provider):
     ) -> Dict[str, Any]:
         deadline = time.monotonic() + CONFIRM_SECONDS
         delay = 0.03
+        last_mark = None
         while True:
             try:
                 now = self._com(lambda ui: self._probe(ui, hwnd, gen, n, ident, action))
@@ -5777,6 +5785,29 @@ class ControlProvider(Provider):
                     "detail": f"{action} sent. Could not verify the result: {exc}",
                 }
             result = _judge(action, text, before, now)
+            if action == "click" and ident.control_type == BUTTON and delay >= 0.12:
+                # Wait past mouse-up and require two matching observations.
+                # A momentary press is not a latched toolbar button.
+                old = before.get("state", {}).get("legacy_mark")
+                state = now.get("state") or {}
+                mark = state.get("legacy_mark")
+                if (
+                    old is not None
+                    and mark is not None
+                    and bool(old) != bool(mark)
+                    and state.get("offscreen") is False
+                    and state.get("enabled") is True
+                    and self.win.foreground() == hwnd
+                ):
+                    if mark == last_mark:
+                        return {
+                            "confirmed": True,
+                            "control_changed": True,
+                            "now": "on" if mark else "off",
+                        }
+                    last_mark = mark
+                else:
+                    last_mark = None
             if (
                 result is None
                 and action == "click"

@@ -1233,6 +1233,13 @@ it('distinguishes verified menu clicks from expanding a section without printing
     expect(stepsSummary([{ ...row, desktopObservation: undefined }])).not.toContain('Opened a menu');
 });
 
+it('separates live filter progress from verified and failed results', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'filter_rows' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Filtering rows in Calc');
+    expect(stepsSummary([row])).toBe('Verified filtered rows in Calc');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the filter in Calc');
+});
+
 it('summarizes Calc lookups without exposing the workbook or claiming an unverified match', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'go_to_row', query: 'private.xlsx' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking spreadsheet rows in Calc');

@@ -480,6 +480,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: last.active ? t('activity.comparingWeekends') : toolRowText(last, t), urgent };
     const menu = menuProgress(desktopArgs(last.detail));
     if (menu) return { label: last.active ? t('activity.menuChoosing', menu) : toolRowText(last, t), urgent };
+    if (desktopArgs(last.detail).operation === 'filter_rows')
+        return { label: last.active ? t('activity.filteringSheet') : toolRowText(last, t), urgent };
     if (desktopArgs(last.detail).operation === 'go_to_row')
         return { label: last.active ? t('activity.checkingSheet') : toolRowText(last, t), urgent };
     if (desktopArgs(last.detail).operation === 'compose_slide')
@@ -623,6 +625,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         const menu = menuProgress(args);
         if (menu) return {
             label: ref('activity.menuChosen', menu), activeLabel: ref('activity.menuChoosing', menu),
+        };
+        if (args.operation === 'filter_rows') return {
+            label: ref('activity.filteredSheet'), activeLabel: ref('activity.filteringSheet'),
         };
         if (args.operation === 'go_to_row') return {
             label: ref('activity.checkedSheet'), activeLabel: ref('activity.checkingSheet'),
@@ -944,6 +949,9 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             return t(step.success
                 ? (documentTabPair(desktopArgs(step.detail)) ? 'activity.readTabs' : 'activity.readTab')
                 : 'activity.desktopStepsUnconfirmed');
+        if (desktopArgs(step.detail).operation === 'filter_rows' && !step.active && !step.skipped
+            && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
+            return t(step.success ? 'activity.filteredSheet' : 'activity.filterUnconfirmed');
         if (desktopArgs(step.detail).operation === 'go_to_row' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut) {
             if (step.success) return t('activity.checkedSheet');
@@ -1584,7 +1592,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);
     if (rows.length === 1 && rows[0].tool === 'pc_app'
-        && (['go_to_row', 'compose_slide', 'weekend_fares', 'month_fares'].includes(String(desktopArgs(rows[0].detail).operation ?? '')) || desktopOperation(rows[0].detail) === '_open'
+        && (['go_to_row', 'filter_rows', 'compose_slide', 'weekend_fares', 'month_fares'].includes(String(desktopArgs(rows[0].detail).operation ?? '')) || desktopOperation(rows[0].detail) === '_open'
             || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail) || menuProgress(desktopArgs(rows[0].detail))))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);
