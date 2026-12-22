@@ -128,8 +128,12 @@ def test_grouped_blank_count_verifies_headings_and_reports_truncation(monkeypatc
     scan.return_value = (100, 100, {f"Team{i}": 1 for i in range(100)})
     result = summary.blank_count(provider, info, "ID,Team")
     assert len(result) <= 400 and "more groups with blanks" in result
-    with pytest.raises(ComputerError, match="unique"):
+    with pytest.raises(ComputerError, match="unique grouping column"):
         summary.blank_count(provider, info, "ID,id")
+    with pytest.raises(ComputerError, match="unique grouping column"):
+        summary.blank_count(provider, info, "ID,Department")
+    with pytest.raises(ComputerError, match="unique column"):
+        summary.blank_count(provider, info, "Unknown,Team")
 
 
 @pytest.fixture

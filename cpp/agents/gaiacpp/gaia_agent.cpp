@@ -1078,9 +1078,22 @@ std::string priorSheetRequest(const std::string& content) {
 
 SheetRow sheetRow(const std::string& request);
 
+// Only retry a fresh column read after a known Calc lookup error. Names
+// still come from the user's messages. Never inherit a failed measurement,
+// a permission decision, or an interrupted action.
+bool retryableCalcRead(const json& page) {
+    if (!page.is_object() || page.size() != 2 || !page.contains("status") ||
+        page.at("status") != "error" || !page.contains("error")) return false;
+    const auto& error = page.at("error");
+    return error == "Cannot identify a unique column heading." ||
+           error == "Cannot identify a unique grouping column heading." ||
+           error == "Calc automation cannot identify this workbook window." ||
+           error == "Could not focus the spreadsheet." ||
+           error == "Cannot verify a group label for a blank cell.";
+}
+
 // A new literal key can continue a verified total. A request for the other
-// tied row can reuse only the immediately preceding verified tie. Never resolve a workbook
-// from model prose, a failed action, a stale turn or a different identifier.
+// tied row can reuse only the immediately preceding verified tie.
 std::string sheetContinuation(const std::string& request, const std::vector<Message>& history,
                               std::string& receipt) {
     static const std::regex other(
@@ -1111,7 +1124,19 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
         R"(^(?:(?:and|now) |(?:can|could|would) you |please )?(?:(?:by|(?:break (?:it|that|this) down|group (?:it|that|this)) by|for each) ([a-z][a-z0-9_]{0,30})|(?:what about |how about |same for |for )(?:the )?([a-z][a-z0-9_]{0,30}) column)[.?!]?$)",
         std::regex::icase);
     std::smatch blank;
-    const bool changeBlank = std::regex_match(request, blank, blankFollow);
+    const auto headingReply = [](const std::string& text) -> std::string {
+        static const std::regex heading(
+            R"(^(?:the )?([a-z][a-z0-9_]{0,30})(?: column)?[.!]?$)", std::regex::icase);
+        static const std::regex unrelated(
+            R"(^(?:yes|no|ok|okay|thanks|stop|cancel|pause|resume|skip|never|nevermind|quit|exit|help|undo|redo|retry|continue|close|open|save|send|delete|back|why|what|how|where|hello|hi)$)",
+            std::regex::icase);
+        std::smatch match;
+        if (text.size() > 44 || !std::regex_match(text, match, heading) ||
+            std::regex_match(match.str(1), unrelated)) return {};
+        return match.str(1);
+    };
+    std::string pending = headingReply(request);
+    const bool changeBlank = std::regex_match(request, blank, blankFollow) || !pending.empty();
     std::string grouping = blank.str(1), field = blank.str(2);
     if (!tied && !replaceKey && !replaceGroup && !total && !changeBlank) return {};
     static const std::regex nextTie(R"(\bnext tied\b)", std::regex::icase);
@@ -1126,22 +1151,36 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
         if (it->role == MessageRole::USER) {
             if (!paired || !result) return {};
             const auto page = json::parse(result->content, nullptr, false);
-            if (!page.is_object() || page.contains("error") || !page.contains("confirmed") ||
+            const bool freshRead = changeBlank && retryableCalcRead(page);
+            if (!freshRead && (!page.is_object() || page.contains("error") || !page.contains("confirmed") ||
                 page.at("confirmed") != true || !page.contains("key") ||
-                !page.contains("statistic")) return {};
+                !page.contains("statistic"))) return {};
             // A reviewed premature answer inserts a synthetic user message
             // before the verified call. Still require the original request.
             if (it->content == "[Check before finishing] Call pc_app go_to_row once.") continue;
             const auto text = priorSheetRequest(it->content);
             if (changeBlank) {
-                if (page.at("statistic") != "blank_count" || !page.at("key").is_null() ||
+                if (!freshRead && (page.at("statistic") != "blank_count" || !page.at("key").is_null() ||
                     !page.contains("row") || page.at("row") != "" || !page.contains("observation") ||
-                    !page.at("observation").is_string() || page.at("observation") == "") return {};
+                    !page.at("observation").is_string() || page.at("observation") == "")) return {};
+                // A short answer only fills the slot the immediately preceding
+                // desktop tool identified as missing, including in replayed turns.
+                if (!pending.empty()) {
+                    if (!freshRead) return {};
+                    const auto& error = page.at("error");
+                    if (error == "Cannot identify a unique column heading.") {
+                        if (field.empty()) field = pending;
+                    } else if (error == "Cannot identify a unique grouping column heading." ||
+                               error == "Cannot verify a group label for a blank cell.") {
+                        if (grouping.empty()) grouping = pending;
+                    } else return {};
+                }
                 // History is newest first. Never borrow a column from prose
                 // or skip over another task to find an earlier workbook.
-                if (text.size() <= 100 && std::regex_match(text, blank, blankFollow)) {
-                    if (grouping.empty()) grouping = blank.str(1);
-                    if (field.empty()) field = blank.str(2);
+                pending = headingReply(text);
+                if (!pending.empty() || (text.size() <= 100 && std::regex_match(text, blank, blankFollow))) {
+                    if (pending.empty() && grouping.empty()) grouping = blank.str(1);
+                    if (pending.empty() && field.empty()) field = blank.str(2);
                     result = nullptr;
                     paired = false;
                     continue;
@@ -6514,7 +6553,7 @@ void GaiaAgent::compactNativePrompt(json& messages) const {
         messages.erase(messages.begin() + 1, messages.end() - 1);
         if (!selectionFollowUp_.empty()) messages.back()["content"] = selectionFollowUp_;
         if (!sheetFollowUp_.empty())
-            messages.back()["content"] = turnRequest() + "\nVerified Calc scope: " + sheetFollowUp_;
+            messages.back()["content"] = turnRequest() + "\nRequested Calc scope: " + sheetFollowUp_;
         return;
     }
     if (flightLookup_ && !options_.scheduledDesktop &&
@@ -7325,6 +7364,12 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     }
     if (error == "No unique visible window matches that title. Check the title or bring the document into view.")
         return "I couldn't identify one visible window with that title. Which window should I use?";
+    if (error == "Cannot identify a unique column heading." && sheetRow(sheetRequest()).statistic == "blank_count")
+        return "I couldn't match the column to one visible heading in row 1. Which column should I check for blanks?";
+    if (error == "Cannot identify a unique grouping column heading." && sheetRow(sheetRequest()).statistic == "blank_count")
+        return "I couldn't match the grouping column in row 1. Which column should I group by?";
+    if (error == "Cannot verify a group label for a blank cell." && sheetRow(sheetRequest()).statistic == "blank_count")
+        return "Some rows with blanks don't have a readable group name. Which text column should I group by?";
     if (error == "Could not focus the spreadsheet." && !sheetRow(sheetRequest()).app.empty())
         return "I couldn't bring the spreadsheet into focus. Check Calc for an open dialog, then try again.";
     if (error == "Calc automation cannot identify this workbook window." &&
