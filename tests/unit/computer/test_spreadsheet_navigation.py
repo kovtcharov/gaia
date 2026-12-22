@@ -119,6 +119,17 @@ def test_grouped_filter_accepts_only_bounded_literal_text(monkeypatch, key):
         provider.focus_window.assert_not_called()
 
 
+def test_plain_status_requires_whole_cell_and_preserves_literal_identifiers():
+    cells = ["Data", "$B$2", "Open", "Data", "$B$3", "Reopened", "Data", "$B$4", "OPEN"]
+    args = (cells, ["3 results found"], "open")
+    assert sheet._matches(*args, target_column="B", fold_status=True) == (
+        "B",
+        ["2", "4"],
+    )
+    with pytest.raises(ComputerError, match="exact value"):
+        sheet._matches(*args, target_column="B")
+
+
 def test_substring_match_never_moves_focus():
     provider = Mock()
     provider._target_now.return_value = SimpleNamespace(
@@ -161,7 +172,13 @@ def test_named_fields_follow_verified_key(monkeypatch, case):
         "Row 59 \u2014 Case_ID 0012, Team East, Status Open."
     )
     find.assert_called_once_with(
-        None, None, "0012", target_column="B", include_sheet=True, bulk=False
+        None,
+        None,
+        "0012",
+        target_column="B",
+        include_sheet=True,
+        bulk=False,
+        fold_status=False,
     )
     read.assert_called_once_with(None, None, "selection", rows, labels, "Cases")
 
@@ -190,7 +207,9 @@ def test_most_rows_checks_entire_filtered_group(monkeypatch, case):
             summary.most_rows(*args)
         return
     answer = summary.most_rows(*args)
-    matched.assert_called_once_with(None, None, ["state", "team"], "Active", bulk=True)
+    matched.assert_called_once_with(
+        None, None, ["state", "team"], "Active", bulk=True, fold_status=False
+    )
     assert answer == (
         "East and West tie for first with 2 each out of 4 rows with State Active."
         if case == "tie"

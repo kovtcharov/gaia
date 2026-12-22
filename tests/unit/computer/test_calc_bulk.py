@@ -32,6 +32,24 @@ def test_grouped_query_uses_direct_scan_only_for_bound_window(monkeypatch, expos
     assert find.call_count == int(not exposed)
 
 
+def test_bulk_status_normalizes_case_only_for_conversational_queries(monkeypatch):
+    monkeypatch.setattr(bulk, "_last_row", lambda _: 4)
+    tab = Mock()
+    data = [
+        ["Status", "In Progress", "IN PROGRESS", "In Progress Later", "in progress"],
+        ["Team", "East", "West", "South", "East"],
+    ]
+
+    def read(col, start, right, end):
+        values = data[col][start : end + 1]
+        return SimpleNamespace(getDataArray=lambda: [(v,) for v in values])
+
+    tab.getCellRangeByPosition.side_effect = read
+    args = (tab, {"A": "Status", "B": "Team"}, "in progress", Mock())
+    assert bulk._read(*args) == {"East": 1}
+    assert bulk._read(*args, fold_status=True) == {"East": 2, "West": 1}
+
+
 def frame(handle):
     window = Mock()
     window.getWindowHandle.return_value = handle
@@ -133,7 +151,9 @@ def test_broad_search_counts_the_whole_column(monkeypatch):
     read = Mock(return_value={"West": 32000, "East": 9001})
     monkeypatch.setattr(bulk, "scan_columns", read)
     result = summary.most_rows(None, None, "team,status", "Closed")
-    read.assert_called_once_with(None, None, "Calls", columns, "Closed")
+    read.assert_called_once_with(
+        None, None, "Calls", columns, "Closed", fold_status=False
+    )
     assert result == "West leads with 32,000 of 41,001 rows with Status Closed."
 
 

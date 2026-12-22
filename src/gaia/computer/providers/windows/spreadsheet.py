@@ -414,7 +414,14 @@ def _complete_count(lines):
     return counts[0] if len(counts) == 1 else None
 
 
-def _matches(cells, lines, key, *, target_column=None):
+def matches_filter(value, key, fold_status):
+    """Conversational statuses ignore case. Explicit keys stay exact."""
+    if not isinstance(value, str):
+        raise ComputerError("Cannot verify a text filter value.")
+    return value.casefold() == key.casefold() if fold_status else value == key
+
+
+def _matches(cells, lines, key, *, target_column=None, fold_status=False):
     """Require agreement between the results footer and complete UIA records."""
     count = _complete_count(lines)
     if not count or not cells or len(cells) != 3 * count:
@@ -439,7 +446,9 @@ def _matches(cells, lines, key, *, target_column=None):
             raise ComputerError(
                 "The search did not resolve to one exact identifier column."
             )
-        if target_column is not None and (match[1] != target_column or value != key):
+        if target_column is not None and (
+            match[1] != target_column or not matches_filter(value, key, fold_status)
+        ):
             continue
         column = match[1]
         rows.append(match[2])
@@ -504,7 +513,7 @@ def _page_count(lines):
     return counts[0] if counts else None
 
 
-def _paged_matches(fetch, column, key, sheet_name):
+def _paged_matches(fetch, column, key, sheet_name, *, fold_status=False):
     """Recount within one column. Other columns may have matched the initial search."""
     first = 2
     expected = None
@@ -535,7 +544,7 @@ def _paged_matches(fetch, column, key, sheet_name):
             ):
                 raise ComputerError("Spreadsheet search left the verified range.")
             first = int(hit[2]) + 1
-            if value == key:
+            if matches_filter(value, key, fold_status):
                 matches.append(hit[2])
         if not total:
             if not matches:
@@ -723,7 +732,14 @@ def _range_results(provider, info, column, first, key):
 
 
 def _find_rows(
-    provider, info, key, *, target_column=None, include_sheet=False, bulk=False
+    provider,
+    info,
+    key,
+    *,
+    target_column=None,
+    include_sheet=False,
+    bulk=False,
+    fold_status=False,
 ):
     win, guard = provider.win, provider.input_guard
     hwnd = info.hwnd
@@ -814,8 +830,11 @@ def _find_rows(
             target_column,
             key,
             cells[0],
+            fold_status=fold_status,
         )
-    matched = _matches(cells, lines, key, target_column=target_column)
+    matched = _matches(
+        cells, lines, key, target_column=target_column, fold_status=fold_status
+    )
     return (*matched, cells[0]) if include_sheet else matched
 
 
@@ -862,7 +881,7 @@ def navigate(
                     and not re.fullmatch(
                         (
                             r"[A-Za-z0-9][A-Za-z0-9_ -]{0,30}[A-Za-z0-9_-]"
-                            if statistic == "most_rows"
+                            if statistic in ("most_rows", "most_status")
                             else r"[A-Za-z0-9][A-Za-z0-9_-]{1,31}"
                         ),
                         key,
@@ -873,7 +892,7 @@ def navigate(
         or not isinstance(fields, str)
         or len(fields) > 110
         or (
-            (prefix or statistic in ("sum", "most_rows"))
+            (prefix or statistic in ("sum", "most_rows", "most_status"))
             and (
                 key is None
                 or not re.fullmatch(
@@ -884,7 +903,7 @@ def navigate(
         or (
             statistic is not None
             and not prefix
-            and statistic not in ("sum", "most_rows")
+            and statistic not in ("sum", "most_rows", "most_status")
             and (
                 row
                 or key is not None
@@ -909,9 +928,13 @@ def navigate(
         from .sheet_summary import prefix_extreme
 
         return prefix_extreme(provider, info, statistic, fields, key, tie_id=tie_id)
-    if statistic == "most_rows":
+    if statistic in ("most_rows", "most_status"):
         from .sheet_summary import most_rows
 
+        if statistic == "most_status":
+            if not fields.endswith(",status"):
+                raise Refused("Choose a status column.")
+            return most_rows(provider, info, fields, key, fold_status=True)
         return most_rows(provider, info, fields, key)
     if statistic == "sum":
         from .sheet_summary import reconcile
