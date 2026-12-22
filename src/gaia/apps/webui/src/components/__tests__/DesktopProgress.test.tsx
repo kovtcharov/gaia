@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest';
 import { DesktopProgress } from '../DesktopProgress';
 import { AgentActivity, stepsSummary as transcriptSummary, type ActivityRow } from '../AgentActivity';
-import { consolidateSteps, desktopProgress, stepsSummary } from '../../utils/agentActivity.core';
+import { consolidateSteps, desktopProgress, stepsSummary, toolRowText as desktopToolText } from '../../utils/agentActivity.core';
 import { toolResultUpdates } from '../../utils/toolEvents';
 import type { StreamEvent } from '../../types/stream';
 
@@ -30,6 +30,15 @@ it('summarizes confirmed font choices without echoing an option or hiding unrela
     }) };
     const done = 'Set the font in LibreOffice Writer';
     expect(transcriptSummary([read, select])).toBe(done);
+    const single = { ...select, detail: JSON.stringify({
+        app: 'LibreOffice Writer', query: 'font', operation: 'select', value: 'Private',
+    }) };
+    expect(transcriptSummary([single])).toBe(done);
+    expect(desktopToolText(single)).toBe(done);
+    expect(desktopToolText({ ...single, success: false })).not.toBe(done);
+    expect(desktopToolText({ ...single, active: true })).toBe('Selecting a font in LibreOffice Writer');
+    expect(transcriptSummary([{ ...single, success: false }])).not.toBe(done);
+    expect(transcriptSummary([{ ...single, detail: single.detail.replace('font', 'unknown') }])).not.toBe(done);
     expect(transcriptSummary([{ ...read, detail: read.detail.replace('LibreOffice Writer', 'LibreOffice') }, select])).toBe(done);
     expect(stepsSummary([{ ...read, detail: read.detail.replace('Font', 'File') }, select])).not.toBe(done);
     expect(desktopProgress([read, { ...select, active: true }], false)?.label)

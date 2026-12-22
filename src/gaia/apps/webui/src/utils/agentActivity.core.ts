@@ -438,10 +438,12 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
 }
 
 // Keep option values and arbitrary control names out of the transcript.
-function fontSelectionApp(row: ActivityRow) {
+function fontSelectionApp(row: AgentStep) {
     const args = desktopArgs(row.detail);
-    if (args.operation !== 'select' || typeof args.value !== 'string' || !args.value
-        || typeof args.control !== 'string' || !/^Font(?: Name)?(?: :)? \[[0-9a-f]{12}\]$/i.test(args.control)) return;
+    if (args.operation !== 'select' || typeof args.value !== 'string' || !args.value) return;
+    if (args.control === undefined) {
+        if (typeof args.query !== 'string' || !/^font(?: name)?$/i.test(args.query)) return;
+    } else if (typeof args.control !== 'string' || !/^Font(?: Name)?(?: :)? \[[0-9a-f]{12}\]$/i.test(args.control)) return;
     return knownApp(args.app);
 }
 
@@ -920,6 +922,11 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         if (desktopRoute(step.detail) && step.success === false && !step.active &&
             !step.skipped && !step.declined && !step.refused && !step.timedOut && !step.autoDeclined)
             return t('activity.desktopStepsUnconfirmed');
+        const fontApp = fontSelectionApp(step);
+        if (fontApp && !step.skipped && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut) {
+            if (step.active) return t('activity.selectingFont', { app: fontApp });
+            if (step.success) return t('activity.selectedFont', { app: fontApp });
+        }
         // A single completed tool row bypasses the grouped summary.
         if (step.success === true && !step.active && !step.skipped && !step.declined
             && !step.refused && !step.timedOut && !step.autoDeclined) {

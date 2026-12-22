@@ -7,7 +7,7 @@ from typing import NamedTuple, Optional
 
 from gaia.computer.errors import Refused, UserInterrupted
 
-from .controls import EDIT, VALUE, _wait_for_preview
+from .controls import EDIT, LISTITEM, VALUE, _wait_for_preview
 
 
 class DropdownState(NamedTuple):
@@ -63,12 +63,41 @@ def inspect(ui, combo, name):
     return DropdownState(value, button, _box(listing))
 
 
-def label_point(lines, scaled, bounds, text):
+def _neighbors(ui, combo, text):
+    """Get the names surrounding a single accessible item, never its coordinates."""
+    lists = _children(ui, combo, 50008)
+    if lists.Length != 1:
+        return None
+    listing = lists.GetElement(0)
+    items = listing.FindAll(
+        ui.U.TreeScope_Children,
+        ui.auto.CreatePropertyConditionEx(ui.U.UIA_NamePropertyId, text, 1),
+    )
+    if items.Length != 1:
+        return None
+    item = items.GetElement(0)
+    walker = ui.auto.ControlViewWalker
+    rows = (
+        walker.GetPreviousSiblingElement(item),
+        item,
+        walker.GetNextSiblingElement(item),
+    )
+    if not item.CurrentIsEnabled or any(
+        not row or row.CurrentControlType != LISTITEM for row in rows
+    ):
+        return None
+    names = tuple(str(row.CurrentName or "").casefold() for row in rows)
+    if not all(names) or len(set(names)) != 3 or names[1] != text.casefold():
+        return None
+    return names
+
+
+def label_point(lines, scaled, bounds, text, neighbors=None):
     """OCR coordinates are relative to the resized popup, not the desktop."""
     left, top, right, bottom = bounds
     width, height = scaled
     matches = []
-    for line in lines:
+    for i, line in enumerate(lines):
         if not line or " ".join(word for word, _ in line).casefold() != text.casefold():
             continue
         first = line[0][1]
@@ -77,11 +106,23 @@ def label_point(lines, scaled, bounds, text):
         x = round(left + (first.x + first.width / 2) * (right - left) / width)
         y = round(top + (first.y + first.height / 2) * (bottom - top) / height)
         if left + 2 < x < right - 2 and top + 2 < y < bottom - 2:
-            matches.append((x, y))
-    return matches[0] if len(matches) == 1 else None
+            matches.append((i, (x, y)))
+    # A recent-items section can repeat the same entry in the body of
+    # the list. Require one accessible item and exactly one matching trio.
+    if len(matches) > 1 and neighbors:
+        trio = neighbors()
+        if not trio:
+            return None
+        labels = tuple(" ".join(w for w, _ in line).casefold() for line in lines)
+        matches = [
+            (i, point)
+            for i, point in matches
+            if i > 0 and labels[i - 1 : i + 2] == trio
+        ]
+    return matches[0][1] if len(matches) == 1 else None
 
 
-def visible_option(win, hwnd, bounds, text):
+def visible_option(win, hwnd, bounds, text, neighbors=None):
     # Some accessibility bridges omit recent entries and report every row
     # several positions too high. Only target text on the actual popup.
     from . import visual
@@ -103,7 +144,21 @@ def visible_option(win, hwnd, bounds, text):
         raise Refused("The dropdown list moved.")
     lines, scaled = visual._lines(image)
     labels = tuple(" ".join(w for w, _ in line).casefold() for line in lines)
-    return popup, label_point(lines, scaled, bounds, text), labels
+    return popup, label_point(lines, scaled, bounds, text, neighbors), labels
+
+
+def _initial_direction(labels, text):
+    """Use order only to prioritize the search, never to authorize a click."""
+    # Recent choices and secondary scripts can interrupt a sorted list.
+    # Prefer upward only when several readable entries support that guess.
+    words = [s for s in labels if s and s[0].isascii() and s[0].isalpha()]
+    if len(words) >= 4 and text and text[0].isascii() and text[0].isalpha():
+        ordered = sum(a <= b for a, b in zip(words, words[1:]))
+        # Ignore a few outliers on long pages (OCR noise or pinned choices).
+        lower = sorted(words)[len(words) // 8]
+        if ordered * 4 >= 3 * (len(words) - 1) and text.casefold() < lower:
+            return "up"
+    return "down"
 
 
 def select(provider, hwnd, gen, n, ident, text, risk, guard):
@@ -118,7 +173,7 @@ def select(provider, hwnd, gen, n, ident, text, risk, guard):
     def check_marker():
         provider.input_guard.check_since(marker)
 
-    def read(ui):
+    def read(ui, siblings=False):
         el, live, state = provider._fresh_or_refuse(
             ui, hwnd, gen, n, ident, "select", risk
         )
@@ -128,7 +183,13 @@ def select(provider, hwnd, gen, n, ident, text, risk, guard):
             or state.get("offscreen")
         ):
             raise Refused("The dropdown moved or is unavailable.")
+        if siblings:
+            return _neighbors(ui, el, text)
         return inspect(ui, el, live.name)
+
+    def neighbors():
+        check()
+        return provider._com(lambda ui: read(ui, siblings=True))
 
     def current():
         check()
@@ -141,7 +202,9 @@ def select(provider, hwnd, gen, n, ident, text, risk, guard):
         _wait_for_preview(provider._pointer.show(*point, marker, label=label))
         if current() != snapshot:
             raise Refused("The dropdown changed during the preview.")
-        if popup and visible_option(win, hwnd, snapshot.bounds, text)[:2] != (
+        if popup and visible_option(win, hwnd, snapshot.bounds, text, neighbors)[
+            :2
+        ] != (
             popup,
             point,
         ):
@@ -173,29 +236,37 @@ def select(provider, hwnd, gen, n, ident, text, risk, guard):
     if state.bounds:
         from .scroll import wheel
 
-        popup, point, labels = visible_option(win, hwnd, state.bounds, text)
+        popup, point, labels = visible_option(win, hwnd, state.bounds, text, neighbors)
         l, t, r, b = state.bounds
         aim = ((l + r) // 2, (t + b) // 2)
+        direction = _initial_direction(labels, text)
+        reversed_once = False
         seen = set()
         deadline = time.monotonic() + 6
         while (
             not point
             and labels
             and text.casefold() not in labels
-            and labels not in seen
-            and len(seen) < 16
+            and len(seen) < 24
             and time.monotonic() < deadline
         ):
             if not seen:
                 _wait_for_preview(provider._pointer.show(*aim, marker, label="Scroll"))
-            seen.add(labels)
+            # A dropdown may have opened midway through its list. Revisit
+            # pages in the opposite direction, but never bounce indefinitely.
+            if (direction, labels) in seen:
+                if reversed_once:
+                    break
+                reversed_once = True
+                direction = "up" if direction == "down" else "down"
+            seen.add((direction, labels))
             if current() != state:
                 raise Refused("The dropdown changed before scrolling.")
             marker = wheel(
                 win,
                 hwnd,
                 aim,
-                "down",
+                direction,
                 check,
                 popup=popup,
                 notches=max(1, min(6, len(labels) // 4)),
@@ -204,7 +275,9 @@ def select(provider, hwnd, gen, n, ident, text, risk, guard):
             check = check_marker
             if current() != state:
                 raise Refused("The dropdown changed while scrolling.")
-            owner, point, labels = visible_option(win, hwnd, state.bounds, text)
+            owner, point, labels = visible_option(
+                win, hwnd, state.bounds, text, neighbors
+            )
             if owner != popup:
                 raise Refused("The dropdown list changed.")
         if not point:

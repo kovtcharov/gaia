@@ -2820,16 +2820,13 @@ void GaiaAgent::registerTools() {
                     args["app"] = dropdownApp;
                     args["query"] = dropdownField;
                 } else if (op == "select") {
-                    const auto& calls = turnToolCalls();
-                    if (calls.empty() || !calls.back().succeeded || calls.back().name != "pc_app" ||
-                        calls.back().args.value("operation", "") != "controls")
-                        throw std::invalid_argument("Inspect the requested dropdown first.");
-                    const auto page = json::parse(calls.back().output, nullptr, false);
-                    const auto target = exactDropdown(page, dropdownField);
-                    if (target.empty()) throw std::invalid_argument("No unique matching dropdown.");
-                    args["app"] = page.at("app");
-                    args["control"] = target;
-                    args["value"] = option;
+                    for (const auto& prior : turnToolCalls()) {
+                        if (prior.name == "pc_app" && prior.args.value("operation", "") == "select")
+                            throw std::invalid_argument("Check the result before repeating a selection.");
+                    }
+                    // No model-supplied address may survive into the worker.
+                    return json{{"operation","select"}, {"app",dropdownApp},
+                                {"query",dropdownField}, {"value",option}};
                 } else {
                     throw std::invalid_argument("Inspect the named dropdown and select the exact option only.");
                 }
@@ -3588,6 +3585,24 @@ void GaiaAgent::registerTools() {
                 {
                     std::lock_guard<std::mutex> turnLock(turnListingMu_);
                     params["_turn"] = turnCount_;
+                }
+                if (desktopLookup_ && !options_.scheduledDesktop && args.at("operation") == "select") {
+                    std::string option, appName, field;
+                    if (namedDropdownRequest(turnRequest(), &option, &appName, &field)) {
+                        // One approved action, two worker calls. Bind only the
+                        // complete listing obtained inside this dispatch.
+                        const auto page = dispatchApp({{"operation","controls"}, {"app",appName},
+                                                       {"query",field}, {"_turn",params.at("_turn")}});
+                        if (page.contains("error")) return page;
+                        const auto target = exactDropdown(page, field);
+                        if (target.empty() || !page.contains("app") || !page["app"].is_string() ||
+                            page.contains("unconfirmed_change"))
+                            return {{"status","error"}, {"error","No unique matching dropdown."}};
+                        if (isCancelled() || options_.unattended || (unattendedCheck_ && unattendedCheck_()))
+                            return {{"status","error"}, {"error","Stopped before desktop dispatch."}};
+                        return dispatchApp({{"operation","select"}, {"app",page.at("app")},
+                                            {"control",target}, {"value",option}, {"_turn",params.at("_turn")}});
+                    }
                 }
                 if (desktopLookup_ && !options_.scheduledDesktop && args.at("operation") == "click") {
                     if (const auto doc = documentTab(turnRequest()); !doc.title.empty()) {
@@ -4986,10 +5001,9 @@ std::string GaiaAgent::getSystemPrompt() const {
         if (!options_.scheduledDesktop) {
             if (namedDropdownRequest(request)) {
                 return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
-                    safety + "\nUse only pc_app. Open only if requested, then use controls with the app and field label "
-                    "in query. For one matching combo box offering select, copy the returned app and control addresses "
-                    "and use select with the requested option in value. Never type or expand. A confirmed now value "
-                    "is the readback. Report only that value and stop. If missing or uncertain, explain and stop.";
+                    safety + "\nUse only pc_app. Open only if requested. Call select once with the app name, "
+                    "field label in query and exact option in value. GAIA finds the live dropdown and checks the "
+                    "result. Never reuse a control address, type or expand. On error stop.";
             }
             const auto doc = documentPointerScope(turnRequest());
             if (!doc.first.empty()) {
@@ -6311,27 +6325,26 @@ bool continuingFlightGrid(const std::string& request, const std::vector<Message>
 
 json GaiaAgent::nativeToolSchemas() const {
     auto schemas = Agent::nativeToolSchemas();
-    std::string dropdownOption;
-    if (desktopLookup_ && !options_.scheduledDesktop && namedDropdownRequest(turnRequest(), &dropdownOption)) {
+    std::string dropdownOption, dropdownApp, dropdownField;
+    if (desktopLookup_ && !options_.scheduledDesktop &&
+        namedDropdownRequest(turnRequest(), &dropdownOption, &dropdownApp, &dropdownField)) {
+        const bool launch = turnToolCalls().empty() && opensDropdownApp(turnRequest());
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
-            const bool launch = opensDropdownApp(turnRequest()) &&
-                                turnToolCalls().empty();
-            fn["description"] = launch ? "Open the requested desktop app by exact name." :
-                "Inspect one field with controls. Select only a listed combo box by its full address.";
             auto& params = fn["parameters"];
-            params["properties"] = {
-                {"operation", {{"type","string"}, {"enum",launch ? json::array({"open"}) : json::array({"controls","select"})}}},
-                {"query", {{"type","string"}, {"description",launch ? "Exact app name" : "Field label for controls"}}}};
+            const auto fixed = [](const std::string& value) {
+                return json{{"type", "string"}, {"enum", {value}}};
+            };
             if (launch) {
+                fn["description"] = "Open the requested desktop app by exact name.";
+                params["properties"] = {{"operation",fixed("open")}, {"query",fixed(dropdownApp)}};
                 params["required"] = {"operation","query"};
             } else {
-                auto& fields = params["properties"];
-                fields["app"] = {{"type","string"}, {"description","App name for controls, returned app: address for select"}};
-                fields["control"] = {{"type","string"}, {"description","For select, full reference with brackets"}};
-                fields["value"] = {{"type","string"}, {"enum",{dropdownOption}}};
-                params["required"] = {"operation","app"};
+                fn["description"] = "Find the exact dropdown, select the named option and verify its value.";
+                params["properties"] = {{"operation",fixed("select")}, {"app",fixed(dropdownApp)},
+                                        {"query",fixed(dropdownField)}, {"value",fixed(dropdownOption)}};
+                params["required"] = {"operation","app","query","value"};
             }
             return json::array({schema});
         }
@@ -6824,7 +6837,7 @@ json GaiaAgent::currentListingTrips() const {
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
-    if (error == "Argument validation failed: No unique matching dropdown." && namedDropdownRequest(turnRequest()))
+    if (error == "No unique matching dropdown." && namedDropdownRequest(turnRequest()))
         return "I couldn't identify a single matching dropdown. I left the selection unchanged.";
     if (error == "No unique visible option in this dropdown." && namedDropdownRequest(turnRequest()))
         return "I couldn't see one exact match in the dropdown. I left the selection unchanged.";
