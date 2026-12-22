@@ -998,6 +998,42 @@ TEST(ComputerUseAgentTest, NamedTabRequiresUniqueLiveOwnerAndSelectionReceipt) {
     }
 }
 
+TEST(ComputerUseAgentTest, ImageIconInfersOnlyToolLocation) {
+    for (const std::string name : {"left sidebar move", "right sidebar move", "top toolbar move",
+                                   "left sidebar move all", "tool palette move", "bottom toolbar move"}) {
+        const auto ref = name + " [abcdef123456]";
+        const json row = {{"address", ref}, {"name", name}, {"actions", {"click"}},
+            {"properties", {{"app", "editor"}, {"source", "window image"}, {"role", "visual icon"}, {"enabled", true}}}};
+        int calls = 0;
+        auto result = clickWindowLabel("Editor", "tool palette move", [&](const json& step) -> json {
+            if (++calls == 1) {
+                EXPECT_EQ(step.at("query"), "visual icon tool palette move");
+                return {{"app", "app:editor"}, {"total", 1}, {"results", json::array({row})}};
+            }
+            EXPECT_EQ(step.at("control"), ref);
+            return {{"action", "click"}, {"confirmed", true}, {"address", ref}};
+        }, true);
+        const bool valid = name == "left sidebar move" || name == "right sidebar move" || name == "top toolbar move";
+        EXPECT_EQ(calls, valid ? 2 : 1);
+        EXPECT_EQ(result.value("confirmed", false), valid);
+    }
+}
+
+TEST(ComputerUseAgentTest, ImageIconDoesNotToggleAnActiveToolOff) {
+    const json row = {{"address", "top toolbar pencil [abcdef123456]"}, {"name", "top toolbar pencil"},
+        {"actions", json::array()}, {"properties", {{"app", "mspaint"}, {"source", "window image"},
+            {"role", "visual icon"}, {"enabled", true}, {"selected", true}}}};
+    int calls = 0;
+    auto result = clickWindowLabel("Paint", "tool palette pencil", [&](const json& step) -> json {
+        ++calls;
+        EXPECT_EQ(step.at("operation"), "controls");
+        return {{"app", "app:mspaint"}, {"total", 1}, {"results", json::array({row})}};
+    }, true);
+    EXPECT_EQ(calls, 1);
+    EXPECT_EQ(result.at("already_selected"), true);
+    EXPECT_EQ(result.at("palette_tool"), "pencil");
+}
+
 TEST(ComputerUseAgentTest, ImageIconChecksTargetAndReadsPaneWithoutRepeatingInput) {
     const std::string ref = "navigation menu [abcdef123456]";
     const json row = {{"address", ref}, {"name", "navigation menu"}, {"actions", {"click"}},

@@ -3622,6 +3622,13 @@ class ControlProvider(Provider):
         if icon:
             from gaia.computer.providers.windows import icons
 
+            approved = (
+                self.input_guard and getattr(self, "toolbar_request", None) == query
+            )
+            auto = query.startswith("tool palette ")
+            if auto and not approved:
+                return None
+            requested = query
             # A cold vision read can outlast an entire window transition.
             # Recheck ownership and the predicted crop before offering a
             # control. Only discovery can retry, never an approved click.
@@ -3629,11 +3636,12 @@ class ControlProvider(Provider):
                 peer = ()
                 needs_tooltip = False
                 button = None
-                if (
-                    query.startswith("top toolbar ")
-                    and self.input_guard
-                    and getattr(self, "toolbar_request", None) == query
-                ):
+                if auto:
+                    # A horizontal toolbar needs an accessible button as an
+                    # independent anchor when no vertical palette is visible.
+                    region = icons.palette_region(frame) or "top toolbar "
+                    query = region + requested.removeprefix("tool palette ")
+                if query.startswith("top toolbar ") and approved:
                     from . import toolbar
 
                     button = self._com(
@@ -3648,13 +3656,12 @@ class ControlProvider(Provider):
                             lambda reader: toolbar.peer_names(reader, info.hwnd, rect)
                         )
                         toolbar.verify_icon(frame, origin, query, rect, names)
+                    elif auto and query.startswith("top toolbar "):
+                        return None
                     else:
                         rect = icons.locate(frame, origin, query)
                 except icons.NeedsTooltip as pending:
-                    if (
-                        not self.input_guard
-                        or getattr(self, "toolbar_request", None) != query
-                    ):
+                    if not approved:
                         raise
                     rect = pending.rect
                     needs_tooltip = True
@@ -3688,6 +3695,17 @@ class ControlProvider(Provider):
                         "The icon kept changing during the visual check. Did not click."
                     )
                 frame, origin = fresh, position
+            # Selecting an active tool must not toggle it off. Distinguish
+            # selection intent from an explicit request to click the button.
+            selected = False
+            if auto and button:
+                selected = button[1] == 1
+            elif auto:
+                column = icons.sidebar_column(fresh, position, rect, query)
+                if column and column[1] == column[-1]:
+                    selected = not needs_tooltip or bool(
+                        icons.tooltip_heading(fresh, position, rect, query)
+                    )
             return Identity(
                 name=query,
                 rect=rect,
@@ -3696,7 +3714,8 @@ class ControlProvider(Provider):
                 toolbar_button=button[:2] if button else (),
                 needs_tooltip=needs_tooltip,
                 visual=True,
-                standalone=True,
+                visual_selected=selected,
+                standalone=not selected,
                 icon_pixels=pixels,
                 visual_frame=(*origin, *frame.size),
                 window_region=self._window_region(rect, origin, frame.size),
@@ -4563,7 +4582,11 @@ class ControlProvider(Provider):
 
                 if (*ident.toolbar_group, live.rect) not in toolbar.groups(ui, hwnd):
                     raise Refused("The toolbar group changed. Did not click.")
-            if icons.fingerprint(frame, origin, live.rect) != ident.icon_pixels:
+            pixels = icons.fingerprint(frame, origin, live.rect)
+            if pixels != ident.icon_pixels and not (
+                ident.toolbar_button
+                and icons.toggle_pixels_match(ident.icon_pixels, pixels)
+            ):
                 raise NotFound(ident.name, "Icon changed or moved. Find it again.")
             return None, live, {"enabled": True}
         if ident.visual:

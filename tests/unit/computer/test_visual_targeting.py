@@ -101,6 +101,67 @@ def test_sidebar_phrase_requires_exact_tooltip_and_single_model_read(
     ocr.assert_not_called()
 
 
+def test_verified_toggle_tolerates_only_sparse_one_level_rounding():
+    baseline = bytes([120] * 576)
+    assert icons.toggle_pixels_match(baseline, bytes([121, 119, 121]) + baseline[3:])
+    assert not icons.toggle_pixels_match(baseline, bytes([122]) + baseline[1:])
+    assert not icons.toggle_pixels_match(baseline, bytes([119] * 25) + baseline[25:])
+    assert not icons.toggle_pixels_match(baseline, baseline[1:])
+
+
+def test_palette_discovers_either_edge_and_refuses_two_columns():
+    image = _sidebar_fixture([1])
+    assert icons.palette_region(image) == "left sidebar "
+    right = _sidebar_fixture([2], 675)
+    assert icons.palette_region(right) == "right sidebar "
+    assert icons.palette_region(_sidebar_fixture([])) is None
+    assert icons.palette_region(image.crop((0, 0, 100, 410))) is None
+    image.paste(right.crop((600, 0, 720, 410)), (600, 0))
+    with pytest.raises(ComputerError, match="Too many similar"):
+        icons.palette_region(image)
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("approved", [True, False])
+def test_palette_binds_inferred_side_to_approved_tool(monkeypatch, side, approved):
+    from gaia.computer.providers.windows import controls
+
+    info = SimpleNamespace(hwnd=10, class_name="Editor")
+    provider = Mock()
+    provider.toolbar_request = "tool palette move" if approved else "tool palette zoom"
+    image = _sidebar_fixture([1], 13 if side == "left" else 675)
+    provider._capture_window.return_value = (image, (-800, 10), Mock())
+    reader = Mock(side_effect=["3", "Move"])
+    monkeypatch.setattr(icons, "_read_image", reader)
+    found = controls.ControlProvider._visual_match(
+        provider, info, "tool palette move", icon=True
+    )
+    if approved:
+        assert found.name == side + " sidebar move"
+        assert found.centre()[0] == (-771 if side == "left" else -109)
+        assert reader.call_count == 2
+    else:
+        assert found is None
+        reader.assert_not_called()
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_palette_select_is_idempotent_but_explicit_click_stays_actionable(
+    monkeypatch, auto
+):
+    from gaia.computer.providers.windows import controls
+
+    query = "tool palette move" if auto else "left sidebar move"
+    provider = Mock()
+    provider.toolbar_request = query
+    info = SimpleNamespace(hwnd=10, class_name="Editor")
+    provider._capture_window.return_value = (_sidebar_fixture([2]), (0, 0), Mock())
+    monkeypatch.setattr(icons, "_read_image", Mock(side_effect=["3", "Move"]))
+    found = controls.ControlProvider._visual_match(provider, info, query, icon=True)
+    assert found.visual_selected is auto
+    assert found.actions == ([] if auto else ["click"])
+
+
 def test_sidebar_keeps_short_final_face_when_active_row_changes():
     receipts = []
     for selected in (1, 2):

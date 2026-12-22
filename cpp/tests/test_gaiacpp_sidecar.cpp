@@ -7382,6 +7382,38 @@ TEST_F(GaiacppSidecar, DesktopLookupImageIconBindsUserRegionAndApp) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageIconToolSelectionLeavesLocationToWorker) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "palette"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"Switch to the move tool in Blender.", "move"},
+        {"In Studio Editor, select the Select Box tool.", "select box"},
+        {"Can you choose the rotate tool in Studio Editor?", "rotate"},
+        {"In Studio Editor pick the brush tool.", "brush"},
+        {"Switch to the move tool in Blender and save.", ""},
+        {"Select the pen tool in Studio Editor only if available.", ""},
+        {"Choose the rotate or scale tool in Blender.", ""},
+        {"Switch to the move tool in Blender twice.", ""},
+        {"In Studio Editor, do not select the pen tool.", ""},
+    };
+    int i = 0;
+    for (const auto& [prompt, label] : cases) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("palette-" + std::to_string(++i), prompt, opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto tools = modelRequests().back().at("tools");
+        if (label.empty()) {
+            EXPECT_EQ(tools.dump().find("visual icon tool palette "), std::string::npos) << prompt;
+            continue;
+        }
+        ASSERT_EQ(tools.size(), 1u) << prompt;
+        const auto& props = tools.front().at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("app").at("enum"), json::array({i == 1 ? "Blender" : "Studio Editor"}));
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"click"}));
+        EXPECT_EQ(props.at("query").at("enum"), json::array({"visual icon tool palette " + label}));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupImageDocumentTabReadsOnce) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
@@ -7585,6 +7617,34 @@ TEST_F(GaiacppSidecar, DesktopLookupImageToolbarSelectionReportsBothSteps) {
     auto final = run.waitType("final");
     ASSERT_TRUE(final);
     EXPECT_NE(final->value("answer", "").find("opened the collapsed toolbar in Paint and selected the eraser tool"), std::string::npos) << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupImageIconInferredPaletteAnswersOnce) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_operation":{
+            "controls":{"app":"app:mspaint","total":1,"results":[{
+                "name":"top toolbar eraser","address":"top toolbar eraser [abcdef123456]",
+                "properties":{"app":"mspaint","enabled":true,"source":"window image","role":"visual icon"},
+                "actions":["click"]}]},
+            "click":{"confirmed":true,"action":"click","address":"top toolbar eraser [abcdef123456]",
+                     "now":"on"}}})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "icon-veto"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Paint"},
+                                                   {"query", "visual icon tool palette eraser"}}));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("icon-veto",
+        "Choose the eraser tool in Paint.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("icon-veto", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("selected the eraser tool in Paint"), std::string::npos) << run.describe();
     ASSERT_EQ(modelRequests().size(), 1u);
 }
 

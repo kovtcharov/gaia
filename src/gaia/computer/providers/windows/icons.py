@@ -192,6 +192,19 @@ def fingerprint(image, origin, rect, *, observing=False):
     return crop.resize((24, 24)).tobytes()
 
 
+def toggle_pixels_match(before: bytes, after: bytes) -> bool:
+    """Allow sparse rounding noise only after a matching UIA toggle receipt."""
+    if len(before) != 576 or len(after) != 576:
+        return False
+    changed = 0
+    for a, b in zip(before, after):
+        if a != b:
+            changed += 1
+            if abs(a - b) > 1 or changed > 24:
+                return False
+    return True
+
+
 def changed_glyph(before: bytes, after: bytes) -> bool:
     """Require a replacement shape, not a hover tint or focus ring.
 
@@ -523,6 +536,21 @@ def _column_target(image, column, description):
     ):
         raise NeedsTooltip(button)
     return button
+
+
+def palette_region(image):
+    """Find one visible tool strip without guessing an application layout."""
+    if image.width < 336:
+        return None
+    left = _column(image)
+    right = _column(image, True)
+    if left and right:
+        raise ComputerError("Too many similar icon candidates to distinguish.")
+    if left:
+        return "left sidebar "
+    if right:
+        return "right sidebar "
+    return None
 
 
 def sidebar_column(image, origin, rect, name):

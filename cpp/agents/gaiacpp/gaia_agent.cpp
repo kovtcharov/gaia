@@ -1723,6 +1723,25 @@ std::pair<std::string, std::string> regionalIcon(const std::string& request) {
         R"(\b(and|or|then|not|except|never|instead|click|press|type|only|without|if|unless|this|that|window|screenshot|image)\b)", std::regex::icase);
     const auto text = detail::trim(request);
     std::smatch m;
+    // A request to choose a tool does not specify where its palette lives.
+    // Keep the app and name fixed. The worker resolves the layout from pixels.
+    static const std::string choose =
+        R"((?:switch to|select|choose|pick|activate) (?:the )?([a-z0-9][a-z0-9-]{0,19}(?: [a-z0-9][a-z0-9-]{0,19}){0,3}) tool)";
+    static const std::regex toolFirst(lead + choose + " in " + app + "[.?!]?$", std::regex::icase);
+    static const std::regex toolLast(lead + "in " + app + ",? (?:please )?" + choose + "[.?!]?$", std::regex::icase);
+    const bool scoped = std::regex_match(text, m, toolLast);
+    if (scoped || std::regex_match(text, m, toolFirst)) {
+        auto program = m.str(scoped ? 1 : 2);
+        auto label = detail::lowerAscii(m.str(scoped ? 2 : 1));
+        std::replace(label.begin(), label.end(), '-', ' ');
+        static const std::regex extra(
+            R"(\b(before|after|twice|again|when|once|with|using|please|now|save|delete|send|open|close|in|for|from|to|my|current|either|instead|except|but|don|do|no|without)\b)",
+            std::regex::icase);
+        if (label.size() > 40 || std::regex_search(label, mixed) || std::regex_search(program, mixed) ||
+            std::regex_search(label, extra) || std::regex_search(program, extra)) return {};
+        if (detail::lowerAscii(program) == "vs code") program = "Visual Studio Code";
+        return {program, "tool palette " + label};
+    }
     const bool first = std::regex_match(text, m, appFirst);
     if (!first && !std::regex_match(text, m, route)) return {};
     auto name = m.str(first ? 1 : 3);
@@ -1739,7 +1758,7 @@ std::pair<std::string, std::string> regionalIcon(const std::string& request) {
 std::string screenshotIcon(const std::string& request) {
     if (request.size() > 160) return {};
     const auto text = detail::lowerAscii(detail::trim(request));
-    if (text.find(" icon") == std::string::npos) return {};
+    if (text.find(" icon") == std::string::npos && text.find(" tool") == std::string::npos) return {};
     if (const auto region = regionalIcon(request); !region.first.empty()) return region.second;
     static const std::regex single(
         R"(^(?:please )?use (?:the )?(clock|calculator|slack|paint|notepad|claude|chrome|[a-z0-9-]+(?: [a-z0-9-]+)? window)(?: window)? (?:image|screenshot) to find (?:the )?([a-z0-9 -]{1,48}) icon and click it once[.!]?$)");
@@ -7423,6 +7442,11 @@ std::string GaiaAgent::completedToolAnswer() const {
                 const auto address = result["address"].get<std::string>();
                 if (const auto check = visualOutcome(turnRequest()); !check.expected.empty())
                     return label + " was already selected. I couldn't verify " + check.expected + ".";
+                if (label.find("tool palette ") == 0 && !screenshotIcon(turnRequest()).empty()) {
+                    const auto tool = label.substr(std::string("tool palette ").size());
+                    if (tool.empty() || result["palette_tool"] != tool) return {};
+                    return "The " + tool + " tool is already selected in " + screenshotClickApp(turnRequest()) + ".";
+                }
                 if (detail::lowerAscii(address).find(detail::lowerAscii(label) + " [") == 0) {
                     const auto box = checkboxRequest(turnRequest());
                     if (!box.expected.empty() && result["now"] == box.expected)
@@ -7437,9 +7461,16 @@ std::string GaiaAgent::completedToolAnswer() const {
                 !result.contains("address") || !result.at("address").is_string()) return {};
             const auto address = result.at("address").get<std::string>();
             const auto suffix = address.rfind(" [");
+            const auto target = screenshotClickApp(turnRequest());
+            if (label.find("tool palette ") == 0 && !target.empty() && !screenshotIcon(turnRequest()).empty()) {
+                const auto tool = label.substr(std::string("tool palette ").size());
+                if (tool.empty() || result["palette_tool"] != tool) return {};
+                if (result["now"] == "selected" || result["now"] == "on")
+                    return "I selected the " + tool + " tool in " + target + ".";
+                return "I clicked the " + tool + " tool in " + target + " but couldn't verify selection.";
+            }
             if (suffix == std::string::npos || detail::lowerAscii(address.substr(0, suffix)) != detail::lowerAscii(label))
                 return {};
-            const auto target = screenshotClickApp(turnRequest());
             if (target.empty()) return {};
             if (const auto check = visualOutcome(turnRequest()); !check.expected.empty()) {
                 if (result["visible_label"] != check.expected)
