@@ -685,6 +685,43 @@ def _window_blanks(provider, info, columns, tab):
     return result
 
 
+def read_named_cell(provider, info, header, jump, row, name):
+    """Bind one visible heading and read its cell, including empty values."""
+    labels = _row(provider, info, header, "1")
+    columns = {
+        col: label
+        for col, label in labels.items()
+        if label and label.casefold() == name.casefold()
+    }
+    if not columns and name.lower() in {
+        "invoice",
+        "order",
+        "record",
+        "ticket",
+        "product",
+        "customer",
+        "sku",
+        "id",
+    }:
+        columns = {
+            col: label
+            for col, label in labels.items()
+            if sheet._identifier_label(label, name.lower())
+        }
+    if len(columns) != 1:
+        raise ComputerError("Cannot identify a unique column heading.")
+    tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
+    selected = jump("A" + row)
+    (values,) = _table_rows(provider, info, selected, [row], columns, tab)
+    col, label = next(iter(columns.items()))
+    value = values[col]
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return f"{label} is blank."
+    if not isinstance(value, str) or not value.isprintable() or len(value) > 300:
+        raise ComputerError("Cannot verify the requested cell value.")
+    return f"{label} is {value}"
+
+
 def blank_count(provider, info, field):
     """Resolve the header once, then scan the entire column in the bound tab."""
     from .calc_bulk import exposes_window, scan_columns

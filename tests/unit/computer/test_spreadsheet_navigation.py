@@ -14,6 +14,35 @@ from gaia.computer.providers.windows import spreadsheet as sheet
 
 
 @pytest.mark.parametrize(
+    "value,expected",
+    [(None, "blank."), ("", "blank."), ("  ", "blank."), ("00123", "00123")],
+)
+def test_named_cell_binds_sheet_and_column(monkeypatch, value, expected):
+    provider = Mock()
+    provider._com.return_value = "Requests"
+    labels = {"D": "complaint_type", "E": "Descriptor"}
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    read = Mock(return_value=[{"E": value}])
+    monkeypatch.setattr(summary, "_table_rows", read)
+    jump = Mock(return_value="selected")
+    answer = summary.read_named_cell(provider, 1, "header", jump, "92594", "descriptor")
+    assert answer == f"Descriptor is {expected}"
+    jump.assert_called_once_with("A92594")
+    read.assert_called_once_with(
+        provider, 1, "selected", ["92594"], {"E": "Descriptor"}, "Requests"
+    )
+
+
+@pytest.mark.parametrize("labels", [{"D": "other"}, {"D": "name", "E": "Name"}])
+def test_named_cell_rejects_missing_or_ambiguous_heading(monkeypatch, labels):
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    jump = Mock()
+    with pytest.raises(ComputerError, match="unique column"):
+        summary.read_named_cell(Mock(), 1, "header", jump, "3", "name")
+    jump.assert_not_called()
+
+
+@pytest.mark.parametrize(
     "row", ["0", "-2", "001", "1048577", "1:2", "B2", "=1+1", 2, "9\n"]
 )
 def test_no_untrusted_keys(row):
