@@ -4931,6 +4931,21 @@ def test_failed_selection_never_reuses_the_last_window(fragment):
     assert p.find("control", "notepad Edit") == [(10, ["edit"])]
 
 
+def test_literal_document_name_excludes_longer_names_and_refuses_duplicates():
+    p, titles = _two_documents()
+    titles[10] = "Service Requests.xlsx (read-only) — LibreOffice Calc"
+    titles[20] = "Requests.xlsx (read-only) — LibreOffice Calc"
+    p.target_window("notepad", "requests.XLSX")
+    assert p._target_now("notepad").hwnd == 20
+    titles[20] = "Requests.xlsx.bak - Editor"
+    with pytest.raises(c.Refused, match="unique"):
+        p.target_window("notepad", "Requests.xlsx")
+    titles[10] = "*Requests.xlsx - Editor"
+    titles[20] = "Requests.xlsx — Editor"
+    with pytest.raises(c.Refused, match="unique"):
+        p.target_window("notepad", "Requests.xlsx")
+
+
 def test_title_selection_checks_access_before_enumeration():
     p, _ = _two_documents()
     p.visible_to = lambda app: False
