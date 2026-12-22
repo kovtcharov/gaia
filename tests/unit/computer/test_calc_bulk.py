@@ -117,7 +117,7 @@ def test_sparse_and_dense_rankings_match_across_gaps(monkeypatch):
     tab.getCellRangeByPosition.side_effect = block
     args = (tab, {"A": "InvoiceNo", "B": "Quantity"}, "C", Mock())
     full = bulk._read(*args, metric="cancellation")
-    assert full == (-9, 30001, "C2", 2, (65537, "C3"))
+    assert full[:-1] == (-9, 30001, "C2", 2, (65537, "C3"))
     actual.clear()
     assert bulk._read(*args, metric="cancellation", readonly=True) == full
     assert sum(end - start + 1 for start, end in actual) == 6
@@ -316,11 +316,11 @@ def test_prefix_scan_filters_before_ranking(metric, expected, monkeypatch):
     tab.getCellRangeByPosition.side_effect = block
     monkeypatch.setattr(bulk, "_last_row", lambda tab: 6)
     args = (tab, {"A": "Number", "B": "Score"}, "C", Mock())
-    assert bulk._read(*args, metric=metric) == expected
+    assert bulk._read(*args, metric=metric)[:-1] == expected
     if metric == "cancellation":
         data.append(["Country", "DE", "FR", "FR", " de ", "", "DE"])
         cols = {**args[1], "C": "Country"}
-        assert bulk._read(tab, cols, "C:DE", Mock(), metric=metric) == (
+        assert bulk._read(tab, cols, "C:DE", Mock(), metric=metric)[:-1] == (
             -14,
             5,
             "C30",
@@ -357,7 +357,7 @@ def test_prefix_rechecks_selected_row(monkeypatch, case):
     monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
     monkeypatch.setattr(summary, "_calc_table", Mock(return_value="Active"))
     value = 1 if case == "nonnegative" else -45
-    scan = Mock(return_value=(value, 89, "C20", 2, (93, "C21")))
+    scan = Mock(return_value=(value, 89, "C20", 2, (93, "C21"), "digest"))
     monkeypatch.setattr(bulk, "scan_columns", scan)
     record = {
         "A": str(value) if case != "stale" else "-9",
@@ -395,7 +395,7 @@ def test_prefix_rechecks_selected_row(monkeypatch, case):
             other = summary.prefix_extreme(*args, tie_id=token)
             assert other["selected_tie"] == token
             assert "row 93, C21" in other["observation"]
-            scan.return_value = (value, 89, "C20", 5, (93, "C21"))
+            scan.return_value = (value, 89, "C20", 5, (93, "C21"), "digest")
             with pytest.raises(Refused, match="tied rows changed"):
                 summary.prefix_extreme(*args, tie_id=token)
             record["C"] = "C20"
@@ -406,17 +406,33 @@ def test_prefix_rechecks_selected_row(monkeypatch, case):
             next_row = summary.prefix_extreme(*args, tie_id=first["tie_id"])
             assert "row 93, C21" in next_row["observation"]
             assert "second of 5 tied rows" in next_row["observation"]
+            for rank in (3, 4, 5, 6):
+                scan.return_value = (
+                    value,
+                    89,
+                    "C20",
+                    5,
+                    (90 + min(rank, 5), "C21"),
+                    "digest",
+                )
+                next_row = summary.prefix_extreme(*args, tie_id=next_row["tie_id"])
+                assert scan.call_args.kwargs["tie_rank"] == rank
+                if rank <= 5:
+                    assert f"match {rank} of 5" in next_row["observation"]
+                else:
+                    assert "last of 5" in next_row["observation"]
+                    assert "tie_id" not in next_row
             before = summary._table_rows.call_count
             for changed in [
                 None,
-                (value, 89, "C20", 1, None),
-                (value, 89, "C20", 2, (94, "C21")),
-                (value, 89, "C20", 3, None),
+                (value, 89, "C20", 1, None, "digest"),
+                (value, 89, "C20", 2, (94, "C21"), "changed"),
+                (value, 89, "C20", 3, None, "digest"),
             ]:
                 scan.return_value = changed
                 with pytest.raises(Refused, match="tied rows changed"):
                     summary.prefix_extreme(*args, tie_id=token)
-            scan.return_value = (value, 89, "C20", 2, (93, "C21"))
+            scan.return_value = (value, 89, "C20", 2, (93, "C21"), "digest")
             info.hwnd += 1
             with pytest.raises(Refused, match="tied rows changed"):
                 summary.prefix_extreme(*args, tie_id=token)
@@ -441,7 +457,13 @@ def test_tie_across_blocks_is_reset_by_a_better_result(monkeypatch):
     tab.getCellRangeByPosition.side_effect = block
     monkeypatch.setattr(bulk, "_last_row", lambda tab: len(codes) - 1)
     args = (tab, {"A": "Code", "B": "Score"}, "A", Mock())
-    assert bulk._read(*args, metric="prefix_max") == (2, 16385, "A1", 2, (16386, "A2"))
+    assert bulk._read(*args, metric="prefix_max")[:-1] == (
+        2,
+        16385,
+        "A1",
+        2,
+        (16386, "A2"),
+    )
     for code, score, expected in [
         ("A3", 2, (2, 16385, "A1", 3, (16386, "A2"))),
         ("A4", 3, (3, 16388, "A4", 1, None)),
@@ -449,7 +471,25 @@ def test_tie_across_blocks_is_reset_by_a_better_result(monkeypatch):
     ]:
         codes.append(code)
         scores.append(score)
-        assert bulk._read(*args, metric="prefix_max") == expected
+        assert bulk._read(*args, metric="prefix_max")[:-1] == expected
+
+
+def test_tie_rank_preserves_order_and_detects_changed_later_match(monkeypatch):
+    codes = ["Code", "A1", "A2", "A3", "A4", "A5"]
+    scores = ["Score", 8, 8, 8, 8, 8]
+    tab = Mock()
+    tab.getCellRangeByPosition.side_effect = lambda col, start, right, end: Mock(
+        getDataArray=lambda: [(x,) for x in (codes, scores)[col][start : end + 1]]
+    )
+    monkeypatch.setattr(bulk, "_last_row", lambda tab: len(codes) - 1)
+    args = (tab, {"A": "Code", "B": "Score"}, "A", Mock())
+    first = bulk._read(*args, metric="prefix_max", tie_rank=1)
+    for rank in (2, 3, 4, 5, 6):
+        result = bulk._read(*args, metric="prefix_max", tie_rank=rank)
+        assert result[-1] == first[-1]
+        assert result[4] == (min(rank, 5) + 1, f"A{min(rank, 5)}")
+    codes[-1] = "A9"
+    assert bulk._read(*args, metric="prefix_max", tie_rank=2)[-1] != first[-1]
 
 
 def test_distinct_prefix_counts_ids_separately_from_matching_lines(monkeypatch):

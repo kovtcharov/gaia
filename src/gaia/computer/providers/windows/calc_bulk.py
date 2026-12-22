@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Scan bound columns via the active Calc frame's UNO automation bridge."""
 
+import hashlib
 import re
 from array import array
 from collections import Counter
@@ -97,7 +98,17 @@ def _prefix_blocks(tab, column, index, last):
     return blocks
 
 
-def _read(tab, columns, key, check, *, metric=None, fold_status=False, readonly=False):
+def _read(
+    tab,
+    columns,
+    key,
+    check,
+    *,
+    metric=None,
+    fold_status=False,
+    readonly=False,
+    tie_rank=2,
+):
     last = _last_row(tab)
     if not 1 <= last < 1048576:
         raise ComputerError("Cannot verify the used spreadsheet range.")
@@ -131,7 +142,7 @@ def _read(tab, columns, key, check, *, metric=None, fold_status=False, readonly=
         filter_value = filter_value.casefold()
     if metric == "cancellation":
         key, _, country = key.partition(":")
-    best = second = None
+    best = selected = None
     ties = 0
     blocks = _blocks(last)
     if metric and readonly and last >= 65536:
@@ -194,12 +205,16 @@ def _read(tab, columns, key, check, *, metric=None, fold_status=False, readonly=
                 ):
                     best = (candidate, number, value)
                     ties = 1
-                    second = None
+                    selected = None
+                    winners = hashlib.sha256()
                 elif candidate == best[0]:
                     ties += 1
-                    # Bound memory even when every record ties.
-                    if ties == 2:
-                        second = (number, value)
+                else:
+                    continue
+                # Bind the ordered set while retaining just one extra row.
+                winners.update(f"{number}:{len(value)}:{value}".encode())
+                if 2 <= ties <= tie_rank:
+                    selected = (number, value)
                 continue
             # UNO returns raw numbers, not the formatted text in Find All.
             # Mixing them could silently omit matches such as zero-padded IDs.
@@ -231,13 +246,15 @@ def _read(tab, columns, key, check, *, metric=None, fold_status=False, readonly=
     if metric:
         if best is None:
             return None  # Complete scan with no matches, not a failed read.
-        return (*best, ties, second)
+        return (*best, ties, selected, winners.hexdigest())
     if not counts:
         raise ComputerError("No exact value matched the selected column.")
     return counts
 
 
-def scan_columns(provider, info, name, columns, key, *, metric=None, fold_status=False):
+def scan_columns(
+    provider, info, name, columns, key, *, metric=None, fold_status=False, tie_rank=2
+):
     """Read just the bound columns. Never open a file or switch documents."""
     from comtypes.client import CreateObject
 
@@ -291,11 +308,18 @@ def scan_columns(provider, info, name, columns, key, *, metric=None, fold_status
             metric=metric,
             fold_status=fold_status,
             readonly=readonly,
+            tie_rank=tie_rank,
         )
         if readonly and not controller.getModel().isReadonly():
             raise Refused("Spreadsheet access changed during the scan.")
         if not readonly and result != _read(
-            tab, columns, key, check, metric=metric, fold_status=fold_status
+            tab,
+            columns,
+            key,
+            check,
+            metric=metric,
+            fold_status=fold_status,
+            tie_rank=tie_rank,
         ):
             raise Refused("The spreadsheet results changed.")
         check()

@@ -489,7 +489,12 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
         columns[matches[0]] = labels[matches[0]]
     identifier, amount, *region = columns
     tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
-    result = scan_columns(provider, info, tab, columns, key, metric=metric)
+    # A receipt encodes the last verified ordinal, never a cell address.
+    previous = int(tie_id[:6], 16) if tie_id else 0
+    rank = previous + 1
+    result = scan_columns(
+        provider, info, tab, columns, key, metric=metric, tie_rank=rank
+    )
     if metric in ("prefix_distinct", "distinct_cancellations"):
         prefix, target = key.split(":")
         counts, present = result
@@ -512,20 +517,29 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
         if country:
             return f"No C-prefixed invoices found for {country} in the active sheet."
         return f"No rows in the active sheet have {term} starting with “{key}”."
-    value, number, code, ties, second = result
+    value, number, code, ties, selected_tie, winners = result
     fingerprint = None
-    if ties >= 2 and second is not None:
+    if ties >= 2:
         import hashlib
         import json
 
-        # Recompute from the live window and both ranked pairs on every turn.
-        # History contains no executable address and cannot supply a row.
-        identity = [info.pid, info.hwnd, info.title, tab, columns, metric, key, result]
-        fingerprint = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+        identity = [
+            info.pid,
+            info.hwnd,
+            info.title,
+            tab,
+            columns,
+            metric,
+            key,
+            value,
+            ties,
+            winners,
+        ]
+        fingerprint = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:26]
     if tie_id is not None:
-        if not fingerprint or tie_id != fingerprint:
+        if not 1 <= previous <= ties or not selected_tie or tie_id[6:] != fingerprint:
             raise Refused("The tied rows changed.")
-        number, code = second
+        number, code = selected_tie
     row = str(number)
     selected = sheet._jump(provider, info, "A" + row, reselect=True)
     description = [c for c, v in labels.items() if v and v.lower() == "description"]
@@ -546,20 +560,24 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
     else:
         kind = "Maximum" if metric == "prefix_max" else "Minimum"
         result = f"{kind} {field} is {value} for {term} starting with “{key}” (row {row}, {code})."
-    if tie_id is not None:
-        return {
-            "observation": result
-            + (
-                " This is the other tied row."
-                if ties == 2
-                else f" Showing the second of {ties} tied rows."
-            ),
-            "selected_tie": fingerprint,
-        }
-    if ties > 1:
-        result += f" Showing the first of {ties} tied rows."
     if fingerprint:
-        return {"observation": result, "tie_id": fingerprint}
+        if rank > ties:
+            return {
+                "observation": f"That was the last of {ties} tied rows. Row {row} is still selected.",
+                "selected_tie": tie_id,
+            }
+        if rank == 1:
+            result += f" Showing the first of {ties} tied rows."
+        elif ties == 2:
+            result += " This is the other tied row."
+        elif rank == 2:
+            result += f" Showing the second of {ties} tied rows."
+        else:
+            result += f" Showing match {rank} of {ties} tied rows."
+        receipt = {"observation": result, "tie_id": f"{rank:06x}{fingerprint}"}
+        if tie_id:
+            receipt["selected_tie"] = tie_id
+        return receipt
     return result
 
 

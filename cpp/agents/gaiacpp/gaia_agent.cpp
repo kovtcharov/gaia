@@ -1025,6 +1025,8 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
     bool replaceGroup = std::regex_match(request, group, groupFollow);
     const bool replaceKey = std::regex_match(request, m, follow);
     if (!tied && !replaceKey && !replaceGroup) return {};
+    static const std::regex nextTie(R"(\bnext tied\b)", std::regex::icase);
+    std::string latestTie, expectedTie;
     std::vector<std::string> earlierGroups;
     std::string countKind, countPrefix;
     auto term = replaceKey ? detail::lowerAscii(m.str(1)) : std::string{};
@@ -1040,14 +1042,27 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
                 !page.contains("statistic")) return {};
             const auto text = priorSheetRequest(it->content);
             if (tied) {
+                if (!page.contains("tie_id") || !page.at("tie_id").is_string()) return {};
+                const auto id = page.at("tie_id").get<std::string>();
+                if (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != std::string::npos ||
+                    (!expectedTie.empty() && id != expectedTie)) return {};
+                if (latestTie.empty()) latestTie = id;
+                // Walk only consecutive, paired selections back to the user's
+                // original comparison. Never infer a workbook from model text.
+                if (page.contains("selected_tie")) {
+                    if (!std::regex_search(request, nextTie) || text.size() > 100 ||
+                        !std::regex_match(text, other) || !page.at("selected_tie").is_string()) return {};
+                    expectedTie = page.at("selected_tie").get<std::string>();
+                    if (expectedTie.size() != 32 || expectedTie == id) return {};
+                    result = nullptr;
+                    paired = false;
+                    continue;
+                }
                 const auto prior = sheetRow(text);
                 if ((prior.statistic != "prefix_min" && prior.statistic != "prefix_max" &&
                      prior.statistic != "cancellation") ||
-                    page.at("statistic") != prior.statistic || page.at("key") != prior.key ||
-                    !page.contains("tie_id") || !page.at("tie_id").is_string()) return {};
-                const auto id = page.at("tie_id").get<std::string>();
-                if (id.size() != 32 || id.find_first_not_of("0123456789abcdef") != std::string::npos) return {};
-                tie = id;
+                    page.at("statistic") != prior.statistic || page.at("key") != prior.key) return {};
+                tie = latestTie;
                 return text;
             }
             const bool ranking = page.at("statistic") == "most_status";
