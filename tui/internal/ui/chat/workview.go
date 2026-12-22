@@ -275,6 +275,9 @@ func targetOutcome(it ActivityItem) string {
 	case it.Detail == "Selection verified":
 		return "Clicked in " + app + " · selection verified"
 	case strings.HasPrefix(it.Detail, "Clicked · "):
+		if tool := it.Call.desktopTool; tool != "" {
+			return "Clicked " + tool + " in " + app + strings.TrimPrefix(it.Detail, "Clicked")
+		}
 		return "Clicked in " + app + strings.TrimPrefix(it.Detail, "Clicked")
 	}
 	return ""

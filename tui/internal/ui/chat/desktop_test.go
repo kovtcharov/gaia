@@ -480,6 +480,23 @@ func TestClockActivityNamesOnlyKnownSections(t *testing.T) {
 	}
 }
 
+func TestPaletteClickPreservesVerifiedRegion(t *testing.T) {
+	call := desktopCall(json.RawMessage(`{"operation":"click","app":"Paint","query":"visual icon tool palette color picker"}`))
+	if call.Derived != "Check Paint · Color Picker" {
+		t.Fatal(call.Derived)
+	}
+	if got := targetOutcome(ActivityItem{Call: call, Detail: "Clicked · top left"}); got != "Clicked Color Picker in Paint · top left" {
+		t.Fatal(got)
+	}
+	if got := targetOutcome(ActivityItem{Call: call}); got != "" {
+		t.Fatal("missing click receipt", got)
+	}
+	private := desktopCall(json.RawMessage(`{"operation":"click","app":"Paint","query":"visual icon tool palette pen private"}`))
+	if private.desktopTool != "" || private.Derived != "Check Paint and click if needed" {
+		t.Fatal("private tool label in activity")
+	}
+}
+
 func TestTargetedDesktopClickRendersOnlyVerifiedOutcome(t *testing.T) {
 	args := json.RawMessage(`{"operation":"click","app":"Slack","query":"visual label Private"}`)
 	yes := true

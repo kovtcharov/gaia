@@ -819,6 +819,8 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
         && typeof args.query === 'string') {
         const section = desktopSection(step.detail);
         if (section) return t('activity.clickedSection', { target: sectionTarget(section, t) });
+        const tool = paletteTarget(args);
+        if (tool) return t('activity.clickedSection', { target: sectionTarget(tool, t) }) + ' · ' + t(region);
         if (args.query.startsWith('visual label ') || (app && args.query.startsWith('visual icon ')))
             return (app ? t('activity.desktopClickedIn', { app }) : t('activity.desktopLabelClick')) + ' · ' + t(region);
     }
@@ -850,7 +852,24 @@ function desktopSection(detail?: string): { app: string; label: string } | undef
     return knownSection(desktopArgs(detail));
 }
 
+// The query can include private model text. Only display fixed tool names,
+// independent of app layout. A location alone never confirms tool selection.
+const paletteLabels = new Map([
+    'Measure', 'Annotate', 'Move', 'Rotate', 'Scale', 'Transform', 'Select Box',
+    'Select', 'Brush', 'Pencil', 'Eraser', 'Fill', 'Color Picker', 'Text',
+    'Crop', 'Zoom', 'Pan', 'Hand', 'Pen', 'Line', 'Rectangle', 'Ellipse',
+].map(label => ['visual icon tool palette ' + label.toLowerCase(), label] as const));
+
+function paletteTarget(args: Record<string, unknown>) {
+    if (args.operation !== 'click' || args.control || typeof args.query !== 'string') return;
+    const app = knownApp(args.app);
+    const label = paletteLabels.get(args.query);
+    if (app && label) return { app, label };
+}
+
 export function desktopPermissionTarget(args: Record<string, unknown>): string | undefined {
+    const tool = paletteTarget(args);
+    if (tool) return tool.app + ' · ' + tool.label;
     if (args.operation === 'open' && args.query === 'Google Flights' && typeof args.value === 'string') {
         // Keep free-form model text in Details. Only promote a known site
         // and a complete airport pair, with optional validated ISO dates.
