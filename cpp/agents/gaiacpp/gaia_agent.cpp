@@ -856,7 +856,7 @@ bool primaryScreenRequest(const std::string& request) {
 std::pair<std::string, std::string> documentPointerScope(const std::string& request) {
     if (request.size() > 480) return {};
     static const std::regex scope(
-        R"(^(?:please )?in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) window in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?), +(?:please )?(?:sort|click|select|toggle|choose|switch|press|check|uncheck) .+$)",
+        R"(^(?:please )?in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) window in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?), +(?:please )?(?:sort|click|select|toggle|choose|switch|press|check|uncheck) .+$)",
         std::regex::icase);
     static const std::regex other(
         R"(\b(type|write|export|send|delete|email|download|upload|script|browser|terminal|shell|drag|scroll|paste|rename|copy|another window|other app|do not click|without clicking)\b)", std::regex::icase);
@@ -927,23 +927,25 @@ struct SheetRow {
     std::string key{}, statistic{};
 };
 
+// Treat "the open" as a qualifier. A bare "Open" can be the first
+// word of the workbook title, as in "Open Issues.xlsx".
 // Scope and question are independent so the user can name the workbook
 // before or after asking about it. Bind every operand to literal user text.
 SheetRow sheetAggregate(const std::string& text) {
     if (text.size() > 260) return {};
     static const std::regex scopeFirst(
-        R"(^(?:(?:can|could|would) you )?(?:please )?(?:check|look at|in|using) (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)? in (LibreOffice Calc|Calc)[.,]?(?: and)? (.+)$)", std::regex::icase);
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:check|look at|in|using) (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)? in (LibreOffice Calc|Calc)[.,]?(?: and)? (.+)$)", std::regex::icase);
     static const std::regex scopeLast(
-        R"(^(.+) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)? in (LibreOffice Calc|Calc)[.?!]?$)", std::regex::icase);
+        R"(^(.+) in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)? in (LibreOffice Calc|Calc)[.?!]?$)", std::regex::icase);
     static const std::regex splitScope(
-        R"(^(?:please )?in (LibreOffice Calc|Calc), +(.+) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?$)", std::regex::icase);
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(.+) in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?$)", std::regex::icase);
     std::smatch m;
     SheetRow row;
     std::string question;
     // A workbook name alone can scope a read-only aggregate. The worker
     // still requires a unique open Calc document with this exact title.
     static const std::regex workbookOnly(
-        R"(^(?:please )?in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?, +(.+)$)", std::regex::icase);
+        R"(^(?:please )?in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?, +(.+)$)", std::regex::icase);
     if (std::regex_match(text, m, workbookOnly)) {
         row.title = m.str(1);
         row.app = "Calc";
@@ -1103,7 +1105,15 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
     std::smatch units;
     const bool total = std::regex_match(request, units, unitsFollow);
     std::string invoiceSet;
-    if (!tied && !replaceKey && !replaceGroup && !total) return {};
+    // A breakdown changes only the grouping header. An explicit request
+    // for a different column keeps the most recent grouping, if any.
+    static const std::regex blankFollow(
+        R"(^(?:(?:and|now) |(?:can|could|would) you |please )?(?:(?:by|(?:break (?:it|that|this) down|group (?:it|that|this)) by|for each) ([a-z][a-z0-9_]{0,30})|(?:what about |how about |same for |for )(?:the )?([a-z][a-z0-9_]{0,30}) column)[.?!]?$)",
+        std::regex::icase);
+    std::smatch blank;
+    const bool changeBlank = std::regex_match(request, blank, blankFollow);
+    std::string grouping = blank.str(1), field = blank.str(2);
+    if (!tied && !replaceKey && !replaceGroup && !total && !changeBlank) return {};
     static const std::regex nextTie(R"(\bnext tied\b)", std::regex::icase);
     std::string latestTie, expectedTie;
     std::vector<std::string> earlierGroups;
@@ -1123,6 +1133,32 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
             // before the verified call. Still require the original request.
             if (it->content == "[Check before finishing] Call pc_app go_to_row once.") continue;
             const auto text = priorSheetRequest(it->content);
+            if (changeBlank) {
+                if (page.at("statistic") != "blank_count" || !page.at("key").is_null() ||
+                    !page.contains("row") || page.at("row") != "" || !page.contains("observation") ||
+                    !page.at("observation").is_string() || page.at("observation") == "") return {};
+                // History is newest first. Never borrow a column from prose
+                // or skip over another task to find an earlier workbook.
+                if (text.size() <= 100 && std::regex_match(text, blank, blankFollow)) {
+                    if (grouping.empty()) grouping = blank.str(1);
+                    if (field.empty()) field = blank.str(2);
+                    result = nullptr;
+                    paired = false;
+                    continue;
+                }
+                const auto prior = sheetAggregate(text);
+                if (prior.statistic != "blank_count") return {};
+                const auto comma = prior.fields.find(',');
+                if (field.empty()) field = prior.fields.substr(0, comma);
+                if (grouping.empty() && comma != std::string::npos) grouping = prior.fields.substr(comma + 1);
+                if (detail::lowerAscii(field) == detail::lowerAscii(grouping)) return {};
+                const auto query = "In " + prior.title + " in " + prior.app + ", count blank " + field +
+                                   (grouping.empty() ? "" : " by " + grouping);
+                const auto bound = sheetAggregate(query);
+                if (bound.statistic != prior.statistic || bound.title != prior.title ||
+                    bound.fields != field + (grouping.empty() ? "" : "," + grouping)) return {};
+                return query;
+            }
             if (tied) {
                 if (!page.contains("tie_id") || !page.at("tie_id").is_string()) return {};
                 const auto id = page.at("tie_id").get<std::string>();
@@ -1262,7 +1298,7 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
 SheetRow sheetRow(const std::string& request) {
     if (request.size() > 260) return {};
     static const std::regex route(
-        R"(^(?:please )?in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: window)? in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?), +(?:please )?(?:go to|navigate to|jump to) row ([1-9][0-9]{0,6})(?: and (?:read|tell me|show me|report) ([a-z0-9 ,'-]{1,110}))?[.?!]?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
+        R"(^(?:please )?in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: window)? in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?), +(?:please )?(?:go to|navigate to|jump to) row ([1-9][0-9]{0,6})(?: and (?:read|tell me|show me|report) ([a-z0-9 ,'-]{1,110}))?[.?!]?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
         std::regex::icase);
     static const std::regex mixed(
         R"(\b(then|open|type|enter|send|write|edit|delete|save|paste|close|password|token|secret|upload|run|click|press|change|select|row|rows|export|copy|switch|move|sort|go|navigate)\b)", std::regex::icase);
@@ -1285,12 +1321,12 @@ SheetRow sheetRow(const std::string& request) {
     // Bind both predicates before ranking. A country qualifier must never
     // be dropped and silently produce the global winner.
     static const std::regex countryCancellation(
-        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's) (?:the )?(?:largest|biggest) (?:single )?cancellation by (?:quantity|units) for (?:the )?([a-z][a-z -]{0,29}[a-z]) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?$)",
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's) (?:the )?(?:largest|biggest) (?:single )?cancellation by (?:quantity|units) for (?:the )?([a-z][a-z -]{0,29}[a-z]) in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?$)",
         std::regex::icase);
     if (std::regex_match(text, m, countryCancellation))
         return {m.str(1), m.str(3), "", "Quantity,InvoiceNo", "C:" + m.str(2), "cancellation"};
     static const std::regex extreme(
-        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's|which row has) (?:the )?(?:(?:largest|biggest) (?:single )?(return|cancellation) by (?:quantity|units)|(lowest|smallest|minimum|highest|largest|maximum) ([a-z][a-z0-9_]{0,30})) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:show me|include|tell me) (?:the )?invoice(?: number)?(?:,? (?:item )?description)? and (?:quantity|item|description)[.?!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's|which row has) (?:the )?(?:(?:largest|biggest) (?:single )?(return|cancellation) by (?:quantity|units)|(lowest|smallest|minimum|highest|largest|maximum) ([a-z][a-z0-9_]{0,30})) in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:show me|include|tell me) (?:the )?invoice(?: number)?(?:,? (?:item )?description)? and (?:quantity|item|description)[.?!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
         std::regex::icase);
     if (std::regex_match(text, m, extreme)) {
         const auto op = detail::lowerAscii(m.str(3));
@@ -1303,7 +1339,7 @@ SheetRow sheetRow(const std::string& request) {
     // For an unfamiliar sheet, bind a literal column name and a short
     // list of requested headers. Keep both out of the planner's arguments.
     static const std::regex byHeader(
-        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|look up|locate) ([a-z][a-z0-9_]{0,30}) +([a-z0-9][a-z0-9_-]{1,31}) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.,] +(?:what are|what is|show me|tell me|read) (?:the )?([a-z][a-z0-9_]{0,30}(?:(?:, |,? and )[a-z][a-z0-9_]{0,30}){0,3})[.?!]?$)",
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|look up|locate) ([a-z][a-z0-9_]{0,30}) +([a-z0-9][a-z0-9_-]{1,31}) in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.,] +(?:what are|what is|show me|tell me|read) (?:the )?([a-z][a-z0-9_]{0,30}(?:(?:, |,? and )[a-z][a-z0-9_]{0,30}){0,3})[.?!]?$)",
         std::regex::icase);
     if (std::regex_match(text, m, byHeader)) {
         const auto fields = m.str(2) + ", " + m.str(5);
@@ -1311,7 +1347,7 @@ SheetRow sheetRow(const std::string& request) {
         return {m.str(1), m.str(4), "", fields, m.str(3)};
     }
     static const std::regex lookup(
-        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|look up|locate) (invoice|order|record|ticket|product|customer|sku|id) +([a-z0-9][a-z0-9_-]{1,31}) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:(?:what|which) (?:item|product) (?:was|is) (?:returned|ordered|sold) and how many (?:units|pieces)|(?:what are|show me|tell me|read) (?:the )?(?:item |product )?description and quantity)[.?!]?)?(?: +leave the matching row selected[.!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|look up|locate) (invoice|order|record|ticket|product|customer|sku|id) +([a-z0-9][a-z0-9_-]{1,31}) in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:(?:what|which) (?:item|product) (?:was|is) (?:returned|ordered|sold) and how many (?:units|pieces)|(?:what are|show me|tell me|read) (?:the )?(?:item |product )?description and quantity)[.?!]?)?(?: +leave the matching row selected[.!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
         std::regex::icase);
     if (std::regex_match(text, m, lookup)) {
         const auto fields = detail::lowerAscii(text).find("quantity") != std::string::npos ||
