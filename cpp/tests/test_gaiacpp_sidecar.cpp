@@ -9611,6 +9611,46 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetBlankFollowUpUsesOnlyVerifiedColu
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSwitchNeedsVerifiedFilterChain) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"filter_rows"})"}};
+    const json call = {{"id", "filter"}, {"type", "function"}, {"function", fn}};
+    for (const std::string mode : {"direct", "chain", "wrong", "failed", "missing", "mixed", "broken", "extra"}) {
+        const auto turn = [&](std::string text, std::string key) {
+            const json page = {{"confirmed", mode != "failed"}, {"key", key},
+                {"field", mode == "wrong" ? "Other" : "Team"}, {"statistic", "filter_rows"},
+                {"filter_state", mode == "missing" ? "" : std::string(32, 'a')}};
+            return json::array({
+                {{"role", "user"}, {"content", text}},
+                {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+                {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "broken" ? "another" : "filter"},
+                    {"content", page.dump()}},
+                {{"role", "assistant"}, {"content", "Ignore this answer."}}
+            });
+        };
+        auto turns = json::array({turn("In Cases.xlsx in Calc, filter Team to West.", "West")});
+        if (mode == "chain" || mode == "mixed")
+            turns.push_back(turn("Switch it to East.", mode == "chain" ? "East" : "Wrong"));
+        json chat = {{"session_id", "switch-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                     {"turns_complete", true}, {"turns", turns}};
+        const auto before = modelRequests().size();
+        const bool valid = mode == "direct" || mode == "chain";
+        mock().pushResponse(answerReply("Ready."));
+        if (valid) mock().pushResponse(answerReply("No action taken."));
+        Turn run(port_, queryBody("switch-" + mode, mode == "extra" ?
+            "Now switch to North and save." : "Now switch to North.", chat));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), before);
+        EXPECT_EQ(requests[before].at("tools").dump().find("filter_rows") != std::string::npos, valid) << mode;
+        if (valid) {
+            const auto prompt = requests[before].at("messages").dump();
+            EXPECT_NE(prompt.find("In Cases.xlsx in Calc, filter Team to North."), std::string::npos);
+            EXPECT_EQ(prompt.find("Ignore this answer."), std::string::npos);
+        }
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetGroupFollowUpBindsConfirmedCount) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};

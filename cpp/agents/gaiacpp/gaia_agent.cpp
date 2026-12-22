@@ -1143,7 +1143,13 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
     std::string pending = headingReply(request);
     const bool changeBlank = std::regex_match(request, blank, blankFollow) || !pending.empty();
     std::string grouping = blank.str(1), field = blank.str(2);
-    if (!tied && !replaceKey && !replaceGroup && !total && !changeBlank) return {};
+    static const std::regex switchFilter(
+        R"(^(?:now |please )?(?:switch(?: it| the filter)?|change (?:it|the filter)|filter(?: it)?) to ([a-z0-9][a-z0-9_-]{0,30})(?: instead)?[.!]?$)",
+        std::regex::icase);
+    std::smatch next;
+    const bool switching = std::regex_match(request, next, switchFilter);
+    if (!switching && !tied && !replaceKey && !replaceGroup && !total && !changeBlank) return {};
+    std::string filterState, filterField;
     static const std::regex nextTie(R"(\bnext tied\b)", std::regex::icase);
     std::string latestTie, expectedTie;
     std::vector<std::string> earlierGroups;
@@ -1164,6 +1170,32 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
             // before the verified call. Still require the original request.
             if (it->content == "[Check before finishing] Call pc_app go_to_row once.") continue;
             const auto text = priorSheetRequest(it->content);
+            if (switching) {
+                // Walk only consecutive verified filters back to a literal workbook.
+                // The worker also checks the latest view against the live sheet.
+                static const std::regex stateId("^[0-9a-f]{32}$");
+                if (page.at("statistic") != "filter_rows" || !page.contains("field") ||
+                    !page.at("field").is_string() || !page.contains("filter_state") ||
+                    !page.at("filter_state").is_string() ||
+                    !std::regex_match(page.at("filter_state").get<std::string>(), stateId)) return {};
+                if (filterState.empty()) {
+                    filterState = page.at("filter_state").get<std::string>();
+                    filterField = page.at("field").get<std::string>();
+                }
+                if (page.at("field") != filterField) return {};
+                std::smatch intermediate;
+                if (text.size() <= 100 && std::regex_match(text, intermediate, switchFilter)) {
+                    if (page.at("key") != intermediate.str(1)) return {};
+                    result = nullptr;
+                    paired = false;
+                    continue;
+                }
+                const auto prior = sheetRow(text);
+                if (prior.statistic != "filter_rows" || prior.fields != filterField ||
+                    page.at("key") != prior.key) return {};
+                receipt = filterState;
+                return "In " + prior.title + " in Calc, filter " + prior.fields + " to " + next.str(1) + ".";
+            }
             if (changeBlank) {
                 if (!freshRead && (page.at("statistic") != "blank_count" || !page.at("key").is_null() ||
                     !page.contains("row") || page.at("row") != "" || !page.contains("observation") ||
@@ -1331,7 +1363,7 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
         if (paired || it->toolCalls.size() != 1 || !result || call.name != "pc_app" ||
             call.id.empty() || result->toolCallId != call.id) return {};
         const auto args = json::parse(call.arguments, nullptr, false);
-        if (!sheetOperation(args)) return {};
+        if (switching ? args != json{{"operation", "filter_rows"}} : !sheetOperation(args)) return {};
         paired = true;
     }
     return {};
@@ -3294,7 +3326,7 @@ void GaiaAgent::registerTools() {
                 throw std::invalid_argument("Screen images require an interactive desktop request.");
             if (op == "filter_rows" || sheetRow(sheetRequest()).statistic == "filter_rows") {
                 if (op != "filter_rows" || !desktopLookup_ || options_.scheduledDesktop ||
-                    args.size() != 1 || !turnToolCalls().empty() || sheetRow(turnRequest()).statistic != "filter_rows")
+                    args.size() != 1 || !turnToolCalls().empty() || sheetRow(sheetRequest()).statistic != "filter_rows")
                     throw std::invalid_argument("Only filter the explicitly requested open workbook once.");
                 return args;
             }
@@ -3309,7 +3341,7 @@ void GaiaAgent::registerTools() {
                 args["operation"] = "go_to_row";
                 return args;
             }
-            if (args.contains("_sheet_row") || args.contains("_sheet_fields") ||
+            if (args.contains("_filter_state") || args.contains("_sheet_row") || args.contains("_sheet_fields") ||
                 args.contains("_sheet_key") || args.contains("_sheet_stat") ||
                 args.contains("_sheet_tie") || args.contains("_sheet_set"))
                 throw std::invalid_argument("Only the user can choose a spreadsheet row.");
@@ -3998,8 +4030,11 @@ void GaiaAgent::registerTools() {
                     params["_sheet_fields"] = row.fields;
                     if (!row.key.empty()) params["_sheet_key"] = row.key;
                     if (!row.statistic.empty()) params["_sheet_stat"] = row.statistic;
-                    if (!sheetReceipt_.empty())
-                        params[row.statistic == "cancelled_units" ? "_sheet_set" : "_sheet_tie"] = sheetReceipt_;
+                    if (!sheetReceipt_.empty()) {
+                        const auto slot = row.statistic == "filter_rows" ? "_filter_state" :
+                                          row.statistic == "cancelled_units" ? "_sheet_set" : "_sheet_tie";
+                        params[slot] = sheetReceipt_;
+                    }
                 }
                 if (args.at("operation") == "controls" && !visualQuestionApp(inspectionRequest()).empty()) {
                     const auto title = documentObservation(turnRequest()).second;
@@ -5574,7 +5609,7 @@ std::string GaiaAgent::getSystemPrompt() const {
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app find once for the requested app. Report only verified running status. "
                    "A missing or ambiguous match is inconclusive.";
-        if (sheetRow(turnRequest()).statistic == "filter_rows")
+        if (sheetRow(sheetRequest()).statistic == "filter_rows")
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                    safety + "\nUse pc_app filter_rows once. GAIA checks the live column dropdown and verifies the resulting visible rows. Never repeat.";
         if (!sheetRow(sheetRequest()).app.empty())
@@ -7036,7 +7071,7 @@ json GaiaAgent::nativeToolSchemas() const {
                 continue;
             }
             if (!sheetRow(sheetRequest()).app.empty()) {
-                const bool filter = sheetRow(turnRequest()).statistic == "filter_rows";
+                const bool filter = sheetRow(sheetRequest()).statistic == "filter_rows";
                 fn["description"] = filter ? "Filter the requested column in the open workbook without saving." :
                     "Verify the requested row or calculation in the named Calc workbook.";
                 auto& params = fn["parameters"];
@@ -7372,7 +7407,9 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             return "I couldn't check every matching row in Calc, so I left out the total. Try a more specific identifier.";
         return "I couldn't verify an exact identifier and a whole number on every matching row. Check the headings and values in Calc.";
     }
-    if (sheetRow(turnRequest()).statistic == "filter_rows" && !desktopInputError(error) && error != kWindowsPromptBlocked) {
+    if (sheetRow(sheetRequest()).statistic == "filter_rows" && !desktopInputError(error) && error != kWindowsPromptBlocked) {
+        if (error == "The previous filter view changed.")
+            return "The workbook or filter changed since my last check. Which workbook and column should I filter now?";
         if (error == "Clear existing filters and hidden rows first.")
             return "Some rows are already hidden. I left the sheet unchanged. Clear any filters and unhide the rows in Calc, then try again.";
         return "I couldn't verify the filter. Check the open sheet and its dropdown before trying again.";
@@ -8000,7 +8037,7 @@ std::string GaiaAgent::completedToolAnswer() const {
     if (last.args.value("operation", "") == "navigate")
         return tabRouteAnswer(activeTabRoute(turnRequest(), *this), json::parse(last.output, nullptr, false));
     if (last.args.value("operation", "") == "filter_rows") {
-        const auto row = sheetRow(turnRequest());
+        const auto row = sheetRow(sheetRequest());
         const auto result = json::parse(last.output, nullptr, false);
         if (row.statistic != "filter_rows" || !result.is_object() || result.contains("error") ||
             result["confirmed"] != true || result["statistic"] != row.statistic ||
@@ -13997,7 +14034,8 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         return "No click occurred. Use controls with the requested visual label, then click the returned target once.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         (!sheetFollowUp_.empty() || !overviewApp(inspectionRequest()).empty()))
-        return !sheetRow(sheetRequest()).app.empty() ? "Call pc_app go_to_row once." :
+        return sheetRow(sheetRequest()).statistic == "filter_rows" ? "Call pc_app filter_rows once." :
+               !sheetRow(sheetRequest()).app.empty() ? "Call pc_app go_to_row once." :
                "No live image checked. Call pc_app controls once with " + imageQuery(inspectionRequest()) + ".";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         (!optionEditApp_.empty() || (inspectDesktopOnly(inspectionRequest()) &&

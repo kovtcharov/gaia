@@ -8,6 +8,7 @@ import pytest
 from gaia.computer.errors import Refused
 from gaia.computer.providers.windows.calc_filter import (
     _active_value,
+    _filter_state,
     _popup,
     _row_mask,
     _scan,
@@ -138,6 +139,43 @@ def test_verify_old_filter_against_every_visible_row_before_replacing(visible):
         with pytest.raises(Refused, match="hidden"):
             _scan(tab, "Team", "West", lambda: None, model)
     assert source.findAll.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "change", ["window", "sheet", "header", "value", "rows", "cleared", "none"]
+)
+def test_followup_requires_same_live_filter_view(change):
+    info = SimpleNamespace(pid=1, hwnd=12, title="Cases.xlsx")
+    state = _filter_state(info, "Open", "A", "Team", "East", bytearray([0, 1, 0, 1]))
+    if change == "window":
+        info.hwnd = 13
+    tab = Mock()
+    tab.getName.return_value = "Closed" if change == "sheet" else "Open"
+    tab.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(
+        Sheet=0, EndRow=4, EndColumn=0
+    )
+    field = "Region" if change == "header" else "Team"
+    header = Mock()
+    header.getDataArray.return_value = ((field,),)
+    shown = {"cleared": "T.A2:A5", "rows": "T.A2,T.A5"}.get(change, "T.A3,T.A5")
+    source = ranges(shown)
+    source.findAll.side_effect = [
+        ranges(text).queryVisibleCells() for text in ("T.A2,T.A4", "T.A3,T.A5")
+    ]
+    tab.getCellRangeByPosition.side_effect = [header, source]
+    model = active_filter("North" if change == "value" else "East")[0]
+
+    def scan():
+        return _scan(
+            tab, field, "West", lambda: None, model, info=info, prior_state=state
+        )
+
+    if change == "none":
+        assert scan()[3] == "East"
+    else:
+        with pytest.raises(Refused, match="view changed"):
+            scan()
+        source.findAll.assert_not_called()
 
 
 def row(kind, name, y, **extra):

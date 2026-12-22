@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Drive Calc's visible AutoFilter and compare the exact visible rows."""
 
+import hashlib
 import re
 import time
 
@@ -66,7 +67,23 @@ def _active_value(model, area, index):
     return values[0].StringValue
 
 
-def _scan(tab, field, value, check, model):
+def _filter_state(info, sheet, column, field, value, rows):
+    """Identify the exact live view a short follow-up can refer to."""
+    identity = (
+        info.pid,
+        info.hwnd,
+        info.title,
+        sheet,
+        column,
+        field.casefold(),
+        value.casefold(),
+    )
+    digest = hashlib.blake2b(repr(identity).encode(), digest_size=16)
+    digest.update(rows)
+    return digest.hexdigest()
+
+
+def _scan(tab, field, value, check, model, *, info=None, prior_state=None):
     cursor = tab.createCursor()
     cursor.gotoEndOfUsedArea(False)
     area = cursor.getRangeAddress()
@@ -85,6 +102,13 @@ def _scan(tab, field, value, check, model):
     column = chr(65 + index)
     source = tab.getCellRangeByPosition(index, 1, index, last)
     visible = _row_mask(source.queryVisibleCells(), column, last)
+    name = tab.getName()
+    previous = _active_value(model, area, index) if not all(visible) else None
+    if prior_state is not None and (
+        not previous
+        or _filter_state(info, name, column, field, previous, visible) != prior_state
+    ):
+        raise Refused("The previous filter view changed.")
     # Search the native range instead of copying every cell over COM.
     # Include filtered-out rows or a partially correct result would pass.
     check()
@@ -104,9 +128,7 @@ def _scan(tab, field, value, check, model):
     expected = _row_mask(matches, column, last)
     if not 0 < sum(expected) < last:
         raise Refused("Choose an exact text value that narrows the table.")
-    previous = None
-    if not all(visible):
-        previous = _active_value(model, area, index)
+    if previous:
         if previous.casefold() != value.casefold():
             search.setSearchString(previous)
             prior = source.findAll(search)
@@ -115,7 +137,7 @@ def _scan(tab, field, value, check, model):
                 raise Refused(_HIDDEN)
         elif visible != expected:
             raise Refused(_HIDDEN)
-    return tab.getName(), column, expected, previous
+    return name, column, expected, previous
 
 
 def _header(ui, info, column, field):
@@ -203,7 +225,7 @@ def _popup(rows, value, *, replacing=False):
     return edit.centre(), ok.centre()
 
 
-def filter_rows(provider, info, field, value):
+def filter_rows(provider, info, field, value, *, prior_state=None):
     from comtypes.client import CreateObject
 
     guard = provider.input_guard
@@ -216,7 +238,7 @@ def filter_rows(provider, info, field, value):
         if provider._target_now(info.app) != info or win.foreground() != hwnd:
             raise Refused("The filter window changed.")
 
-    def scan(ui):
+    def scan(ui, required=None):
         manager = CreateObject("com.sun.star.ServiceManager", dynamic=True)
         frame = _frame(manager.createInstance("com.sun.star.frame.Desktop"), hwnd)
         controller = frame.getController()
@@ -242,12 +264,23 @@ def filter_rows(provider, info, field, value):
             end.EndRow,
         ):
             raise Refused("Choose a single table starting at A1.")
-        return _scan(tab, field, value, current, controller.getModel())
+        return _scan(
+            tab,
+            field,
+            value,
+            current,
+            controller.getModel(),
+            info=info,
+            prior_state=required,
+        )
 
     current()
-    sheet, column, expected, previous = provider._com(scan, timeout=25)
+    sheet, column, expected, previous = provider._com(
+        lambda ui: scan(ui, prior_state), timeout=25
+    )
     current()
     receipt = {"field": field, "visible": sum(expected), "total": len(expected)}
+    receipt["filter_state"] = _filter_state(info, sheet, column, field, value, expected)
     if previous and previous.casefold() == value.casefold():
         return receipt
 
