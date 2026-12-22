@@ -428,6 +428,80 @@ def _table_rows(provider, info, selection, rows, columns, sheet_name):
     return result
 
 
+def _matching_fields(provider, info, names, key):
+    """Bind visible headings to a verified search on the same Calc tab."""
+    if not 2 <= len(names) <= 5 or len(set(names)) != len(names):
+        raise Refused("Specify distinct spreadsheet headings.")
+    header = sheet._jump(provider, info, "A1", reselect=True)
+    labels = _row(provider, info, header, "1")
+    columns = {}
+    for name in names:
+        matches = [
+            c for c, label in labels.items() if label and label.casefold() == name
+        ]
+        if len(matches) != 1:
+            raise ComputerError("Cannot identify distinct column headings.")
+        columns[matches[0]] = labels[matches[0]]
+    identifier = next(iter(columns))
+    _, rows, tab = sheet._find_rows(
+        provider, info, key, target_column=identifier, include_sheet=True
+    )
+    return columns, identifier, rows, tab
+
+
+def most_rows(provider, info, fields, key):
+    """Rank categories by exact filtered row count, retaining ties."""
+    from collections import Counter
+
+    group, term = fields.lower().split(",")
+    columns, identifier, rows, tab = _matching_fields(
+        provider, info, [term, group], key
+    )
+    category = list(columns)[1]
+    selected = sheet._jump(provider, info, "A" + rows[0], reselect=True)
+    records = _table_rows(provider, info, selected, rows, columns, tab)
+    counts = Counter()
+    for record in records:
+        value = record[category]
+        if (
+            record[identifier] != key
+            or not value
+            or value.strip() != value
+            or not value.isprintable()
+        ):
+            raise ComputerError("Cannot verify every matching spreadsheet row.")
+        counts[value] += 1
+    if not counts or len(records) != len(rows):
+        raise ComputerError("Incomplete spreadsheet results.")
+    highest = max(counts.values())
+    leaders = sorted(name for name, count in counts.items() if count == highest)
+    suffix = " each" if len(leaders) > 1 else ""
+    return (
+        f"{columns[category]}: {', '.join(leaders)} \u2014 {highest}{suffix} "
+        f"of {len(rows)} rows with {columns[identifier]} {key}."
+    )
+
+
+def lookup_fields(provider, info, fields, key):
+    """Verify an exact match and read the requested cells from the same Calc tab."""
+    names = re.split(r",? and |, ", fields.lower())
+    columns, identifier, rows, tab = _matching_fields(provider, info, names, key)
+    if len(rows) != 1:
+        raise ComputerError("Several rows share this identifier.")
+    row = rows[0]
+    selected = sheet._jump(provider, info, "A" + row, reselect=True)
+    (values,) = _table_rows(provider, info, selected, rows, columns, tab)
+    if values[identifier] != key:
+        raise ComputerError("Could not verify the identifier value.")
+    parts = []
+    for col, label in columns.items():
+        value = values[col]
+        if not value or not value.strip() or not value.isprintable():
+            raise ComputerError("Cannot verify every requested field.")
+        parts.append(f"{label} {value}")
+    return f"Row {row} \u2014 " + ", ".join(parts) + "."
+
+
 def reconcile(provider, info, fields, key):
     """Sum a named integer field for all exact matches of a literal key."""
     field, term = fields.lower().split(",")

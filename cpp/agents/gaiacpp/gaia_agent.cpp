@@ -971,6 +971,12 @@ SheetRow sheetRow(const std::string& request) {
     // Calc computes over the selected column. Only accept a literal heading
     // from the request, never a model-supplied range or spreadsheet formula.
     if (const auto total = sheetTotal(text); !total.app.empty()) return total;
+    // A whole-sheet comparison cannot be answered from a visible crop.
+    static const std::regex grouped(
+        R"(^(?:please )?(?:look at|check|in) (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc)[.,] +which ([a-z][a-z0-9_]{0,30}) has the most (?:rows|records|requests|tickets|orders|entries|cases) (?:with|where) ([a-z][a-z0-9_]{0,30}) (?:is |equals )?([a-z0-9][a-z0-9_-]{1,31})(?: (?:across|in) the (?:entire|whole) sheet)?(?:,? and how many)?[?.]?(?: leave the sheet alone[.!]?)?$)",
+        std::regex::icase);
+    if (std::regex_match(text, m, grouped))
+        return {m.str(2), m.str(1), "", m.str(3) + "," + m.str(4), m.str(5), "most_rows"};
     static const std::regex extreme(
         R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's|which row has) (?:the )?(?:(largest|biggest) (?:single )?(?:return|cancellation) by (?:quantity|units)|(lowest|smallest|minimum|highest|largest|maximum) ([a-z][a-z0-9_]{0,30})) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:show me|include|tell me) (?:the )?invoice(?: number)?(?:,? (?:item )?description)? and (?:quantity|item|description)[.?!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
         std::regex::icase);
@@ -979,6 +985,16 @@ SheetRow sheetRow(const std::string& request) {
         const bool maximum = op == "highest" || op == "largest" || op == "maximum";
         return {m.str(1), m.str(5), "", m[2].matched ? "quantity" : m.str(4), "",
                 m[2].matched ? "return" : maximum ? "max" : "min"};
+    }
+    // For an unfamiliar sheet, bind a literal column name and a short
+    // list of requested headers. Keep both out of the planner's arguments.
+    static const std::regex byHeader(
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|look up|locate) ([a-z][a-z0-9_]{0,30}) +([a-z0-9][a-z0-9_-]{1,31}) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.,] +(?:what are|what is|show me|tell me|read) (?:the )?([a-z][a-z0-9_]{0,30}(?:(?:, |,? and )[a-z][a-z0-9_]{0,30}){0,3})[.?!]?$)",
+        std::regex::icase);
+    if (std::regex_match(text, m, byHeader)) {
+        const auto fields = m.str(2) + ", " + m.str(5);
+        if (fields.size() > 110 || std::regex_search(fields, mixed)) return {};
+        return {m.str(1), m.str(4), "", fields, m.str(3)};
     }
     static const std::regex lookup(
         R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|look up|locate) (invoice|order|record|ticket|product|customer|sku|id) +([a-z0-9][a-z0-9_-]{1,31}) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:(?:what|which) (?:item|product) (?:was|is) (?:returned|ordered|sold) and how many (?:units|pieces)|(?:what are|show me|tell me|read) (?:the )?(?:item |product )?description and quantity)[.?!]?)?(?: +leave the matching row selected[.!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
@@ -6312,6 +6328,11 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     const auto& error = result.at("error");
     if (error == "No unique visible window matches that title. Check the title or bring the document into view.")
         return "I couldn't identify one visible window with that title. Which window should I use?";
+    if (error == "Could not focus the spreadsheet." && !sheetRow(sheetRequest()).app.empty())
+        return "I couldn't bring the spreadsheet into focus. Check Calc for an open dialog, then try again.";
+    if (sheetRow(sheetRequest()).statistic == "most_rows" && !desktopInputError(error) &&
+        error != kWindowsPromptBlocked && !result.contains("hint"))
+        return "I couldn't verify every matching row in Calc. Check the column names and exact filter value.";
     if (sheetRow(sheetRequest()).statistic == "sum" && !desktopInputError(error) &&
         error != kWindowsPromptBlocked && !result.contains("hint")) {
         if (error == "Could not verify every search result." || error == "Too many separated matches.")
