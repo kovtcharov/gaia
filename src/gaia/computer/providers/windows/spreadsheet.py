@@ -1108,6 +1108,16 @@ def navigate(
             raise Refused("The spreadsheet moved or resized.")
         return result
 
+    # A blank field can show overflow from the preceding column. Bind
+    # literal column names before asking vision to interpret a row strip.
+    literal = re.fullmatch(r"(?:the )?([a-z][a-z0-9_]{0,30})", fields, re.I)
+    if not key and literal:
+        from .sheet_summary import read_named_cell
+
+        return read_named_cell(
+            provider, info, (header, origin, rect, first), jump, row, literal[1]
+        )
+
     def heading_label(column):
         image = header if column == "A" else jump(column + "1")[0]
         return _formula_token(image, rect, origin)

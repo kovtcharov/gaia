@@ -1406,14 +1406,14 @@ SheetRow sheetRow(const std::string& request) {
         return {filterMatch[2], filterMatch[1], "", filterMatch[3], value, "filter_rows"};
     }
     static const std::regex route(
-        R"(^(?:please )?in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: window)? in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?), +(?:please )?(?:go to|navigate to|jump to) row ([1-9][0-9]{0,6})(?: and (?:read|tell me|show me|report) ([a-z0-9 ,'-]{1,110}))?[.?!]?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
+        R"(^(?:please )?in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: window)? in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?), +(?:please )?(?:go to|navigate to|jump to) row ([1-9][0-9]{0,6})(?: and (?:read|tell me|show me|report) ([a-z0-9_ ,'-]{1,110}))?[.?!]?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
         std::regex::icase);
     static const std::regex mixed(
         R"(\b(then|open|type|enter|send|write|edit|delete|save|paste|close|password|token|secret|upload|run|click|press|change|select|row|rows|export|copy|switch|move|sort|go|navigate)\b)", std::regex::icase);
     std::smatch m;
     const auto text = detail::trim(request);
     static const std::regex question(
-        R"(^(?:what are|what is|what's|show me|tell me) ([a-z0-9 ,'-]{1,110}) (?:in|on|for) row ([1-9][0-9]{0,6}) (?:of|in) ([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc)[.?!]?$)",
+        R"(^(?:what are|what is|what's|show me|tell me) ([a-z0-9_ ,'-]{1,110}) (?:in|on|for) row ([1-9][0-9]{0,6}) (?:of|in) ([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc)[.?!]?$)",
         std::regex::icase);
     // Calc computes over the selected column. Only accept a literal heading
     // from the request, never a model-supplied range or spreadsheet formula.
