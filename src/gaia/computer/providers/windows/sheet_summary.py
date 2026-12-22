@@ -450,6 +450,14 @@ def _matching_fields(provider, info, names, key, *, bulk=False):
             raise ComputerError("Cannot identify distinct column headings.")
         columns[matches[0]] = labels[matches[0]]
     identifier = next(iter(columns))
+    if bulk:
+        from .calc_bulk import exposes_window
+
+        # Find All can take seconds to build a truncated results dialog.
+        # The scanner rechecks the handle, tab and headings before reading.
+        if exposes_window(provider, info.hwnd):
+            tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
+            return columns, identifier, None, tab
     _, rows, tab = sheet._find_rows(
         provider, info, key, target_column=identifier, include_sheet=True, bulk=bulk
     )

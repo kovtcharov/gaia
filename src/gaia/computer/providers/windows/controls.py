@@ -2771,12 +2771,22 @@ class ControlProvider(Provider):
             raise Refused("Choose a specific document window title for this app.")
         if not self._visible(app):
             raise AppNotGranted(app)
+        # A literal document name must not bind to a longer filename, even
+        # when that is the only window open. Keep fragment searches for titles.
+        document = None
+        if re.fullmatch(r"[\w][\w .-]*\.[a-z0-9]{1,8}", title):
+            document = re.compile(
+                r"^[*•]?\s*" + re.escape(title) + r"(?: \(read-only\))?(?:$| [—–-] )"
+            )
         matches = []
         for h in self.win.top_windows():
             if self._window_app(h) != app:
                 continue
             info = self._window_info(h)
-            if info.app == app and title in info.title.casefold():
+            caption = info.title.casefold()
+            if info.app == app and (
+                document.match(caption) if document else title in caption
+            ):
                 matches.append(info)
         if len(matches) != 1:
             raise Refused(

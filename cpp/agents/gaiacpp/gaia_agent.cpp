@@ -993,7 +993,7 @@ SheetRow sheetRow(const std::string& request) {
     if (const auto total = sheetTotal(text); !total.app.empty()) return total;
     // A whole-sheet comparison cannot be answered from a visible crop.
     static const std::regex grouped(
-        R"(^(?:please )?(?:look at|check|in) (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc)[.,] +which ([a-z][a-z0-9_]{0,30}) has the most (?:rows|records|requests|tickets|orders|entries|cases) (?:with|where) ([a-z][a-z0-9_]{0,30}) (?:is |equals )?([a-z0-9][a-z0-9_-]{1,31})(?: (?:across|in) the (?:entire|whole) sheet)?(?:,? and how many)?[?.]?(?: leave the sheet alone[.!]?)?$)",
+        R"(^(?:please )?(?:look at|check|in) (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc)[.,] +which ([a-z][a-z0-9_]{0,30}) has the most (?:rows|records|requests|tickets|orders|entries|cases) (?:with|where) ([a-z][a-z0-9_]{0,30}) (?:is |equals )?([a-z0-9][a-z0-9_-]{1,31})(?: (?:across|in) the (?:entire|whole) sheet)?(?:,? and how many)?[?.]?(?: leave the sheet (?:alone|unchanged)[.!]?)?$)",
         std::regex::icase);
     if (std::regex_match(text, m, grouped))
         return {m.str(2), m.str(1), "", m.str(3) + "," + m.str(4), m.str(5), "most_rows"};
@@ -1049,7 +1049,7 @@ SheetRow sheetRow(const std::string& request) {
 std::pair<std::string, std::string> documentObservation(const std::string& request) {
     if (request.size() > 180) return {};
     static const std::regex scope(
-        R"(^(?:please )?(?:look at|inspect) ([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +((?:what|which|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?(?: +leave (?:it|the [a-z0-9-]{2,24}) alone[.!]?)?$)",
+        R"(^(?:please )?(?:look at|inspect|in) ([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +((?:what|which|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?(?: +leave (?:it|the [a-z0-9-]{2,24}) (?:alone|unchanged)[.!]?)?$)",
         std::regex::icase);
     std::smatch m;
     const auto text = detail::trim(request);
