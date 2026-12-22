@@ -788,7 +788,7 @@ def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
         or not isinstance(fields, str)
         or len(fields) > 110
         or (
-            statistic == "sum"
+            statistic in ("sum", "most_rows")
             and (
                 key is None
                 or not re.fullmatch(
@@ -798,7 +798,7 @@ def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
         )
         or (
             statistic is not None
-            and statistic != "sum"
+            and statistic not in ("sum", "most_rows")
             and (
                 row
                 or key is not None
@@ -819,6 +819,10 @@ def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
     check = provider.input_guard.begin()
     if not provider.focus_window(info.hwnd, check):
         raise Refused("Could not focus the spreadsheet.")
+    if statistic == "most_rows":
+        from .sheet_summary import most_rows
+
+        return most_rows(provider, info, fields, key)
     if statistic == "sum":
         from .sheet_summary import reconcile
 
@@ -827,6 +831,14 @@ def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
         from .sheet_summary import summarize
 
         return summarize(provider, info, statistic, fields)
+    if (
+        key
+        and ", " in fields
+        and not fields.lower().endswith(", description and quantity")
+    ):
+        from .sheet_summary import lookup_fields
+
+        return lookup_fields(provider, info, fields, key)
     identifier = "A"
     if key is not None:
         if not fields:

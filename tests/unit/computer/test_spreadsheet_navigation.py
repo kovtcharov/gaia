@@ -33,6 +33,75 @@ def test_substring_match_never_moves_focus():
     provider.focus_window.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "case", ["ok", "duplicate", "ambiguous", "changed", "blank", "multiline", "missing"]
+)
+def test_named_fields_follow_verified_key(monkeypatch, case):
+    labels = {"A": "Status", "B": "Case_ID", "C": "Team"}
+    if case == "ambiguous":
+        labels["D"] = "team"
+    if case == "missing":
+        del labels["C"]
+    values = {"A": "Open", "B": "0012", "C": "East"}
+    if case == "changed":
+        values["B"] = "12"
+    if case == "blank":
+        values["C"] = None
+    if case == "multiline":
+        values["C"] = "East\nWest"
+    rows = ["59", "60"] if case == "duplicate" else ["59"]
+    find = Mock(return_value=("B", rows, "Cases"))
+    read = Mock(return_value=[values])
+    monkeypatch.setattr(sheet, "_jump", Mock(return_value="selection"))
+    monkeypatch.setattr(sheet, "_find_rows", find)
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    monkeypatch.setattr(summary, "_table_rows", read)
+    args = (None, None, "case_id, team and status", "0012")
+    if case != "ok":
+        with pytest.raises(ComputerError):
+            summary.lookup_fields(*args)
+        return
+    assert summary.lookup_fields(*args) == (
+        "Row 59 \u2014 Case_ID 0012, Team East, Status Open."
+    )
+    find.assert_called_once_with(
+        None, None, "0012", target_column="B", include_sheet=True
+    )
+    read.assert_called_once_with(None, None, "selection", rows, labels, "Cases")
+
+
+@pytest.mark.parametrize(
+    "case", ["winner", "tie", "partial", "changed", "empty", "space", "line"]
+)
+def test_most_rows_checks_entire_filtered_group(monkeypatch, case):
+    columns = {"F": "State", "B": "Team"}
+    matched = Mock(return_value=(columns, "F", ["2", "3", "5", "7"], "Tasks"))
+    records = [{"F": "Active", "B": v} for v in ["East", "West", "West", "West"]]
+    if case == "tie":
+        records[2]["B"] = "East"
+    if case == "partial":
+        records.pop()
+    if case == "changed":
+        records[2]["F"] = "Inactive"
+    if case in ("empty", "space", "line"):
+        records[1]["B"] = {"empty": None, "space": "West ", "line": "We\nst"}[case]
+    monkeypatch.setattr(summary, "_matching_fields", matched)
+    monkeypatch.setattr(sheet, "_jump", Mock(return_value="selection"))
+    monkeypatch.setattr(summary, "_table_rows", Mock(return_value=records))
+    args = (None, None, "Team,State", "Active")
+    if case not in ("winner", "tie"):
+        with pytest.raises(ComputerError):
+            summary.most_rows(*args)
+        return
+    answer = summary.most_rows(*args)
+    matched.assert_called_once_with(None, None, ["state", "team"], "Active")
+    assert answer == (
+        "Team: East, West \u2014 2 each of 4 rows with State Active."
+        if case == "tie"
+        else "Team: West \u2014 3 of 4 rows with State Active."
+    )
+
+
 def test_identifier_requires_agreement(monkeypatch):
     from gaia.computer.providers.windows import visual
 
