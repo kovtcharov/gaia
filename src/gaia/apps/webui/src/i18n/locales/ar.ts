@@ -1188,6 +1188,8 @@ const messages: Messages = {
     'activity.comparingWeekends': 'جارٍ التحقق من رحلات نهاية الأسبوع لثلاث ليالٍ على Google Flights',
     'activity.weekendsIncomplete': 'لم تكتمل مقارنة أسعار رحلات نهاية الأسبوع',
     'activity.checkedWeekends': 'تم التحقق من أسعار رحلات نهاية الأسبوع على Google Flights',
+    'activity.readingTabs': 'جارٍ قراءة علامتي التبويب',
+    'activity.readTabs': 'تمت قراءة علامتي التبويب',
     'activity.readingTab': 'جارٍ قراءة علامة التبويب المحددة',
     'activity.readTab': 'تمت قراءة علامة التبويب المحددة',
     'activity.checkingSheet': 'جارٍ التحقق من صفوف الجدول في Calc',

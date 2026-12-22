@@ -1111,6 +1111,15 @@ it('keeps slide creation to one task and distinguishes an incomplete slide', () 
     expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
 });
 
+it('describes both tabs without exposing filenames or claiming two clicks', () => {
+    const row = { ...reads[0], detail: JSON.stringify({
+        operation: 'click', query: 'document tabs Private.txt and Notes.txt', app: 'Notepad',
+    }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading both tabs · Notepad');
+    expect(stepsSummary([row])).toBe('Read both tabs');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
+});
+
 it('describes a document read without leaking the filename or claiming a click', () => {
     const row = { ...reads[0], detail: JSON.stringify({
         operation: 'click', query: 'document tab Private.txt', app: 'Notepad',
