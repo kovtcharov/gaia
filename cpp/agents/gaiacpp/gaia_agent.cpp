@@ -980,6 +980,16 @@ SheetRow sheetAggregate(const std::string& text) {
         row.statistic = m[2].matched ? "prefix_distinct" : "distinct_cancellations";
         return row;
     }
+    static const std::regex cancelledUnits(
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:how many units (?:were|are) cancell?ed|(?:sum|total) (?:the )?cancell?ed units)(?: in total)? (?:for|in|from) (?:the )?([a-z][a-z -]{0,29}?[a-z])(?: in total)?[.?!]?$)",
+        std::regex::icase);
+    if (std::regex_match(question, m, cancelledUnits)) {
+        if (std::regex_search(m.str(1), compoundFilter)) return {};
+        row.fields = "Quantity,InvoiceNo";
+        row.key = "C:" + m.str(1);
+        row.statistic = "cancelled_units";
+        return row;
+    }
     // Whole-sheet rankings must not be answered from the visible crop.
     // Reuse the same document scopes as sums. An adjective ("open cases")
     // requires a real Status column and a whole-cell match in that column.
@@ -1035,7 +1045,7 @@ SheetRow sheetRow(const std::string& request);
 // tied row can reuse only the immediately preceding verified tie. Never resolve a workbook
 // from model prose, a failed action, a stale turn or a different identifier.
 std::string sheetContinuation(const std::string& request, const std::vector<Message>& history,
-                              std::string& tie) {
+                              std::string& receipt) {
     static const std::regex other(
         R"(^(?:(?:can|could|would) you )?(?:please )?(?:show me|go to|select|jump to|what is|what's|which is) the (?:other|second|next) tied (?:row|record|line|invoice|entry)(?: in (?:LibreOffice )?Calc)?[.?!]?$)",
         std::regex::icase);
@@ -1052,7 +1062,13 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
     std::smatch group;
     bool replaceGroup = std::regex_match(request, group, groupFollow);
     const bool replaceKey = std::regex_match(request, m, follow);
-    if (!tied && !replaceKey && !replaceGroup) return {};
+    static const std::regex unitsFollow(
+        R"(^(?:and )?how many units (?:were |are )?cancell?ed(?: in total)?(?: (?:across|on|for|in) (?:those|these|the same) (?:([1-9][0-9]{0,5}) )?invoices)?(?: in total)?[.?!]?$)",
+        std::regex::icase);
+    std::smatch units;
+    const bool total = std::regex_match(request, units, unitsFollow);
+    std::string invoiceSet;
+    if (!tied && !replaceKey && !replaceGroup && !total) return {};
     static const std::regex nextTie(R"(\bnext tied\b)", std::regex::icase);
     std::string latestTie, expectedTie;
     std::vector<std::string> earlierGroups;
@@ -1068,6 +1084,9 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
             if (!page.is_object() || page.contains("error") || !page.contains("confirmed") ||
                 page.at("confirmed") != true || !page.contains("key") ||
                 !page.contains("statistic")) return {};
+            // A reviewed premature answer inserts a synthetic user message
+            // before the verified call. Still require the original request.
+            if (it->content == "[Check before finishing] Call pc_app go_to_row once.") continue;
             const auto text = priorSheetRequest(it->content);
             if (tied) {
                 if (!page.contains("tie_id") || !page.at("tie_id").is_string()) return {};
@@ -1090,13 +1109,23 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
                 if ((prior.statistic != "prefix_min" && prior.statistic != "prefix_max" &&
                      prior.statistic != "cancellation") ||
                     page.at("statistic") != prior.statistic || page.at("key") != prior.key) return {};
-                tie = latestTie;
+                receipt = latestTie;
                 return text;
             }
             const bool ranking = page.at("statistic") == "most_status";
             if (ranking || page.at("statistic") == "distinct_cancellations" ||
                 page.at("statistic") == "prefix_distinct") {
-                if (!replaceGroup || !page.at("key").is_string()) return {};
+                if ((!replaceGroup && !total) || !page.at("key").is_string()) return {};
+                if (total && page.at("statistic") != "distinct_cancellations") return {};
+                if (total && invoiceSet.empty()) {
+                    if (!page.contains("invoice_set") || !page.at("invoice_set").is_string() ||
+                        !page.contains("invoice_count") || !page.at("invoice_count").is_number_unsigned() ||
+                        page.at("invoice_count") == 0 ||
+                        (units[1].matched && units.str(1) != page.at("invoice_count").dump())) return {};
+                    invoiceSet = page.at("invoice_set").get<std::string>();
+                    if (invoiceSet.size() != 32 ||
+                        invoiceSet.find_first_not_of("0123456789abcdef") != std::string::npos) return {};
+                }
                 const auto key = page.at("key").get<std::string>();
                 const auto colon = key.find(':');
                 if (!ranking && (colon == std::string::npos || colon == 0 || colon > 31)) return {};
@@ -1148,9 +1177,19 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
                     return query;
                 };
                 for (const auto& value : earlierGroups) if (question(value).empty()) return {};
+                if (total) {
+                    const auto target = earlierGroups.empty() ? key.substr(colon + 1) : earlierGroups.front();
+                    const auto query = "In " + prior.app + ", sum cancelled units for " + target +
+                                       " in " + prior.title;
+                    const auto bound = sheetAggregate(query);
+                    if (bound.statistic != "cancelled_units" || bound.key != "C:" + target ||
+                        bound.title != prior.title) return {};
+                    receipt = invoiceSet;
+                    return query;
+                }
                 return question(groupValue(group));
             }
-            if (!replaceKey || !earlierGroups.empty() || page.at("statistic") != "sum") return {};
+            if (total || !replaceKey || !earlierGroups.empty() || page.at("statistic") != "sum") return {};
             replaceGroup = false;
             // Resolve a chain only through consecutive successful lookups.
             std::smatch intermediate;
@@ -3035,7 +3074,8 @@ void GaiaAgent::registerTools() {
                 return args;
             }
             if (args.contains("_sheet_row") || args.contains("_sheet_fields") ||
-                args.contains("_sheet_key") || args.contains("_sheet_stat") || args.contains("_sheet_tie"))
+                args.contains("_sheet_key") || args.contains("_sheet_stat") ||
+                args.contains("_sheet_tie") || args.contains("_sheet_set"))
                 throw std::invalid_argument("Only the user can choose a spreadsheet row.");
             if (const auto appName = overviewApp(turnRequest()); !appName.empty()) {
                 // Local models sometimes paraphrase a window question despite the
@@ -3722,7 +3762,8 @@ void GaiaAgent::registerTools() {
                     params["_sheet_fields"] = row.fields;
                     if (!row.key.empty()) params["_sheet_key"] = row.key;
                     if (!row.statistic.empty()) params["_sheet_stat"] = row.statistic;
-                    if (!sheetTie_.empty()) params["_sheet_tie"] = sheetTie_;
+                    if (!sheetReceipt_.empty())
+                        params[row.statistic == "cancelled_units" ? "_sheet_set" : "_sheet_tie"] = sheetReceipt_;
                 }
                 if (args.at("operation") == "controls" && !visualQuestionApp(turnRequest()).empty()) {
                     const auto title = documentObservation(turnRequest()).second;
@@ -6245,17 +6286,20 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::compactNativePrompt(json& messages) const {
-    // Named tab reads and regional icon clicks bind the app and target in this turn.
+    // Tab reads, icon clicks and scoped Calc requests already bind their target.
     // Earlier visual answers can make a planner replay stale text. Compact
     // only this outbound decision. Preserve the session and tool history.
     if (desktopLookup_ && !options_.scheduledDesktop && messages.size() > 2 &&
         messages.front().value("role", "") == "system" &&
         messages.back().value("role", "") == "user" &&
         turnToolCalls().empty() &&
-        (!documentTab(turnRequest()).title.empty() || !regionalIcon(imageRequest()).first.empty()) &&
+        (!documentTab(turnRequest()).title.empty() || !regionalIcon(imageRequest()).first.empty() ||
+         !sheetRow(sheetRequest()).app.empty()) &&
         messages.back().contains("content") && messages.back()["content"].is_string() &&
         priorSheetRequest(messages.back()["content"].get<std::string>()) == detail::trim(turnRequest())) {
         messages.erase(messages.begin() + 1, messages.end() - 1);
+        if (!sheetFollowUp_.empty())
+            messages.back()["content"] = turnRequest() + "\nVerified Calc scope: " + sheetFollowUp_;
         return;
     }
     if (flightLookup_ && !options_.scheduledDesktop &&
@@ -7074,7 +7118,9 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     if (error == "Calc did not show verified search results." &&
         !sheetRow(sheetRequest()).app.empty())
         return "I couldn't verify Calc's search results. Close any Search Results dialog and try again.";
-    if (!sheetTie_.empty() && error == "The tied rows changed.")
+    if (error == "The invoice set changed.")
+        return "The sheet or matching invoices changed. Please recount them before asking for the total.";
+    if (!sheetReceipt_.empty() && error == "The tied rows changed.")
         return "The sheet or tied rows changed. Please repeat the original comparison.";
     if ((sheetRow(sheetRequest()).statistic == "most_rows" ||
          sheetRow(sheetRequest()).statistic == "most_status") && !desktopInputError(error) &&
@@ -7467,7 +7513,7 @@ std::string GaiaAgent::verifiedSheetAnswer(const std::string& output) const {
         page["confirmed"] != true || page["row"] != row.number ||
         (!row.key.empty() && page["key"] != row.key) ||
         (!row.statistic.empty() && page["statistic"] != row.statistic) ||
-        (!sheetTie_.empty() && page["selected_tie"] != sheetTie_) ||
+        (!sheetReceipt_.empty() && page[row.statistic == "cancelled_units" ? "invoice_set" : "selected_tie"] != sheetReceipt_) ||
         !page["observation"].is_string()) return "I couldn't verify the requested row.";
     const auto text = detail::trim(page["observation"].get<std::string>());
     if (text.empty() || text.size() > 400 || text.find_first_of("\r\n<>[]") != std::string::npos ||
@@ -8166,9 +8212,9 @@ void GaiaAgent::onTurnStart() {
     const auto priorMessages = history();
     paletteFollowUp_ = options_.scheduledDesktop ? std::string{} :
                        paletteContinuation(turnRequest(), priorMessages);
-    sheetTie_.clear();
+    sheetReceipt_.clear();
     sheetFollowUp_ = options_.scheduledDesktop ? std::string{} :
-                     sheetContinuation(turnRequest(), priorMessages, sheetTie_);
+                     sheetContinuation(turnRequest(), priorMessages, sheetReceipt_);
     optionEditApp_ = options_.scheduledDesktop || inspectDesktopOnly(turnRequest())
         ? std::string{} : optionEditAfterRead(turnRequest(), priorMessages);
     const auto step = options_.scheduledDesktop ? WheelStep{} : wheelStep(turnRequest());
