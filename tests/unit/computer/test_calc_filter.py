@@ -6,7 +6,12 @@ from unittest.mock import Mock
 import pytest
 
 from gaia.computer.errors import Refused
-from gaia.computer.providers.windows.calc_filter import _popup, _row_mask, _scan
+from gaia.computer.providers.windows.calc_filter import (
+    _active_value,
+    _popup,
+    _row_mask,
+    _scan,
+)
 from gaia.computer.providers.windows.controls import Identity
 
 
@@ -24,6 +29,65 @@ def test_rejects_ambiguous_or_out_of_range_visibility(text):
         _row_mask(ranges(text).queryVisibleCells(), "A", 4)
 
 
+def active_filter(value):
+    model = Mock()
+    tables = model.getPropertyValue.return_value
+    db = tables.getByTable.return_value
+    db.AutoFilter = True
+    db.getDataArea.return_value = SimpleNamespace(
+        Sheet=0, StartColumn=0, StartRow=0, EndRow=4, EndColumn=0
+    )
+    desc = db.getFilterDescriptor.return_value
+    desc.ContainsHeader = True
+    desc.CopyOutputData = desc.IsCaseSensitive = False
+    desc.SkipDuplicates = desc.UseRegularExpressions = False
+    criterion = SimpleNamespace(
+        Field=0,
+        Operator=2,
+        Values=[SimpleNamespace(StringValue=value, IsNumeric=False)],
+    )
+    desc.getFilterFields3.return_value = [criterion]
+    return model, db, desc, criterion
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing",
+        "partial",
+        "sheet",
+        "other",
+        "multiple",
+        "numeric",
+        "regex",
+        "operator",
+        "values",
+    ],
+)
+def test_only_replace_one_exact_text_filter_on_same_table(case):
+    model, db, desc, criterion = active_filter("East")
+    if case == "missing":
+        model.getPropertyValue.return_value.hasByTable.return_value = False
+    elif case == "partial":
+        db.getDataArea.return_value.EndRow = 3
+    elif case == "sheet":
+        db.getDataArea.return_value.Sheet = 1
+    elif case == "other":
+        criterion.Field = 1
+    elif case == "multiple":
+        desc.getFilterFields3.return_value.append(criterion)
+    elif case == "numeric":
+        criterion.Values[0].IsNumeric = True
+    elif case == "regex":
+        desc.UseRegularExpressions = True
+    elif case == "operator":
+        criterion.Operator = 3
+    elif case == "values":
+        criterion.Values *= 2
+    with pytest.raises(Refused, match="hidden"):
+        _active_value(model, SimpleNamespace(Sheet=0, EndRow=4, EndColumn=0), 0)
+
+
 @pytest.mark.parametrize(
     "shown,done",
     [("T.A2:A5", False), ("T.A2,T.A4", True), ("T.A3,T.A5", None)],
@@ -31,19 +95,21 @@ def test_rejects_ambiguous_or_out_of_range_visibility(text):
 def test_filter_verifies_indices_not_just_count(shown, done):
     tab = Mock()
     tab.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(
-        EndRow=4, EndColumn=0
+        Sheet=0, EndRow=4, EndColumn=0
     )
     source = ranges(shown)
     source.findAll.return_value = ranges("T.A2,T.A4").queryVisibleCells()
     header = Mock()
     header.getDataArray.return_value = (("Team",),)
     tab.getCellRangeByPosition.side_effect = [header, source, source]
+    model = active_filter("West")[0]
     if done is None:
         with pytest.raises(Refused, match="hidden"):
-            _scan(tab, "Team", "West", lambda: None)
+            _scan(tab, "Team", "West", lambda: None, model)
     else:
-        _, col, mask, filtered = _scan(tab, "team", "West", lambda: None)
-        assert col == "A" and list(mask) == [1, 0, 1, 0] and filtered is done
+        _, col, mask, prior = _scan(tab, "team", "West", lambda: None, model)
+        assert col == "A" and list(mask) == [1, 0, 1, 0]
+        assert prior == ("West" if done else None)
     search = source.createSearchDescriptor.return_value
     search.setSearchString.assert_called_once_with("West")
     assert search.SearchFiltered is True and search.SearchWords is True
@@ -51,18 +117,43 @@ def test_filter_verifies_indices_not_just_count(shown, done):
     source.findAll.assert_called_once_with(search)
 
 
+@pytest.mark.parametrize("visible", ["T.A3,T.A5", "T.A3", "T.A2,T.A5"])
+def test_verify_old_filter_against_every_visible_row_before_replacing(visible):
+    tab = Mock()
+    tab.createCursor.return_value.getRangeAddress.return_value = SimpleNamespace(
+        Sheet=0, EndRow=4, EndColumn=0
+    )
+    source = ranges(visible)
+    source.findAll.side_effect = [
+        ranges(text).queryVisibleCells() for text in ("T.A2,T.A4", "T.A3,T.A5")
+    ]
+    header = Mock()
+    header.getDataArray.return_value = (("Team",),)
+    tab.getCellRangeByPosition.side_effect = [header, source]
+    model = active_filter("East")[0]
+    if visible == "T.A3,T.A5":
+        _, _, mask, prior = _scan(tab, "Team", "West", lambda: None, model)
+        assert list(mask) == [1, 0, 1, 0] and prior == "East"
+    else:
+        with pytest.raises(Refused, match="hidden"):
+            _scan(tab, "Team", "West", lambda: None, model)
+    assert source.findAll.call_count == 2
+
+
 def row(kind, name, y, **extra):
     item = Identity(name=name, control_type=kind, rect=(20, y, 180, y + 16))
     return item, {"offscreen": False, "enabled": True, **extra}, None
 
 
-@pytest.mark.parametrize("case", ["ok", "substring", "duplicate", "stale", "unchecked"])
+@pytest.mark.parametrize(
+    "case", ["ok", "substring", "duplicate", "stale", "unchecked", "mixed", "locked"]
+)
 def test_popup_requires_one_exact_checked_value(case):
     rows = [
         row(50007, "Filter by Condition", 10),
         row(50004, "West", 50, focused=case != "stale", value="West"),
-        row(50002, "All", 80, toggle=1),
-        row(50002, "Lock", 80, toggle=0),
+        row(50002, "All", 80, toggle=2 if case == "mixed" else 1),
+        row(50002, "Lock", 80, toggle=int(case == "locked")),
         row(50002, "West", 120, toggle=int(case != "unchecked")),
         row(50000, "OK", 220),
         row(50000, "Cancel", 220),
@@ -77,3 +168,8 @@ def test_popup_requires_one_exact_checked_value(case):
     else:
         with pytest.raises(Refused):
             _popup(rows, "West")
+        if case == "mixed":
+            assert _popup(rows, "West", replacing=True) == ((100, 58), (100, 228))
+        else:
+            with pytest.raises(Refused):
+                _popup(rows, "West", replacing=True)
