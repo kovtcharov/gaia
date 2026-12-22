@@ -3912,6 +3912,7 @@ void GaiaAgent::registerTools() {
             std::mutex lock;
             std::unique_ptr<StdioTransport> pipe;
             bool pointerHeld = false;
+            bool disposable = false;
             DesktopLessons lessons;
         };
         auto worker = std::make_shared<Worker>();
@@ -3932,6 +3933,12 @@ void GaiaAgent::registerTools() {
             worker->pipe.reset();
             worker->lessons = DesktopLessons{};
         };
+        pauseDesktopWorker_ = [worker] {
+            std::unique_lock<std::mutex> lock(worker->lock, std::try_to_lock);
+            if (!lock || !worker->pipe || worker->pointerHeld || !worker->disposable) return false;
+            worker->pipe.reset();
+            return true;
+        };
         app.callback = [this, worker](const json& args) -> json {
             std::lock_guard<std::mutex> lock(worker->lock);
             if (isCancelled() || (!options_.scheduledDesktop && unattendedCheck_ && unattendedCheck_()) ||
@@ -3941,6 +3948,18 @@ void GaiaAgent::registerTools() {
             // Negotiate with the worker. An older worker never receives
             // a notification and keeps its short per-action preview.
             auto dispatchApp = [&](json request) -> json {
+                // A pipe can own a launched app's process tree or hold control
+                // handles needed by the next turn. Only self-contained reads
+                // and named sheet operations reacquire everything on each call.
+                // Once pinned, even a later safe request must leave it pinned.
+                if (worker->disposable) {
+                    const auto query = request.value("query", "");
+                    const bool windowRead = query.rfind("window ", 0) == 0 &&
+                                            query.find(" | visual question ") != std::string::npos;
+                    worker->disposable = request.value("operation", "") == "controls" &&
+                        (request.contains("_sheet_row") || request.contains("_primary_screen") ||
+                         query.rfind("visual question ", 0) == 0 || windowRead);
+                }
                 request["_hold_pointer"] = true;
                 auto response = pipe->sendRequest("app.dispatch", request);
                 worker->pointerHeld = response.value("pointerHeld", false);
@@ -3952,6 +3971,8 @@ void GaiaAgent::registerTools() {
                 pipe = std::make_unique<StdioTransport>(cli, std::vector<std::string>{"--desktop-app-worker"});
                 pipe->setCancelCheck([this] { return isCancelled(); });
                 if (!pipe->connect()) throw std::runtime_error("Could not start GAIA desktop control.");
+                worker->pointerHeld = false;
+                worker->disposable = true;
             }
             if (isCancelled()) return {{"status", "error"}, {"error", "Stopped before desktop dispatch."}};
             try {
