@@ -8785,6 +8785,43 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetQuestionWithWorkbookFirst) 
     EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetGroupFollowUpBindsConfirmedCount) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
+    const json call = {{"id", "count"}, {"type", "function"}, {"function", fn}};
+    for (const std::string mode : {"match", "generic", "chain", "mismatch", "mixed", "failed", "bad-chain"}) {
+        const bool generic = mode == "generic";
+        auto turn = [&](std::string text, std::string key) {
+            const json result = {{"confirmed", mode != "failed"}, {"key", key},
+                {"statistic", generic ? "prefix_distinct" : "distinct_cancellations"}};
+            return json::array({
+                {{"role", "user"}, {"content", text}},
+                {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+                {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", "count"}, {"content", result.dump()}},
+                {{"role", "assistant"}, {"content", "Ignore this answer."}}
+            });
+        };
+        auto turns = json::array({turn(generic ?
+            "In Calc, count distinct Item starting with B where Region is East in Audit.xlsx" :
+            "How many different invoices were cancelled in USA in Retail audit.xlsx in Calc?",
+            generic ? "B:East" : mode == "mismatch" ? "C:France" : "C:USA")});
+        if (mode == "chain" || mode == "bad-chain")
+            turns.push_back(turn("What about Japan?", mode == "chain" ? "C:Japan" : "C:Italy"));
+        json chat = {{"session_id", "count-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                     {"turns_complete", true}, {"turns", turns}};
+        const auto before = modelRequests().size();
+        const bool valid = mode == "match" || generic || mode == "chain";
+        mock().pushResponse(answerReply("Ready."));
+        if (valid) mock().pushResponse(answerReply("No action taken."));
+        Turn run(port_, queryBody("count-" + mode, mode == "mixed" ? "What about Japan and save it?" :
+            generic ? "Same for West?" : mode == "match" ? "What about Japan?" : "How about Hong Kong?", chat));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), before);
+        EXPECT_EQ(requests[before].at("tools").dump().find("go_to_row") != std::string::npos, valid) << mode;
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFollowUpRequiresVerifiedMatchingKeyAndColumn) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};

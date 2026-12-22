@@ -971,8 +971,18 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
         R"(^(?:how about|what about|and|and for|same for) (stock code|[a-z][a-z0-9_]{0,30}) ([a-z0-9][a-z0-9_-]{1,31})[.?!]?$)", std::regex::icase);
     std::smatch m;
     const bool tied = std::regex_match(request, other);
-    if (!tied && !std::regex_match(request, m, follow)) return {};
-    auto term = tied ? std::string{} : detail::lowerAscii(m.str(1));
+    // A bare group can replace the sole filter value of a verified count.
+    // Reparse the complete question to enforce the original filter grammar.
+    static const std::regex groupFollow(
+        R"(^(?:what about|how about|same for|and for) ([a-z][a-z -]{0,29}[a-z])[.?!]?$)",
+        std::regex::icase);
+    std::smatch group;
+    bool replaceGroup = std::regex_match(request, group, groupFollow);
+    const bool replaceKey = std::regex_match(request, m, follow);
+    if (!tied && !replaceKey && !replaceGroup) return {};
+    std::vector<std::string> earlierGroups;
+    std::string countKind, countPrefix;
+    auto term = replaceKey ? detail::lowerAscii(m.str(1)) : std::string{};
     if (term == "stock code") term = "stockcode";
     const Message* result = nullptr;
     bool paired = false;
@@ -995,7 +1005,45 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
                 tie = id;
                 return text;
             }
-            if (page.at("statistic") != "sum") return {};
+            if (page.at("statistic") == "distinct_cancellations" ||
+                page.at("statistic") == "prefix_distinct") {
+                if (!replaceGroup || !page.at("key").is_string()) return {};
+                const auto key = page.at("key").get<std::string>();
+                const auto colon = key.find(':');
+                if (colon == std::string::npos || colon == 0 || colon > 31) return {};
+                const auto prefix = key.substr(0, colon + 1);
+                const auto kind = page.at("statistic").get<std::string>();
+                if (!earlierGroups.empty() && (kind != countKind || prefix != countPrefix)) return {};
+                std::smatch previous;
+                if (text.size() <= 100 && std::regex_match(text, previous, groupFollow)) {
+                    if (key != prefix + previous.str(1)) return {};
+                    countKind = kind;
+                    countPrefix = prefix;
+                    earlierGroups.push_back(previous.str(1));
+                    result = nullptr;
+                    paired = false;
+                    continue;
+                }
+                const auto prior = sheetAggregate(text);
+                if (prior.statistic != kind || prior.key != key) return {};
+                const auto comma = prior.fields.find(',');
+                if (comma == std::string::npos) return {};
+                auto question = [&](const std::string& value) -> std::string {
+                    const auto query = "In " + prior.app + ", count distinct " +
+                        (kind == "distinct_cancellations" ? "cancelled invoices in " :
+                         prior.fields.substr(comma + 1) + " starting with " +
+                         prefix.substr(0, colon) + " where " + prior.fields.substr(0, comma) + " is ") +
+                        value + " in " + prior.title;
+                    const auto bound = sheetAggregate(query);
+                    if (bound.statistic != kind || bound.key != prefix + value ||
+                        bound.fields != prior.fields || bound.title != prior.title) return {};
+                    return query;
+                };
+                for (const auto& value : earlierGroups) if (question(value).empty()) return {};
+                return question(group.str(1));
+            }
+            if (!replaceKey || !earlierGroups.empty() || page.at("statistic") != "sum") return {};
+            replaceGroup = false;
             // Resolve a chain only through consecutive successful lookups.
             std::smatch intermediate;
             if (text.size() <= 100 && std::regex_match(text, intermediate, follow)) {
