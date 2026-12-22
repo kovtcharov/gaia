@@ -9165,11 +9165,15 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetGroupFollowUpBindsConfirmedCount)
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
     const json call = {{"id", "count"}, {"type", "function"}, {"function", fn}};
     for (const std::string mode : {"match", "generic", "chain", "mismatch", "mixed", "failed", "bad-chain",
+                                   "units", "units-chain", "units-count", "units-no-set", "units-mixed",
+                                   "units-reviewed", "units-unrelated",
                                    "status", "status-chain", "status-wrong", "status-mixed", "status-bad-chain"}) {
         const bool status = mode.find("status") == 0;
         const bool generic = mode == "generic";
         auto turn = [&](std::string text, std::string key) {
             const json result = {{"confirmed", mode != "failed"}, {"key", key},
+                {"invoice_count", mode == "units-count" ? 11 : 12},
+                {"invoice_set", mode == "units-no-set" ? "" : std::string(32, 'a')},
                 {"statistic", status ? "most_status" : generic ? "prefix_distinct" : "distinct_cancellations"}};
             return json::array({
                 {{"role", "user"}, {"content", text}},
@@ -9186,22 +9190,37 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetGroupFollowUpBindsConfirmedCount)
             generic ? "B:East" : mode == "mismatch" ? "C:France" : "C:USA")});
         if (mode == "status-chain" || mode == "status-bad-chain")
             turns.push_back(turn("What about pending?", mode == "status-chain" ? "pending" : "open"));
-        if (mode == "chain" || mode == "bad-chain")
-            turns.push_back(turn("What about the Netherlands?", mode == "chain" ? "C:Netherlands" : "C:Italy"));
+        if (mode == "chain" || mode == "bad-chain" || mode == "units-chain")
+            turns.push_back(turn("What about the Netherlands?", mode == "bad-chain" ? "C:Italy" : "C:Netherlands"));
+        if (mode == "units-reviewed" || mode == "units-unrelated") {
+            json note = {{"role", "user"}, {"content", mode == "units-reviewed" ?
+                "[Check before finishing] Call pc_app go_to_row once." : "Check another document."}};
+            turns[0].insert(turns[0].begin() + 1, note);
+        }
         json chat = {{"session_id", "count-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
                      {"turns_complete", true}, {"turns", turns}};
         const auto before = modelRequests().size();
         const bool valid = mode == "match" || generic || mode == "chain" ||
+                           mode == "units" || mode == "units-chain" || mode == "units-reviewed" ||
                            mode == "status" || mode == "status-chain";
         mock().pushResponse(answerReply("Ready."));
         if (valid) mock().pushResponse(answerReply("No action taken."));
-        Turn run(port_, queryBody("count-" + mode, mode == "mixed" ? "What about Japan and save it?" :
+        Turn run(port_, queryBody("count-" + mode,
+            mode == "units-mixed" ? "How many units were cancelled across those invoices and save it?" :
+            mode.find("units") == 0 ? "How many units were cancelled across those 12 invoices in total?" :
+            mode == "mixed" ? "What about Japan and save it?" :
             mode == "status-mixed" ? "What about not pending?" : status ? "How about in progress?" :
             generic ? "Same for West?" : mode == "match" ? "What about the United Kingdom?" : "How about Hong Kong?", chat));
         ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
         const auto requests = modelRequests();
         ASSERT_GT(requests.size(), before);
         EXPECT_EQ(requests[before].at("tools").dump().find("go_to_row") != std::string::npos, valid) << mode;
+        if (valid) {
+            const auto prompt = requests[before].at("messages").dump();
+            EXPECT_EQ(prompt.find("Ignore this answer."), std::string::npos) << mode;
+            if (mode == "units-chain")
+                EXPECT_NE(prompt.find("sum cancelled units for Netherlands in Retail audit.xlsx"), std::string::npos);
+        }
     }
 }
 

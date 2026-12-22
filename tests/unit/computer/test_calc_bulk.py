@@ -526,6 +526,65 @@ def test_tie_rank_preserves_order_and_detects_changed_later_match(monkeypatch):
     assert bulk._read(*args, metric="prefix_max", tie_rank=2)[-1] != first[-1]
 
 
+def test_cancelled_units_sum_every_line_and_reject_bad_quantities(monkeypatch):
+    data = [
+        ["InvoiceNo", "C1", "C2", "C1", "C3", 22],
+        ["Quantity", -5, -6, -7, -200, 11],
+        ["Country", "West", "WEST", " west ", "East", "West"],
+    ]
+    tab = Mock()
+
+    def block(col, start, right, end):
+        return Mock(getDataArray=lambda: [(x,) for x in data[col][start : end + 1]])
+
+    tab.getCellRangeByPosition.side_effect = block
+    monkeypatch.setattr(bulk, "_last_row", lambda tab: 5)
+    monkeypatch.setattr(bulk, "_blocks", lambda last: [(1, 2), (3, 5)])
+    columns = {"A": "InvoiceNo", "B": "Quantity", "C": "Country"}
+
+    def scan():
+        return bulk._read(tab, columns, "C:West", Mock(), metric="cancelled_units")
+
+    assert scan() == ({"C1": 2, "C2": 1}, 18)
+    for value in (1, 0.5, None, "-7", True):
+        data[1][3] = value
+        with pytest.raises(ComputerError, match="quantity|whole number"):
+            scan()
+    data[0][3] = "Credit"
+    with pytest.raises(ComputerError, match="numbering"):
+        scan()
+
+
+def test_invoice_follow_up_rechecks_identity_and_line_counts(monkeypatch):
+    info = SimpleNamespace(pid=2, hwnd=42, title="Books.xlsx")
+    provider = Mock()
+    provider._com.side_effect = lambda fn: fn(None)
+    labels = {"A": "InvoiceNo", "B": "Quantity", "C": "Country"}
+    monkeypatch.setattr(summary.sheet, "_jump", Mock(return_value="header"))
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    table = Mock(return_value="Sheet1")
+    monkeypatch.setattr(summary, "_calc_table", table)
+    scan = Mock(return_value=({"C1": 2, "C2": 1}, True))
+    monkeypatch.setattr(bulk, "scan_columns", scan)
+    prior = summary.prefix_extreme(
+        provider, info, "distinct_cancellations", "Country,InvoiceNo", "C:West"
+    )
+    assert prior["invoice_count"] == 2
+    args = (provider, info, "cancelled_units", "Quantity,InvoiceNo", "C:West")
+    scan.return_value = ({"C2": 1, "C1": 2}, 18)
+    result = summary.prefix_extreme(*args, invoice_set=prior["invoice_set"])
+    assert "18 cancelled units across 2 invoices (3 lines)" in result["observation"]
+    for tab, counts in [
+        ("Sheet2", {"C1": 2, "C2": 1}),
+        ("Sheet1", {"C3": 2, "C2": 1}),
+        ("Sheet1", {"C1": 1, "C2": 2}),
+    ]:
+        table.return_value = tab
+        scan.return_value = (counts, 18)
+        with pytest.raises(Refused, match="invoice set changed"):
+            summary.prefix_extreme(*args, invoice_set=prior["invoice_set"])
+
+
 def test_distinct_prefix_counts_ids_separately_from_matching_lines(monkeypatch):
     data = [
         ["TicketID", "R1", "R1", "R2", "R3", "r4", 42, "R5"],

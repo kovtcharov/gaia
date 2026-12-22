@@ -839,7 +839,16 @@ def _find_rows(
 
 
 def navigate(
-    provider, owner, row, fields, workbook, key=None, statistic=None, *, tie_id=None
+    provider,
+    owner,
+    row,
+    fields,
+    workbook,
+    key=None,
+    statistic=None,
+    *,
+    tie_id=None,
+    invoice_set=None,
 ):
     from . import icons
 
@@ -849,6 +858,7 @@ def navigate(
         "cancellation",
         "prefix_distinct",
         "distinct_cancellations",
+        "cancelled_units",
     )
     if (
         not provider.input_guard
@@ -864,19 +874,37 @@ def navigate(
         or (
             prefix
             and statistic
-            not in ("cancellation", "prefix_distinct", "distinct_cancellations")
+            not in (
+                "cancellation",
+                "prefix_distinct",
+                "distinct_cancellations",
+                "cancelled_units",
+            )
             and (
                 not isinstance(key, str)
                 or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,30}", key)
             )
         )
         or (
-            statistic == "distinct_cancellations"
+            invoice_set is not None
+            and (
+                statistic != "cancelled_units"
+                or not isinstance(invoice_set, str)
+                or not re.fullmatch("[a-f0-9]{32}", invoice_set)
+            )
+        )
+        or (
+            statistic in ("distinct_cancellations", "cancelled_units")
             and (
                 tie_id is not None
                 or not isinstance(key, str)
                 or not re.fullmatch(r"C:[A-Za-z][A-Za-z -]{0,29}[A-Za-z]", key)
-                or fields != "Country,InvoiceNo"
+                or fields
+                != (
+                    "Country,InvoiceNo"
+                    if statistic == "distinct_cancellations"
+                    else "Quantity,InvoiceNo"
+                )
             )
         )
         or (
@@ -958,7 +986,15 @@ def navigate(
     if prefix:
         from .sheet_summary import prefix_extreme
 
-        return prefix_extreme(provider, info, statistic, fields, key, tie_id=tie_id)
+        return prefix_extreme(
+            provider,
+            info,
+            statistic,
+            fields,
+            key,
+            tie_id=tie_id,
+            invoice_set=invoice_set,
+        )
     if statistic in ("most_rows", "most_status"):
         from .sheet_summary import most_rows
 

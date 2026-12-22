@@ -470,7 +470,18 @@ def _matching_fields(provider, info, names, key, *, bulk=False, fold_status=Fals
     return columns, identifier, rows, tab
 
 
-def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
+def _invoice_set(info, tab, key, counts):
+    """Bind invoice identities and line counts, independent of row order."""
+    import hashlib
+    import json
+
+    identity = [info.pid, info.hwnd, info.title, tab, key, sorted(counts.items())]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+
+
+def prefix_extreme(
+    provider, info, metric, fields, key, *, tie_id=None, invoice_set=None
+):
     """Rank only matching records, then navigate to and verify the first winner."""
     from .calc_bulk import scan_columns
 
@@ -478,7 +489,9 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
     header = sheet._jump(provider, info, "A1", reselect=True)
     labels = _row(provider, info, header, "1")
     columns = {}
-    country = key.partition(":")[2] if metric == "cancellation" else ""
+    country = (
+        key.partition(":")[2] if metric in ("cancellation", "cancelled_units") else ""
+    )
     names = (term, field, "Country") if country else (term, field)
     for name in names:
         matches = [
@@ -495,16 +508,35 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
     result = scan_columns(
         provider, info, tab, columns, key, metric=metric, tie_rank=rank
     )
+    if metric == "cancelled_units":
+        counts, units = result
+        current = _invoice_set(info, tab, key, counts)
+        if invoice_set is not None and current != invoice_set:
+            raise Refused("The invoice set changed.")
+        if not counts:
+            return f"No C-prefixed invoices found for {country} in the active sheet."
+        return {
+            "invoice_set": current,
+            "invoice_count": len(counts),
+            "observation": (
+                f"Assuming C-prefixed invoices are cancellations, {country} had {units:,} "
+                f"cancelled units across {len(counts):,} invoices ({sum(counts.values()):,} lines)."
+            ),
+        }
     if metric in ("prefix_distinct", "distinct_cancellations"):
         prefix, target = key.split(":")
         counts, present = result
         if not present:
             return f"No rows in the active sheet have “{target}” in {field}."
         if metric == "distinct_cancellations":
-            return (
-                f"Assuming C-prefixed invoices are cancellations, I found {len(counts)} "
-                f"distinct cancelled invoices for {target} across {sum(counts.values())} matching rows."
-            )
+            return {
+                "invoice_set": _invoice_set(info, tab, key, counts),
+                "invoice_count": len(counts),
+                "observation": (
+                    f"Assuming C-prefixed invoices are cancellations, I found {len(counts)} "
+                    f"distinct cancelled invoices for {target} across {sum(counts.values())} matching rows."
+                ),
+            }
         if not counts:
             return f"I found “{target}” in {field}, but no {term} starting with “{prefix}” for that group."
         return (

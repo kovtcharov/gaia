@@ -659,7 +659,7 @@ private:
         return paletteFollowUp_.empty() ? turnRequest() : paletteFollowUp_;
     }
     std::string sheetFollowUp_;
-    std::string sheetTie_;
+    std::string sheetReceipt_;
     const std::string& sheetRequest() const {
         return sheetFollowUp_.empty() ? turnRequest() : sheetFollowUp_;
     }

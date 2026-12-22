@@ -1432,6 +1432,7 @@ class AppSession:
                             request.get("_sheet_key"),
                             request.get("_sheet_stat"),
                             tie_id=request.get("_sheet_tie"),
+                            invoice_set=request.get("_sheet_set"),
                         )
                         details = (
                             observation

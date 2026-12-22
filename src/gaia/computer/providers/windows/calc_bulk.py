@@ -140,7 +140,9 @@ def _read(
     if distinct:
         key, filter_value = key.split(":")
         filter_value = filter_value.casefold()
-    if metric == "cancellation":
+    total_units = metric == "cancelled_units"
+    units = 0
+    if metric == "cancellation" or total_units:
         key, _, country = key.partition(":")
     best = selected = None
     ties = 0
@@ -171,7 +173,7 @@ def _read(
                 if not isinstance(value, str):
                     raise ComputerError("Unreadable prefix column.")
                 if (
-                    metric == "cancellation"
+                    (metric == "cancellation" or total_units)
                     and value.startswith(key)
                     and not (value[1:].isascii() and value[1:].isdecimal())
                 ):
@@ -203,6 +205,14 @@ def _read(
                         "Expected a whole number on every matching row."
                     )
                 candidate = int(group)
+                if total_units:
+                    if candidate > 0:
+                        raise ComputerError("Positive quantity on a cancellation line.")
+                    counts[value] += 1
+                    if len(counts) > 100000:
+                        raise ComputerError("Too many unique identifiers.")
+                    units -= candidate
+                    continue
                 if best is None or (
                     candidate > best[0]
                     if metric == "prefix_max"
@@ -248,6 +258,8 @@ def _read(
         verify()
         return counts, present
     verify()
+    if total_units:
+        return counts, units
     if metric:
         if best is None:
             return None  # Complete scan with no matches, not a failed read.
