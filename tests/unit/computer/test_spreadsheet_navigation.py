@@ -370,6 +370,11 @@ def test_summary_requires_exact_sign_and_requested_column():
     "stat, field, row, key",
     [
         ("return", "Price", "", None),
+        ("cancellation", "Quantity,InvoiceNo", "", "X"),
+        ("prefix_max", "Quantity,InvoiceNo", "", "3"),
+        ("prefix_min", "Quantity,InvoiceNo", "12", "C"),
+        ("prefix_min", "Quantity", "", "X"),
+        ("prefix_min", "Quantity,InvoiceNo", "", None),
         ("sum", "Cost", "", None),
         ("min", "=D2", "", None),
         ("max", "Total", "1", None),

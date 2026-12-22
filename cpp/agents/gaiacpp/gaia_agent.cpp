@@ -978,12 +978,22 @@ SheetRow sheetRow(const std::string& request) {
         std::regex::icase);
     if (std::regex_match(text, m, grouped))
         return {m.str(2), m.str(1), "", m.str(3) + "," + m.str(4), m.str(5), "most_rows"};
+    static const std::regex prefixExtreme(
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:find|show me|what is|what's) (?:the )?(lowest|minimum|highest|maximum) ([a-z][a-z0-9_]{0,30}) where ([a-z][a-z0-9_]{0,30}) (?:starts|begins) with ([a-z][a-z0-9_-]{0,30}) in ([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))[.?!]?$)",
+        std::regex::icase);
+    if (std::regex_match(text, m, prefixExtreme)) {
+        const auto metric = detail::lowerAscii(m.str(2));
+        return {m.str(1), m.str(6), "", m.str(3) + "," + m.str(4), m.str(5),
+                metric == "lowest" || metric == "minimum" ? "prefix_min" : "prefix_max"};
+    }
     static const std::regex extreme(
-        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's|which row has) (?:the )?(?:(largest|biggest) (?:single )?(?:return|cancellation) by (?:quantity|units)|(lowest|smallest|minimum|highest|largest|maximum) ([a-z][a-z0-9_]{0,30})) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:show me|include|tell me) (?:the )?invoice(?: number)?(?:,? (?:item )?description)? and (?:quantity|item|description)[.?!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's|which row has) (?:the )?(?:(?:largest|biggest) (?:single )?(return|cancellation) by (?:quantity|units)|(lowest|smallest|minimum|highest|largest|maximum) ([a-z][a-z0-9_]{0,30})) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:show me|include|tell me) (?:the )?invoice(?: number)?(?:,? (?:item )?description)? and (?:quantity|item|description)[.?!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
         std::regex::icase);
     if (std::regex_match(text, m, extreme)) {
         const auto op = detail::lowerAscii(m.str(3));
         const bool maximum = op == "highest" || op == "largest" || op == "maximum";
+        if (detail::lowerAscii(m.str(2)) == "cancellation")
+            return {m.str(1), m.str(5), "", "Quantity,InvoiceNo", "C", "cancellation"};
         return {m.str(1), m.str(5), "", m[2].matched ? "quantity" : m.str(4), "",
                 m[2].matched ? "return" : maximum ? "max" : "min"};
     }

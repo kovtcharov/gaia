@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Count large groups via the active Calc frame's UNO automation bridge."""
+"""Scan bound columns via the active Calc frame's UNO automation bridge."""
 
 from array import array
 from collections import Counter
@@ -33,7 +33,7 @@ def _last_row(tab):
     return cursor.getRangeAddress().EndRow
 
 
-def _read(tab, columns, key, check):
+def _read(tab, columns, key, check, *, metric=None):
     last = _last_row(tab)
     if not 1 <= last < 1048576:
         raise ComputerError("Cannot verify the used spreadsheet range.")
@@ -60,10 +60,47 @@ def _read(tab, columns, key, check):
 
     verify()
     counts = Counter()
+    best = None
+    ties = 0
     for start in range(1, last + 1, 16384):
         end = min(last, start + 16383)
         filters, groups = (read(i, start, end) for i in indices)
-        for (value,), (group,) in zip(filters, groups):
+        for number, ((value,), (group,)) in enumerate(zip(filters, groups), start + 1):
+            if metric:
+                # Prefixes start with a letter. Numeric cells cannot match.
+                if type(value) in (int, float):
+                    continue
+                if not isinstance(value, str):
+                    raise ComputerError("Unreadable prefix column.")
+                if (
+                    metric == "cancellation"
+                    and value.startswith(key)
+                    and not (value[1:].isascii() and value[1:].isdecimal())
+                ):
+                    raise ComputerError(
+                        "Cannot verify the cancellation numbering scheme."
+                    )
+                if not value.startswith(key):
+                    continue
+                if (
+                    type(group) not in (float, int)
+                    or not -(2**53) < group < 2**53
+                    or int(group) != group
+                ):
+                    raise ComputerError(
+                        "Expected a whole number on every matching row."
+                    )
+                candidate = int(group)
+                if best is None or (
+                    candidate > best[0]
+                    if metric == "prefix_max"
+                    else candidate < best[0]
+                ):
+                    best = (candidate, number, value)
+                    ties = 1
+                elif candidate == best[0]:
+                    ties += 1
+                continue
             # UNO returns raw numbers, not the formatted text in Find All.
             # Mixing them could silently omit matches such as zero-padded IDs.
             if not isinstance(value, str):
@@ -81,12 +118,16 @@ def _read(tab, columns, key, check):
             if len(counts) > 65536:
                 raise ComputerError("Too many distinct spreadsheet groups.")
     verify()
+    if metric:
+        if best is None:
+            return None  # Complete scan with no matches, not a failed read.
+        return (*best, ties)
     if not counts:
         raise ComputerError("No exact value matched the selected column.")
     return counts
 
 
-def count_groups(provider, info, name, columns, key):
+def scan_columns(provider, info, name, columns, key, *, metric=None):
     """Read just the two bound columns. Never open a file or switch documents."""
     from comtypes.client import CreateObject
 
@@ -119,13 +160,13 @@ def count_groups(provider, info, name, columns, key):
                 raise Refused("The spreadsheet window or tab changed.")
 
         check()
-        counts = _read(tab, columns, key, check)
-        if not controller.getModel().isReadonly() and counts != _read(
-            tab, columns, key, check
+        result = _read(tab, columns, key, check, metric=metric)
+        if not controller.getModel().isReadonly() and result != _read(
+            tab, columns, key, check, metric=metric
         ):
-            raise Refused("The spreadsheet counts changed.")
+            raise Refused("The spreadsheet results changed.")
         check()
-        return counts
+        return result
 
     result = provider._com(scan, timeout=25.0)
     current()
