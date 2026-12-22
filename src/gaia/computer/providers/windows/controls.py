@@ -279,6 +279,7 @@ class Identity:
     icon_pixels: bytes = field(default=b"", repr=False)
     toolbar_group: tuple = ()
     toolbar_button: tuple = ()
+    needs_tooltip: bool = False
     # Physical screen origin and pixel dimensions of the captured window.
     visual_frame: tuple[int, ...] = ()
     dismissible: bool = False
@@ -912,6 +913,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.icon_pixels,
             ident.toolbar_group,
             ident.toolbar_button,
+            ident.needs_tooltip,
             ident.visual_frame,
             ident.visual_peer,
             ident.object_digest,
@@ -3646,6 +3648,7 @@ class ControlProvider(Provider):
             # control. Only discovery can retry, never an approved click.
             for attempt in range(2):
                 peer = ()
+                needs_tooltip = False
                 button = None
                 if (
                     query.startswith("top toolbar ")
@@ -3668,6 +3671,14 @@ class ControlProvider(Provider):
                         toolbar.verify_icon(frame, origin, query, rect, names)
                     else:
                         rect = icons.locate(frame, origin, query)
+                except icons.NeedsTooltip as pending:
+                    if (
+                        not self.input_guard
+                        or getattr(self, "toolbar_request", None) != query
+                    ):
+                        raise
+                    rect = pending.rect
+                    needs_tooltip = True
                 except icons.PartialIcon as partial:
                     check_owner()
                     rect = partial.rect
@@ -3704,6 +3715,7 @@ class ControlProvider(Provider):
                 automation_id="visual icon",
                 visual_peer=peer,
                 toolbar_button=button[:2] if button else (),
+                needs_tooltip=needs_tooltip,
                 visual=True,
                 standalone=True,
                 icon_pixels=pixels,
@@ -5730,6 +5742,25 @@ class ControlProvider(Provider):
             hit = ui.auto.ControlViewWalker.GetParentElement(hit)
         raise ComputerError("Something covers the tab icon. Did not click.")
 
+    def _verify_tooltip(self, hwnd, ident, marker):
+        from . import icons, visual
+
+        previous = None
+        for delay in (0.32, 0.12, 0.16, 0.18):
+            time.sleep(delay)
+            self.input_guard.check_since(marker)
+            if self.win.foreground() != hwnd:
+                break
+            image, origin = visual.capture(hwnd)
+            if (*origin, *image.size) != ident.visual_frame:
+                break
+            heading = icons.tooltip_heading(image, origin, ident.rect, ident.name)
+            self.input_guard.check_since(marker)
+            if heading and heading == previous:
+                return
+            previous = heading
+        raise Refused("No distinct icon at the predicted location.")
+
     def _visual_click(self, hwnd, gen, n, ident, expected, guard, *, slide_text=None):
         """Re-read after the glide, then deliver at most one foreground click."""
         from gaia.computer.providers.windows import visual
@@ -5821,10 +5852,20 @@ class ControlProvider(Provider):
             if (*origin, *frame.size) != ident.visual_frame:
                 raise Refused("The window moved. Inspect it again.")
             sidebar = icons.sidebar_column(frame, origin, ident.rect, ident.name)
+            if ident.needs_tooltip and (
+                not sidebar
+                or not guard
+                or sidebar[1] == sidebar[-1]
+                or icons.tooltip_heading(frame, origin, ident.rect, ident.name)
+            ):
+                raise Refused("No distinct icon at the predicted location.")
             if sidebar and guard:
                 marker = self.win.hover_button(hwnd, point, check)
                 self._pointer.acknowledge_hover(marker)
-                time.sleep(0.08)
+                if ident.needs_tooltip:
+                    self._verify_tooltip(hwnd, ident, marker)
+                else:
+                    time.sleep(0.08)
                 self.input_guard.check_since(marker)
                 frame, origin = visual.capture(hwnd)
                 current = icons.sidebar_column(frame, origin, ident.rect, ident.name)

@@ -898,7 +898,7 @@ SheetRow sheetAggregate(const std::string& text) {
     // Cancellation is a convention, not a fact about every workbook.
     // Validate it at the worker and disclose the assumption in the answer.
     static const std::regex distinctInvoices(
-        R"(^(?:(?:can|could|would) you )?(?:please )?(?:count|how many) (?:distinct|unique|different) (?:cancell?ed invoices(?: are there)?|invoices (?:were|are) cancell?ed) (?:for|in|from) ([a-z][a-z -]{0,29}[a-z])[.?]?(?: count each invoice starting with (C) once(?:, even if it has several lines)?[.])?(?: leave the sheet unchanged[.]?)?$)",
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:count|how many) (?:distinct|unique|different) (?:cancell?ed invoices(?: are there)?|invoices (?:were|are) cancell?ed) (?:for|in|from) (?:the )?([a-z][a-z -]{0,29}[a-z])[.?]?(?: count each invoice starting with (C) once(?:, even if it has several lines)?[.])?(?: leave the sheet unchanged[.]?)?$)",
         std::regex::icase);
     if (std::regex_match(question, m, distinctInvoices)) {
         if (std::regex_search(m.str(1), compoundFilter) || (m[2].matched && m.str(2) != "C")) return {};
@@ -1014,12 +1014,19 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
                 const auto prefix = key.substr(0, colon + 1);
                 const auto kind = page.at("statistic").get<std::string>();
                 if (!earlierGroups.empty() && (kind != countKind || prefix != countPrefix)) return {};
+                // Apply the same article rule when validating a chain of receipts.
+                auto groupValue = [&](const std::smatch& match) {
+                    auto value = match.str(1);
+                    if (kind == "distinct_cancellations" && detail::lowerAscii(value).find("the ") == 0)
+                        value.erase(0, 4);
+                    return value;
+                };
                 std::smatch previous;
                 if (text.size() <= 100 && std::regex_match(text, previous, groupFollow)) {
-                    if (key != prefix + previous.str(1)) return {};
+                    if (key != prefix + groupValue(previous)) return {};
                     countKind = kind;
                     countPrefix = prefix;
-                    earlierGroups.push_back(previous.str(1));
+                    earlierGroups.push_back(groupValue(previous));
                     result = nullptr;
                     paired = false;
                     continue;
@@ -1040,7 +1047,7 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
                     return query;
                 };
                 for (const auto& value : earlierGroups) if (question(value).empty()) return {};
-                return question(group.str(1));
+                return question(groupValue(group));
             }
             if (!replaceKey || !earlierGroups.empty() || page.at("statistic") != "sum") return {};
             replaceGroup = false;
@@ -1103,7 +1110,7 @@ SheetRow sheetRow(const std::string& request) {
     // Bind both predicates before ranking. A country qualifier must never
     // be dropped and silently produce the global winner.
     static const std::regex countryCancellation(
-        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's) (?:the )?(?:largest|biggest) (?:single )?cancellation by (?:quantity|units) for ([a-z][a-z -]{0,29}[a-z]) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?$)",
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's) (?:the )?(?:largest|biggest) (?:single )?cancellation by (?:quantity|units) for (?:the )?([a-z][a-z -]{0,29}[a-z]) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?$)",
         std::regex::icase);
     if (std::regex_match(text, m, countryCancellation))
         return {m.str(1), m.str(3), "", "Quantity,InvoiceNo", "C:" + m.str(2), "cancellation"};
@@ -1151,7 +1158,7 @@ SheetRow sheetRow(const std::string& request) {
 std::pair<std::string, std::string> documentObservation(const std::string& request) {
     if (request.size() > 180) return {};
     static const std::regex scope(
-        R"(^(?:please )?(?:look at|inspect|in) ([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +((?:what|which|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?(?: +leave (?:it|the [a-z0-9-]{2,24}) (?:alone|unchanged)[.!]?)?$)",
+        R"(^(?:please )?(?:look at|inspect|in) (?:the open )?([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +((?:what|which|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?(?: +leave (?:it|the [a-z0-9-]{2,24}) (?:alone|unchanged)[.!]?)?$)",
         std::regex::icase);
     std::smatch m;
     const auto text = detail::trim(request);
@@ -3500,9 +3507,11 @@ void GaiaAgent::registerTools() {
                                 step["_expected_label"] = check.expected;
                         }
                         if (step.at("operation") == "controls" && args.at("operation") == "click" &&
-                            step.value("query", "").find("visual icon top toolbar ") == 0 &&
-                            !regionalIcon(turnRequest()).first.empty())
-                            step["_toolbar"] = true;
+                            step.value("query", "").find("visual icon ") == 0) {
+                            const auto region = regionalIcon(turnRequest());
+                            if (!region.first.empty() && step.at("query") == "visual icon " + region.second)
+                                step["_toolbar"] = true;
+                        }
                         step["_turn"] = params.at("_turn");
                         return dispatchApp(step);
                     };
@@ -6686,6 +6695,14 @@ json GaiaAgent::currentListingTrips() const {
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
+    // Preserve the worker's diagnosis before a retry hits the one-read limit.
+    if (error.is_string() && error.get_ref<const std::string&>().size() < 200) {
+        static const std::regex unreadableCell(
+            R"(^I couldn't verify a whole number for “[a-zA-Z0-9 _'-]{1,64}”\. Check that row before comparing the table\.$)");
+        const auto& message = error.get_ref<const std::string&>();
+        if (std::regex_match(message, unreadableCell) && !visualQuestionApp(turnRequest()).empty())
+            return message;
+    }
     if (error == "No unique visible window matches that title. Check the title or bring the document into view.")
         return "I couldn't identify one visible window with that title. Which window should I use?";
     if (error == "Could not focus the spreadsheet." && !sheetRow(sheetRequest()).app.empty())

@@ -49,8 +49,9 @@ def test_sidebar_grounds_one_button_and_checks_its_name(monkeypatch, reply):
     if reply == "Move":
         assert icons.locate(*args) == (-787, 116, -755, 148)
     else:
-        with pytest.raises(ComputerError, match="No distinct icon"):
+        with pytest.raises(icons.NeedsTooltip, match="No distinct icon") as exc:
             icons.locate(*args)
+        assert exc.value.rect == (-787, 116, -755, 148)
     assert reader.call_count == 2
     assert "move" not in reader.call_args.args[1].lower()
 
@@ -84,6 +85,56 @@ def test_sidebar_neutral_hover_is_not_a_selection():
     assert icons._column(image)[1] == 1
     ImageDraw.Draw(image).rectangle((13, 106, 44, 137), fill="red")
     assert icons._column(image) is None
+
+
+@pytest.mark.parametrize("right", [False, True])
+def test_hover_requires_adjacent_heading(monkeypatch, right):
+    rect = (-125, 116, -93, 148) if right else (-787, 116, -755, 148)
+    name = "right sidebar move" if right else "left sidebar move"
+    args = _sidebar_fixture([0]), (-800, 10), rect, name
+    reader = Mock()
+    monkeypatch.setattr(visual, "_lines", reader)
+    x = 300 if right else 20
+    heading = line("Move", x=x)
+    reader.return_value = ([heading], (340, 74))
+    assert icons.tooltip_heading(*args) == (x, 20)
+    for rows in (
+        [],
+        [line("Other", y=3), heading],
+        [line("Move", x=140)],
+        [heading + line("all")],
+    ):
+        reader.return_value = (rows, (340, 74))
+        assert icons.tooltip_heading(*args) is None
+
+
+@pytest.mark.parametrize("case", ["stable", "moving", "lost", "interrupt", "shift"])
+def test_hover_confirmation(monkeypatch, case):
+    from gaia.computer.providers.windows import controls
+
+    owner = Mock()
+    owner.win.foreground.return_value = 0 if case == "lost" else 10
+    image = _sidebar_fixture([0])
+    origin = (1, 0) if case == "shift" else (0, 0)
+    target = SimpleNamespace(
+        visual_frame=(0, 0, *image.size), rect=(), name="left sidebar move"
+    )
+    monkeypatch.setattr(controls.time, "sleep", Mock())
+    monkeypatch.setattr(visual, "capture", Mock(return_value=(image, origin)))
+    heading = Mock(
+        side_effect=[None, (1, 2), (2, 2), (2, 3) if case == "moving" else (2, 2)]
+    )
+    monkeypatch.setattr(icons, "tooltip_heading", heading)
+    if case == "interrupt":
+        owner.input_guard.check_since.side_effect = controls.Refused("Interrupted")
+    if case == "stable":
+        controls.ControlProvider._verify_tooltip(owner, 10, target, 3)
+        assert heading.call_count == 4
+    else:
+        with pytest.raises(controls.Refused):
+            controls.ControlProvider._verify_tooltip(owner, 10, target, 3)
+        if case != "moving":
+            heading.assert_not_called()
 
 
 def line(text, x=40, y=20):
