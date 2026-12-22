@@ -113,7 +113,7 @@ def _address(ui, hwnd):
     return fields[0]
 
 
-def _jump(provider, info, address, *, reselect=False):
+def _jump(provider, info, address, *, reselect=False, range_only=False):
     hwnd = info.hwnd
     guard = provider.input_guard
     marker, check = guard.checkpoint()
@@ -190,6 +190,8 @@ def _jump(provider, info, address, *, reselect=False):
             )
 
         if provider._com(active):
+            if range_only:
+                return
             frame, origin, owner = provider._capture_window(info)
             owner()
             watch()
@@ -332,16 +334,19 @@ def _integer(strip):
     return values.pop()
 
 
-def _open_find(provider, info, check):
-    """Send only Ctrl+F to a foreground Calc workbook, releasing partial input."""
+def _open_find(provider, info, check, *, advanced=False):
+    """Send Ctrl+F or Ctrl+H to a foreground Calc workbook, releasing partial input."""
     win = provider.win
     Input = win._input_type()
     events = (Input * 4)()
-    for i, key in enumerate((17, 70, 70, 17)):
+    shortcut = 72 if advanced else 70
+    for i, key in enumerate((17, shortcut, shortcut, 17)):
         events[i].type = 1
         events[i].u.ki.wVk = key
         events[i].u.ki.dwFlags = 0 if i < 2 else 2
-    if any(win.user32.GetAsyncKeyState(k) & 0x8000 for k in (16, 17, 18, 70, 91, 92)):
+    if any(
+        win.user32.GetAsyncKeyState(k) & 0x8000 for k in (16, 17, 18, shortcut, 91, 92)
+    ):
         raise Refused("Release the keyboard before searching.")
     check()
     if provider._target_now(info.app) != info or win.foreground() != info.hwnd:
@@ -357,7 +362,7 @@ def _open_find(provider, info, check):
         if sent in (1, 2, 3):
             count = 2 if sent == 2 else 1
             if send((Input * count)(*events[-count:])) != count:
-                raise ComputerError("Incomplete search shortcut. Check Ctrl and F.")
+                raise ComputerError("Incomplete search shortcut. Check the keyboard.")
         raise ComputerError("Could not open Find. Do not replay the shortcut.")
 
 
@@ -396,8 +401,7 @@ def _find_field(ui, hwnd):
     return fields[0]
 
 
-def _matches(cells, lines, key, *, target_column=None):
-    """Require agreement between the results footer and complete UIA records."""
+def _complete_count(lines):
     counts = []
     for line in lines:
         match = re.fullmatch(
@@ -407,7 +411,13 @@ def _matches(cells, lines, key, *, target_column=None):
         )
         if match:
             counts.append(1 if match[1].lower() == "one" else int(match[1]))
-    if len(counts) != 1 or not cells or len(cells) != 3 * counts[0]:
+    return counts[0] if len(counts) == 1 else None
+
+
+def _matches(cells, lines, key, *, target_column=None):
+    """Require agreement between the results footer and complete UIA records."""
+    count = _complete_count(lines)
+    if not count or not cells or len(cells) != 3 * count:
         raise ComputerError("Could not verify every search result.")
     column = None
     rows = []
@@ -477,6 +487,191 @@ def _result_labels(ui, dialog):
         if not item.CurrentIsOffscreen and item.CurrentName:
             result.append(item.CurrentName)
     return result if labels.Length <= 16 else []
+
+
+def _page_count(lines):
+    counts = []
+    for line in lines:
+        match = re.fullmatch(
+            r"([1-9][0-9]{0,6}) results found \(only 1000 are listed\)",
+            line.strip(),
+            re.I,
+        )
+        if match:
+            counts.append(int(match[1]))
+    if counts and (len(counts) != 1 or counts[0] <= 1000 or len(lines) != 1):
+        raise ComputerError("Ambiguous Calc search result count.")
+    return counts[0] if counts else None
+
+
+def _paged_matches(fetch, column, key, sheet_name):
+    """Recount within one column. Other columns may have matched the initial search."""
+    first = 2
+    expected = None
+    matches = []
+    for _ in range(4):
+        cells, lines = fetch(first)
+        total = _page_count(lines)
+        if not cells or len(cells) % 3 or not sheet_name:
+            raise ComputerError("Incomplete spreadsheet results.")
+        size = len(cells) // 3
+        if size > 1000 or (total and size != 1000):
+            raise ComputerError("Unexpected Calc search page size.")
+        if expected is not None and (total or size) != expected:
+            raise ComputerError("The spreadsheet result count changed.")
+        if not total:
+            # Verify the real final footer even on a page of only partial matches.
+            if len(lines) != 1 or _complete_count(lines) != size:
+                raise ComputerError("Incomplete spreadsheet results.")
+        for i in range(0, len(cells), 3):
+            tab, address, value = cells[i : i + 3]
+            hit = re.fullmatch(r"\$([A-Z]{1,3})\$([1-9][0-9]{0,6})", address)
+            if (
+                tab != sheet_name
+                or not hit
+                or hit[1] != column
+                or not first <= int(hit[2]) <= 1048576
+                or key.casefold() not in value.casefold()
+            ):
+                raise ComputerError("Spreadsheet search left the verified range.")
+            first = int(hit[2]) + 1
+            if value == key:
+                matches.append(hit[2])
+        if not total:
+            if not matches:
+                raise ComputerError("No exact value matched the selected column.")
+            return column, matches, sheet_name
+        if total > 4000 or first >= 1048576:
+            break
+        expected = total - size
+    raise ComputerError("Too many spreadsheet matches to verify.")
+
+
+def _range_results(provider, info, column, first, key):
+    """Search a verified Calc selection with the non-modal Find and Replace dialog."""
+    win, guard = provider.win, provider.input_guard
+    hwnd = info.hwnd
+    if (
+        not re.fullmatch(r"[A-Z]{1,3}", column)
+        or (len(column) == 3 and column > "XFD")
+        or not 2 <= first < 1048576
+    ):
+        raise Refused("Invalid spreadsheet search range.")
+    address = f"{column}{first}:{column}1048576"
+
+    def dialogs(title):
+        return [
+            w
+            for w in win.top_windows(process_id=info.pid)
+            if win.user32.GetWindow(w, 4) == hwnd
+            and win.class_name(w) == "SALSUBFRAME"
+            and provider._window_info(w).title == title
+        ]
+
+    if dialogs("Search Results") or dialogs("Find and Replace"):
+        raise Refused("Close existing spreadsheet search dialogs first.")
+    _jump(provider, info, address, reselect=True, range_only=True)
+    _open_find(provider, info, guard.watch(), advanced=True)
+    check = guard.watch()
+    until = time.monotonic() + 2
+    while time.monotonic() < until:
+        time.sleep(0.08)
+        check()
+        if win.foreground() != hwnd:
+            break
+    dialog = win.foreground()
+    time.sleep(0.12)
+
+    def owned():
+        check()
+        if win.foreground() != dialog or dialogs("Find and Replace") != [dialog]:
+            raise Refused("The workbook search dialog changed.")
+
+    def target(ui):
+        owned()
+        rows = list(ui.walk(dialog, listing=True))
+        states = {
+            i.name: p.get("toggle") for i, p, _ in rows if i.control_type == 50002
+        }
+        fields = {i.name: p.get("value") for i, p, _ in rows if i.control_type == 50004}
+        if (
+            fields.get("Find:") != key
+            or fields.get("Search in:") != "Values"
+            or states.get("Current selection only") != 1
+            or any(
+                states.get(n) != 0
+                for n in (
+                    "All sheets",
+                    "Wildcards",
+                    "Regular expressions",
+                    "Similarity search",
+                    "Cell Styles",
+                )
+            )
+        ):
+            raise Refused("Cannot confirm a literal search in the selected cells.")
+        buttons = [
+            i
+            for i, p, _ in rows
+            if i.name == "Find All"
+            and i.control_type == 50000
+            and p.get("enabled") is True
+            and p.get("offscreen") is False
+        ]
+        if len(buttons) != 1:
+            raise Refused("Cannot verify Find All.")
+        return buttons[0]
+
+    button = provider._com(target)
+    x, y = button.centre()
+    provider._pointer.show(x, y, guard.sample()[0], label="Find")
+    if provider._com(target).rect != button.rect:
+        raise Refused("The Find All button moved.")
+    owned()
+    sent = win.click(x, y, dialog, on_sent=provider._pointer.pulse)
+    if sent is None:
+        raise Refused("Cannot confirm Find All.")
+    guard.note_click(sent)
+    check = guard.watch()
+    until = time.monotonic() + 6
+    while time.monotonic() < until:
+        time.sleep(0.12)
+        owned()
+        results = dialogs("Search Results")
+        if len(results) == 1 and provider._com(
+            lambda ui: _result_labels(ui, results[0])
+        ):
+            break
+    else:
+        win.dismiss(dialog, owned)
+        raise ComputerError("No verified spreadsheet results appeared.")
+    result = results[0]
+    # Calc opens the results behind its modeless search dialog.
+    win.dismiss(dialog, owned)
+    guard.note_click(guard.sample()[0])
+    time.sleep(0.15)
+    check = guard.watch()
+    if (
+        win.foreground() not in (hwnd, result)
+        or dialogs("Search Results") != [result]
+        or not provider.focus_window(result, check)
+    ):
+        raise Refused("The spreadsheet results lost focus.")
+
+    def active():
+        check()
+        if win.foreground() != result or dialogs("Search Results") != [result]:
+            raise Refused("The spreadsheet results changed.")
+
+    active()
+    cells, lines = provider._com(
+        lambda ui: (_result_cells(ui, result), _result_labels(ui, result))
+    )
+    active()
+    win.dismiss(result, active)
+    guard.note_click(guard.sample()[0])
+    time.sleep(0.15)
+    return cells, lines
 
 
 def _find_rows(provider, info, key, *, target_column=None, include_sheet=False):
@@ -560,6 +755,13 @@ def _find_rows(provider, info, key, *, target_column=None, include_sheet=False):
     win.dismiss(dialog, owned)
     guard.note_click(guard.sample()[0])
     time.sleep(0.15)
+    if include_sheet and target_column and len(cells) == 3000 and _page_count(lines):
+        return _paged_matches(
+            lambda first: _range_results(provider, info, target_column, first, key),
+            target_column,
+            key,
+            cells[0],
+        )
     matched = _matches(cells, lines, key, target_column=target_column)
     return (*matched, cells[0]) if include_sheet else matched
 

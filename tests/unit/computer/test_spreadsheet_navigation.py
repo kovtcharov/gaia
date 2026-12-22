@@ -556,3 +556,81 @@ def test_visible_search_count_matches_all_rows(case):
     else:
         with pytest.raises(ComputerError):
             sheet._matches(cells, footer, "AA")
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "missing",
+        "duplicate",
+        "switched",
+        "wrong column",
+        "nonmatch",
+        "footer",
+        "repeated page",
+        "empty",
+        "order",
+        "limit",
+        "partial",
+        "no exact",
+        "too far",
+    ],
+)
+def test_paginated_calc_search_requires_a_complete_chain(fault):
+    def fetch(first):
+        starts.append(first)
+        if len(starts) == 1:
+            cells = [
+                item for r in range(2, 1002) for item in ("Data", f"$D${r}", "X2a")
+            ]
+            if fault == "partial":
+                cells.pop()
+            if fault == "order":
+                cells[1], cells[4] = cells[4], cells[1]
+            if fault == "duplicate":
+                cells[4] = cells[1]
+            total = 4001 if fault == "limit" else 1002
+            return cells, [f"{total} results found (only 1000 are listed)"]
+        cells = ["Data", "$D$1005", "X2", "Data", "$D$1020", "X2"]
+        if fault == "missing":
+            return cells[:3], ["One result found"]
+        if fault == "empty":
+            return [], []
+        if fault == "footer":
+            return cells, ["3 results found"]
+        if fault == "switched":
+            cells[3] = "Other"
+        if fault == "wrong column":
+            cells[1] = "$B$1005"
+        if fault == "nonmatch":
+            cells[2] = "Y2"
+        if fault == "no exact":
+            cells[2] = cells[5] = "X20"
+        if fault == "too far":
+            cells[4] = "$D$1048577"
+        if fault == "repeated page":
+            cells[1] = "$D$1001"
+        return cells, ["2 results found"]
+
+    starts = []
+    if fault:
+        with pytest.raises(ComputerError):
+            sheet._paged_matches(fetch, "D", "X2", "Data")
+    else:
+        assert sheet._paged_matches(fetch, "D", "X2", "Data") == (
+            "D",
+            ["1005", "1020"],
+            "Data",
+        )
+        assert starts == [2, 1002]
+
+
+@pytest.mark.parametrize(
+    "column,first", [("XFE", 2), ("A", 1), ("x", 2), ("B", 1048576), ("D2:D", 2)]
+)
+def test_invalid_range_never_opens_replace_dialog(column, first):
+    provider = Mock()
+    with pytest.raises(Refused):
+        sheet._range_results(provider, Mock(), column, first, "X2")
+    provider.win.top_windows.assert_not_called()
