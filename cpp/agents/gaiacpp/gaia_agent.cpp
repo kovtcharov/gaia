@@ -5718,13 +5718,14 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::compactNativePrompt(json& messages) const {
-    // A tab inspection binds the app, filenames and question in this turn.
+    // Named tab reads and regional icon clicks bind the app and target in this turn.
     // Earlier visual answers can make a planner replay stale text. Compact
     // only this outbound decision. Preserve the session and tool history.
     if (desktopLookup_ && !options_.scheduledDesktop && messages.size() > 2 &&
         messages.front().value("role", "") == "system" &&
         messages.back().value("role", "") == "user" &&
-        !documentTab(turnRequest()).title.empty() && turnToolCalls().empty() &&
+        turnToolCalls().empty() &&
+        (!documentTab(turnRequest()).title.empty() || !regionalIcon(turnRequest()).first.empty()) &&
         messages.back().contains("content") && messages.back()["content"].is_string() &&
         priorSheetRequest(messages.back()["content"].get<std::string>()) == detail::trim(turnRequest())) {
         messages.erase(messages.begin() + 1, messages.end() - 1);
@@ -6771,6 +6772,10 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             return "I found similar icons. I didn't click. Which one did you mean?";
         if (reason == "No unique clickable icon in the window image.")
             return "I couldn't identify a single clickable icon. I didn't click.";
+        if (reason == "More than one window matches. Choose a single window.")
+            return "I couldn't isolate one window. I didn't click. Which window should I use?";
+        if (reason.find("Icon changed or moved. Find it again.") != std::string::npos)
+            return "The icon changed before I could click it. I didn't click.";
         if (reason.find("The window image changed size. Find the target again.") != std::string::npos)
             return "The window resized before I could verify the target. I didn't click.";
         if (reason.find("The visual label changed or moved. Find it again.") != std::string::npos)

@@ -2706,6 +2706,19 @@ class ControlProvider(Provider):
             or icon
             or plan.words[:2] == ["visual", "label"]
         )
+        if visual and not menu and len(open_) == 2:
+            frames = [w for w in open_ if w.class_name != WINUI_POPUP]
+            if len(frames) == 1:
+                frame = frames[0]
+                popup = next(w for w in open_ if w.class_name == WINUI_POPUP)
+                if (
+                    frame.hwnd == win.foreground()
+                    and frame.pid == popup.pid
+                    and frame.app == popup.app
+                    and win.owner(popup.hwnd) == frame.hwnd
+                    and self._tooltip_only(popup.hwnd)
+                ):
+                    open_ = frames
         if menu and len(open_) > 1 and len(open_) == len(plan.windows or ()):
             # WinUI hosts an expanded menu in an owned top-level window.
             # Only the menu bar lookup belongs to the foreground frame.
@@ -3078,6 +3091,29 @@ class ControlProvider(Provider):
         result = self._com(lambda ui: self._clock_state(ui.walk(hwnd, listing=True)))
         check()
         return result
+
+    def _tooltip_only(self, hwnd):
+        """A WinUI PopupHost can also contain a real menu, picker or dialog."""
+
+        def inspect(ui):
+            root = ui.auto.ElementFromHandle(hwnd)
+            items = root.FindAll(
+                ui.U.TreeScope_Descendants, ui.auto.CreateTrueCondition()
+            )
+            if not 1 <= items.Length <= 12:
+                return False
+            kinds = [
+                items.GetElement(i).CurrentControlType for i in range(items.Length)
+            ]
+            # UIA ToolTip, Text, Window and Pane. Never ignore an actionable popup.
+            return kinds.count(50022) == 1 and set(kinds) <= {
+                50022,
+                50020,
+                50032,
+                50033,
+            }
+
+        return self._com(inspect)
 
     def _capture_window(self, info):
         from gaia.computer.providers.windows import visual
