@@ -710,6 +710,15 @@ INDEX = [
 ]
 
 
+def test_running_apps_share_names_with_desktop_layout():
+    entries = A.merge([], {"code", "mspaint"}, {"code": 1, "mspaint": 1})
+    for key, name in [("code", "Visual Studio Code"), ("mspaint", "Paint")]:
+        assert entries[key].name == name
+        assert entries[key].launch_id is None
+        assert A.rank_matches(entries.values(), name) == [entries[key]]
+        assert A.rank_matches(entries.values(), key) == [entries[key]]
+
+
 def test_merge_marks_running_and_counts_windows():
     merged = A.merge(
         INDEX, {"chrome": "C:/c.exe", "svchost": None}, {"chrome": 3, "tool": 1}

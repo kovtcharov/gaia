@@ -298,6 +298,10 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Derived += " in " + app
 		}
 	case "click", "press", "select", "focus", "expand", "collapse", "toggle":
+		if op == "click" && argValue(args, "control") == "" && strings.HasPrefix(argValue(args, "query"), "document tab ") {
+			info.Derived = "Read the selected tab"
+			return info
+		}
 		if control := argValue(args, "control"); app == "LibreOffice Impress" && op == "press" && desktopRef.MatchString(control) {
 			switch desktopRef.ReplaceAllString(control, "") {
 			case "New Slide", "New Slide Ctrl+M":

@@ -87,6 +87,11 @@ function templateDismissal(detail = ''): boolean {
         && typeof args.control === 'string' && /^Select a Template \[[0-9a-f]{12}\]$/.test(args.control);
 }
 
+function documentTabRead(args: Record<string, unknown>) {
+    return args.operation === 'click' && !args.control && typeof args.query === 'string'
+        && /^document tab [a-z0-9][a-z0-9 _-]{0,54}\.[a-z0-9]{1,8}$/i.test(args.query);
+}
+
 export function desktopVisualRead(detail = ''): boolean {
     const args = desktopArgs(detail);
     // Local models can pass the literal dialog question instead of the visual query tag.
@@ -423,6 +428,10 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (urgent) return { label: toolRowText(last, t), urgent };
     if (!last.active && last.success && last.desktopObservation === 'unchanged_toggle')
         return { label: t('activity.desktopNoChange'), urgent };
+    if (last.active && documentTabRead(desktopArgs(last.detail))) {
+        const app = knownApp(desktopArgs(last.detail).app);
+        return { label: t('activity.readingTab') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
+    }
     if (last.active && desktopVisualRead(last.detail)) {
         if (primaryScreen(desktopArgs(last.detail)))
             return { label: t('activity.primaryScreen'), urgent, readingSince: last.timestamp };
@@ -566,6 +575,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         };
         if (args.operation === 'weekend_fares') return {
             label: ref('activity.checkedWeekends'), activeLabel: ref('activity.comparingWeekends'),
+        };
+        if (documentTabRead(args)) return {
+            label: ref('activity.readTab'), activeLabel: ref('activity.readingTab'),
         };
         if (args.operation === 'go_to_row') return {
             label: ref('activity.checkedSheet'), activeLabel: ref('activity.checkingSheet'),
@@ -779,6 +791,7 @@ function desktopRoute(detail?: string): string | undefined {
 }
 
 export function desktopRouteLabel(args: Record<string, unknown>): string | undefined {
+    if (documentTabRead(args)) return knownApp(args.app);
     if (args.operation === 'settings_search') return 'Windows Settings · Search';
     if (args.operation !== 'navigate' || typeof args.query !== 'string') return;
     const steps = args.query.split(' > ');
@@ -851,6 +864,9 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         if (desktopArgs(step.detail).operation === 'weekend_fares' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success ? 'activity.checkedWeekends' : 'activity.weekendsIncomplete');
+        if (documentTabRead(desktopArgs(step.detail)) && !step.active && !step.skipped
+            && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
+            return t(step.success ? 'activity.readTab' : 'activity.desktopStepsUnconfirmed');
         if (desktopArgs(step.detail).operation === 'go_to_row' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success ? 'activity.checkedSheet' : 'activity.sheetUnconfirmed');

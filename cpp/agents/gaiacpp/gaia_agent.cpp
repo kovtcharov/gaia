@@ -1591,7 +1591,28 @@ std::string screenshotIcon(const std::string& request) {
     return std::regex_search(label, mixed) ? std::string{} : label;
 }
 
+struct DocumentTab {
+    std::string app, title, question;
+};
+
+// Selecting a named tab and reading its visible content is one operation.
+// The user binds all three operands. Never interpret an editor as a path.
+DocumentTab documentTab(const std::string& request) {
+    if (request.empty() || request.size() > 250 || request.back() != '?') return {};
+    static const std::regex pattern(
+        R"(^(?:please )?in ([a-z0-9-]{2,24}(?: [a-z0-9-]{2,24}){0,2}), (?:switch to|select|click) (?:the )?([a-z0-9][a-z0-9 _-]{0,54}\.[a-z0-9]{1,8}) tab[.,] ((?:who|what|which|when|where|how many|is|are) [a-z0-9 ,'_-]{1,96}\?)$)",
+        std::regex::icase);
+    static const std::regex mixed(
+        R"(\b(then|also|switch|click|press|save|close|send|delete|write|edit|type|upload|download|paste|run|open|copy|password|secret|token)\b)",
+        std::regex::icase);
+    std::smatch m;
+    if (!std::regex_match(request, m, pattern) || std::regex_search(m.str(3), mixed)) return {};
+    return {detail::lowerAscii(m.str(1)) == "vs code" ? "Visual Studio Code" : m.str(1),
+            m.str(2), m.str(3)};
+}
+
 std::string visualQueryPrefix(const std::string& request) {
+    if (!documentTab(request).title.empty()) return "document tab ";
     return screenshotIcon(request).empty() ? "visual label " : "visual icon ";
 }
 
@@ -1613,6 +1634,7 @@ VisualOutcome checkboxRequest(const std::string& request) {
 }
 
 std::string screenshotClickLabel(const std::string& request) {
+    if (const auto doc = documentTab(request); !doc.title.empty()) return doc.title;
     if (const auto box = checkboxRequest(request); !box.target.empty()) return box.target;
     if (auto icon = screenshotIcon(request); !icon.empty()) return icon;
     if (auto check = visualOutcome(request); !check.target.empty()) return check.target;
@@ -1635,6 +1657,7 @@ std::string screenshotClickLabel(const std::string& request) {
 // Bind the screenshot and the physical input to the same named application.
 // Window titles are not app identifiers. Keep complex titles on the lookup path.
 std::string screenshotClickApp(const std::string& request) {
+    if (const auto doc = documentTab(request); !doc.title.empty()) return doc.app;
     if (const auto region = regionalIcon(request); !region.first.empty()) return region.first;
     if (const auto box = checkboxRequest(request); !box.app.empty()) return box.app;
     if (auto check = visualOutcome(request); !check.app.empty()) return check.app;
@@ -3137,6 +3160,13 @@ void GaiaAgent::registerTools() {
                 {
                     std::lock_guard<std::mutex> turnLock(turnListingMu_);
                     params["_turn"] = turnCount_;
+                }
+                if (desktopLookup_ && !options_.scheduledDesktop && args.at("operation") == "click") {
+                    if (const auto doc = documentTab(turnRequest()); !doc.title.empty()) {
+                        params["query"] = doc.title;
+                        params["_document_question"] = doc.question;
+                        return dispatchApp(params);
+                    }
                 }
                 if (args.at("operation") == "workflow") {
                     const auto available = [this] {
@@ -5939,9 +5969,12 @@ json GaiaAgent::nativeToolSchemas() const {
                 {"control", {{"type", "string"}, {"description", "For click only. Full reference with brackets."}}}};
             params["required"] = {"operation", "app"};
             if (const auto target = screenshotClickApp(turnRequest()); !target.empty()) {
-                fn["description"] = screenshotIcon(turnRequest()).empty()
-                    ? "Find the label in the window image, click once and check the result."
-                    : "Find the icon in the live window image and click once.";
+                if (!documentTab(turnRequest()).title.empty())
+                    fn["description"] = "Select the named tab if necessary and read its visible content.";
+                else
+                    fn["description"] = screenshotIcon(turnRequest()).empty()
+                        ? "Find the label in the window image, click once and check the result."
+                        : "Find the icon in the live window image and click once.";
                 params["properties"] = {
                     {"operation", {{"type", "string"}, {"enum", {"click"}}}},
                     {"app", {{"type", "string"}, {"enum", {target}}}},
@@ -6491,6 +6524,9 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         if (error == "Tab selection was not verified.")
             return "I couldn't confirm the mode in Claude. I didn't repeat the click.";
     }
+    if (!documentTab(turnRequest()).title.empty() && error.is_string() && !desktopInputError(error) &&
+        error != kWindowsPromptBlocked && !result.contains("hint"))
+        return "I couldn't verify the selected document and its visible text. Check that just one matching tab is open.";
     if (!navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty()) {
         // Clock can open the navigation pane before the requested tab is blocked.
         const bool clock = !clockNavigationLabel(turnRequest()).empty();
@@ -6930,6 +6966,18 @@ std::string GaiaAgent::completedToolAnswer() const {
             answer += "\n- " + label;
         }
         return answer;
+    }
+    if (const auto doc = documentTab(turnRequest()); !doc.title.empty() &&
+        last.args.value("operation", "") == "click") {
+        auto page = json::parse(last.output, nullptr, false);
+        const std::string missing = "I couldn't verify the selected document and its visible text.";
+        if (!page.is_object() || page.contains("error") || page["confirmed"] != true ||
+            page["tab"] != doc.title || page["source"] != "local vision" ||
+            !page["observation"].is_string()) return missing;
+        const auto text = detail::trim(page["observation"].get<std::string>());
+        if (text.empty() || text.size() > 600 || text.find_first_of("\r\n<>[]\x60") != std::string::npos ||
+            text.find("://") != std::string::npos) return missing;
+        return text;
     }
     if (last.args.value("operation", "") == "navigate")
         return tabRouteAnswer(activeTabRoute(turnRequest(), *this), json::parse(last.output, nullptr, false));
@@ -7376,6 +7424,7 @@ void GaiaAgent::onTurnStart() {
         if (!listingReply_.empty())
             route = DesktopRoute::Flights;
         else if (desktopLesson_ || paneReply || !optionEditApp_.empty() ||
+                 (!options_.scheduledDesktop && !documentTab(turnRequest()).title.empty()) ||
                  (!options_.scheduledDesktop && !documentPointerScope(turnRequest()).first.empty()))
             route = DesktopRoute::Native;
         else if (resume)

@@ -1007,6 +1007,8 @@ const messages: Messages = {
     'activity.comparingWeekends': 'Prüfe Wochenenden mit drei Nächten in Google Flights',
     'activity.weekendsIncomplete': 'Vergleich der Wochenendpreise unvollständig',
     'activity.checkedWeekends': 'Wochenendpreise in Google Flights geprüft',
+    'activity.readingTab': 'Ausgewählter Tab wird gelesen',
+    'activity.readTab': 'Ausgewählter Tab gelesen',
     'activity.checkingSheet': 'Zeilen in Calc werden geprüft',
     'activity.checkedSheet': 'Zeilen in Calc geprüft',
     'activity.sheetUnconfirmed': 'Tabellenzeile konnte nicht bestätigt werden',

@@ -453,6 +453,7 @@ func TestDesktopWorkflowLabels(t *testing.T) {
 
 func TestRegionalIconActivityOmitsPrivateQuery(t *testing.T) {
 	for query, want := range map[string]string{
+		"document tab Private.txt":              "Read the selected tab",
 		"visual icon top toolbar private title": "Check Paint · Top toolbar",
 		"visual icon bottom status bar zoom in": "Check Paint · Bottom status bar",
 		"visual icon right sidebar private":     "Check Paint · Right sidebar",

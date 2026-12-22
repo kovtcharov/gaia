@@ -1130,6 +1130,15 @@ it('keeps slide creation to one task and distinguishes an incomplete slide', () 
     expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
 });
 
+it('describes a document read without leaking the filename or claiming a click', () => {
+    const row = { ...reads[0], detail: JSON.stringify({
+        operation: 'click', query: 'document tab Private.txt', app: 'Notepad',
+    }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading the selected tab · Notepad');
+    expect(stepsSummary([row])).toBe('Read the selected tab');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
+});
+
 it('summarizes Calc lookups without exposing the workbook or claiming an unverified match', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'go_to_row', query: 'private.xlsx' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking spreadsheet rows in Calc');

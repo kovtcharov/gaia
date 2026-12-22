@@ -675,6 +675,27 @@ def _encode_views(image, views):
     return parts
 
 
+def _document_detail(image):
+    """Keep a full overview and zoom into sparse editor text on wide windows."""
+    from . import visual
+
+    w, h = image.size
+    if w <= 1280 or h < 400:
+        return None
+    lines, (width, height) = visual._lines(image)
+    # Ignore toolbar and status text when sizing the detail, not the overview.
+    boxes = [
+        b for line in lines for _, b in line if 0.12 * height <= b.y <= 0.92 * height
+    ]
+    if len(boxes) < 4:
+        return None
+    right = int(max(b.x + b.width for b in boxes) * w / width) + 96
+    bottom = int(max(b.y + b.height for b in boxes) * h / height) + 96
+    if right > w * 0.7:
+        return None
+    return (0, 0, max(640, right), min(h, max(512, bottom)))
+
+
 def describe(image, question, *, screen=False):
     """Ask the local reader for one observation, never a target or an action."""
     if not screen:
@@ -695,6 +716,8 @@ def describe(image, question, *, screen=False):
             "Do not quote text, messages, filenames, people or account details."
         )
     detail = None if screen else _detail_region(image, question)
+    if not screen and not detail and question.startswith("Read the visible text in "):
+        detail = _document_detail(image)
     if not screen and re.search(
         r"\b(?:sku|stock|item|part|product|record)\b", question, re.I
     ):
