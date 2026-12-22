@@ -32,7 +32,7 @@ def _inset_panel(size=26, *, duplicate=False, second=False):
     return image
 
 
-@pytest.mark.parametrize("size", [20, 26, 40, 52])
+@pytest.mark.parametrize("size", [20, 26, 32, 34, 40, 52])
 def test_grid_maps_one_verified_tile_to_physical_screen(monkeypatch, size):
     frame = _inset_panel(size)
     reader = Mock(side_effect=["F", "pink globe icon"])
@@ -44,7 +44,9 @@ def test_grid_maps_one_verified_tile_to_physical_screen(monkeypatch, size):
     assert (top + bottom) // 2 == 150 + 5 * (size + 2) - 100
     first, second = reader.call_args_list
     assert first.args[0].size == (400, 208)
-    assert second.args[0].size == (224, 224)
+    expected = 96 if size <= 32 else 224
+    assert second.args[0].size == (expected, expected)
+    assert (right - left, bottom - top) == (size, size)
     assert "globe" not in second.args[1]
 
 
