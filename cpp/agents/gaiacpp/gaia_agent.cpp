@@ -857,7 +857,7 @@ struct SheetRow {
 SheetRow sheetTotal(const std::string& text) {
     if (text.size() > 260) return {};
     static const std::regex scopeFirst(
-        R"(^(?:(?:can|could|would) you )?(?:please )?(?:check|look at|in|using) (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)? in (LibreOffice Calc|Calc)(?:,| and)? (.+)$)", std::regex::icase);
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:check|look at|in|using) (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)? in (LibreOffice Calc|Calc),?(?: and)? (.+)$)", std::regex::icase);
     static const std::regex scopeLast(
         R"(^(.+) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)? in (LibreOffice Calc|Calc)[.?!]?$)", std::regex::icase);
     static const std::regex splitScope(
