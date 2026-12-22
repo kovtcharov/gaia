@@ -16,6 +16,42 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('keeps setup text expandable while permission, running and completed rows describe the real action', () => {
+    const text = "I'll open the file first, then apply the filter.";
+    const note: ActivityRow = { type: 'commentary', timestamp: 0, id: 20, label: 'Commentary', detail: text, active: false };
+    const call = { ...reads[0], detail: 'operation: filter_rows', active: true, success: undefined };
+    const view = render(<AgentActivity steps={[note, call]} isActive running awaitingUser />);
+    expect(screen.queryByText(text)).toBeNull();
+    fireEvent.click(screen.getByText('Waiting for permission to filter rows in Calc'));
+    expect(screen.getByText(text)).toBeTruthy();
+    fireEvent.click(screen.getByText('Waiting for permission to filter rows in Calc'));
+    view.rerender(<AgentActivity steps={[note, call]} isActive running />);
+    expect(screen.getByText('Filtering rows in Calc')).toBeTruthy();
+    view.rerender(<AgentActivity steps={[note, { ...call, active: false, success: true }]} isActive={false} />);
+    expect(screen.getByText('Verified filtered rows in Calc')).toBeTruthy();
+    expect(screen.queryByText(text)).toBeNull();
+});
+
+it('keeps meaningful notes visible and scopes setup to desktop actions', () => {
+    const call = { ...reads[0], active: true, success: undefined };
+    const show = (detail: string, tool = 'pc_app') => <AgentActivity steps={[
+        { id: 20, type: 'commentary', label: 'Note', active: false, timestamp: 0, detail }, { ...call, tool },
+    ]} isActive running awaitingUser />;
+    const view = render(show('Let me inspect the window.'));
+    expect(screen.queryByText('Let me inspect the window.')).toBeNull();
+    for (const text of ['I found 4 rows.', 'Should I open the file?', "I'll open the Sales workbook.",
+        "I'll open the file and save.", "I'll apply the filter.", "I'll check the app. It may be offline."]) {
+        view.rerender(show(text));
+        expect(screen.getByText(text)).toBeTruthy();
+    }
+    view.rerender(show('Let me inspect the window.', 'file_search'));
+    expect(screen.getByText('Let me inspect the window.')).toBeTruthy();
+    for (const [operation, label] of [['go_to_row', 'check rows in Calc'], ['compose_slide', 'add a slide in Impress']]) {
+        const row = { ...call, detail: JSON.stringify({ operation, query: 'private.xlsx' }) };
+        expect(desktopProgress([row], true)?.label).toBe('Waiting for permission to ' + label);
+    }
+});
+
 it('explains why a visual lookup stopped before a drag', () => {
     const lookup = { ...reads[0], detail: 'app: LibreOffice Impress\noperation: controls\nquery: visual object red circle',
         success: false, result: 'error: Multiple matching canvas objects.' };
