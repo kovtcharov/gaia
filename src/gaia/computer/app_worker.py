@@ -1176,6 +1176,7 @@ class AppSession:
                             request.get("_sheet_fields", ""),
                             self.window_titles[owner],
                             request.get("_sheet_key"),
+                            request.get("_sheet_stat"),
                         )
                         entry.confirmed = True
                         return {
@@ -1183,6 +1184,7 @@ class AppSession:
                             "confirmed": True,
                             "row": row,
                             "key": request.get("_sheet_key"),
+                            "statistic": request.get("_sheet_stat"),
                             "observation": observation,
                         }
                     finally:
