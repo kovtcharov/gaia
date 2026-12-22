@@ -23,6 +23,24 @@ it('explains why a visual lookup stopped before a drag', () => {
     expect(transcriptSummary([{ ...lookup, result: 'error: Window unavailable' }])).not.toMatch(/Multiple matches/);
 });
 
+it('summarizes confirmed font choices without echoing an option or hiding unrelated work', () => {
+    const read = { ...reads[0], detail: 'app: LibreOffice Writer\noperation: controls\nquery: Font' };
+    const select = { ...reads[1], detail: JSON.stringify({
+        app: 'app:swriter', control: 'Font Name [abcdef123456]', operation: 'select', value: 'Private',
+    }) };
+    const done = 'Set the font in LibreOffice Writer';
+    expect(transcriptSummary([read, select])).toBe(done);
+    expect(transcriptSummary([{ ...read, detail: read.detail.replace('LibreOffice Writer', 'LibreOffice') }, select])).toBe(done);
+    expect(stepsSummary([{ ...read, detail: read.detail.replace('Font', 'File') }, select])).not.toBe(done);
+    expect(desktopProgress([read, { ...select, active: true }], false)?.label)
+        .toBe('Selecting a font in LibreOffice Writer');
+    expect(stepsSummary([read, { ...select, success: false }])).not.toBe(done);
+    expect(stepsSummary([read, { ...select, count: 2 }])).not.toBe(done);
+    expect(stepsSummary([reads[0], select])).not.toBe(done);
+    expect(stepsSummary([read, { ...select, detail: select.detail.replace('Font Name', 'Private') }]))
+        .not.toMatch(/Private|Set the font/);
+});
+
 it('summarizes a verified object drag without exposing control text', () => {
     const read = { ...reads[0], detail: 'app: LibreOffice Draw\noperation: controls\nquery: visual object green' };
     const drag = { ...reads[1], detail: 'app: app:sdraw\ncontrol: Move green ellipse [abcdef123456]\noperation: drag\nvalue: right' };

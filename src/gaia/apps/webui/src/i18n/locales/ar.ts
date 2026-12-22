@@ -1202,6 +1202,8 @@ const messages: Messages = {
     'activity.composedSlide': 'تم إنشاء الشريحة والتحقق منها في Impress',
     'activity.addingSlide': 'جارٍ إضافة شريحة في Impress',
     'activity.addedSlide': 'تمت إضافة شريحة في Impress',
+    'activity.selectingFont': 'جارٍ اختيار الخط في {app}',
+    'activity.selectedFont': 'تم ضبط الخط في {app}',
     'activity.closingWelcome': 'جارٍ إغلاق نافذة الترحيب',
     'activity.closedWelcome': 'أُغلقت نافذة الترحيب',
     'activity.closingTemplatePicker': 'جارٍ إغلاق نافذة اختيار القالب في Impress',
