@@ -7260,16 +7260,46 @@ TEST_F(GaiacppSidecar, DesktopLookupDropdownLoadsOnlySelectionGuidance) {
         Turn t(port_, queryBody(id, prompt, {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
         ASSERT_TRUE(t.waitDone()) << t.describe();
         const auto request = modelRequests().back();
-        EXPECT_NE(request.at("messages").front().dump().find("Never type or expand"), std::string::npos);
+        EXPECT_NE(request.at("messages").front().dump().find("Call select once"), std::string::npos);
         EXPECT_NE(request.at("tools").dump().find("pc_app"), std::string::npos);
         EXPECT_EQ(request.at("tools").dump().find("load_skill"), std::string::npos);
         const auto& ops = request.at("tools").front().at("function").at("parameters")
                               .at("properties").at("operation").at("enum");
-        EXPECT_EQ(ops, index == 1 ? json::array({"open"}) : json::array({"controls", "select"}));
-        if (index == 2)
-            EXPECT_EQ(request.at("tools").front().at("function").at("parameters").at("properties")
-                          .at("value").at("enum"), json::array({"High"}));
+        EXPECT_EQ(ops, index == 1 ? json::array({"open"}) : json::array({"select"}));
+        const auto& fields = request.at("tools").front().at("function").at("parameters").at("properties");
+        EXPECT_FALSE(fields.contains("control"));
+        if (index == 2) {
+            EXPECT_EQ(fields.at("value").at("enum"), json::array({"High"}));
+            EXPECT_EQ(fields.at("app").at("enum"), json::array({"Open Studio"}));
+            EXPECT_EQ(fields.at("query").at("enum"), json::array({"quality"}));
+        }
     }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupDropdownResolvesFreshControlInsideApprovedSelection) {
+    const json row = {{"name","Font Name"}, {"address","Font Name [abcdef123456]"},
+                      {"properties",{{"role","combo box"}}}, {"actions",{"select"}}};
+    const json replies = {
+        {"font", {{"app","app:swriter"}, {"total",1}, {"results",json::array({row})}}},
+        {"Font Name [abcdef123456]", {{"confirmed",true}, {"action","select"}, {"now","Georgia"}}}
+    };
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", json{{"by_target", replies}}.dump()}
+    }));
+    const json opts = {{"surface","agent_ui"}, {"session_id","dropdown-live"}, {"model","Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","select"}, {"app","LibreOffice Writer"},
+                                                   {"query","font"}, {"value","Georgia"}}));
+    Turn run(port_, queryBody("dropdown-live", "In LibreOffice Writer, set the font to Georgia.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("dropdown-live", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    const auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->value("answer", ""), "Selected Georgia.");
+    EXPECT_EQ(modelRequests().size(), 1u);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupLanguageHintsDoNotRestrictAppOperations) {
