@@ -402,7 +402,7 @@ def _matches(cells, lines, key, *, target_column=None):
     for line in lines:
         match = re.fullmatch(
             r"(one|[1-9][0-9]*) results? found",
-            " ".join(word for word, _ in line),
+            line.strip(),
             re.I,
         )
         if match:
@@ -440,9 +440,46 @@ def _matches(cells, lines, key, *, target_column=None):
     return column, rows
 
 
-def _find_rows(provider, info, key, *, target_column=None):
-    from . import visual
+def _result_cells(ui, dialog):
+    """Read just the name and value in the verified Calc search dialog."""
+    u = ui.U
+    req = ui.auto.CreateCacheRequest()
+    req.AddProperty(u.UIA_NamePropertyId)
+    req.AddProperty(u.UIA_ValueValuePropertyId)
+    cond = ui.auto.CreatePropertyCondition(u.UIA_ControlTypePropertyId, 50029)
+    found = ui.auto.ElementFromHandle(dialog).FindAllBuildCache(
+        u.TreeScope_Descendants, cond, req
+    )
+    # Each Calc hit contains sheet, address and value. Keep the cached
+    # result set bounded independently from general desktop control listings.
+    if found.Length > 3 * 3072:
+        return []
+    cells = []
+    for i in range(found.Length):
+        if i % 32 == 0:
+            ui.cancel.check()
+        get = found.GetElement(i).GetCachedPropertyValue
+        name = get(u.UIA_NamePropertyId)
+        if not isinstance(name, str) or name != get(u.UIA_ValueValuePropertyId):
+            return []
+        cells.append(name)
+    return cells
 
+
+def _result_labels(ui, dialog):
+    """Read the visible footer independently from the virtual result cells."""
+    u = ui.U
+    cond = ui.auto.CreatePropertyCondition(u.UIA_ControlTypePropertyId, 50020)
+    labels = ui.auto.ElementFromHandle(dialog).FindAll(u.TreeScope_Descendants, cond)
+    result = []
+    for i in range(min(labels.Length, 16)):
+        item = labels.GetElement(i)
+        if not item.CurrentIsOffscreen and item.CurrentName:
+            result.append(item.CurrentName)
+    return result if labels.Length <= 16 else []
+
+
+def _find_rows(provider, info, key, *, target_column=None, include_sheet=False):
     win, guard = provider.win, provider.input_guard
     hwnd = info.hwnd
     _, check = guard.checkpoint()
@@ -516,24 +553,15 @@ def _find_rows(provider, info, key, *, target_column=None):
     owned()
     time.sleep(0.18)
     owned()
-    cells = provider._com(
-        lambda ui: [
-            i.name
-            # In the verified Calc results dialog, include virtual rows for
-            # column lookups. The footer must still prove a complete list.
-            for i, p, _ in ui.walk(dialog, listing=target_column is None)
-            if i.control_type == 50029
-            and (target_column is not None or p.get("offscreen") is False)
-            and i.name == p.get("value")
-        ]
+    cells, lines = provider._com(
+        lambda ui: (_result_cells(ui, dialog), _result_labels(ui, dialog))
     )
-    image, _ = visual.capture(dialog)
-    lines, _ = visual._lines(image)
     owned()
     win.dismiss(dialog, owned)
     guard.note_click(guard.sample()[0])
     time.sleep(0.15)
-    return _matches(cells, lines, key, target_column=target_column)
+    matched = _matches(cells, lines, key, target_column=target_column)
+    return (*matched, cells[0]) if include_sheet else matched
 
 
 def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
