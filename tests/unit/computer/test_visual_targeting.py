@@ -137,6 +137,92 @@ def test_hover_confirmation(monkeypatch, case):
             heading.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "case", ["found", "missing", "old", "shift", "interrupt", "owner"]
+)
+def test_nearby_sidebar_only_previews_unselected_peers(monkeypatch, case):
+    from gaia.computer.providers.windows import controls
+
+    frame = _sidebar_fixture([4])
+    origin = (-800, 10)
+    rect = (-787, 154, -755, 186)
+    ident = controls.Identity(
+        rect=rect, name="left sidebar move", visual_frame=(*origin, *frame.size)
+    )
+    sidebar = icons.sidebar_column(frame, origin, rect, ident.name)
+    assert sidebar[-1] == 3
+    owner = Mock()
+    owner._table.owner.return_value = (1, "window")
+    owner.win.pid.return_value = 2 if case == "owner" else 1
+    owner.win.class_name.return_value = "window"
+    owner.win.hover_button.side_effect = range(11, 18)
+    owner._verify_tooltip.side_effect = (
+        [False, True] if case == "found" else [False] * 6
+    )
+    if case == "interrupt":
+        owner.input_guard.check_since.side_effect = [
+            None,
+            controls.Refused("Interrupted"),
+        ]
+    monkeypatch.setattr(controls, "_wait_for_preview", Mock())
+    monkeypatch.setattr(
+        visual,
+        "capture",
+        Mock(return_value=(frame, (0, 0) if case == "shift" else origin)),
+    )
+    monkeypatch.setattr(
+        icons, "tooltip_heading", Mock(return_value=(4, 5) if case == "old" else None)
+    )
+    args = owner, 10, ident, 9, frame, origin, sidebar
+    if case == "found":
+        candidate, before, point, marker = controls.ControlProvider._nearby_tooltip(
+            *args
+        )
+        assert before[-1] == 6
+        assert candidate.rect == (-787, 268, -755, 300)
+        assert point == candidate.centre()
+        assert marker == 12
+        assert owner.win.hover_button.call_count == 2
+    else:
+        with pytest.raises(controls.Refused):
+            controls.ControlProvider._nearby_tooltip(*args)
+        assert owner.win.hover_button.call_count == (5 if case == "missing" else 0)
+    owner.win.click.assert_not_called()
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_uncertain_active_icon_is_never_pressed(monkeypatch, stale):
+    from gaia.computer.providers.windows import controls
+
+    image = _sidebar_fixture([3])
+    rect = (13, 144, 45, 176)
+    ident = controls.Identity(
+        name="left sidebar transform",
+        icon_pixels=icons.fingerprint(image, (0, 0), rect),
+        rect=rect,
+        needs_tooltip=True,
+        visual_frame=(0, 0, *image.size),
+    )
+    owner = Mock()
+    owner._com.return_value = []
+    owner._table.owner.return_value = (1, "window")
+    owner.win.pid.return_value = 1
+    owner.win.class_name.return_value = "window"
+    owner._nearby_tooltip.side_effect = controls.Refused("No neighbor")
+    monkeypatch.setattr(controls, "_preview_click", Mock(return_value=ident.centre()))
+    monkeypatch.setattr(visual, "capture", Mock(return_value=(image, (0, 0))))
+    monkeypatch.setattr(
+        icons, "tooltip_heading", Mock(return_value=(5, 5) if stale else None)
+    )
+    with pytest.raises(
+        controls.Refused, match="No distinct" if stale else "No neighbor"
+    ):
+        controls.ControlProvider._visual_click(owner, 1, 1, 1, ident, None, (9, Mock()))
+    assert owner._nearby_tooltip.call_count == int(not stale)
+    owner.win.hover_button.assert_not_called()
+    owner.win.click.assert_not_called()
+
+
 def line(text, x=40, y=20):
     return [(text, SimpleNamespace(x=x, y=y, width=20, height=12))]
 
