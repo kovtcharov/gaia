@@ -8448,16 +8448,18 @@ std::string GaiaAgent::completedToolAnswer() const {
             if (!labelReadback(turnRequest()).first.empty()) {
                 auto answer = "I clicked " + label + " in " + target + " once.";
                 const auto& labels = result["new_labels"];
-                if (labels.is_array() && labels.size() >= 3 && labels.size() <= 8) {
+                if (labels.is_array() && labels.size() >= 3 && labels.size() <= 16) {
+                    const bool bullets = labels.size() > 5;
                     std::string list;
                     for (const auto& entry : labels) {
                         if (!entry.is_string()) return answer + " I couldn't verify what appeared.";
                         const auto text = entry.get<std::string>();
-                        if (text.empty() || text.size() > 80 || text.find_first_of("\r\n<>[]{}") != std::string::npos)
+                        if (text.empty() || text.size() > 80 || text.find_first_of("\r\n<>[]{}*_#|") != std::string::npos)
                             return answer + " I couldn't verify what appeared.";
-                        list += (list.empty() ? "" : ", ") + text;
+                        list += (bullets ? "\n- " : list.empty() ? "" : ", ") + text;
                     }
-                    return answer + " New labels nearby include " + list + ".";
+                    if (bullets) return answer + " I can see these options.\n" + list;
+                    return answer + " I can see " + list + (list.back() == '.' || list.back() == '?' ? "" : ".");
                 }
                 return answer + " I couldn't verify what appeared.";
             }

@@ -4014,7 +4014,7 @@ class ControlProvider(Provider):
                 visual_frame=(*origin, *frame.size),
                 window_region=self._window_region(rect, origin, frame.size),
             )
-        if menu:
+        if menu or menu_root:
 
             def match_menu(reader):
                 item, expanded, el = self._menu_peer(reader, info.hwnd, query)
@@ -4045,9 +4045,13 @@ class ControlProvider(Provider):
                         raise Refused("The menu is covered or moved.")
                 return point
 
-            target = match_menu(ui) if ui is not None else self._com(match_menu)
-            check_owner()
-            return target
+            def verified_menu():
+                target = match_menu(ui) if ui is not None else self._com(match_menu)
+                check_owner()
+                return target
+
+            if menu:
+                return verified_menu()
         settings = info.app == "systemsettings"
         # The selected sidebar label also appears as a page heading.
         # Prefer the unique sidebar crop before searching the full frame.
@@ -4122,6 +4126,16 @@ class ControlProvider(Provider):
                 # Only the outliner check below can make this a typing target.
                 found = visual.Label(found.text, found.rect, False)
         if not found:
+            return None
+        if menu_root and not found.standalone and not (chromium or settings):
+            # A short menu bar may be a single OCR line. Only use the native
+            # bounds if the exact label is independently visible inside them.
+            candidate = verified_menu()
+            if candidate and candidate.menu_open is False:
+                left, top, right, bottom = candidate.rect
+                a, b, c, d = found.rect
+                if left <= a < c <= right and top <= b < d <= bottom:
+                    return candidate
             return None
         bullet = False
         if info.app == "simpress" and found.text.casefold() == "click to add text":
@@ -6118,6 +6132,43 @@ class ControlProvider(Provider):
             return False
         raise Refused("No distinct icon at the predicted location.")
 
+    @staticmethod
+    def _popup_labels(ui, hwnd, rows):
+        """Pair WinUI menu text with its visible row, ignoring leading icon glyphs."""
+        from gaia.computer.providers.windows import visual
+
+        matches = []
+        for item, state, _ in ui.walk(hwnd, listing=True):
+            if (
+                item.control_type != MENUITEM
+                or state.get("offscreen") is not False
+                or item.is_password
+                or not item.name
+                or looks_secret(item.name, item.automation_id)
+            ):
+                continue
+            left, top, right, bottom = item.rect
+            name = item.name.casefold()
+            visible = [
+                row
+                for row in rows
+                if left <= row.rect[0] < row.rect[2] <= right
+                and top <= row.rect[1] < row.rect[3] <= bottom
+                and (
+                    row.text.casefold() == name
+                    or (
+                        row.text.casefold().endswith(" " + name)
+                        and len(row.text) - len(item.name) <= 4
+                    )
+                )
+            ]
+            if len(visible) == 1:
+                # Align by the menu item instead of the checkmark. Preserve
+                # the pixel height for the row spacing check.
+                _, y, _, end = visible[0].rect
+                matches.append(visual.Label(item.name, (left, y, right, end), False))
+        return matches
+
     def _menu_frame(self, hwnd, point, existing, parent_frame):
         """Read the original surface or one new popup anchored to this click."""
         from gaia.computer.providers.windows import visual
@@ -6169,9 +6220,12 @@ class ControlProvider(Provider):
                 time.sleep(0.12 * (attempt + 1))
         if (*origin, *image.size) != expected_frame:
             raise ComputerError("The menu moved while reading it.")
-        rows = visual.nearby_labels(image, origin, point)
+        rows = visual.nearby_labels(image, origin, point, popup=target != hwnd)
         verify()
-        return (target, expected_frame), rows
+        if target != hwnd and win.class_name(target) == WINUI_POPUP:
+            rows = self._com(lambda ui: self._popup_labels(ui, target, rows))
+            verify()
+        return (target, expected_frame), rows, image, verify
 
     def _visual_click(self, hwnd, gen, n, ident, expected, guard, *, slide_text=None):
         """Re-read after the glide, then deliver at most one foreground click."""
@@ -6450,7 +6504,12 @@ class ControlProvider(Provider):
             if (*origin, *frame.size) != ident.visual_frame:
                 raise ComputerError("The window moved before the click.")
             baseline = visual.nearby_labels(frame, origin, point)
-            if not any(
+            if ident.menu_open is not None:
+                hit = visual.read_small_label(frame, origin, ident.rect, ident.name)
+                if not hit or ident.menu_open:
+                    raise ComputerError("The menu changed. Did not click.")
+                baseline.append(hit)
+            elif not any(
                 row.text.casefold() == ident.name.casefold()
                 and row.rect[0] <= point[0] < row.rect[2]
                 and row.rect[1] <= point[1] < row.rect[3]
@@ -6505,25 +6564,43 @@ class ControlProvider(Provider):
                 self._require_visible(hwnd)
                 self._check_window(hwnd)
                 if baseline is not None:
-                    surface, rows = self._menu_frame(
+                    surface, rows, image, verify = self._menu_frame(
                         hwnd, point, existing, ident.visual_frame
                     )
                     labels = visual.new_label_column(baseline, rows, point)
-                    if not labels or (surface, labels) != previous:
-                        previous = (surface, labels)
+                    snapshot = tuple(
+                        (row.text, row.rect[:2], row.missing_at) for row in labels
+                    )
+                    if not labels or (surface, snapshot) != previous:
+                        previous = (surface, snapshot)
                         continue
-                    if (
-                        self.win.foreground() != hwnd
-                        or self._table.owner(hwnd)
-                        != (self.win.pid(hwnd), self.win.class_name(hwnd))
-                        or any(looks_secret(text) for text, _ in labels)
-                    ):
+                    if any(looks_secret(row.text) for row in labels):
                         break
+                    self._require_visible(hwnd)
+                    # Keep this read bounded to one small crop per click.
+                    # A failed refinement must never trigger another click.
+                    names = []
+                    attempted = False
+                    note = ""
+                    for row in labels:
+                        if not row.missing_at:
+                            names.append(row.text)
+                        elif not attempted:
+                            attempted = True
+                            try:
+                                text = visual.read_menu_gap(image, surface[1][:2], row)
+                            except ComputerError as exc:
+                                note = f" Omitted an unclear menu option: {exc}"
+                            else:
+                                if not looks_secret(text):
+                                    names.append(text)
+                    verify()
                     self._require_visible(hwnd)
                     return {
                         "confirmed": True,
-                        "new_labels": [text for text, _ in labels],
-                        "detail": "New labels appeared near the click in two images.",
+                        "new_labels": names,
+                        "detail": "New labels appeared near the click in two images."
+                        + note,
                     }
                 if destination:
                     # The Settings receipt also promises a selected sidebar
