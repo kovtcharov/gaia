@@ -873,7 +873,10 @@ def navigate(
             or not isinstance(fields, str)
             or not re.fullmatch("[a-zA-Z][a-zA-Z0-9_]{0,30}", fields)
             or not isinstance(key, str)
-            or not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,30}", key)
+            or len(key) > 31
+            or not re.fullmatch(
+                r"[a-zA-Z0-9][a-zA-Z0-9_-]*(?: [a-zA-Z0-9][a-zA-Z0-9_-]*)*", key
+            )
         ):
             raise Refused("Choose a single filter column and exact text value.")
         info = provider._target_now(owner)

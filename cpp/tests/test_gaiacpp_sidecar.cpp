@@ -9111,8 +9111,8 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFilterUsesExactRequestedVal
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
         {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"statistic":"filter_rows","field":"Team","key":"West","visible":9495,"total":1000000})"}
     }));
-    for (const std::string value : {"West", "East"}) {
-        const auto id = "filter-" + value;
+    for (const std::string value : {"West", "East", R"("West")", R"("North West")"}) {
+        const auto id = "filter-" + std::to_string(modelRequests().size());
         const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
         mock().pushResponse(nativeToolReply("pc_app", {{"operation", "filter_rows"}}));
         Turn run(port_, queryBody(id,
@@ -9125,11 +9125,11 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFilterUsesExactRequestedVal
         ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
         auto final = run.waitType("final");
         ASSERT_TRUE(final);
-        EXPECT_EQ(final->value("answer", ""), value == "West" ?
+        EXPECT_EQ(final->value("answer", ""), (value == "West" || value == R"("West")") ?
             "Team filtered to West. 9,495 of 1,000,000 rows are visible. I left the workbook open without saving." :
             "I couldn't verify the filtered rows.");
     }
-    EXPECT_EQ(modelRequests().size(), 2u);
+    EXPECT_EQ(modelRequests().size(), 4u);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFilterExplainsHiddenRows) {
@@ -9615,7 +9615,7 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSwitchNeedsVerifiedFilterChain) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"filter_rows"})"}};
     const json call = {{"id", "filter"}, {"type", "function"}, {"function", fn}};
-    for (const std::string mode : {"direct", "chain", "wrong", "failed", "missing", "mixed", "broken", "extra"}) {
+    for (const std::string mode : {"direct", "chain", "wrong", "failed", "missing", "mixed", "broken", "extra", "quoted", "openquote"}) {
         const auto turn = [&](std::string text, std::string key) {
             const json page = {{"confirmed", mode != "failed"}, {"key", key},
                 {"field", mode == "wrong" ? "Other" : "Team"}, {"statistic", "filter_rows"},
@@ -9629,15 +9629,19 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSwitchNeedsVerifiedFilterChain) {
             });
         };
         auto turns = json::array({turn("In Cases.xlsx in Calc, filter Team to West.", "West")});
+        if (mode == "quoted")
+            turns.push_back(turn(R"(Switch it to "North East".)", "North East"));
         if (mode == "chain" || mode == "mixed")
             turns.push_back(turn("Switch it to East.", mode == "chain" ? "East" : "Wrong"));
         json chat = {{"session_id", "switch-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
                      {"turns_complete", true}, {"turns", turns}};
         const auto before = modelRequests().size();
-        const bool valid = mode == "direct" || mode == "chain";
+        const bool valid = mode == "direct" || mode == "chain" || mode == "quoted";
         mock().pushResponse(answerReply("Ready."));
         if (valid) mock().pushResponse(answerReply("No action taken."));
-        Turn run(port_, queryBody("switch-" + mode, mode == "extra" ?
+        Turn run(port_, queryBody("switch-" + mode,
+            mode == "quoted" ? R"(Now switch to "South West".)" :
+            mode == "openquote" ? R"(Now switch to "South West.)" : mode == "extra" ?
             "Now switch to North and save." : "Now switch to North.", chat));
         ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
         const auto requests = modelRequests();
@@ -9645,7 +9649,8 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSwitchNeedsVerifiedFilterChain) {
         EXPECT_EQ(requests[before].at("tools").dump().find("filter_rows") != std::string::npos, valid) << mode;
         if (valid) {
             const auto prompt = requests[before].at("messages").dump();
-            EXPECT_NE(prompt.find("In Cases.xlsx in Calc, filter Team to North."), std::string::npos);
+            const auto label = mode == "quoted" ? R"(\"South West\")" : "North";
+            EXPECT_NE(prompt.find(std::string("In Cases.xlsx in Calc, filter Team to ") + label + "."), std::string::npos);
             EXPECT_EQ(prompt.find("Ignore this answer."), std::string::npos);
         }
     }

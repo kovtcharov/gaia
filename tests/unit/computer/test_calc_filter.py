@@ -211,3 +211,28 @@ def test_popup_requires_one_exact_checked_value(case):
         else:
             with pytest.raises(Refused):
                 _popup(rows, "West", replacing=True)
+
+
+@pytest.mark.parametrize(
+    "label", ["United Kingdom", "North West", " ", "Bad  spacing", "A\nB", "A" * 32]
+)
+def test_filter_navigation_preserves_exact_label(monkeypatch, label):
+    from gaia.computer.providers.windows import calc_filter, spreadsheet
+
+    provider = Mock()
+    info = provider._target_now.return_value
+    info.class_name = "SALFRAME"
+    info.title = "Cases.xlsx - LibreOffice Calc"
+    apply_filter = Mock()
+    monkeypatch.setattr(calc_filter, "filter_rows", apply_filter)
+    args = (provider, "scalc", "", "Region", "Cases.xlsx", label, "filter_rows")
+    if label in ("United Kingdom", "North West"):
+        spreadsheet.navigate(*args)
+        apply_filter.assert_called_once_with(
+            provider, info, "Region", label, prior_state=None
+        )
+    else:
+        with pytest.raises(Refused, match="exact text value"):
+            spreadsheet.navigate(*args)
+        provider.focus_window.assert_not_called()
+        apply_filter.assert_not_called()
