@@ -9194,7 +9194,7 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetOtherTieRequiresPairedVerif
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
     const json call = {{"id", "lookup"}, {"type", "function"}, {"function", fn}};
-    for (const std::string mode : {"match", "next", "different-app", "wrong-id", "unconfirmed", "other-key", "malformed", "mixed", "wrong-stat"}) {
+    for (const std::string mode : {"match", "next", "chain", "broken", "different-app", "wrong-id", "unconfirmed", "other-key", "malformed", "mixed", "wrong-stat"}) {
         const std::string original = "In Calc, find the highest Score where Team starts with X in Work.xlsx.";
         const json result = {{"confirmed", mode != "unconfirmed"}, {"key", mode == "other-key" ? "A" : "X"},
                              {"statistic", mode == "wrong-stat" ? "prefix_min" : "prefix_max"},
@@ -9208,18 +9208,27 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetOtherTieRequiresPairedVerif
         });
         json chat = {{"session_id", "sheet-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
                      {"turns_complete", true}, {"turns", json::array({prior})}};
+        if (mode == "chain" || mode == "broken") {
+            auto continuation = prior;
+            continuation[0]["content"] = "Show me the next tied row in Calc.";
+            auto selection = result;
+            selection["selected_tie"] = mode == "chain" ? result.at("tie_id") : json(std::string(32, 'f'));
+            selection["tie_id"] = std::string(32, 'a');
+            continuation[2]["content"] = selection.dump();
+            chat["turns"].push_back(continuation);
+        }
         const auto before = modelRequests().size();
         mock().pushResponse(answerReply("Ready."));
         if (mode == "match") mock().pushResponse(answerReply("No action taken."));
         Turn run(port_, queryBody("sheet-" + mode, mode == "mixed" ?
             "Show me the other tied row and save it." :
-            mode == "next" ? "Show me the next tied row in Calc." :
+            mode == "next" || mode == "chain" || mode == "broken" ? "Show me the next tied row in Calc." :
             mode == "different-app" ? "Show me the next tied row in Excel." : "Can you show me the other tied row?", chat));
         ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
         const auto requests = modelRequests();
         ASSERT_GT(requests.size(), before);
         EXPECT_EQ(requests[before].at("tools").dump().find("go_to_row") != std::string::npos,
-                  mode == "match" || mode == "next") << mode;
+                  mode == "match" || mode == "next" || mode == "chain") << mode;
     }
 }
 
