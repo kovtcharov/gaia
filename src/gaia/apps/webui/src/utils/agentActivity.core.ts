@@ -413,6 +413,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         const app = desktopAppName(last.detail ?? '');
         return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
     }
+    if (desktopArgs(last.detail).operation === 'go_to_row')
+        return { label: last.active ? t('activity.checkingSheet') : toolRowText(last, t), urgent };
     if (desktopArgs(last.detail).operation === 'compose_slide')
         return { label: last.active ? t('activity.composingSlide') : toolRowText(last, t), urgent };
     const field = slideField(last.detail);
@@ -537,6 +539,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
     // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
     if (toolName === 'pc_app') {
         const args = desktopArgs(mcp?.detail);
+        if (args.operation === 'go_to_row') return {
+            label: ref('activity.checkedSheet'), activeLabel: ref('activity.checkingSheet'),
+        };
         if (args.operation === 'compose_slide') return {
             label: ref('activity.composedSlide'), activeLabel: ref('activity.composingSlide'),
         };
@@ -793,6 +798,9 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         ? t('activity.desktopClickUnconfirmed') : t('activity.desktopUnconfirmed');
     if (desktopPaused(step)) return t('activity.desktopPaused');
     if (step.tool === 'pc_app') {
+        if (desktopArgs(step.detail).operation === 'go_to_row' && !step.active && !step.skipped
+            && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
+            return t(step.success ? 'activity.checkedSheet' : 'activity.sheetUnconfirmed');
         if (desktopArgs(step.detail).operation === 'compose_slide' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success ? 'activity.composedSlide' : 'activity.desktopStepsUnconfirmed');
@@ -1392,7 +1400,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);
     if (rows.length === 1 && rows[0].tool === 'pc_app'
-        && (desktopArgs(rows[0].detail).operation === 'compose_slide' || desktopOperation(rows[0].detail) === '_open'
+        && (['go_to_row', 'compose_slide'].includes(String(desktopArgs(rows[0].detail).operation ?? '')) || desktopOperation(rows[0].detail) === '_open'
             || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail)))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);

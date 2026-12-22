@@ -86,11 +86,84 @@ def test_exact_results_only(case):
     lines = [[(word, None) for word in footer.split()]]
     if case in ("one", "two"):
         assert sheet._matches(cells, lines, "EX12") == (
-            ["35"] if case == "one" else ["35", "98"]
+            "A",
+            ["35"] if case == "one" else ["35", "98"],
         )
     else:
         with pytest.raises(ComputerError):
             sheet._matches(cells, lines, "EX12")
+
+
+@pytest.mark.parametrize("column", ["B", "C", "Z", "AA", "XFD"])
+def test_search_uses_the_column_in_the_result(column):
+    cells = ["Returns", f"${column}$47242", "EX12"]
+    assert sheet._matches(cells, [[("One result found", None)]], "EX12") == (
+        column,
+        ["47242"],
+    )
+
+
+@pytest.mark.parametrize(
+    "address", ["$XFE$2", "$ZZZ$3", "$C$1", "$B$1048577", "$B$0", "B8", "$A$3:Z9"]
+)
+def test_invalid_or_header_result_is_not_a_record(address):
+    with pytest.raises(ComputerError):
+        sheet._matches(
+            ["Returns", address, "EX12"], [[("One result found", None)]], "EX12"
+        )
+
+
+@pytest.mark.parametrize("label", ["InvoiceDate", "CustomerID", "InvoiceTotal", None])
+def test_related_heading_is_not_an_identifier(label):
+    assert not sheet._identifier_label(label, "invoice")
+    assert sheet._identifier_label("InvoiceNo", "invoice")
+
+
+def test_selected_row_with_a_one_pixel_margin():
+    image = Image.new("RGB", (580, 250), "white")
+    draw = ImageDraw.Draw(image)
+    # Only x=9 remains uninterrupted beside a row number.
+    draw.rectangle((9, 120, 45, 139), fill="blue")
+    draw.rectangle((10, 124, 45, 136), fill="white")
+    draw.rectangle((78, 119, 216, 140), outline="blue", width=2)
+    assert sheet._selected(image, 100) == (120, 140, 78, 217)
+
+
+@pytest.mark.parametrize("label", ["InvoiceNo", "InvoiceDate"])
+def test_verify_found_column_before_disclosing_duplicates(monkeypatch, label):
+    provider = Mock()
+    info = SimpleNamespace(
+        hwnd=17,
+        app="scalc",
+        class_name="SALFRAME",
+        title="Sales.xlsx - LibreOffice Calc",
+    )
+    provider._target_now.return_value = info
+    monkeypatch.setattr(sheet, "_find_rows", lambda *args: ("C", ["18", "20"]))
+    jump = Mock(
+        return_value=(
+            Image.new("RGB", (300, 400)),
+            (0, 0),
+            (4, 89, 129, 111),
+            (120, 140, 44, 104),
+        )
+    )
+    monkeypatch.setattr(sheet, "_jump", jump)
+    monkeypatch.setattr(sheet, "_formula_token", lambda *args: label)
+    args = (
+        provider,
+        "scalc",
+        "",
+        "invoice, description and quantity",
+        "sales.xlsx",
+        "C100",
+    )
+    if label == "InvoiceNo":
+        assert "matches 2 rows (18, 20)" in sheet.navigate(*args)
+    else:
+        with pytest.raises(ComputerError, match="column"):
+            sheet.navigate(*args)
+    assert [call.args[2] for call in jump.call_args_list] == ["A1", "C1"]
 
 
 @pytest.mark.parametrize(
