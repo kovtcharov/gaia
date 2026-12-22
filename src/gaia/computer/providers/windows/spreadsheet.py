@@ -335,19 +335,23 @@ def _integer(strip):
 
 
 def _open_find(provider, info, check, *, advanced=False):
-    """Send Ctrl+F or Ctrl+H to a foreground Calc workbook, releasing partial input."""
+    _calc_shortcut(provider, info, check, 72 if advanced else 70)
+
+
+def _calc_shortcut(provider, info, check, shortcut):
+    """Send Ctrl+F, Ctrl+H or Ctrl+End to a verified foreground Calc workbook."""
     win = provider.win
     Input = win._input_type()
     events = (Input * 4)()
-    shortcut = 72 if advanced else 70
     for i, key in enumerate((17, shortcut, shortcut, 17)):
         events[i].type = 1
         events[i].u.ki.wVk = key
-        events[i].u.ki.dwFlags = 0 if i < 2 else 2
+        flags = 0 if i < 2 else 2
+        events[i].u.ki.dwFlags = flags | (1 if key == 0x23 else 0)
     if any(
         win.user32.GetAsyncKeyState(k) & 0x8000 for k in (16, 17, 18, shortcut, 91, 92)
     ):
-        raise Refused("Release the keyboard before searching.")
+        raise Refused("Release the keyboard before using a spreadsheet shortcut.")
     check()
     if provider._target_now(info.app) != info or win.foreground() != info.hwnd:
         raise Refused("The spreadsheet lost focus.")
@@ -362,8 +366,12 @@ def _open_find(provider, info, check, *, advanced=False):
         if sent in (1, 2, 3):
             count = 2 if sent == 2 else 1
             if send((Input * count)(*events[-count:])) != count:
-                raise ComputerError("Incomplete search shortcut. Check the keyboard.")
-        raise ComputerError("Could not open Find. Do not replay the shortcut.")
+                raise ComputerError(
+                    "Incomplete spreadsheet shortcut. Check the keyboard."
+                )
+        raise ComputerError(
+            "Could not send the spreadsheet shortcut. Do not replay it."
+        )
 
 
 def _find_field(ui, hwnd):

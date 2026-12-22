@@ -631,9 +631,63 @@ def prefix_extreme(
     return result
 
 
+def _window_blanks(provider, info, columns, tab):
+    """Use the visible Calc sheet when a separate profile owns its UNO desktop."""
+    from .calc_bulk import count_blanks
+
+    def scan():
+        guard = provider.input_guard
+        sheet._calc_shortcut(provider, info, guard.watch(), 0x23)
+        guard.note_click(guard.sample()[0])
+        check = guard.watch()
+        end = None
+        for delay in (0.12, 0.12, 0.25, 0.4):
+            time.sleep(delay)
+            check()
+            if (
+                provider.win.foreground() != info.hwnd
+                or provider._target_now(info.app) != info
+            ):
+                raise Refused("The spreadsheet lost focus.")
+            name = provider._com(lambda ui: sheet._address(ui, info.hwnd)[0].name)
+            if name == end and name != "A1":
+                break
+            end = name
+        else:
+            raise ComputerError("Cannot verify the last used spreadsheet row.")
+        check()
+        header = sheet._jump(provider, info, "A1", reselect=True)
+        match = re.fullmatch(r"[A-Z]{1,3}([1-9][0-9]{0,6})", end)
+        if not match or int(match[1]) < 2:
+            raise ComputerError("Cannot verify the last used spreadsheet row.")
+        last = int(match[1])
+        # One cross-process call per cell. Do not treat a partial scan as a total.
+        if last > 513:
+            raise Refused("Calc automation cannot identify this workbook window.")
+        rows = [str(n) for n in range(1, last + 1)]
+        values = _table_rows(provider, info, header, rows, columns, tab)
+        if len(values) != last:
+            raise ComputerError("Incomplete spreadsheet results.")
+
+        def read(column, start, end):
+            # Calc exposes a null BSTR for an empty, address-verified IA2 cell.
+            # A missing cell or mismatched address already failed in _calc_table.
+            return [
+                ("" if record[column] is None else record[column],)
+                for record in values[start : end + 1]
+            ]
+
+        return count_blanks(list(columns), last - 1, read)
+
+    result = scan()
+    if not info.title.endswith(" (read-only) — LibreOffice Calc") and result != scan():
+        raise Refused("The spreadsheet results changed.")
+    return result
+
+
 def blank_count(provider, info, field):
     """Resolve the header once, then scan the entire column in the bound tab."""
-    from .calc_bulk import scan_columns
+    from .calc_bulk import exposes_window, scan_columns
 
     header = sheet._jump(provider, info, "A1", reselect=True)
     labels = _row(provider, info, header, "1")
@@ -646,7 +700,10 @@ def blank_count(provider, info, field):
             raise ComputerError("Cannot identify a unique column heading.")
         columns[matches[0]] = labels[matches[0]]
     tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
-    result = scan_columns(provider, info, tab, columns, None, metric="blank_count")
+    if exposes_window(provider, info.hwnd):
+        result = scan_columns(provider, info, tab, columns, None, metric="blank_count")
+    else:
+        result = _window_blanks(provider, info, columns, tab)
     missing, rows = result[:2]
     label = next(iter(columns.values()))
     if len(columns) == 2:

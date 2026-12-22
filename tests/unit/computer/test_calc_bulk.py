@@ -117,6 +117,7 @@ def test_grouped_blank_count_verifies_headings_and_reports_truncation(monkeypatc
     info = Mock()
     monkeypatch.setattr(summary.sheet, "_jump", Mock())
     monkeypatch.setattr(summary, "_row", Mock(return_value={"B": "ID", "A": "Team"}))
+    monkeypatch.setattr(bulk, "exposes_window", Mock(return_value=True))
     scan = Mock(return_value=(3, 8, {"West": 2, "East": 1}))
     monkeypatch.setattr(bulk, "scan_columns", scan)
     result = summary.blank_count(provider, info, "id,team")
@@ -129,6 +130,76 @@ def test_grouped_blank_count_verifies_headings_and_reports_truncation(monkeypatc
     assert len(result) <= 400 and "more groups with blanks" in result
     with pytest.raises(ComputerError, match="unique"):
         summary.blank_count(provider, info, "ID,id")
+
+
+@pytest.fixture
+def separate_profile(monkeypatch):
+    info = SimpleNamespace(
+        hwnd=42, app="scalc", title="Audit.xlsx (read-only) — LibreOffice Calc"
+    )
+    provider = Mock()
+    provider._com.side_effect = lambda fn: fn(None)
+    provider.win.foreground.return_value = info.hwnd
+    provider._target_now.return_value = info
+    provider.input_guard.sample.return_value = (1, 0)
+    monkeypatch.setattr(summary.time, "sleep", Mock())
+    monkeypatch.setattr(summary.sheet, "_jump", Mock())
+    monkeypatch.setattr(summary.sheet, "_calc_shortcut", Mock())
+    monkeypatch.setattr(
+        summary.sheet, "_address", Mock(return_value=(SimpleNamespace(name="D5"), None))
+    )
+    monkeypatch.setattr(summary, "_calc_table", Mock(return_value="Sheet1"))
+    monkeypatch.setattr(summary, "_row", Mock(return_value={"B": "ID", "D": "Team"}))
+    monkeypatch.setattr(bulk, "exposes_window", Mock(return_value=False))
+    monkeypatch.setattr(
+        bulk, "scan_columns", Mock(side_effect=AssertionError("Wrong profile"))
+    )
+    cells = [
+        {"B": "ID", "D": "Team"},
+        {"B": None, "D": "East"},
+        {"B": "0", "D": "West"},
+        {"B": 0, "D": "North"},
+        {"B": " ", "D": "East"},
+    ]
+    monkeypatch.setattr(summary, "_table_rows", Mock(return_value=cells))
+    return provider, info
+
+
+def test_separate_profile_counts_every_row_from_verified_window(separate_profile):
+    result = summary.blank_count(*separate_profile, "id,team")
+    assert "2 of 4 rows" in result and "East (2)" in result
+    assert summary._table_rows.call_args.args[3] == ["1", "2", "3", "4", "5"]
+    assert summary._table_rows.call_args.args[5] == "Sheet1"
+    assert summary.sheet._calc_shortcut.call_args.args[3] == 0x23
+    assert summary.sheet._jump.call_count == 2
+
+
+@pytest.mark.parametrize("end", ["A1", "B1", "B3:D5", "D514", "D1048576"])
+def test_separate_profile_rejects_unverified_or_oversized_range(separate_profile, end):
+    summary.sheet._address.return_value = (SimpleNamespace(name=end), None)
+    with pytest.raises(ComputerError):
+        summary.blank_count(*separate_profile, "ID")
+    summary._table_rows.assert_not_called()
+
+
+def test_separate_profile_rejects_changed_or_partial_results(separate_profile):
+    provider, info = separate_profile
+    info.title = "Audit.xlsx — LibreOffice Calc"
+    cells = summary._table_rows.return_value
+    summary._table_rows.side_effect = [cells, cells[:-1] + [{"B": "filled"}]]
+    with pytest.raises(Refused, match="changed"):
+        summary.blank_count(provider, info, "ID")
+    summary._table_rows.side_effect = [cells[:-1]]
+    with pytest.raises(ComputerError, match="Incomplete"):
+        summary.blank_count(provider, info, "ID")
+
+
+def test_separate_profile_stops_when_user_changes_window(separate_profile):
+    provider, info = separate_profile
+    provider.win.foreground.return_value = 55
+    with pytest.raises(Refused, match="focus"):
+        summary.blank_count(provider, info, "ID")
+    summary._table_rows.assert_not_called()
 
 
 def sparse_tab(addresses, count, cells):
