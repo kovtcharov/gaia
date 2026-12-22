@@ -599,6 +599,131 @@ def selection_moved(before, after):
     )
 
 
+def tab_strip(image, origin, rect):
+    """Keep a narrow strip through the target, even for inset sidebars."""
+    l, t, r, b = rect
+    x = (l + r) // 2 - origin[0]
+    y = (t + b) // 2 - origin[1]
+    if max(r - l, b - t) > 64 or not 0 <= x < image.width or not 0 <= y < image.height:
+        return None
+    left, top = max(0, x - 36), max(0, y - 1024)
+    strip = image.crop(
+        (left, top, min(image.width, x + 37), min(image.height, y + 1025))
+    )
+    return strip.convert("RGB"), x - left, y - top
+
+
+def tab_highlight_moved(before, after):
+    """Require two matching tab faces to exchange colors around intact icons."""
+    from collections import Counter
+
+    if not before or not after or before[1:] != after[1:]:
+        return None
+    first, x, y = before
+    last = after[0]
+    if first.size != last.size:
+        return None
+    width, height = first.size
+    a, b = first.load(), last.load()
+    # Look for a solid color transition on both sides of the glyph.
+    changes = Counter(
+        (a[i, j], b[i, j])
+        for j in range(max(0, y - 9), min(height, y + 10))
+        for i in range(max(0, x - 12), min(width, x + 13))
+        if a[i, j] != b[i, j]
+    )
+    if not changes:
+        return None
+    (hover, active), count = changes.most_common(1)[0]
+    if count < 130 or max(abs(v - w) for v, w in zip(hover, active)) < 12:
+        return None
+
+    def near(first, second):
+        return all(abs(u - v) <= 8 for u, v in zip(first, second))
+
+    def faces(old, new):
+        # Count only the common fill. A hover, scroll or panel repaint
+        # cannot substitute for an aligned, oppositely changing peer.
+        runs = []
+        for j in range(height):
+            xs = [i for i in range(width) if a[i, j] == old and b[i, j] == new]
+            if len(xs) < 5 or xs[0] > x - 4 or xs[-1] < x + 4:
+                continue
+            if not runs or j - runs[-1][-1][0] > 2:
+                runs.append([])
+            runs[-1].append((j, xs[0], xs[-1], len(xs)))
+        for run in runs:
+            top, bottom = run[0][0], run[-1][0] + 1
+            left = min(row[1] for row in run)
+            right = max(row[2] for row in run) + 1
+            w, h = right - left, bottom - top
+            if not (15 <= h <= 64 and 0.7 * h <= w <= 1.4 * h):
+                continue
+            if (
+                abs(left + right - 2 * x) > w // 2
+                or sum(row[3] for row in run) < w * h * 0.48
+            ):
+                continue
+            # A selected tab opens into the adjoining panel. A hover tint
+            # swapping between two isolated buttons isn't a selection.
+            edges = [
+                i
+                for i in (left - 1, right)
+                if 0 <= i < width
+                and sum(a[i, j] == b[i, j] == active for j in range(top, bottom))
+                >= 0.8 * h
+            ]
+            if len(edges) != 1:
+                continue
+            # The gap between tabs stays the inactive color. This fixes
+            # the direction when a border also runs along the outer edge.
+            if top == 0 or bottom >= height:
+                continue
+            # The inactive fill comes from the gap, not the hover tint.
+            gap = b[x, top - 1]
+            if not near(gap, hover) or any(
+                sum(b[i, j] == gap and near(a[i, j], gap) for i in range(left, right))
+                < w * 0.7
+                for j in (top - 1, bottom)
+            ):
+                continue
+
+            # Activation often brightens the glyph. Compare silhouettes
+            # relative to each fill instead of requiring equal RGB values.
+            def ink(pixels, fill):
+                return {
+                    (i, j)
+                    for j in range(top + 3, bottom - 3)
+                    for i in range(left + 3, right - 3)
+                    if max(abs(p - q) for p, q in zip(pixels[i, j], fill)) >= 32
+                }
+
+            u, v = ink(a, old), ink(b, new)
+            if len(u & v) < max(10, len(u | v) * 0.75):
+                continue
+            yield left, top, right, bottom, edges[0], gap
+
+    hits = list(faces(hover, active))
+    if len(hits) != 1:
+        return None
+    l, t, r, bottom, edge, base = hits[0]
+    if abs(t + bottom - 2 * y) > (bottom - t) // 2:
+        return None
+    peers = [
+        box
+        for box in faces(active, base)
+        if abs(box[0] - l) <= 3
+        and box[4] == edge
+        and box[5] == base
+        and abs(box[2] - r) <= 3
+        and abs(box[3] - box[1] - (bottom - t)) <= 3
+        and (box[3] <= t or bottom <= box[1])
+    ]
+    if len(peers) == 1:
+        return ("tab-highlight", hits[0], peers[0], base, active)
+    return None
+
+
 def locate(image, origin, description):
     sidebar = description.casefold().startswith(("left sidebar ", "right sidebar "))
     right = description.casefold().startswith("right sidebar ")
