@@ -8114,6 +8114,61 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetNetQuantityUsesVerifiedMatc
     EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetQuestionWithWorkbookFirst) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"","statistic":"sum","key":"XY42","observation":"Net Quantity 0"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "sheet-first"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("sheet-first",
+        "Can you check Inventory.xlsx in Calc and tell me how many units are on invoice XY42?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("sheet-first", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("Net Quantity 0"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFollowUpRequiresVerifiedMatchingKeyAndColumn) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
+    const json call = {{"id", "lookup"}, {"type", "function"}, {"function", fn}};
+    for (const std::string mode : {"match", "wrong-id", "unconfirmed", "other-key", "other-column", "mixed", "bad-clock"}) {
+        const std::string original = "What's the net quantity for stock code XY42 in Inventory.xlsx in Calc?"
+            "\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, whose message ends above]\n"
+            "Current time: 2026-12-21T20:20:12-0800 (Monday), Pacific Standard Time\n[End GAIA Memory Context]";
+        const json result = {{"confirmed", mode != "unconfirmed"}, {"key", mode == "other-key" ? "XX" : "XY42"},
+                             {"statistic", "sum"}, {"observation", "Total 8"}};
+        const json prior = json::array({
+            {{"role", "user"}, {"content", original + (mode == "bad-clock" ? " and save" : "")}},
+            {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+            {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "wrong-id" ? "other" : "lookup"},
+             {"content", result.dump()}},
+            {{"role", "assistant"}, {"content", "Total 8"}}
+        });
+        json chat = {{"session_id", "sheet-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                     {"turns_complete", true}, {"turns", json::array({prior})}};
+        const auto before = modelRequests().size();
+        mock().pushResponse(answerReply("Ready."));
+        if (mode == "match") mock().pushResponse(answerReply("No action taken."));
+        Turn run(port_, queryBody("sheet-" + mode, mode == "other-column" ? "How about invoice X21?" :
+            mode == "mixed" ? "How about stock code X21 and save it?" : "How about stock code X21?", chat));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), before);
+        EXPECT_EQ(requests[before].at("tools").dump().find("go_to_row") != std::string::npos, mode == "match") << mode;
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetIncompleteResultsNeverClaimATotal) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
