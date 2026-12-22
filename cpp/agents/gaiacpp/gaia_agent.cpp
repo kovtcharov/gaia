@@ -1348,6 +1348,19 @@ std::string visualQuestionApp(const std::string& request) {
     if (request.empty() || request.size() > 180) return {};
     const auto text = detail::trim(request);
     if (const auto doc = documentObservation(text); !doc.first.empty()) return doc.first;
+    // A toolbar selection can be visible only as a highlighted glyph. Bind
+    // one app and leave the user's original question intact for the reader.
+    static const std::regex toolbarSelection(
+        R"(^(?:(?:can|could) you (?:tell me )?|please )?(?:in (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: app| window)?,? )?(?:which|what) (?:toolbar )?(?:tool|button|icon) is (?:currently )?(?:selected|active|highlighted)(?: (?:in|on) (?:the )?(?:(?:left|right|top|bottom|main) )?toolbar)?(?: (?:in|on) (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: app| window)?)?(?: right now)?[?.!]?(?: (?:just look,? )?(?:please )?(?:do not|don't|don’t) (?:click|change|touch) anything[.!]?)?$)",
+        std::regex::icase);
+    std::smatch tool;
+    if (std::regex_match(text, tool, toolbarSelection) && tool[1].matched != tool[2].matched) {
+        const auto app = tool[1].matched ? tool.str(1) : tool.str(2);
+        static const std::regex unspecifiedApp(
+            R"(\b(app|window|toolbar|this|that|my|your|the|it|browser|here|there|current|screen|desktop|screenshot|image|picture|file|document|and|or|then|click|open|close|save|delete|send|press|type|select|switch)\b)",
+            std::regex::icase);
+        if (!std::regex_search(app, unspecifiedApp)) return app;
+    }
     // A named app is sufficient for a live selection question. Keep
     // compound requests and questions about an unspecified tab out.
     static const std::regex selection(
