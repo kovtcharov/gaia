@@ -1938,9 +1938,75 @@ struct TabRoute {
     std::vector<NavigationStep> steps;
     std::string query;
     json verified;  // null on a new request, even an empty array means resume
+    bool menu = false;
+    bool inferCategory = false;
 };
 
+// Keep the app, root command, final item and receipt bound to this turn.
+// Only a category between those endpoints can come from the planner.
+TabRoute menuRoute(const std::string& request) {
+    TabRoute route;
+    if (request.size() > 260 || request.find_first_of("\r\n") != std::string::npos) return {};
+    static const std::regex scope(
+        R"(^(?:please )?in ([a-z][a-z0-9 +.-]{0,39}), (.+)$)", std::regex::icase);
+    static const std::regex command(
+        R"(^(?:please )?use the menus? to (add|insert) (?:an? )?([a-z][a-z0-9 -]{0,30})[.!]?$)", std::regex::icase);
+    static const std::regex path(
+        R"(^(?:please )?(?:click|choose|select) (.+) and (?:check if|verify that) ([a-z0-9][a-z0-9 &-]{0,47}) (?:appears|is visible)[.?!]?$)", std::regex::icase);
+    static const std::regex compound(R"(\b(and|then|or|before|after|instead|without|except|not|don't|never|followed|with|using|via)\b)", std::regex::icase);
+    std::smatch m;
+    if (!std::regex_match(request, m, scope)) return {};
+    const auto app = detail::trim(m.str(1)), words = m.str(2);
+    std::vector<std::string> labels;
+    std::string receipt;
+    if (std::regex_match(words, m, command)) {
+        labels = {detail::lowerAscii(m.str(1)), detail::trim(m.str(2))};
+        for (auto& s : labels) s.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(s.front())));
+        receipt = labels.front() + " " + labels.back();
+        route.inferCategory = true;
+    } else if (std::regex_match(words, m, path)) {
+        receipt = detail::trim(m.str(2));
+        std::istringstream input(m.str(1));
+        for (std::string item; std::getline(input, item, '>');) labels.push_back(detail::trim(item));
+        if (labels.size() < 2 || labels.size() > 4 || m.str(1).back() == '>') return {};
+    } else return {};
+    static const std::regex literal(R"([A-Za-z0-9][A-Za-z0-9 &-]{0,47})");
+    std::set<std::string> seen{detail::lowerAscii(receipt)};
+    if (std::regex_search(receipt, compound)) return {};
+    route.menu = true;
+    route.query = app + " ";
+    for (size_t i = 0; i < labels.size(); ++i) {
+        const auto& label = labels[i];
+        if (!std::regex_match(label, literal) || std::regex_search(label, compound) ||
+            !seen.insert(detail::lowerAscii(label)).second) return {};
+        if (i) route.query += " > ";
+        route.query += label;
+        route.steps.push_back({app, label, i+1 < labels.size() ? labels[i+1] : receipt});
+    }
+    return route;
+}
+
+TabRoute bindMenu(TabRoute route, const std::string& proposed) {
+    if (!route.menu || proposed.size() > 260) return {};
+    if (proposed == route.query) return route;
+    if (!route.inferCategory || route.steps.size() != 2) return {};
+    const auto root = route.steps.front(), leaf = route.steps.back();
+    const auto prefix = root.app + " " + root.tab + " > ", suffix = " > " + leaf.tab;
+    if (proposed.size() <= prefix.size()+suffix.size() || proposed.find(prefix) != 0 ||
+        proposed.compare(proposed.size()-suffix.size(), suffix.size(), suffix) != 0) return {};
+    const auto category = proposed.substr(prefix.size(), proposed.size()-prefix.size()-suffix.size());
+    static const std::regex name(R"([A-Za-z][A-Za-z0-9-]{0,23}(?: [A-Za-z0-9-]{1,23})?)");
+    if (!std::regex_match(category, name) || category.size() > 47 ||
+        detail::lowerAscii(category) == detail::lowerAscii(root.tab) ||
+        detail::lowerAscii(category) == detail::lowerAscii(leaf.tab)) return {};
+    route.steps.front().expected = category;
+    route.steps.insert(route.steps.begin()+1, NavigationStep{root.app, category, leaf.tab});
+    route.query = proposed;
+    return route;
+}
+
 TabRoute tabRoute(const std::string& request) {
+    if (const auto menu = menuRoute(request); menu.menu) return menu;
     if (request.size() > 512 || detail::lowerAscii(request).find("then ") == std::string::npos ||
         request.find_first_of("\r\n") != std::string::npos) return {};
     static const std::regex mouse(R"(\. use the mouse[.!]?$)", std::regex::icase);
@@ -2035,7 +2101,7 @@ TabRoute activeTabRoute(const std::string& request, const GaiaAgent& agent) {
         const auto words = history_summary::userWords(original.content);
         if (resumeRequest(words)) continue;
         auto route = tabRoute(words);
-        if (route.query != query || latest.size() >= route.steps.size()) return {};
+        if (route.menu || route.query != query || latest.size() >= route.steps.size()) return {};
         for (size_t i = 0; i < latest.size(); ++i) {
             const auto& step = route.steps[i];
             const auto& row = latest[i];
@@ -2053,6 +2119,21 @@ std::string tabRouteAnswer(const TabRoute& route, const json& result) {
     if (!result.is_object() || !result.contains("verified_steps") || !result.at("verified_steps").is_array())
         return "I couldn't verify the requested tabs.";
     const auto& done = result.at("verified_steps");
+    if (route.menu) {
+        const auto bound = bindMenu(route, result.value("menu_query", ""));
+        if (!bound.menu) return "I couldn't verify the menu path.";
+        for (size_t i = 0; i < bound.steps.size(); ++i) {
+            const auto& step = bound.steps[i];
+            if (i >= done.size() || !done[i].is_object() || done[i].value("app","") != step.app ||
+                done[i].value("tab","") != step.tab || done[i].value("visible_label","") != step.expected)
+                return "I stopped at " + step.tab + " in " + step.app + ". I couldn't verify " +
+                       step.expected + ". I didn't repeat the click.";
+        }
+        if (done.size() != bound.steps.size() || result.contains("error") || !result.value("confirmed",false))
+            return "I couldn't verify the menu outcome.";
+        return "I chose " + bound.query.substr(bound.steps.front().app.size()+1) + " in " +
+               bound.steps.front().app + " and saw " + bound.steps.back().expected + ".";
+    }
     std::string answer;
     size_t i = 0;
     for (const auto& step : route.steps) {
@@ -2555,6 +2636,12 @@ void GaiaAgent::registerTools() {
             const auto route = activeTabRoute(turnRequest(), *this);
             if (op == "navigate" || (desktopLookup_ && !options_.scheduledDesktop && !route.steps.empty())) {
                 const auto proposed = args.value("query", "");
+                if (route.menu) {
+                    if (!desktopLookup_ || options_.scheduledDesktop || op != "navigate" ||
+                        args.size() != 2 || !turnToolCalls().empty() || !bindMenu(route, proposed).menu)
+                        throw std::invalid_argument("Use the requested menu path in order.");
+                    return args;
+                }
                 if (!desktopLookup_ || options_.scheduledDesktop || route.steps.empty() || op != "navigate" ||
                     args.size() != 2 || !turnToolCalls().empty() ||
                     (proposed != route.query && (!route.verified.is_null() || !routePrefix(proposed, route.query))))
@@ -3306,7 +3393,7 @@ void GaiaAgent::registerTools() {
                     auto dispatch = [&](json step) -> json {
                         if (isCancelled() || (unattendedCheck_ && unattendedCheck_()))
                             return {{"status", "error"}, {"error", "Stopped before navigation input."}};
-                        if (step.at("operation") == "click") {
+                        if (step.at("operation") == "click" && !step.contains("_expected_label")) {
                             const auto check = visualOutcome(turnRequest());
                             if (!check.expected.empty() && step.value("_image_request", false))
                                 step["_expected_label"] = check.expected;
@@ -3336,6 +3423,11 @@ void GaiaAgent::registerTools() {
                         return searchWindowsSettings(settingsSearch(turnRequest()), dispatch);
                     if (args.at("operation") == "navigate") {
                         const auto route = activeTabRoute(turnRequest(), *this);
+                        if (route.menu) {
+                            const auto bound = bindMenu(route, args.value("query", ""));
+                            if (!bound.menu) throw std::invalid_argument("Menu path changed.");
+                            return navigateMenu(bound.steps, dispatch, bound.inferCategory);
+                        }
                         auto result = navigateTabs(route.steps, dispatch, route.verified);
                         if (result.contains("verified_steps") && result.contains("error") &&
                             desktopInputError(result["error"]))
@@ -4705,10 +4797,15 @@ std::string GaiaAgent::getSystemPrompt() const {
                    "'. It opens Windows Settings, enters the query and reads suggestions without selecting them.";
         if (const auto route = activeTabRoute(turnRequest(), *this); !route.steps.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
-                   "\nCall pc_app once now with operation navigate and query '" + route.query +
+                   (route.inferCategory ?
+                    "\nCall pc_app once with operation navigate. Start from '" + route.query +
+                    "'. Insert the application's actual submenu category between the two labels if needed. "
+                    "Keep the app and endpoints exactly. Separate labels with ' > '."
+                    : route.menu ? "\nCall pc_app once with operation navigate and exact query '" + route.query + "'."
+                    : "\nCall pc_app once now with operation navigate and query '" + route.query +
                    (route.verified.is_null()
                        ? "'. It checks each tab in order, clicks if needed and verifies the requested labels."
-                       : "'. It skips completed steps and rechecks the interrupted tab without clicking before continuing.");
+                       : "'. It skips completed steps and rechecks the interrupted tab without clicking before continuing."));
         if (const auto tab = navigationLabel(turnRequest()); !tab.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app click once with app " + navigationApp(turnRequest()) + " and query '" + tab +
@@ -6029,12 +6126,17 @@ json GaiaAgent::nativeToolSchemas() const {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
-            fn["description"] = topic.empty() ? "Verify the requested tabs in order. Stop on the first failed check."
+            fn["description"] = route.menu ? "Click the menu path in order and verify every step." :
+                                topic.empty() ? "Verify the requested tabs in order. Stop on the first failed check."
                                               : "Search Windows Settings and read suggestions without applying changes.";
             auto& params = fn["parameters"];
             params["properties"] = {
                 {"operation", {{"type", "string"}, {"enum", {topic.empty() ? "navigate" : "settings_search"}}}},
                 {"query", {{"type", "string"}, {"enum", {topic.empty() ? route.query : topic}}}}};
+            if (route.inferCategory)
+                params["properties"]["query"] = {{"type","string"}, {"description",
+                    "Exact path: " + route.steps[0].app + " " + route.steps[0].tab +
+                    " > CATEGORY > " + route.steps[1].tab + ". Replace CATEGORY with the submenu name or omit if direct."}};
             params["required"] = {"operation", "query"};
             params["additionalProperties"] = false;
         }

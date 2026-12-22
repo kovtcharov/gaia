@@ -2328,6 +2328,7 @@ class ControlProvider(Provider):
         self.bags_dialog = False
         self.input_guard = None
         self.expected_visual_label = None
+        self.require_submenu = False
         self.step_check = None
         self.managed_site = None
         self.invoke_date_grid = False
@@ -5597,6 +5598,14 @@ class ControlProvider(Provider):
         if guard:
             check()
         self.step_check = None
+        if self.require_submenu is True:
+            frame, origin = visual.capture(hwnd)
+            if (*origin, *frame.size) != ident.visual_frame or not visual.submenu_arrow(
+                frame, origin, ident.rect
+            ):
+                raise ComputerError("Could not verify a submenu arrow. Did not click.")
+            if guard:
+                check()
         release = self.win.click(
             *point,
             hwnd,

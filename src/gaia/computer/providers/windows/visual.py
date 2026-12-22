@@ -673,6 +673,87 @@ def _dropdown_status(image, origin, query, lines, scaled):
     return None
 
 
+def submenu_arrow(image, origin, rect):
+    """Look for a small right-pointing triangle between a label and the menu edge."""
+    x, y = origin
+    l, t, r, b = rect
+    h = b - t
+    left, top = r - x + 2, t - y
+    if not (
+        7 <= h <= 36
+        and 0 <= l - x < left < image.width
+        and 0 <= top <= image.height - h
+    ):
+        return False
+    strip = image.crop((left, top, min(image.width, left + 24 * h), top + h)).convert(
+        "L"
+    )
+    if strip.width < 2 * h:
+        return False
+    pixels = strip.load()
+    base = pixels[0, h // 2]
+    # Reject intervening text, unrelated icons or a column boundary.
+    active = [
+        [row for row in range(h) if abs(pixels[col, row] - base) >= 40]
+        for col in range(strip.width)
+    ]
+    start = next((i for i, ink in enumerate(active) if ink), strip.width)
+    end = next((i for i in range(start, strip.width) if not active[i]), strip.width)
+    width = end - start
+    if not (start >= h and 0.35 * h <= width <= h and end + h // 2 < strip.width):
+        return False
+    heights = []
+    for ink in active[start:end]:
+        if ink[-1] - ink[0] + 1 != len(ink) or abs(ink[0] + ink[-1] - h) > h / 2:
+            return False
+        heights.append(len(ink))
+    if not (
+        0.55 * h <= heights[0] <= h
+        and heights[-1] <= heights[0] / 2
+        and all(v <= u + 1 for u, v in zip(heights, heights[1:]))
+    ):
+        return False
+    if any(active[end : end + h // 2]):
+        return False
+    return any(
+        all(abs(pixels[col, row] - base) >= 18 for row in range(h))
+        for col in range(end + h // 2, min(end + 2 * h, strip.width))
+    )
+
+
+def _zoom_menu_column(image, origin, hit):
+    """Recover missing menu peers without allowing a crop to move the target."""
+    x, y = origin
+    l, t, r, b = hit.rect
+    h = b - t
+    if not 7 <= h <= 32:
+        return False
+    left, top = max(0, l - x - 4 * h), max(0, t - y - 8 * h)
+    right, bottom = min(image.width, l - x + 20 * h), min(image.height, b - y + 8 * h)
+    crop = image.crop((left, top, right, bottom))
+    factor = min(4, 2200 // max(crop.size))
+    rows, size = _lines(crop.resize((crop.width * factor, crop.height * factor)))
+    other = match(rows, hit.text, (x + left, y + top), crop.size, size)
+    if (
+        not other
+        or not other.standalone
+        or any(abs(a - b) > 2 for a, b in zip(hit.rect, other.rect))
+    ):
+        return False
+    sx, sy = crop.width / size[0], crop.height / size[1]
+    offsets = [
+        box.y * sy + top + y - t
+        for line in rows
+        for _, box in line
+        if abs(box.x * sx + left + x - l) <= h / 3
+        and 0.7 * h <= box.height * sy <= 1.4 * h
+    ]
+    return any(
+        1.6 * h <= abs(d) <= 3 * h and any(abs(e - 2 * d) < h / 3 for e in offsets)
+        for d in offsets
+    )
+
+
 def _menu_item(image, origin, query, lines, scaled, *, retry=True):
     """Distinguish a large leading icon from text in an aligned menu column."""
     count = len(query.split())
@@ -709,6 +790,8 @@ def _menu_item(image, origin, query, lines, scaled, *, retry=True):
         ):
             if retry:
                 hit = match(lines, query, origin, image.size, scaled)
+                if _zoom_menu_column(image, origin, hit):
+                    return Label(hit.text, hit.rect, True)
                 rows, size = _lines(_normalized_labels(image.convert("L")))
                 second = _menu_item(image, origin, query, rows, size, retry=False)
                 if second and all(
