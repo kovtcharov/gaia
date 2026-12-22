@@ -50,6 +50,79 @@ def test_bulk_status_normalizes_case_only_for_conversational_queries(monkeypatch
     assert bulk._read(*args, fold_status=True) == {"East": 2, "West": 1}
 
 
+def sparse_tab(addresses, count, cells):
+    tab = Mock()
+    tab.getName.return_value = "Work"
+    ranges = tab.getCellRangeByPosition.return_value.queryContentCells.return_value
+    ranges.getRangeAddressesAsString.return_value = addresses
+    ranges.getCount.return_value = count
+    ranges.computeFunction.return_value = cells
+    return tab
+
+
+@pytest.mark.parametrize(
+    "addresses,count,cells",
+    [
+        ("Work.A2", 2, 1),
+        ("Work.A2", 1, 2),
+        ("Work.A1", 1, 1),
+        ("Work.B2", 1, 1),
+        ("Work.A101", 1, 1),
+        ("Work.A2:A8,Work.A8", 2, 8),
+        ("Work.A5:A3", 1, 3),
+        ("Work.A2,Other.A3", 2, 2),
+    ],
+)
+def test_sparse_prefix_rejects_incomplete_or_wrong_ranges(addresses, count, cells):
+    with pytest.raises(ComputerError):
+        bulk._prefix_blocks(sparse_tab(addresses, count, cells), "A", 0, 99)
+
+
+def test_sparse_prefix_bounds_reads_and_includes_formulas():
+    tab = sparse_tab("Work.AA2,Work.AA9:AA20009,Work.AA100001", 3, 20003)
+    assert bulk._prefix_blocks(tab, "AA", 26, 100000) == [
+        (1, 16384),
+        (16385, 20008),
+        (100000, 100000),
+    ]
+    tab.getCellRangeByPosition.assert_called_once_with(26, 1, 26, 100000)
+    tab.getCellRangeByPosition.return_value.queryContentCells.assert_called_once_with(
+        20
+    )
+
+
+@pytest.mark.parametrize("count,cells", [(0, 0), (1, 50000), (4097, 5000)])
+def test_dense_or_fragmented_prefix_uses_bounded_full_reads(count, cells):
+    tab = sparse_tab("", count, cells)
+    assert list(bulk._prefix_blocks(tab, "A", 0, 65537)) == list(bulk._blocks(65537))
+
+
+def test_sparse_and_dense_rankings_match_across_gaps(monkeypatch):
+    monkeypatch.setattr(bulk, "_last_row", lambda _: 65536)
+    tab = sparse_tab("Work.A2,Work.A30001,Work.A65537", 3, 3)
+    lookup = tab.getCellRangeByPosition.return_value
+    winners = {1: ("C1", -2), 30000: ("C2", -9), 65536: ("C3", -9)}
+    actual = []
+
+    def block(col, start, right, end):
+        if end == 65536 and start == 1:
+            return lookup
+        if start == 0:
+            values = [("InvoiceNo" if col == 0 else "Quantity",)]
+        else:
+            actual.append((start, end))
+            values = [(winners.get(i, (55, -999))[col],) for i in range(start, end + 1)]
+        return SimpleNamespace(getDataArray=lambda: values)
+
+    tab.getCellRangeByPosition.side_effect = block
+    args = (tab, {"A": "InvoiceNo", "B": "Quantity"}, "C", Mock())
+    full = bulk._read(*args, metric="cancellation")
+    assert full == (-9, 30001, "C2", 2, (65537, "C3"))
+    actual.clear()
+    assert bulk._read(*args, metric="cancellation", readonly=True) == full
+    assert sum(end - start + 1 for start, end in actual) == 6
+
+
 def frame(handle):
     window = Mock()
     window.getWindowHandle.return_value = handle
@@ -158,7 +231,16 @@ def test_broad_search_counts_the_whole_column(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "case", ["valid", "wrong_tab", "changed_window", "changed_counts", "lost_focus"]
+    "case",
+    [
+        "valid",
+        "wrong_tab",
+        "changed_window",
+        "changed_counts",
+        "lost_focus",
+        "unlocked",
+        "interrupted",
+    ],
 )
 def test_scan_rechecks_desktop_and_editable_counts(case, monkeypatch):
     import sys
@@ -167,6 +249,8 @@ def test_scan_rechecks_desktop_and_editable_counts(case, monkeypatch):
     ctrl = item.getController.return_value
     item.getTitle.return_value = "Book"
     ctrl.getModel.return_value.isReadonly.return_value = False
+    if case == "unlocked":
+        ctrl.getModel.return_value.isReadonly.side_effect = [True, False]
     ctrl.getActiveSheet.return_value.getName.return_value = (
         "Other" if case == "wrong_tab" else "Records"
     )
@@ -182,6 +266,23 @@ def test_scan_rechecks_desktop_and_editable_counts(case, monkeypatch):
     provider.win.foreground.return_value = 10 if case == "lost_focus" else 11
     provider._target_now.return_value = info
     provider._com.side_effect = lambda f, timeout: f(Mock())
+    if case == "interrupted":
+        ctrl.getModel.return_value.isReadonly.return_value = True
+        provider.input_guard.watch.return_value.side_effect = [
+            None,
+            None,
+            None,
+            None,
+            Refused("interrupted"),
+        ]
+
+        def read(tab, columns, key, check, **kwargs):
+            assert kwargs["readonly"]
+            check()
+            check()
+            pytest.fail("input ignored")
+
+        scan.side_effect = read
     args = (provider, info, "Records", {"C": "State", "A": "Area"}, "Active")
     if case != "valid":
         with pytest.raises(Refused):

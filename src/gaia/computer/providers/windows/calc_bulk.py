@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: MIT
 """Scan bound columns via the active Calc frame's UNO automation bridge."""
 
+import re
 from array import array
 from collections import Counter
+from time import monotonic
 
 from gaia.computer.errors import ComputerError, Refused
 from gaia.computer.providers.windows.spreadsheet import matches_filter
@@ -49,7 +51,53 @@ def _last_row(tab):
     return cursor.getRangeAddress().EndRow
 
 
-def _read(tab, columns, key, check, *, metric=None, fold_status=False):
+def _blocks(last):
+    for start in range(1, last + 1, 16384):
+        yield start, min(last, start + 16383)
+
+
+def _prefix_blocks(tab, column, index, last):
+    """Read-only Calc sheets can skip numeric IDs for letter-prefix searches."""
+    source = tab.getCellRangeByPosition(index, 1, index, last)
+    # UNO CellFlags.STRING | FORMULA. A formula can return text.
+    ranges = source.queryContentCells(4 | 16)
+    count = ranges.getCount()
+    # Dense or highly fragmented columns are cheaper to stream sequentially.
+    if not 0 < count <= 4096 or "," in tab.getName():
+        return _blocks(last)
+    cells = ranges.computeFunction(3)  # GeneralFunction.COUNT (nonempty)
+    if cells > last // 4:
+        return _blocks(last)
+    # A single string avoids a COM proxy round trip per address. Verify the
+    # native range count, bounds, order and cell count before skipping rows.
+    addresses = ranges.getRangeAddressesAsString().split(",")
+    pattern = re.compile(rf"(.+)\.{column}([0-9]{{1,7}})(?::{column}([0-9]{{1,7}}))?")
+    blocks = []
+    previous = covered = 0
+    sheet = None
+    for address in addresses:
+        match = pattern.fullmatch(address)
+        if not match or (sheet is not None and sheet != match[1]):
+            raise ComputerError("Cannot verify spreadsheet range addresses.")
+        sheet = match[1]
+        start, end = int(match[2]) - 1, int(match[3] or match[2]) - 1
+        if not previous < start <= end <= last:
+            raise ComputerError("Invalid spreadsheet range order.")
+        covered += end - start + 1
+        previous = end
+        # Bridge short numeric gaps to amortize COM calls.
+        if blocks and start - blocks[-1][1] <= 96:
+            start = blocks.pop()[0]
+        while end - start >= 16384:
+            blocks.append((start, start + 16383))
+            start += 16384
+        blocks.append((start, end))
+    if len(addresses) != count or covered != cells:
+        raise ComputerError("Incomplete spreadsheet range coverage.")
+    return blocks
+
+
+def _read(tab, columns, key, check, *, metric=None, fold_status=False, readonly=False):
     last = _last_row(tab)
     if not 1 <= last < 1048576:
         raise ComputerError("Cannot verify the used spreadsheet range.")
@@ -81,8 +129,11 @@ def _read(tab, columns, key, check, *, metric=None, fold_status=False):
         key, _, country = key.partition(":")
     best = second = None
     ties = 0
-    for start in range(1, last + 1, 16384):
-        end = min(last, start + 16383)
+    blocks = _blocks(last)
+    if metric and readonly and last >= 65536:
+        blocks = _prefix_blocks(tab, next(iter(columns)), indices[0], last)
+        check()
+    for start, end in blocks:
         filters, groups, *extra = (read(i, start, end) for i in indices)
         if len(extra) != int(bool(country)):
             raise ComputerError("Cannot verify the requested spreadsheet filters.")
@@ -190,8 +241,31 @@ def scan_columns(provider, info, name, columns, key, *, metric=None, fold_status
                 raise Refused("The spreadsheet window or tab changed.")
 
         check()
-        result = _read(tab, columns, key, check, metric=metric, fold_status=fold_status)
-        if not controller.getModel().isReadonly() and result != _read(
+        readonly = controller.getModel().isReadonly()
+        next_check = 0.0
+
+        def check_read():
+            nonlocal next_check
+            # Sparse blocks can be just one cell. Bound expensive frame queries
+            # while retaining cancellation and input checks before each read.
+            ui.cancel.check()
+            watch()
+            if monotonic() >= next_check:
+                check()
+                next_check = monotonic() + 0.05
+
+        result = _read(
+            tab,
+            columns,
+            key,
+            check_read if readonly else check,
+            metric=metric,
+            fold_status=fold_status,
+            readonly=readonly,
+        )
+        if readonly and not controller.getModel().isReadonly():
+            raise Refused("Spreadsheet access changed during the scan.")
+        if not readonly and result != _read(
             tab, columns, key, check, metric=metric, fold_status=fold_status
         ):
             raise Refused("The spreadsheet results changed.")
