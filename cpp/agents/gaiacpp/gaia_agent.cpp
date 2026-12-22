@@ -911,6 +911,13 @@ SheetRow sheetAggregate(const std::string& text) {
     return row;
 }
 
+// Tool history records the original model arguments, even when validation
+// normalizes the operation before approval. Require the same shape on replay.
+bool sheetOperation(const json& args) {
+    return args.is_object() && args.size() == 1 && args.contains("operation") &&
+           (args.at("operation") == "go_to_row" || args.at("operation") == "find_file");
+}
+
 // Persisted messages can end with the clock and memory block appended by
 // the agent. Do not use any of that block as a user operand.
 std::string priorSheetRequest(const std::string& content) {
@@ -987,7 +994,7 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
         if (paired || it->toolCalls.size() != 1 || !result || call.name != "pc_app" ||
             call.id.empty() || result->toolCallId != call.id) return {};
         const auto args = json::parse(call.arguments, nullptr, false);
-        if (!args.contains("operation") || args.at("operation") != "go_to_row") return {};
+        if (!sheetOperation(args)) return {};
         paired = true;
     }
     return {};
@@ -2544,8 +2551,12 @@ void GaiaAgent::registerTools() {
             if (op == "go_to_row" || !sheetRow(sheetRequest()).app.empty()) {
                 const auto row = sheetRow(sheetRequest());
                 if (!desktopLookup_ || options_.scheduledDesktop || row.app.empty() ||
-                    op != "go_to_row" || args.size() != 1 || !turnToolCalls().empty())
+                    !sheetOperation(args) || !turnToolCalls().empty())
                     throw std::invalid_argument("Use go_to_row once for the requested workbook.");
+                // A local planner can invent find_file despite the single-value schema.
+                // Only the user-bound Calc operation is available. Normalize before
+                // permission and never accept a model-provided path or selector.
+                args["operation"] = "go_to_row";
                 return args;
             }
             if (args.contains("_sheet_row") || args.contains("_sheet_fields") ||
@@ -7120,7 +7131,7 @@ std::string GaiaAgent::completedToolAnswer() const {
     }
     if (last.args.value("operation", "") == "navigate")
         return tabRouteAnswer(activeTabRoute(turnRequest(), *this), json::parse(last.output, nullptr, false));
-    if (last.args.value("operation", "") == "go_to_row") {
+    if (sheetOperation(last.args)) {
         const auto page = json::parse(last.output, nullptr, false);
         const auto row = sheetRow(sheetRequest());
         if (row.app.empty() || !page.is_object() || page.contains("error") ||
