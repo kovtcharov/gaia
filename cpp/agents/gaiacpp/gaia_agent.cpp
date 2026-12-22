@@ -1538,10 +1538,28 @@ VisualOutcome visualOutcome(const std::string& request) {
 // One named image target. Leave mixed instructions and workflows unrestricted.
 // Only bind an explicit single click. Compound and inspection requests
 // stay on the ordinary discovery path.
+// Keep an explicit location bound to a single icon. A similarly named
+// control elsewhere in the same window is not an interchangeable target.
+std::pair<std::string, std::string> regionalIcon(const std::string& request) {
+    if (request.size() > 160 || request.find(" ") == std::string::npos) return {};
+    static const std::regex route(
+        R"(^(?:please )?click (?:the )?([a-z0-9][a-z0-9 -]{0,39}) icon (?:in|on) (?:the )?(top toolbar|bottom toolbar|bottom status bar|left sidebar|right sidebar) (?:of|in) ([a-z0-9][a-z0-9-]{1,29}(?: [a-z0-9-]{2,24})??)(?: window)?[.!]?$)", std::regex::icase);
+    static const std::regex mixed(
+        R"(\b(and|or|then|not|except|never|instead|click|press|type|only|without|if|unless|this|that|window|screenshot|image)\b)", std::regex::icase);
+    const auto text = detail::trim(request);
+    std::smatch m;
+    if (!std::regex_match(text, m, route) || std::regex_search(m.str(1), mixed) ||
+        std::regex_search(m.str(3), mixed)) return {};
+    static const std::regex separators("[- ]+");
+    const auto label = detail::lowerAscii(detail::trim(std::regex_replace(m.str(1), separators, " ")));
+    return {m.str(3), detail::lowerAscii(m.str(2)) + " " + label};
+}
+
 std::string screenshotIcon(const std::string& request) {
     if (request.size() > 160) return {};
     const auto text = detail::lowerAscii(detail::trim(request));
     if (text.find(" icon") == std::string::npos) return {};
+    if (const auto region = regionalIcon(request); !region.first.empty()) return region.second;
     static const std::regex single(
         R"(^(?:please )?use (?:the )?(clock|calculator|slack|paint|notepad|claude|chrome|[a-z0-9-]+(?: [a-z0-9-]+)? window)(?: window)? (?:image|screenshot) to find (?:the )?([a-z0-9 -]{1,48}) icon and click it once[.!]?$)");
     static const std::regex mixed(R"(\b(and|then|not|except|or|click|press|type|never|instead)\b)");
@@ -1599,6 +1617,7 @@ std::string screenshotClickLabel(const std::string& request) {
 // Bind the screenshot and the physical input to the same named application.
 // Window titles are not app identifiers. Keep complex titles on the lookup path.
 std::string screenshotClickApp(const std::string& request) {
+    if (const auto region = regionalIcon(request); !region.first.empty()) return region.first;
     if (const auto box = checkboxRequest(request); !box.app.empty()) return box.app;
     if (auto check = visualOutcome(request); !check.app.empty()) return check.app;
     if (!settingsNavigationLabel(request).empty()) return "Settings";
