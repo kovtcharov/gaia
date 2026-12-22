@@ -646,6 +646,7 @@ private:
     std::string wheelDirection_, wheelPane_, wheelApp_, wheelTitle_;
     std::string optionEditApp_;
     std::string sheetFollowUp_;
+    std::string sheetTie_;
     const std::string& sheetRequest() const {
         return sheetFollowUp_.empty() ? turnRequest() : sheetFollowUp_;
     }

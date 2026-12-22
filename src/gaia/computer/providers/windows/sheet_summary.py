@@ -456,7 +456,7 @@ def _matching_fields(provider, info, names, key, *, bulk=False):
     return columns, identifier, rows, tab
 
 
-def prefix_extreme(provider, info, metric, fields, key):
+def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
     """Rank only matching records, then navigate to and verify the first winner."""
     from .calc_bulk import scan_columns
 
@@ -475,8 +475,23 @@ def prefix_extreme(provider, info, metric, fields, key):
     tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
     result = scan_columns(provider, info, tab, columns, key, metric=metric)
     if result is None:
+        if tie_id is not None:
+            raise Refused("The tied rows changed.")
         return f"No rows in the active sheet have {term} starting with “{key}”."
-    value, number, code, ties = result
+    value, number, code, ties, second = result
+    fingerprint = None
+    if ties == 2:
+        import hashlib
+        import json
+
+        # Recompute from the live window and both ranked pairs on every turn.
+        # History contains no executable address and cannot supply a row.
+        identity = [info.pid, info.hwnd, info.title, tab, columns, metric, key, result]
+        fingerprint = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+    if tie_id is not None:
+        if not fingerprint or tie_id != fingerprint:
+            raise Refused("The tied rows changed.")
+        number, code = second
     row = str(number)
     selected = sheet._jump(provider, info, "A" + row, reselect=True)
     description = [c for c, v in labels.items() if v and v.lower() == "description"]
@@ -494,8 +509,15 @@ def prefix_extreme(provider, info, metric, fields, key):
     else:
         kind = "Maximum" if metric == "prefix_max" else "Minimum"
         result = f"{kind} {field} is {value} for {term} starting with “{key}” (row {row}, {code})."
+    if tie_id is not None:
+        return {
+            "observation": result + " This is the other tied row.",
+            "selected_tie": fingerprint,
+        }
     if ties > 1:
         result += f" Showing the first of {ties} tied rows."
+    if fingerprint:
+        return {"observation": result, "tie_id": fingerprint}
     return result
 
 

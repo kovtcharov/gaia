@@ -151,9 +151,9 @@ def test_scan_rechecks_desktop_and_editable_counts(case, monkeypatch):
 @pytest.mark.parametrize(
     "metric,expected",
     [
-        ("cancellation", (-14, 4, "C49", 2)),
-        ("prefix_min", (-14, 4, "C49", 2)),
-        ("prefix_max", (-1, 3, "C41", 1)),
+        ("cancellation", (-14, 4, "C49", 2, (5, "C30"))),
+        ("prefix_min", (-14, 4, "C49", 2, (5, "C30"))),
+        ("prefix_max", (-1, 3, "C41", 1, None)),
     ],
 )
 def test_prefix_scan_filters_before_ranking(metric, expected, monkeypatch):
@@ -195,7 +195,7 @@ def test_prefix_rechecks_selected_row(monkeypatch, case):
     monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
     monkeypatch.setattr(summary, "_calc_table", Mock(return_value="Active"))
     value = 1 if case == "nonnegative" else -45
-    scan = Mock(return_value=(value, 89, "C20", 2))
+    scan = Mock(return_value=(value, 89, "C20", 2, (93, "C21")))
     monkeypatch.setattr(bulk, "scan_columns", scan)
     record = {
         "A": str(value) if case != "stale" else "-9",
@@ -203,7 +203,8 @@ def test_prefix_rechecks_selected_row(monkeypatch, case):
         "C": "C20" if case != "renamed" else "C21",
     }
     monkeypatch.setattr(summary, "_table_rows", Mock(return_value=[record]))
-    args = (provider, Mock(), "cancellation", "Quantity,InvoiceNo", "C")
+    info = SimpleNamespace(pid=8, hwnd=13, title="Work.xlsx")
+    args = (provider, info, "cancellation", "Quantity,InvoiceNo", "C")
     if case == "empty":
         scan.return_value = None
         assert (
@@ -214,9 +215,57 @@ def test_prefix_rechecks_selected_row(monkeypatch, case):
     elif case in ("valid", "nonnegative"):
         result = summary.prefix_extreme(*args)
         if case == "valid":
-            assert "45 units" in result and "C20" in result and "2 tied rows" in result
+            assert (
+                "45 units" in result["observation"]
+                and "C20" in result["observation"]
+                and "2 tied rows" in result["observation"]
+            )
+            token = result["tie_id"]
+            record["C"] = "C21"
+            other = summary.prefix_extreme(*args, tie_id=token)
+            assert other["selected_tie"] == token
+            assert "row 93, C21" in other["observation"]
+            before = summary._table_rows.call_count
+            for changed in [
+                None,
+                (value, 89, "C20", 1, None),
+                (value, 89, "C20", 2, (94, "C21")),
+                (value, 89, "C20", 3, None),
+            ]:
+                scan.return_value = changed
+                with pytest.raises(Refused, match="tied rows changed"):
+                    summary.prefix_extreme(*args, tie_id=token)
+            scan.return_value = (value, 89, "C20", 2, (93, "C21"))
+            info.hwnd += 1
+            with pytest.raises(Refused, match="tied rows changed"):
+                summary.prefix_extreme(*args, tie_id=token)
+            assert summary._table_rows.call_count == before
         else:
             assert "couldn't verify" in result
     else:
         with pytest.raises((ComputerError, Refused)):
             summary.prefix_extreme(*args)
+
+
+def test_tie_across_blocks_is_reset_by_a_better_result(monkeypatch):
+    tab = Mock()
+    codes = ["Code"] + ["A"] * 16383 + ["A1", "A2"]
+    scores = ["Score"] + [0] * 16383 + [2, 2]
+
+    def block(col, start, right, end):
+        assert col == right and end - start < 16384
+        values = (codes, scores)[col]
+        return Mock(getDataArray=lambda: [(x,) for x in values[start : end + 1]])
+
+    tab.getCellRangeByPosition.side_effect = block
+    monkeypatch.setattr(bulk, "_last_row", lambda tab: len(codes) - 1)
+    args = (tab, {"A": "Code", "B": "Score"}, "A", Mock())
+    assert bulk._read(*args, metric="prefix_max") == (2, 16385, "A1", 2, (16386, "A2"))
+    for code, score, expected in [
+        ("A3", 2, (2, 16385, "A1", 3, None)),
+        ("A4", 3, (3, 16388, "A4", 1, None)),
+        ("A5", 3, (3, 16388, "A4", 2, (16389, "A5"))),
+    ]:
+        codes.append(code)
+        scores.append(score)
+        assert bulk._read(*args, metric="prefix_max") == expected
