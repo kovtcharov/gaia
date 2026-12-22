@@ -404,9 +404,22 @@ def _find_field(ui, hwnd):
             and "Find and Replace" in peers
         ):
             fields.append((ident, peers.get("Find All")))
+    if not fields:
+        return None
     if len(fields) != 1:
         raise Refused("Cannot verify the focused Find bar.")
     return fields[0]
+
+
+def _ready_find(read, key=None):
+    """Wait only for the bar to appear or reflect the typed key."""
+    for delay in (0, 0.04, 0.08, 0.12, 0.18):
+        if delay:
+            time.sleep(delay)
+        state = read()
+        if state and (key is None or state[0].name == key):
+            return state
+    raise Refused("Cannot verify the focused Find bar or its search text.")
 
 
 def _complete_count(lines):
@@ -756,7 +769,6 @@ def _find_rows(
         raise Refused("Close existing spreadsheet search dialogs first.")
     _open_find(provider, info, check)
     check = guard.watch()
-    time.sleep(0.2)
 
     def current():
         check()
@@ -767,26 +779,33 @@ def _find_rows(
         current()
         return provider._com(lambda ui: _find_field(ui, hwnd))
 
-    before, _ = field()
+    before, button = _ready_find(field)
+    active = before
     if before.name != key:
 
         def focused():
-            fresh, _ = field()
-            if fresh.rect != before.rect or fresh.name != before.name:
+            state = field()
+            if (
+                not state
+                or state[0].rect != before.rect
+                or state[0].name != before.name
+            ):
                 raise Refused("The Find bar changed.")
             current()
 
         win.type_query(hwnd, focused, key)
         check = guard.watch()
-        time.sleep(0.18)
-    active, button = field()
+        active, button = _ready_find(field, key)
     if active.name != key or not button or button.control_type != 50000:
         raise Refused("Could not verify the search text or Find All button.")
     x, y = button.centre()
     marker = guard.sample()[0]
     current()
     provider._pointer.show(x, y, marker, label="Find")
-    fresh, target = field()
+    state = field()
+    if not state:
+        raise Refused("The search changed.")
+    fresh, target = state
     if (
         not target
         or target.control_type != 50000
