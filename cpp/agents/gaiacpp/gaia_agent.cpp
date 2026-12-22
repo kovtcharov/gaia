@@ -1342,6 +1342,14 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
 // an arbitrary cell formula, shortcut or model-selected location to the worker.
 SheetRow sheetRow(const std::string& request) {
     if (request.size() > 260) return {};
+    // A visible filter changes the sheet. Bind its operands only to a
+    // complete, affirmative user command, never to a previous lookup.
+    static const std::regex filter(
+        R"(^(?:please )?in (?:the )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods))(?: window)? in (LibreOffice Calc|Calc), +(?:please )?(?:use the desktop controls to )?filter (?:the )?([a-z][a-z0-9_]{0,30})(?: column)? (?:to|by|for) ([a-z0-9][a-z0-9_-]{0,30})[.!]?(?: +leave (?:the filtered sheet|it) open(?: without saving)?[.!]?)?$)",
+        std::regex::icase);
+    std::smatch filterMatch;
+    if (std::regex_match(request, filterMatch, filter))
+        return {filterMatch[2], filterMatch[1], "", filterMatch[3], filterMatch[4], "filter_rows"};
     static const std::regex route(
         R"(^(?:please )?in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: window)? in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?), +(?:please )?(?:go to|navigate to|jump to) row ([1-9][0-9]{0,6})(?: and (?:read|tell me|show me|report) ([a-z0-9 ,'-]{1,110}))?[.?!]?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
         std::regex::icase);
@@ -3293,6 +3301,12 @@ void GaiaAgent::registerTools() {
                 throw std::invalid_argument("Screen capture scope is set by the desktop harness.");
             if (primaryScreenRequest(turnRequest()) && (!desktopLookup_ || options_.scheduledDesktop))
                 throw std::invalid_argument("Screen images require an interactive desktop request.");
+            if (op == "filter_rows" || sheetRow(sheetRequest()).statistic == "filter_rows") {
+                if (op != "filter_rows" || !desktopLookup_ || options_.scheduledDesktop ||
+                    args.size() != 1 || !turnToolCalls().empty() || sheetRow(turnRequest()).statistic != "filter_rows")
+                    throw std::invalid_argument("Only filter the explicitly requested open workbook once.");
+                return args;
+            }
             if (op == "go_to_row" || !sheetRow(sheetRequest()).app.empty()) {
                 const auto row = sheetRow(sheetRequest());
                 if (!desktopLookup_ || options_.scheduledDesktop || row.app.empty() ||
@@ -3989,7 +4003,7 @@ void GaiaAgent::registerTools() {
                     else if (const int nights = requestedStayNights(turnRequest()))
                         params["_stay_nights"] = nights;
                 }
-                if (args.at("operation") == "go_to_row") {
+                if (args.at("operation") == "go_to_row" || args.at("operation") == "filter_rows") {
                     const auto row = sheetRow(sheetRequest());
                     if (row.app.empty() || options_.scheduledDesktop)
                         throw std::invalid_argument("No interactive row request.");
@@ -5612,6 +5626,9 @@ std::string GaiaAgent::getSystemPrompt() const {
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app find once for the requested app. Report only verified running status. "
                    "A missing or ambiguous match is inconclusive.";
+        if (sheetRow(turnRequest()).statistic == "filter_rows")
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
+                   safety + "\nUse pc_app filter_rows once. GAIA checks the live column dropdown and verifies the resulting visible rows. Never repeat.";
         if (!sheetRow(sheetRequest()).app.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                    safety + "\nCall pc_app once with operation go_to_row. The harness verifies the requested row, identifier or column statistic in Calc.";
@@ -7071,9 +7088,11 @@ json GaiaAgent::nativeToolSchemas() const {
                 continue;
             }
             if (!sheetRow(sheetRequest()).app.empty()) {
-                fn["description"] = "Verify the requested row or calculation in the named Calc workbook.";
+                const bool filter = sheetRow(turnRequest()).statistic == "filter_rows";
+                fn["description"] = filter ? "Filter the requested column in the open workbook without saving." :
+                    "Verify the requested row or calculation in the named Calc workbook.";
                 auto& params = fn["parameters"];
-                params["properties"] = {{"operation", {{"type","string"}, {"enum", {"go_to_row"}}}}};
+                params["properties"] = {{"operation", {{"type","string"}, {"enum", {filter ? "filter_rows" : "go_to_row"}}}}};
                 params["required"] = {"operation"};
                 params["additionalProperties"] = false;
                 continue;
@@ -7405,6 +7424,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             return "I couldn't check every matching row in Calc, so I left out the total. Try a more specific identifier.";
         return "I couldn't verify an exact identifier and a whole number on every matching row. Check the headings and values in Calc.";
     }
+    if (sheetRow(turnRequest()).statistic == "filter_rows" && !desktopInputError(error) && error != kWindowsPromptBlocked)
+        return "I couldn't verify the filter. Check the open sheet and its dropdown before trying again.";
     if (!sheetRow(sheetRequest()).statistic.empty() && !desktopInputError(error) &&
         error != kWindowsPromptBlocked && !result.contains("hint"))
         return "I couldn't verify the column summary against the matching rows in Calc. Check the selection and status bar.";
@@ -8075,6 +8096,18 @@ std::string GaiaAgent::completedToolAnswer() const {
     }
     if (last.args.value("operation", "") == "navigate")
         return tabRouteAnswer(activeTabRoute(turnRequest(), *this), json::parse(last.output, nullptr, false));
+    if (last.args.value("operation", "") == "filter_rows") {
+        const auto row = sheetRow(turnRequest());
+        const auto result = json::parse(last.output, nullptr, false);
+        if (row.statistic != "filter_rows" || !result.is_object() || result.contains("error") ||
+            result["confirmed"] != true || result["statistic"] != row.statistic ||
+            result["key"] != row.key || result["field"] != row.fields ||
+            !result["visible"].is_number_unsigned() || !result["total"].is_number_unsigned() ||
+            result["visible"] == 0 || result["visible"] >= result["total"] || result["total"] > 1048575)
+            return "I couldn't verify the filtered rows.";
+        return row.fields + " filtered to " + row.key + ". " + result["visible"].dump() + " of " +
+               result["total"].dump() + " rows are visible. I left the workbook open without saving.";
+    }
     if (sheetOperation(last.args)) return verifiedSheetAnswer(last.output);
     if (last.args.value("operation", "") == "controls") {
         if (!visualQuestionApp(inspectionRequest()).empty()) {

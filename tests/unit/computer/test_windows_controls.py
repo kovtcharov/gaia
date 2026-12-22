@@ -67,6 +67,40 @@ def ident(name="OK", ctype=c.BUTTON, patterns=(c.INVOKE,), **kw):
     return Identity(name=name, control_type=ctype, patterns=frozenset(patterns), **kw)
 
 
+@pytest.mark.parametrize(
+    "old,marks,expected",
+    [
+        (0, [0, 0, 8, 8], "on"),
+        (16, [16, 16, 0, 0], "off"),
+        (0, [8, 8, 8, 0], None),
+        (0, [0, 0, 8, None], None),
+        (None, [0, 0, 16, 16], None),
+        (8, [16, 16, 16, 16], None),
+    ],
+)
+def test_legacy_toolbar_mark_must_change_and_settle(monkeypatch, old, marks, expected):
+    p = ControlProvider()
+    p._win = FakeWin()
+    p._win.foreground = lambda: 10
+    p._com = lambda fn: fn(None)
+    clock = [0.0]
+    monkeypatch.setattr(c.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        c.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay)
+    )
+
+    def probe(*args):
+        value = marks.pop(0) if marks else None
+        return {"state": {"legacy_mark": value, "offscreen": False, "enabled": True}}
+
+    p._probe = probe
+    result = p._confirm(
+        10, 1, 1, ident(), "click", "", {"state": {"legacy_mark": old}}, ""
+    )
+    assert result["confirmed"] is (expected is not None)
+    assert result.get("now") == expected
+
+
 def test_named_select_needs_writable_native_dropdown_and_exact_readback():
     def combo(cls="ComboBox", **kw):
         return ident("Font", c.COMBOBOX, (c.VALUE, c.EXPAND), class_name=cls, **kw)

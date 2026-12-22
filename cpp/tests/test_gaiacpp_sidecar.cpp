@@ -9106,6 +9106,32 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetNamedHeader) {
     EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFilterUsesExactRequestedValue) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"statistic":"filter_rows","field":"Team","key":"West","visible":5,"total":20})"}
+    }));
+    for (const std::string value : {"West", "East"}) {
+        const auto id = "filter-" + value;
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "filter_rows"}}));
+        Turn run(port_, queryBody(id,
+            "In the Open Issues.xlsx window in LibreOffice Calc, use the desktop controls to filter Team to " +
+            value + ". Leave the filtered sheet open without saving.", opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_EQ(final->value("answer", ""), value == "West" ?
+            "Team filtered to West. 5 of 20 rows are visible. I left the workbook open without saving." :
+            "I couldn't verify the filtered rows.");
+    }
+    EXPECT_EQ(modelRequests().size(), 2u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetBlankColumnCount) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

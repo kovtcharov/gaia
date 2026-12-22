@@ -860,6 +860,30 @@ def navigate(
 ):
     from . import icons
 
+    if statistic == "filter_rows":
+        from .calc_filter import filter_rows
+
+        if (
+            not provider.input_guard
+            or row != ""
+            or owner != "scalc"
+            or tie_id is not None
+            or invoice_set is not None
+            or not isinstance(fields, str)
+            or not re.fullmatch("[a-zA-Z][a-zA-Z0-9_]{0,30}", fields)
+            or not isinstance(key, str)
+            or not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,30}", key)
+        ):
+            raise Refused("Choose a single filter column and exact text value.")
+        info = provider._target_now(owner)
+        if info.class_name != "SALFRAME" or not re.fullmatch(
+            re.escape(workbook) + r" [—-] LibreOffice Calc", info.title, re.I
+        ):
+            raise Refused("Choose an editable workbook in Calc.")
+        if not provider.focus_window(info.hwnd, provider.input_guard.begin()):
+            raise Refused("Could not focus the spreadsheet.")
+        return filter_rows(provider, info, fields, key)
+
     prefix = statistic in (
         "prefix_min",
         "prefix_max",
