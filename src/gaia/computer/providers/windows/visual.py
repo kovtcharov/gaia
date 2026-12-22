@@ -937,6 +937,55 @@ def _tab_strip(image, origin, hit, lines, scaled):
     )
 
 
+def _short_receipt(image, origin, query, lines, scaled):
+    """Confirm tiny standalone text from a contrast pass and a local zoom."""
+    if (
+        not lines
+        or not 2 <= len(query) <= 7
+        or not query.isalpha()
+        or max(image.size) > 2200
+    ):
+        return None
+    # The initial pass must already see a separate short label at that
+    # position. Never turn part of a sentence into a successful receipt.
+    boxes = [
+        box
+        for row in lines
+        for text, box in row
+        if abs(len(text) - len(query)) <= 1
+        and 6 <= box.height * image.height / scaled[1] <= 16
+    ]
+    if not boxes:
+        return None
+    rows, size = _lines(_normalized_labels(image.convert("L")))
+    hit = match([row for row in rows if len(row) == 1], query, origin, image.size, size)
+    if not hit:
+        return None
+    l, t, r, b = hit.rect
+    sx, sy = image.width / scaled[0], image.height / scaled[1]
+    if not any(
+        max(
+            abs(a - b)
+            for a, b in zip(
+                hit.rect,
+                (
+                    origin[0] + box.x * sx,
+                    origin[1] + box.y * sy,
+                    origin[0] + (box.x + box.width) * sx,
+                    origin[1] + (box.y + box.height) * sy,
+                ),
+            )
+        )
+        <= 3
+        for box in boxes
+    ):
+        return None
+    zoom = read_small_label(image, origin, (l - 4, t - 4, r + 4, b + 4), query)
+    if zoom and all(abs(a - b) <= 2 for a, b in zip(hit.rect, zoom.rect)):
+        return hit
+    return None
+
+
 def read(image, origin, query, *, verify=False, whole_line=False, presence_only=False):
     lines, scaled = _lines(image)
     if verify and not any(lines):
@@ -962,9 +1011,11 @@ def read(image, origin, query, *, verify=False, whole_line=False, presence_only=
     found = match(lines, query, origin, image.size, scaled)
     if whole_line:
         if verify and not found:
-            return _dropdown_status(
-                image, origin, query, original, scaled
-            ) or _menu_item(image, origin, query, original, scaled)
+            return (
+                _dropdown_status(image, origin, query, original, scaled)
+                or _menu_item(image, origin, query, original, scaled)
+                or _short_receipt(image, origin, query, lines, scaled)
+            )
         return found
     if found and _choice_pixels(
         image, origin, Label(found.text, found.rect, True), radio=True

@@ -1206,6 +1206,8 @@ const messages: Messages = {
     'activity.readingTab': 'جارٍ قراءة علامة التبويب المحددة',
     'activity.readTab': 'تمت قراءة علامة التبويب المحددة',
     'activity.checkingSheet': 'جارٍ التحقق من صفوف الجدول في Calc',
+    'activity.menuChoosing': 'التنقل في قوائم {app} · {count} خطوات',
+    'activity.menuChosen': 'تم التحقق من {count} خطوات في قوائم {app}',
     'activity.checkedSheet': 'تم التحقق من صفوف الجدول في Calc',
     'activity.sheetUnconfirmed': 'تعذر التحقق من صف الجدول',
     'activity.composeSlide': 'إضافة شريحة بعنوان ونص في Impress',

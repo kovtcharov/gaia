@@ -247,6 +247,18 @@ const desktopApps = new Map(Object.entries({
     libreofficemath: 'LibreOffice Math', smath: 'LibreOffice Math',
 }));
 
+// A visual path contains user and planner text. Only render the known
+// application name and the number of steps, never the raw menu captions.
+function menuProgress(args: Record<string, unknown>) {
+    if (args.operation !== 'navigate' || typeof args.query !== 'string') return;
+    const steps = args.query.split(' > ');
+    if (steps.length < 2 || steps.length > 4 ||
+        !steps.slice(1).every(step => /^[a-z0-9][a-z0-9 &-]{0,47}$/i.test(step))) return;
+    const root = /^(.+) (?:add|insert|edit|view|file|tools|format|select|window|help)$/i.exec(steps[0]);
+    const app = root && knownApp(root[1]);
+    if (app) return { app, count: steps.length };
+}
+
 function knownApp(target: unknown) {
     return typeof target === 'string'
         ? desktopApps.get(target.toLowerCase().replace(/^app:/, '').replace(/ /g, '')) : undefined;
@@ -448,6 +460,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: last.active ? t('activity.flightComparing') : toolRowText(last, t), urgent, readingSince: last.timestamp };
     if (desktopArgs(last.detail).operation === 'weekend_fares')
         return { label: last.active ? t('activity.comparingWeekends') : toolRowText(last, t), urgent };
+    const menu = menuProgress(desktopArgs(last.detail));
+    if (menu) return { label: last.active ? t('activity.menuChoosing', menu) : toolRowText(last, t), urgent };
     if (desktopArgs(last.detail).operation === 'go_to_row')
         return { label: last.active ? t('activity.checkingSheet') : toolRowText(last, t), urgent };
     if (desktopArgs(last.detail).operation === 'compose_slide')
@@ -587,6 +601,10 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         };
         if (documentTabRead(args)) return {
             label: ref('activity.readTab'), activeLabel: ref('activity.readingTab'),
+        };
+        const menu = menuProgress(args);
+        if (menu) return {
+            label: ref('activity.menuChosen', menu), activeLabel: ref('activity.menuChoosing', menu),
         };
         if (args.operation === 'go_to_row') return {
             label: ref('activity.checkedSheet'), activeLabel: ref('activity.checkingSheet'),
@@ -884,6 +902,10 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         if (desktopArgs(step.detail).operation === 'compose_slide' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success ? 'activity.composedSlide' : 'activity.desktopStepsUnconfirmed');
+        const menu = menuProgress(desktopArgs(step.detail));
+        if (menu && !step.active && !step.skipped && !step.declined && !step.refused &&
+            !step.timedOut && !step.autoDeclined && step.success != null)
+            return step.success ? t('activity.menuChosen', menu) : t('activity.desktopStepsUnconfirmed');
         if (desktopRoute(step.detail) && step.success === false && !step.active &&
             !step.skipped && !step.declined && !step.refused && !step.timedOut && !step.autoDeclined)
             return t('activity.desktopStepsUnconfirmed');
@@ -1483,7 +1505,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         return toolRowText(rows[0], t);
     if (rows.length === 1 && rows[0].tool === 'pc_app'
         && (['go_to_row', 'compose_slide', 'weekend_fares', 'month_fares'].includes(String(desktopArgs(rows[0].detail).operation ?? '')) || desktopOperation(rows[0].detail) === '_open'
-            || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail)))
+            || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail) || menuProgress(desktopArgs(rows[0].detail))))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);
     if (desktopAction) return desktopAction;
