@@ -20,15 +20,16 @@ def absolute(pixel, origin, extent):
     return ((2 * (pixel - origin) + 1) * 32768) // extent
 
 
-def release(win, event_type):
+def release(win, event_type, *, right=False):
     event = event_type()
-    event.u.mi.dwFlags = UP
+    event.u.mi.dwFlags = 16 if right else UP
     if (
         win.user32.SendInput(1, win.ctypes.byref(event), win.ctypes.sizeof(event_type))
         != 1
     ):
+        button = "right" if right else "left"
         raise ComputerError(
-            "Windows blocked the mouse release. Release the left button manually."
+            f"Windows blocked the mouse release. Release the {button} button manually."
         )
 
 

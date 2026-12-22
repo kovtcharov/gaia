@@ -849,7 +849,7 @@ std::pair<std::string, std::string> documentPointerScope(const std::string& requ
 
 struct SheetRow {
     std::string app, title, number, fields;
-    std::string key{};
+    std::string key{}, statistic{};
 };
 
 // Bind an explicit workbook and a decimal row or literal identifier. Never pass
@@ -866,6 +866,17 @@ SheetRow sheetRow(const std::string& request) {
     static const std::regex question(
         R"(^(?:what are|what is|what's|show me|tell me) ([a-z0-9 ,'-]{1,110}) (?:in|on|for) row ([1-9][0-9]{0,6}) (?:of|in) ([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc)[.?!]?$)",
         std::regex::icase);
+    // Calc computes over the selected column. Only accept a literal heading
+    // from the request, never a model-supplied range or spreadsheet formula.
+    static const std::regex extreme(
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's|which row has) (?:the )?(?:(largest|biggest) (?:single )?(?:return|cancellation) by (?:quantity|units)|(lowest|smallest|minimum|highest|largest|maximum) ([a-z][a-z0-9_]{0,30})) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:show me|include|tell me) (?:the )?invoice(?: number)?(?:,? (?:item )?description)? and (?:quantity|item|description)[.?!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
+        std::regex::icase);
+    if (std::regex_match(text, m, extreme)) {
+        const auto op = detail::lowerAscii(m.str(3));
+        const bool maximum = op == "highest" || op == "largest" || op == "maximum";
+        return {m.str(1), m.str(5), "", m[2].matched ? "quantity" : m.str(4), "",
+                m[2].matched ? "return" : maximum ? "max" : "min"};
+    }
     static const std::regex lookup(
         R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|look up|locate) (invoice|order|record|ticket|product|customer|sku|id) +([a-z0-9][a-z0-9_-]{1,31}) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:(?:what|which) (?:item|product) (?:was|is) (?:returned|ordered|sold) and how many (?:units|pieces)|(?:what are|show me|tell me|read) (?:the )?(?:item |product )?description and quantity)[.?!]?)?(?: +leave the matching row selected[.!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
         std::regex::icase);
@@ -2275,7 +2286,8 @@ void GaiaAgent::registerTools() {
                     throw std::invalid_argument("Use go_to_row once for the requested workbook.");
                 return args;
             }
-            if (args.contains("_sheet_row") || args.contains("_sheet_fields") || args.contains("_sheet_key"))
+            if (args.contains("_sheet_row") || args.contains("_sheet_fields") ||
+                args.contains("_sheet_key") || args.contains("_sheet_stat"))
                 throw std::invalid_argument("Only the user can choose a spreadsheet row.");
             if (const auto appName = overviewApp(turnRequest()); !appName.empty()) {
                 // Local models sometimes paraphrase a window question despite the
@@ -2954,6 +2966,7 @@ void GaiaAgent::registerTools() {
                     params["_sheet_row"] = row.number;
                     params["_sheet_fields"] = row.fields;
                     if (!row.key.empty()) params["_sheet_key"] = row.key;
+                    if (!row.statistic.empty()) params["_sheet_stat"] = row.statistic;
                 }
                 if (args.at("operation") == "controls" && !visualQuestionApp(turnRequest()).empty()) {
                     const auto title = documentObservation(turnRequest()).second;
@@ -4467,7 +4480,7 @@ std::string GaiaAgent::getSystemPrompt() const {
                    "A missing or ambiguous match is inconclusive.";
         if (!sheetRow(turnRequest()).app.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
-                   safety + "\nCall pc_app once with operation go_to_row. The harness uses the requested workbook and row or identifier.";
+                   safety + "\nCall pc_app once with operation go_to_row. The harness verifies the requested row, identifier or column statistic in Calc.";
         if (const auto app = visualQuestionApp(turnRequest()); !app.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app controls once with app " + app + " and query 'visual question'. "
@@ -6124,6 +6137,11 @@ json GaiaAgent::currentListingTrips() const {
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
+    if (error == "No unique visible window matches that title. Check the title or bring the document into view.")
+        return "I couldn't identify one visible window with that title. Which window should I use?";
+    if (!sheetRow(turnRequest()).statistic.empty() && !desktopInputError(error) &&
+        error != kWindowsPromptBlocked && !result.contains("hint"))
+        return "I couldn't verify the column summary against the matching rows in Calc. Check the selection and status bar.";
     if (!sheetRow(turnRequest()).key.empty() && error == "Calc did not show verified search results.")
         return "Calc did not show a results list. I couldn't confirm a match for that identifier.";
     if (!sheetRow(turnRequest()).app.empty() && !desktopInputError(error) &&
@@ -6407,8 +6425,6 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "I couldn't find a unique menu with that name. Nothing was clicked.";
     if (error == "The menu is covered or moved.")
         return "I stopped before clicking because the menu moved or was covered.";
-    if (error == "No unique visible window matches that title. Check the title or bring the document into view.")
-        return "I couldn't identify one visible window with that title. Which window should I use?";
     if (error == "The selected window or document changed. Inspect its title again." ||
         error == "The selected window is no longer visible." ||
         error == "This control is outside the selected window.")
@@ -6665,11 +6681,12 @@ std::string GaiaAgent::completedToolAnswer() const {
         if (row.app.empty() || !page.is_object() || page.contains("error") ||
             page["confirmed"] != true || page["row"] != row.number ||
             (!row.key.empty() && page["key"] != row.key) ||
+            (!row.statistic.empty() && page["statistic"] != row.statistic) ||
             !page["observation"].is_string()) return "I couldn't verify the requested row.";
         const auto text = detail::trim(page["observation"].get<std::string>());
         if (text.empty() || text.size() > 400 || text.find_first_of("\r\n<>[]") != std::string::npos ||
             text.find("://") != std::string::npos) return "I couldn't verify the row contents.";
-        if (!row.key.empty()) return text;
+        if (!row.key.empty() || !row.statistic.empty()) return text;
         return "Row " + row.number + " — " + text;
     }
     if (last.args.value("operation", "") == "controls") {

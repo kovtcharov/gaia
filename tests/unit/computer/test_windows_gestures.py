@@ -112,7 +112,10 @@ def test_interrupted_drag_releases_once(mouse, case):
 
 
 @pytest.mark.parametrize("count", [0, 1, 2])
-def test_partial_click_releases_only_after_accepted_press(mouse, count, monkeypatch):
+@pytest.mark.parametrize("context_menu", [False, True])
+def test_partial_click_releases_only_after_accepted_press(
+    mouse, count, monkeypatch, context_menu
+):
     # Non-Windows ctypes has no Win32 last-error accessor.
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
     win, _, _ = mouse
@@ -120,10 +123,12 @@ def test_partial_click_releases_only_after_accepted_press(mouse, count, monkeypa
     send.side_effect = [count, 1]
     message = "Partial click" if count == 2 else rf"accepted {count} of 3 .*error 5"
     with pytest.raises(ComputerError, match=message):
-        win.click(40, 30, 42)
+        win.click(40, 30, 42, context_menu=context_menu)
     assert send.call_count == (2 if count == 2 else 1)
     if count == 2:
-        assert send.call_args.args[1]._obj.u.mi.dwFlags == g.UP
+        assert send.call_args.args[1]._obj.u.mi.dwFlags == (
+            16 if context_menu else g.UP
+        )
 
 
 @pytest.mark.parametrize("oval", [False, True])

@@ -396,7 +396,7 @@ def _find_field(ui, hwnd):
     return fields[0]
 
 
-def _matches(cells, lines, key):
+def _matches(cells, lines, key, *, target_column=None):
     """Require agreement between the results footer and complete UIA records."""
     counts = []
     for line in lines:
@@ -421,20 +421,26 @@ def _matches(cells, lines, key):
             or (len(match[1]) == 3 and match[1] > "XFD")
             or not sheet
             or sheet != cells[0]
-            or value != key
-            or (column and column != match[1])
+            or (
+                target_column is None
+                and (value != key or (column and column != match[1]))
+            )
         ):
             raise ComputerError(
                 "The search did not resolve to one exact identifier column."
             )
+        if target_column is not None and (match[1] != target_column or value != key):
+            continue
         column = match[1]
         rows.append(match[2])
     if len(set(rows)) != len(rows):
         raise ComputerError("Duplicate result addresses.")
+    if not rows:
+        raise ComputerError("No exact value matched the selected column.")
     return column, rows
 
 
-def _find_rows(provider, info, key):
+def _find_rows(provider, info, key, *, target_column=None):
     from . import visual
 
     win, guard = provider.win, provider.input_guard
@@ -525,10 +531,10 @@ def _find_rows(provider, info, key):
     win.dismiss(dialog, owned)
     guard.note_click(guard.sample()[0])
     time.sleep(0.15)
-    return _matches(cells, lines, key)
+    return _matches(cells, lines, key, target_column=target_column)
 
 
-def navigate(provider, owner, row, fields, workbook, key=None):
+def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
     from . import icons
 
     if (
@@ -536,6 +542,7 @@ def navigate(provider, owner, row, fields, workbook, key=None):
         or not isinstance(row, str)
         or (
             key is None
+            and statistic is None
             and (not re.fullmatch(r"[1-9][0-9]{0,6}", row) or int(row) > 1048576)
         )
         or (
@@ -548,6 +555,16 @@ def navigate(provider, owner, row, fields, workbook, key=None):
         )
         or not isinstance(fields, str)
         or len(fields) > 110
+        or (
+            statistic is not None
+            and (
+                row
+                or key is not None
+                or statistic not in ("min", "max", "return")
+                or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,30}", fields)
+                or (statistic == "return" and fields.lower() != "quantity")
+            )
+        )
     ):
         raise Refused("Use a single spreadsheet row or literal identifier.")
     info = provider._target_now(owner)
@@ -560,6 +577,10 @@ def navigate(provider, owner, row, fields, workbook, key=None):
     check = provider.input_guard.begin()
     if not provider.focus_window(info.hwnd, check):
         raise Refused("Could not focus the spreadsheet.")
+    if statistic is not None:
+        from .sheet_summary import summarize
+
+        return summarize(provider, info, statistic, fields)
     identifier = "A"
     if key is not None:
         if not fields:
