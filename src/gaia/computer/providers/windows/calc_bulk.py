@@ -148,17 +148,22 @@ def _read(
     if metric and readonly and last >= 65536:
         blocks = _prefix_blocks(tab, next(iter(columns)), indices[0], last)
         check()
+    if len(indices) != 2 + int(bool(country)):
+        raise ComputerError("Cannot verify the requested spreadsheet filters.")
+    country = country.casefold()
     for start, end in blocks:
-        filters, groups, *extra = (read(i, start, end) for i in indices)
-        if len(extra) != int(bool(country)):
-            raise ComputerError("Cannot verify the requested spreadsheet filters.")
+        # Screen the filter column before crossing the Calc bridge for the
+        # other columns. Keep checking every filter cell, including misses.
+        if country:
+            regions = read(indices[2], start, end)
+            if any(not isinstance(region, str) for (region,) in regions):
+                raise ComputerError("Unreadable Country column.")
+            if not any(region.strip().casefold() == country for (region,) in regions):
+                continue
+        filters, groups = (read(i, start, end) for i in indices[:2])
         for number, ((value,), (group,)) in enumerate(zip(filters, groups), start + 1):
-            if country:
-                region = extra[0][number - start - 1][0]
-                if not isinstance(region, str):
-                    raise ComputerError("Unreadable Country column.")
-                if region.strip().casefold() != country.casefold():
-                    continue
+            if country and regions[number - start - 1][0].strip().casefold() != country:
+                continue
             if metric:
                 # Prefixes start with a letter. Numeric cells cannot match.
                 if type(value) in (int, float):

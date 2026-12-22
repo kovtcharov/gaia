@@ -554,7 +554,10 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
         if value >= 0:
             return "I couldn't verify a negative quantity on a C-numbered invoice."
         scope = f" for {country}" if country else ""
-        result = f"Assuming C-prefixed invoices are cancellations, the largest single line{scope} is {abs(value)} units (row {row}, {code}, Quantity {value})."
+        if tie_id:
+            result = f"Match {rank} of {ties} · row {row}, {code} · {abs(value)} units."
+        else:
+            result = f"Assuming C-prefixed invoices are cancellations, the largest single line{scope} is {abs(value)} units (row {row}, {code}, Quantity {value})."
         if len(description) == 1 and record.get(description[0]):
             result += " " + record[description[0]].rstrip().rstrip(".") + "."
     else:
@@ -568,12 +571,8 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
             }
         if rank == 1:
             result += f" Showing the first of {ties} tied rows."
-        elif ties == 2:
-            result += " This is the other tied row."
-        elif rank == 2:
-            result += f" Showing the second of {ties} tied rows."
-        else:
-            result += f" Showing match {rank} of {ties} tied rows."
+        elif metric != "cancellation":
+            result = f"Match {rank} of {ties} · {result}"
         receipt = {"observation": result, "tie_id": f"{rank:06x}{fingerprint}"}
         if tie_id:
             receipt["selected_tie"] = tie_id

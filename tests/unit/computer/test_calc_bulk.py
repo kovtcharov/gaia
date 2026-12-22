@@ -405,7 +405,10 @@ def test_prefix_rechecks_selected_row(monkeypatch, case):
             record["C"] = "C21"
             next_row = summary.prefix_extreme(*args, tie_id=first["tie_id"])
             assert "row 93, C21" in next_row["observation"]
-            assert "second of 5 tied rows" in next_row["observation"]
+            assert (
+                next_row["observation"]
+                == "Match 2 of 5 · row 93, C21 · 45 units. Item."
+            )
             for rank in (3, 4, 5, 6):
                 scan.return_value = (
                     value,
@@ -418,7 +421,7 @@ def test_prefix_rechecks_selected_row(monkeypatch, case):
                 next_row = summary.prefix_extreme(*args, tie_id=next_row["tie_id"])
                 assert scan.call_args.kwargs["tie_rank"] == rank
                 if rank <= 5:
-                    assert f"match {rank} of 5" in next_row["observation"]
+                    assert f"Match {rank} of 5" in next_row["observation"]
                 else:
                     assert "last of 5" in next_row["observation"]
                     assert "tie_id" not in next_row
@@ -472,6 +475,37 @@ def test_tie_across_blocks_is_reset_by_a_better_result(monkeypatch):
         codes.append(code)
         scores.append(score)
         assert bulk._read(*args, metric="prefix_max")[:-1] == expected
+
+
+def test_country_skips_unrelated_blocks_without_skipping_validation(monkeypatch):
+    data = [
+        ["InvoiceNo", "C1", "C2", "C3", "C4", "C5"],
+        ["Quantity", -900, -200, -11, -77, -11],
+        ["Country", "UK", "ES", " pt ", "ES", "Pt"],
+    ]
+    tab = Mock()
+    reads = []
+
+    def block(col, start, right, end):
+        if start:
+            reads.append((col, start))
+        return Mock(getDataArray=lambda: [(x,) for x in data[col][start : end + 1]])
+
+    tab.getCellRangeByPosition.side_effect = block
+    monkeypatch.setattr(bulk, "_last_row", lambda tab: 5)
+    monkeypatch.setattr(bulk, "_blocks", lambda last: [(1, 2), (3, 4), (5, 5)])
+    cols = {"A": "InvoiceNo", "B": "Quantity", "C": "Country"}
+    result = bulk._read(tab, cols, "C:PT", Mock(), metric="cancellation")
+    assert result[:-1] == (-11, 4, "C3", 2, (6, "C5"))
+    assert reads == [(2, 1), (2, 3), (0, 3), (1, 3), (2, 5), (0, 5), (1, 5)]
+    reads.clear()
+    assert bulk._read(tab, cols, "C:FR", Mock(), metric="cancellation") is None
+    assert reads == [(2, 1), (2, 3), (2, 5)]
+    for i in (1, 4):
+        data[2][i] = None
+        with pytest.raises(ComputerError, match="Country"):
+            bulk._read(tab, cols, "C:PT", Mock(), metric="cancellation")
+        data[2][i] = "ES"
 
 
 def test_tie_rank_preserves_order_and_detects_changed_later_match(monkeypatch):
