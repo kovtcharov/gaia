@@ -1597,17 +1597,34 @@ struct DocumentTab {
 // Selecting a named tab and reading its visible content is one operation.
 // The user binds all three operands. Never interpret an editor as a path.
 DocumentTab documentTab(const std::string& request) {
-    if (request.empty() || request.size() > 250 || request.back() != '?') return {};
-    static const std::regex pattern(
-        R"(^(?:please )?in ([a-z0-9-]{2,24}(?: [a-z0-9-]{2,24}){0,2}), (?:switch to|select|click) (?:the )?([a-z0-9][a-z0-9 _-]{0,54}\.[a-z0-9]{1,8}) tab[.,] ((?:who|what|which|when|where|how many|is|are) [a-z0-9 ,'_-]{1,96}\?)$)",
-        std::regex::icase);
+    if (request.size() > 250 || request.find('.') == std::string::npos ||
+        detail::lowerAscii(request).find(" tab") == std::string::npos) return {};
+    static const std::regex wraps(R"([ \t\r\n]*[\n\r\t][ \t\r\n]*)");
+    const auto text = std::regex_replace(detail::trim(request), wraps, " ");
+    // Bind a document, application and question independently of their order.
+    // Speech transcription can put a comma before "and" or end with a period.
+    static const std::string app = R"(([a-z0-9-]{2,24}(?: [a-z0-9-]{2,24}){0,2}))";
+    static const std::string tab = R"((?:the )?([a-z0-9][a-z0-9 _-]{0,54}\.[a-z0-9]{1,8}) tab)";
+    static const std::string question = R"(((?:who|what|which|when|where|how many|is|are) [a-z0-9 ,'_-]{1,96}))";
+    static const std::string lead = R"(^(?:(?:can|could|would) you )?(?:please )?)";
+    static const std::string action = R"((?:switch to|select|click|check|look at|read) )";
+    static const std::string ask = R"((?:[.,] |,? and (?:tell me |show me )?))";
+    static const std::regex appFirst(lead + "in " + app + ", " + action + tab + ask + question + "[?.]?$", std::regex::icase);
+    static const std::regex tabFirst(lead + action + tab + " in " + app + ask + question + "[?.]?$", std::regex::icase);
+    static const std::regex askFirst(lead + "(?:tell me )?" + question + " (?:in|from|on) " + tab + " in " + app + "[?.]?$", std::regex::icase);
     static const std::regex mixed(
-        R"(\b(then|also|switch|click|press|save|close|send|delete|write|edit|type|upload|download|paste|run|open|copy|password|secret|token)\b)",
+        R"(\b(then|also|switch|click|press|save|close|send|delete|write|edit|type|upload|download|paste|run|open|copy|password|secret|token|rename|forward|share|move|remove)\b)",
         std::regex::icase);
     std::smatch m;
-    if (!std::regex_match(request, m, pattern) || std::regex_search(m.str(3), mixed)) return {};
-    return {detail::lowerAscii(m.str(1)) == "vs code" ? "Visual Studio Code" : m.str(1),
-            m.str(2), m.str(3)};
+    DocumentTab doc;
+    if (std::regex_match(text, m, appFirst)) doc = {m.str(1), m.str(2), m.str(3)};
+    else if (std::regex_match(text, m, tabFirst)) doc = {m.str(2), m.str(1), m.str(3)};
+    else if (std::regex_match(text, m, askFirst)) doc = {m.str(3), m.str(2), m.str(1)};
+    else return {};
+    if (std::regex_search(doc.question, mixed) || std::regex_search(doc.app, mixed)) return {};
+    if (detail::lowerAscii(doc.app) == "vs code") doc.app = "Visual Studio Code";
+    doc.question += "?";
+    return doc;
 }
 
 std::string visualQueryPrefix(const std::string& request) {

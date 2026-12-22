@@ -63,13 +63,13 @@ def test_document_tab_verifies_selection_before_and_after_read(case):
         if request["query"].startswith("visual question "):
             assert selected and not captured
             captured = True
-            assert request["query"].endswith("Brief.txt. Who owns this?")
+            assert request["query"].endswith("brief.txt. Who owns this?")
             return {
                 "app": "app:else" if case == "wrong app" else "app:editor",
                 "source": "text" if case == "wrong source" else "local vision",
                 "observation": "" if case == "empty" else "Alex",
             }
-        assert request["query"] == "Brief.txt"
+        assert request["query"] == "brief.txt"
         tab = {
             "name": "Brief.txt. Unmodified." if case == "redraw" else "Brief.txt",
             "actions": ["click"],
@@ -86,7 +86,7 @@ def test_document_tab_verifies_selection_before_and_after_read(case):
         if case != "missing":
             rows.append(tab)
         if case == "ambiguous":
-            rows.append(tab)
+            rows.append({**tab, "name": "BRIEF.txt", "address": "other"})
         return {
             "app": "app:editor",
             "results": rows,
@@ -95,7 +95,7 @@ def test_document_tab_verifies_selection_before_and_after_read(case):
         }
 
     session._dispatch.side_effect = dispatch
-    args = (session, "Editor", "Brief.txt", "Who owns this?", None)
+    args = (session, "Editor", "brief.txt", "Who owns this?", None)
     if case in ("switch", "selected", "redraw"):
         answer = AppSession._read_document_tab(*args)
         assert answer["observation"] == "Alex" and answer["confirmed"]

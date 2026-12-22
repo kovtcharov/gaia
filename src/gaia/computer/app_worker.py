@@ -799,11 +799,16 @@ class AppSession:
             rows = page.get("results", [])
             owner = self.pc.app_for(page.get("app", ""))
             # Some tab controls append a spoken document state to the filename.
-            names = (title, title + ". Unmodified.", title + ". Modified.")
+            # Dictation often loses filename case. Keep a collision ambiguous
+            # even when one of the two spellings exactly matches the transcript.
+            base = title.lower()
+            names = (base, base + ". unmodified.", base + ". modified.")
             tabs = [
                 item
                 for item in rows
-                if item.get("name") in names
+                if isinstance(item.get("name"), str)
+                and item["name"].isascii()
+                and item["name"].lower() in names
                 and item.get("properties", {}).get("role") == "tab"
             ]
             if (
