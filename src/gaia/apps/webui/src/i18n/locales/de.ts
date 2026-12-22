@@ -990,6 +990,8 @@ const messages: Messages = {
     'activity.setSlideBody': 'Folientext in Impress eingefügt',
     'activity.settingSlideTitle': 'Lege den Folientitel in Impress fest',
     'activity.setSlideTitle': 'Folientitel in Impress festgelegt',
+    'activity.readingTab': 'Ausgewählter Tab wird gelesen',
+    'activity.readTab': 'Ausgewählter Tab gelesen',
     'activity.checkingSheet': 'Zeilen in Calc werden geprüft',
     'activity.checkedSheet': 'Zeilen in Calc geprüft',
     'activity.sheetUnconfirmed': 'Tabellenzeile konnte nicht bestätigt werden',

@@ -7291,6 +7291,28 @@ TEST_F(GaiacppSidecar, DesktopLookupImageIconBindsUserRegionAndApp) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageDocumentTabReadsOnce) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"tab":"Brief.txt","source":"local vision","observation":"Due Tuesday."})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "doc-tab"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Visual Studio Code"},
+                                                   {"query", "document tab Brief.txt"}}));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("doc-tab",
+        "In VS Code, switch to the Brief.txt tab. When is the report due?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("doc-tab", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("Due Tuesday."), std::string::npos) << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupImageUnconfirmedIconStopsAfterOneAttempt) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

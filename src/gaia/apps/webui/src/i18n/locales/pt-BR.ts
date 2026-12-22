@@ -1149,6 +1149,8 @@ const messages: Messages = {
     'activity.setSlideBody': 'Texto adicionado ao slide no Impress',
     'activity.settingSlideTitle': 'Definindo o título do slide no Impress',
     'activity.setSlideTitle': 'Título do slide definido no Impress',
+    'activity.readingTab': 'Lendo a aba selecionada',
+    'activity.readTab': 'Aba selecionada lida',
     'activity.checkingSheet': 'Verificando linhas da planilha no Calc',
     'activity.checkedSheet': 'Linhas da planilha verificadas no Calc',
     'activity.sheetUnconfirmed': 'Não foi possível confirmar a linha da planilha',

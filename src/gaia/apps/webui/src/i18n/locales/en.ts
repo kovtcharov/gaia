@@ -1186,6 +1186,8 @@ export const enMessages = {
     'activity.setSlideBody': 'Added body text in Impress',
     'activity.settingSlideTitle': 'Setting the slide title in Impress',
     'activity.setSlideTitle': 'Set the slide title in Impress',
+    'activity.readingTab': 'Reading the selected tab',
+    'activity.readTab': 'Read the selected tab',
     'activity.checkingSheet': 'Checking spreadsheet rows in Calc',
     'activity.checkedSheet': 'Checked spreadsheet rows in Calc',
     'activity.sheetUnconfirmed': 'Couldn’t verify the spreadsheet row',

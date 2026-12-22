@@ -1184,6 +1184,8 @@ const messages: Messages = {
     'activity.setSlideBody': 'تمت إضافة نص الشريحة في Impress',
     'activity.settingSlideTitle': 'جارٍ تعيين عنوان الشريحة في Impress',
     'activity.setSlideTitle': 'تم تعيين عنوان الشريحة في Impress',
+    'activity.readingTab': 'جارٍ قراءة علامة التبويب المحددة',
+    'activity.readTab': 'تمت قراءة علامة التبويب المحددة',
     'activity.checkingSheet': 'جارٍ التحقق من صفوف الجدول في Calc',
     'activity.checkedSheet': 'تم التحقق من صفوف الجدول في Calc',
     'activity.sheetUnconfirmed': 'تعذر التحقق من صف الجدول',

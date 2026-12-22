@@ -2667,6 +2667,33 @@ def local_icon_server(monkeypatch):
     return config, get, post
 
 
+@pytest.mark.parametrize("case", ["sparse", "dense", "small", "empty"])
+def test_document_detail_uses_text_extent(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons, visual
+
+    image = Image.new("RGB", (1000 if case == "small" else 2000, 800))
+    boxes = [
+        ("text", SimpleNamespace(x=x, y=y, width=50, height=12))
+        for x, y in [
+            (1800, 10),
+            (1800, 780),
+            (80, 200),
+            (130, 220),
+            (150, 300),
+            (1600 if case == "dense" else 520, 420),
+        ]
+    ]
+    lines = [] if case == "empty" else [boxes]
+    monkeypatch.setattr(visual, "_lines", lambda _: (lines, image.size))
+    assert icons._document_detail(image) == (
+        (0, 0, 666, 528) if case == "sparse" else None
+    )
+
+
 @pytest.mark.parametrize(
     "case",
     [

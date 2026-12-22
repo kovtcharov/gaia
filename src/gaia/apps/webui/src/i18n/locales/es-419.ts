@@ -1149,6 +1149,8 @@ const messages: Messages = {
     'activity.setSlideBody': 'Se agregó texto a la diapositiva en Impress',
     'activity.settingSlideTitle': 'Estableciendo el título de la diapositiva en Impress',
     'activity.setSlideTitle': 'Se estableció el título de la diapositiva en Impress',
+    'activity.readingTab': 'Leyendo la pestaña seleccionada',
+    'activity.readTab': 'Se leyó la pestaña seleccionada',
     'activity.checkingSheet': 'Verificando filas de la hoja en Calc',
     'activity.checkedSheet': 'Filas de la hoja verificadas en Calc',
     'activity.sheetUnconfirmed': 'No se pudo confirmar la fila de la hoja',

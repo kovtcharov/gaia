@@ -728,6 +728,112 @@ class AppSession:
         ):
             raise Refused("The active slide changed. Check Impress before continuing.")
 
+    def _read_document_tab(self, address, title, question, approval):
+        """Select one exact tab and check it on both sides of a live visual read."""
+        if (
+            not isinstance(address, str)
+            or not isinstance(question, str)
+            or not re.fullmatch(
+                r"[a-zA-Z0-9][a-zA-Z0-9 _-]{0,54}\.[a-zA-Z0-9]{1,8}", title
+            )
+            or not re.fullmatch(
+                r"(?:who|what|which|when|where|how many|is|are) [a-z0-9 ,'_-]{1,96}\?",
+                question,
+                re.I,
+            )
+        ):
+            raise Refused("Specify a single named document tab and question.")
+
+        def dispatch(op, app, **fields):
+            return self._dispatch(
+                dict(operation=op, app=app, **fields),
+                approval,
+                grid_click=None,
+                fresh_window=False,
+            )
+
+        def inspect(app):
+            page = dispatch("controls", app, query=title)
+            rows = page.get("results", [])
+            owner = self.pc.app_for(page.get("app", ""))
+            # Some tab controls append a spoken document state to the filename.
+            names = (title, title + ". Unmodified.", title + ". Modified.")
+            tabs = [
+                item
+                for item in rows
+                if item.get("name") in names
+                and item.get("properties", {}).get("role") == "tab"
+            ]
+            if (
+                not owner
+                or page.get("more")
+                or page.get("total") != len(rows)
+                or len(tabs) != 1
+            ):
+                raise Refused("No unique document tab matches that name.")
+            tab = tabs[0]
+            props = tab["properties"]
+            if (
+                props.get("app") != owner
+                or not props.get("window")
+                or props.get("enabled") is not True
+                or type(props.get("selected")) is not bool
+                or not tab.get("address")
+            ):
+                raise Refused("Cannot verify the document tab.")
+            return page["app"], tab
+
+        app, tab = inspect(address)
+        selected = tab["properties"]["selected"]
+        if not selected:
+            if "click" not in tab.get("actions", []):
+                raise Refused("This tab cannot be clicked.")
+            try:
+                result = dispatch("click", app, control=tab["address"])
+            except NotConfirmed as exc:
+                # A redraw may retire the old tab reference. Re-read the selection
+                # below using a fresh list. Never repeat the click.
+                if exc.got != "Click sent. Selection not verified. Do not click again.":
+                    raise
+                result = None
+            if result is not None and (
+                result.get("confirmed") is not True
+                or result.get("now") != "selected"
+                or result.get("address") != tab["address"]
+            ):
+                raise NotConfirmed(app, title, "selected", result.get("now"))
+
+        def selected_window():
+            current, item = inspect(app)
+            if current != app or not item["properties"]["selected"]:
+                raise Refused("The requested tab is no longer selected.")
+            return item["properties"]["window"]
+
+        window = tab["properties"]["window"] if selected else selected_window()
+        page = dispatch(
+            "controls",
+            app,
+            query=f"visual question Read the visible text in {title}. {question}",
+        )
+        if (
+            selected_window() != window
+            or page.get("source") != "local vision"
+            or page.get("error")
+            or page.get("app", app) != app
+            or not isinstance(page.get("observation"), str)
+            or not page["observation"].strip()
+        ):
+            raise Refused("The visible document could not be verified.")
+        return {
+            "confirmed": True,
+            "source": "local vision",
+            "tab": title,
+            "already_selected": selected,
+            "now": "selected",
+            "observation": page["observation"],
+            "action": "controls" if selected else "click",
+        }
+
     def _dispatch(self, request, approval, *, grid_click, fresh_window):
         if "_turn" in request and self.turn != request["_turn"]:
             self.pending_shifts.clear()
@@ -761,6 +867,19 @@ class AppSession:
         ):
             raise Refused("Expected a search string and a nonnegative offset.")
         address = request.get("app", "")
+        if "_document_question" in request:
+            if (
+                op != "click"
+                or offset
+                or request.get("control")
+                or "_turn" not in request
+                or sys.platform != "win32"
+                or simulated()
+            ):
+                raise Refused("Choose one live Windows document tab.")
+            return self._read_document_tab(
+                address, query, request["_document_question"], approval
+            )
         if isinstance(address, str) and address.casefold() == "primary display":
             if (
                 request.get("_primary_screen") is not True
