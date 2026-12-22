@@ -1817,6 +1817,9 @@ std::pair<std::string, std::string> regionalIcon(const std::string& request) {
     return {name, detail::lowerAscii(m.str(first ? 3 : 2)) + " " + label};
 }
 
+constexpr const char* kVisualClickReview =
+    "No click occurred. Use pc_app click once with the named app and requested visual query.";
+
 // Resolve an omitted app, never an old control address. Require consecutive
 // successful selections anchored by an explicit user-named application.
 std::string paletteContinuation(const std::string& request, const std::vector<Message>& history) {
@@ -1832,26 +1835,62 @@ std::string paletteContinuation(const std::string& request, const std::vector<Me
         return parsed.first == app && parsed.second.find("tool palette ") == 0 ? scoped : std::string{};
     };
     const auto current = detail::trim(request);
-    if (current.size() > 100 || detail::lowerAscii(current).find(" tool") == std::string::npos ||
-        !regionalIcon(current).first.empty()) return {};
+    const bool resume = resumeRequest(current) && desktopWasPaused(history);
+    if (!resume && (current.size() > 100 || detail::lowerAscii(current).find(" tool") == std::string::npos ||
+                    !regionalIcon(current).first.empty())) return {};
+    std::string pausedSelection, resumedQuery;
     const Message* receipt = nullptr;
     json args;
     std::string app;
     for (auto it = history.rbegin(); it != history.rend(); ++it) {
         if (it->role == MessageRole::USER) {
             if (!receipt || !args.is_object()) return {};
+            // The harness stores its correction as a user-role message after
+            // a tool-free draft. Only unwrap this exact pair within the turn.
+            if (it->content == std::string("[Check before finishing] ") + kVisualClickReview) {
+                if (history.rend() - it < 3 || (it + 1)->role != MessageRole::ASSISTANT ||
+                    !(it + 1)->toolCalls.empty() || (it + 2)->role != MessageRole::USER) return {};
+                it += 2;
+            }
             const auto text = priorSheetRequest(it->content);
+            auto result = json::parse(receipt->content, nullptr, false);
+            if (!result.is_object() || result.contains("unconfirmed_change")) return {};
+            const bool selected = !result.contains("error") && result["confirmed"] == true &&
+                ((result["action"] == "click" && (result["now"] == "on" || result["now"] == "selected")) ||
+                 (result["action"] == "controls" && result["already_selected"] == true));
+            // A successful Resume can connect a later follow-up to the
+            // original app only through its matching paused selection.
+            if (resumeRequest(text)) {
+                if (!selected || !resumedQuery.empty() || !result["palette_tool"].is_string() ||
+                    it + 1 == history.rend() || (it + 1)->role != MessageRole::ASSISTANT ||
+                    (it + 1)->content != kDesktopPause) return {};
+                resumedQuery = "visual icon tool palette " + result["palette_tool"].get<std::string>();
+                if (args.at("query") != resumedQuery) return {};
+                receipt = nullptr;
+                args = nullptr;
+                continue;
+            }
             auto prior = regionalIcon(text);
             const bool anchored = !prior.first.empty();
             if (!anchored) prior = regionalIcon(bind(text, app));
             if (prior.first != app || prior.second.find("tool palette ") != 0 ||
                 args.at("query") != "visual icon " + prior.second) return {};
-            auto result = json::parse(receipt->content, nullptr, false);
-            if (!result.is_object() || result.contains("error") || result.contains("unconfirmed_change") ||
-                result["confirmed"] != true || result["palette_tool"] != prior.second.substr(std::string("tool palette ").size())) return {};
-            const bool clicked = result["action"] == "click" && (result["now"] == "on" || result["now"] == "selected");
-            if (!clicked && !(result["action"] == "controls" && result["already_selected"] == true)) return {};
-            if (anchored) return bind(current, app);
+            // Resume only a paired, interrupted selection. Rebuild the user's
+            // request so clickWindowLabel checks the live palette and skips an
+            // already selected tool. Never carry an address across a pause.
+            if ((resume && pausedSelection.empty()) || !resumedQuery.empty()) {
+                if (args.size() != 3 || result.contains("confirmed") || !result.contains("error") ||
+                    !desktopInputError(result.at("error"))) return {};
+                if (!resumedQuery.empty()) {
+                    if (args.at("query") != resumedQuery) return {};
+                    resumedQuery.clear();
+                } else {
+                    pausedSelection = anchored ? text : bind(text, app);
+                }
+            } else if (!selected || result["palette_tool"] != prior.second.substr(std::string("tool palette ").size())) {
+                return {};
+            }
+            if (anchored) return resume ? pausedSelection : bind(current, app);
             receipt = nullptr;
             args = nullptr;
             continue;
@@ -5080,7 +5119,8 @@ std::string GaiaAgent::getSystemPrompt() const {
                    "Do not answer from prior observations.";
         if (const auto target = screenshotClickApp(imageRequest()); !target.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
-                   "\nUse pc_app click once with app " + target + " and query '" + visualQueryPrefix(imageRequest()) +
+                   (resumeRequest(request) ? "\nResume the interrupted tool selection. Recheck it using pc_app click once with app " :
+                                             "\nUse pc_app click once with app ") + target + " and query '" + visualQueryPrefix(imageRequest()) +
                    screenshotClickLabel(imageRequest()) +
                    "'. Always call it for this new request, even if identical to a previous request. "
                    "It checks the live image and skips an already selected tab. Never click twice in one turn.";
@@ -12964,7 +13004,7 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         return "No section checked. Use pc_app click with the named app and requested section.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         !screenshotClickApp(imageRequest()).empty())
-        return "No click occurred. Use pc_app click once with the named app and requested visual query.";
+        return kVisualClickReview;
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && !screenshotClickLabel(imageRequest()).empty() &&
         turnToolCalls().empty())
         return "No click occurred. Use controls with the requested visual label, then click the returned target once.";

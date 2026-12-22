@@ -242,6 +242,17 @@ it('shows the requested Clock section without inventing clicks', () => {
         .not.toContain('Clicked');
 });
 
+it('distinguishes a verified active tool from a new click after resume', () => {
+    for (const now of ['selected', undefined]) {
+        const detail = 'operation: click, app: Blender, query: visual icon tool palette scale';
+        const data = { action: 'controls', confirmed: true, already_selected: true, palette_tool: 'scale', now };
+        const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', data } as StreamEvent);
+        const row = { ...reads[0], detail, ...updates };
+        expect(transcriptSummary([row])).toBe('Already set · No click needed');
+        expect(desktopProgress([row], false)?.label).toBe('Already set · No click needed');
+    }
+});
+
 it('shows that a matching checkbox needed no click in live and saved activity', () => {
     const detail = 'operation: click, app: Editor, query: visual label Grid';
     for (const now of ['on', 'off']) {

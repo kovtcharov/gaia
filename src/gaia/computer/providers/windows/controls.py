@@ -277,6 +277,7 @@ class Identity:
     toolbar_group: tuple = ()
     toolbar_button: tuple = ()
     needs_tooltip: bool = False
+    palette_selection: bool = False
     # Physical screen origin and pixel dimensions of the captured window.
     visual_frame: tuple[int, ...] = ()
     dismissible: bool = False
@@ -916,6 +917,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.toolbar_group,
             ident.toolbar_button,
             ident.needs_tooltip,
+            ident.palette_selection,
             ident.visual_frame,
             ident.visual_peer,
             ident.object_digest,
@@ -3830,6 +3832,7 @@ class ControlProvider(Provider):
                 visual_peer=peer,
                 toolbar_button=button[:2] if button else (),
                 needs_tooltip=needs_tooltip,
+                palette_selection=auto,
                 visual=True,
                 visual_selected=selected,
                 standalone=not selected,
@@ -5816,7 +5819,9 @@ class ControlProvider(Provider):
         # Sweep in each direction once so the pointer does not zigzag.
         for step in (1, 2, 3, -1, -2, -3):
             row = index + step
-            if not 0 <= row < len(buttons) or row == selected:
+            if not 0 <= row < len(buttons) or (
+                row == selected and not ident.palette_selection
+            ):
                 continue
             left, top, right, bottom = buttons[row]
             rect = (left + x, top + y, right + x, bottom + y)
@@ -5853,7 +5858,7 @@ class ControlProvider(Provider):
             )
             self._pointer.acknowledge_hover(marker)
             if self._verify_tooltip(
-                hwnd, candidate, marker, neighbor=True, baseline=frame
+                hwnd, candidate, marker, neighbor=row != selected, baseline=frame
             ):
                 return candidate, before, point, marker
         raise Refused("No distinct icon at the predicted location.")
@@ -5994,10 +5999,14 @@ class ControlProvider(Provider):
             ):
                 raise Refused("No distinct icon at the predicted location.")
             if sidebar and guard:
-                # A weak prediction may point to the already selected tool.
-                # Never press it as a substitute for the requested neighbor.
+                # Selection requests can inspect an active button by hover.
+                # An explicit click must never substitute the active peer.
                 baseline = frame if ident.needs_tooltip else None
-                search = ident.needs_tooltip and sidebar[1] == sidebar[-1]
+                search = (
+                    ident.needs_tooltip
+                    and sidebar[1] == sidebar[-1]
+                    and not ident.palette_selection
+                )
                 if not search:
                     marker = self.win.hover_button(hwnd, point, check)
                     self._pointer.acknowledge_hover(marker)
@@ -6071,6 +6080,25 @@ class ControlProvider(Provider):
                     raise Refused("The sidebar changed during preview. Did not click.")
                 del baseline
                 self.input_guard.check_since(marker)
+                if ident.palette_selection and sidebar[1] == sidebar[-1]:
+                    # The same active row and its exact heading survived
+                    # the hover. No mouse button event is needed.
+                    if (
+                        not ident.needs_tooltip
+                        or self.win.foreground() != hwnd
+                        or self._table.owner(hwnd)
+                        != (self.win.pid(hwnd), self.win.class_name(hwnd))
+                    ):
+                        raise Refused(
+                            "The sidebar changed during preview. Did not click."
+                        )
+                    return {
+                        "confirmed": True,
+                        "action": "controls",
+                        "already_selected": True,
+                        "now": "selected",
+                        "detail": "Verified the active tool by its tooltip. No click sent.",
+                    }
             elif guard:
                 check()
         if self.require_submenu is True:
