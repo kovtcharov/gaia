@@ -25,7 +25,9 @@ def test_named_cell_binds_sheet_and_column(monkeypatch, value, expected):
     read = Mock(return_value=[{"E": value}])
     monkeypatch.setattr(summary, "_table_rows", read)
     jump = Mock(return_value="selected")
-    answer = summary.read_named_cell(provider, 1, "header", jump, "92594", "descriptor")
+    answer = summary.read_named_cells(
+        provider, 1, "header", jump, "92594", ["descriptor"]
+    )
     assert answer == f"Descriptor is {expected}"
     jump.assert_called_once_with("A92594")
     read.assert_called_once_with(
@@ -33,12 +35,62 @@ def test_named_cell_binds_sheet_and_column(monkeypatch, value, expected):
     )
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        "the status, facility_type and agency",
+        "status, the facility type, and the agency",
+        "Status,facility_type,agency",
+    ],
+)
+def test_literal_list_preserves_order_and_empty_cells(monkeypatch, fields):
+    provider = Mock()
+    info = SimpleNamespace(
+        hwnd=10, class_name="SALFRAME", title="Data.xlsx - LibreOffice Calc"
+    )
+    provider._target_now.return_value = info
+    provider._com.return_value = "Requests"
+    frame = (Image.new("RGB", (300, 120)), (0, 0), (1, 2, 3, 4), (5, 6, 7, 8))
+    jump = Mock(return_value=frame)
+    monkeypatch.setattr(sheet, "_jump", jump)
+    labels = {"B": "agency", "D": "complaint_type", "F": "status", "I": "facility_type"}
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    read = Mock(return_value=[{"B": "DHS", "F": "Closed", "I": None}])
+    monkeypatch.setattr(summary, "_table_rows", read)
+    answer = sheet.navigate(provider, "scalc", "92594", fields, "Data.xlsx")
+    assert answer == "status is Closed · facility_type is blank · agency is DHS"
+    assert [call.args[2] for call in jump.call_args_list] == ["A1", "A92594"]
+    read.assert_called_once_with(
+        provider,
+        info,
+        frame,
+        ["92594"],
+        {"F": "status", "I": "facility_type", "B": "agency"},
+        "Requests",
+    )
+
+
+def test_literal_name_precedes_spoken_alias():
+    labels = {"B": "item_code", "C": "Item Code"}
+    assert summary._named_column(labels, "item code") == "C"
+
+
+def test_duplicate_alias_fails_before_navigation(monkeypatch):
+    monkeypatch.setattr(summary, "_row", Mock(return_value={"B": "item_code"}))
+    jump = Mock()
+    with pytest.raises(Refused, match="distinct"):
+        summary.read_named_cells(
+            Mock(), 1, "header", jump, "3", ["item_code", "item code"]
+        )
+    jump.assert_not_called()
+
+
 @pytest.mark.parametrize("labels", [{"D": "other"}, {"D": "name", "E": "Name"}])
 def test_named_cell_rejects_missing_or_ambiguous_heading(monkeypatch, labels):
     monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
     jump = Mock()
     with pytest.raises(ComputerError, match="unique column"):
-        summary.read_named_cell(Mock(), 1, "header", jump, "3", "name")
+        summary.read_named_cells(Mock(), 1, "header", jump, "3", ["name"])
     jump.assert_not_called()
 
 

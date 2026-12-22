@@ -685,15 +685,19 @@ def _window_blanks(provider, info, columns, tab):
     return result
 
 
-def read_named_cell(provider, info, header, jump, row, name):
-    """Bind one visible heading and read its cell, including empty values."""
-    labels = _row(provider, info, header, "1")
-    columns = {
-        col: label
-        for col, label in labels.items()
-        if label and label.casefold() == name.casefold()
-    }
-    if not columns and name.lower() in {
+def _named_column(labels, name):
+    """Prefer literal headings, then spoken versions of underscored names."""
+    term = name.casefold()
+    matches = [
+        col for col, label in labels.items() if label and label.casefold() == term
+    ]
+    if not matches and " " in term:
+        matches = [
+            col
+            for col, label in labels.items()
+            if label and label.casefold().replace("_", " ") == term
+        ]
+    if not matches and term in {
         "invoice",
         "order",
         "record",
@@ -703,23 +707,39 @@ def read_named_cell(provider, info, header, jump, row, name):
         "sku",
         "id",
     }:
-        columns = {
-            col: label
-            for col, label in labels.items()
-            if sheet._identifier_label(label, name.lower())
-        }
-    if len(columns) != 1:
+        matches = [
+            col for col, label in labels.items() if sheet._identifier_label(label, term)
+        ]
+    if len(matches) != 1:
         raise ComputerError("Cannot identify a unique column heading.")
+    return matches[0]
+
+
+def read_named_cells(provider, info, header, jump, row, names):
+    """Read the entire requested list from one verified row in request order."""
+    labels = _row(provider, info, header, "1")
+    columns = {}
+    for name in names:
+        col = _named_column(labels, name)
+        if col in columns:
+            raise Refused("Specify distinct spreadsheet headings.")
+        columns[col] = labels[col]
     tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
     selected = jump("A" + row)
     (values,) = _table_rows(provider, info, selected, [row], columns, tab)
-    col, label = next(iter(columns.items()))
-    value = values[col]
-    if value is None or (isinstance(value, str) and not value.strip()):
-        return f"{label} is blank."
-    if not isinstance(value, str) or not value.isprintable() or len(value) > 300:
-        raise ComputerError("Cannot verify the requested cell value.")
-    return f"{label} is {value}"
+    parts = []
+    for col, label in columns.items():
+        value = values[col]
+        if value is None or (isinstance(value, str) and not value.strip()):
+            parts.append(f"{label} is blank" + ("." if len(columns) == 1 else ""))
+        elif isinstance(value, str) and value.isprintable() and len(value) <= 300:
+            parts.append(f"{label} is {value}")
+        else:
+            raise ComputerError("Cannot verify the requested cell value.")
+    answer = " · ".join(parts)
+    if len(answer) > 400:
+        raise ComputerError("The row is too long. Ask for fewer columns.")
+    return answer
 
 
 def blank_count(provider, info, field):

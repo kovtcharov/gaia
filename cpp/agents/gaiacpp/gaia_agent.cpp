@@ -1463,12 +1463,20 @@ SheetRow sheetRow(const std::string& request) {
             ? ", description and quantity" : "";
         return {m.str(1), m.str(4), "", m.str(2) + fields, m.str(3)};
     }
+    // Spoken headings such as "facility type" end at a list boundary.
+    // Keep checking the noun and reject imperative phrases like "type X".
+    const auto mixedRowFields = [](const std::string& fields) {
+        static const std::regex typeSuffix(
+            R"(\b((?!(?:and|or|then)\b)[a-z][a-z0-9_]*) +type(?= *(?:,|and\b|$)))",
+            std::regex::icase);
+        return std::regex_search(std::regex_replace(fields, typeSuffix, "$1"), mixed);
+    };
     if (std::regex_match(text, m, question)) {
-        if (std::stoi(m.str(2)) > 1048576 || std::regex_search(m.str(1), mixed)) return {};
+        if (std::stoi(m.str(2)) > 1048576 || mixedRowFields(m.str(1))) return {};
         return {m.str(4), m.str(3), m.str(2), m.str(1)};
     }
     if (!std::regex_match(text, m, route) || std::stoi(m.str(3)) > 1048576 ||
-        std::regex_search(m.str(4), mixed)) return {};
+        mixedRowFields(m.str(4))) return {};
     return {m.str(2), m.str(1), m.str(3), m.str(4)};
 }
 

@@ -1110,13 +1110,20 @@ def navigate(
 
     # A blank field can show overflow from the preceding column. Bind
     # literal column names before asking vision to interpret a row strip.
-    literal = re.fullmatch(r"(?:the )?([a-z][a-z0-9_]{0,30})", fields, re.I)
-    if not key and literal:
-        from .sheet_summary import read_named_cell
+    if not key:
+        names = [
+            re.sub(r"^the +", "", part.strip(), flags=re.I)
+            for part in re.split(r", *(?:and +)?| +and +", fields, flags=re.I)
+        ]
+        if all(
+            re.fullmatch(r"[a-z][a-z0-9_]*(?: +[a-z0-9_]+)*", name, re.I)
+            for name in names
+        ):
+            from .sheet_summary import read_named_cells
 
-        return read_named_cell(
-            provider, info, (header, origin, rect, first), jump, row, literal[1]
-        )
+            return read_named_cells(
+                provider, info, (header, origin, rect, first), jump, row, names
+            )
 
     def heading_label(column):
         image = header if column == "A" else jump(column + "1")[0]
