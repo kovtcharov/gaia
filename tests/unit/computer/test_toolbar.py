@@ -13,6 +13,35 @@ from gaia.computer.providers.windows import controls, toolbar
 
 
 @pytest.mark.parametrize(
+    "case",
+    ["pressed", "clear", "mixed", "focus", "other", "outside", "duplicate", "missing"],
+)
+def test_legacy_pressed_state_requires_the_exact_visible_button(case):
+    item = SimpleNamespace(
+        name="Other" if case == "other" else "Bold",
+        control_type=controls.BUTTON,
+        rect=(10, 25, 40, 55),
+        is_password=False,
+    )
+    element = Mock()
+    element.GetCurrentPropertyValue.return_value = {
+        "mixed": 32,
+        "focus": 4,
+        "pressed": 1048584,
+        "missing": None,
+    }.get(case, 1048576)
+    row = (item, {"offscreen": False, "enabled": True}, element)
+    ui = Mock()
+    ui.walk.return_value = [row, row] if case == "duplicate" else [row]
+    point = (40, 30) if case == "outside" else (25, 30)
+    result = toolbar.legacy_state(ui, 10, "top toolbar bold", point)
+    if case in {"pressed", "clear", "focus"}:
+        assert result == (controls.BUTTON, item.rect, 8 if case == "pressed" else 0)
+    else:
+        assert result is None
+
+
+@pytest.mark.parametrize(
     "case", ["single", "unknown", "duplicate", "outside", "sidebar", "empty"]
 )
 def test_group_suggestion_is_bound_to_visible_candidates(monkeypatch, case):

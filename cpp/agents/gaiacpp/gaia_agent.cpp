@@ -940,7 +940,15 @@ SheetRow sheetAggregate(const std::string& text) {
     std::smatch m;
     SheetRow row;
     std::string question;
-    if (std::regex_match(text, m, splitScope)) {
+    // A workbook name alone can scope a read-only aggregate. The worker
+    // still requires a unique open Calc document with this exact title.
+    static const std::regex workbookOnly(
+        R"(^(?:please )?in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?, +(.+)$)", std::regex::icase);
+    if (std::regex_match(text, m, workbookOnly)) {
+        row.title = m.str(1);
+        row.app = "Calc";
+        question = m.str(2);
+    } else if (std::regex_match(text, m, splitScope)) {
         row.app = m.str(1);
         question = m.str(2);
         row.title = m.str(3);
@@ -971,7 +979,7 @@ SheetRow sheetAggregate(const std::string& text) {
     // Cancellation is a convention, not a fact about every workbook.
     // Validate it at the worker and disclose the assumption in the answer.
     static const std::regex distinctInvoices(
-        R"(^(?:(?:can|could|would) you )?(?:please )?(?:count|how many) (?:distinct|unique|different) (?:cancell?ed invoices(?: are there)?|invoices (?:were|are) cancell?ed) (?:for|in|from) (?:the )?([a-z][a-z -]{0,29}[a-z])[.?]?(?: count each invoice starting with (C) once(?:, even if it has several lines)?[.])?(?: leave the sheet unchanged[.]?)?$)",
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:count|how many) (?:distinct|unique|different) (?:cancell?ed invoices(?: (?:are|were) there)?|invoices (?:were|are) cancell?ed) (?:for|in|from) (?:the )?([a-z][a-z -]{0,29}[a-z])[.?]?(?: count each invoice starting with (C) once(?:, even if it has several lines)?[.])?(?: leave the sheet unchanged[.]?)?$)",
         std::regex::icase);
     if (std::regex_match(question, m, distinctInvoices)) {
         if (std::regex_search(m.str(1), compoundFilter) || (m[2].matched && m.str(2) != "C")) return {};
@@ -7409,6 +7417,10 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         const auto& reason = error.get_ref<const std::string&>();
         // A failed visual confirmation is terminal for an explicit single click.
         // Re-planning here can repeat the click or switch to an unrelated menu.
+        if (reason == "Local vision could not read the window image." ||
+            reason.find("Local vision returned HTTP ") == 0 ||
+            reason.find("The local image reader ") == 0)
+            return "I couldn't verify the target with local vision. I stopped without retrying.";
         if (reason == "The closer view did not confirm the icon. Did not click." ||
             reason == "No distinct icon at the predicted location." ||
             reason == "The icon location is too imprecise to click." ||
@@ -8004,6 +8016,10 @@ std::string GaiaAgent::completedToolAnswer() const {
                     label.find("top toolbar ") == 0 && label.size() > 12)
                     return "I opened the collapsed toolbar in " + target + " and selected the " +
                            label.substr(12) + " tool.";
+                if (label.find("top toolbar ") == 0 && label.size() > 12 &&
+                    (result["now"] == "on" || result["now"] == "off"))
+                    return "I turned " + label.substr(12) + " " + result["now"].get<std::string>() +
+                           " in " + target + ".";
                 auto answer = "I clicked the " + label + " icon in " + target + " once.";
                 if (result["navigation_open"].is_boolean())
                     answer += result["navigation_open"] == true ? " The pane is open." : " The pane is closed.";
