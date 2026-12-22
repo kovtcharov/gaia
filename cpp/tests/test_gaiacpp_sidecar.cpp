@@ -8816,6 +8816,47 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualOptionsInUnfamiliarWindows) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionChangesOnlyTheNamedAppAfterAVerifiedRead) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    for (const std::string mode : {"tool", "tab", "chain", "wrong-id", "error", "wrong-app", "mixed", "unrelated"}) {
+        const bool valid = mode == "tool" || mode == "tab" || mode == "chain";
+        auto read = [&](std::string prompt, std::string app, std::string id) {
+            const json args = {{"operation", "controls"}, {"app", app}, {"query", "visual question"}};
+            const json fn = {{"name", "pc_app"}, {"arguments", args.dump()}};
+            const json call = {{"id", id}, {"type", "function"}, {"function", fn}};
+            json result = {{"source", "local vision"}, {"observation", "Previous selection"}};
+            if (mode == "error") result["error"] = "No image.";
+            return json::array({
+                {{"role", "user"}, {"content", prompt}},
+                {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+                {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "wrong-id" ? "other" : id},
+                 {"content", result.dump()}},
+                {{"role", "assistant"}, {"content", "Previous selection"}}
+            });
+        };
+        json turns = json::array({read(mode == "tab" ? "Which tab is active in Studio?" :
+            "What tool is active in Studio?", mode == "wrong-app" ? "Other" : "Studio", "first")});
+        if (mode == "chain") turns.push_back(read("And in Draw?", "Draw", "second"));
+        if (mode == "unrelated") turns.push_back(json::array({{{"role","user"},{"content","Thanks"}}}));
+        json opts = {{"session_id", mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                     {"turns_complete", true}, {"turns", turns}};
+        const auto index = modelRequests().size();
+        mock().pushResponse(answerReply("I cannot confirm."));
+        if (valid) mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody(mode, mode == "mixed" ? "And in Paint? Click File." : "And in Paint?", opts));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), index);
+        const auto& req = requests[index];
+        EXPECT_EQ(req.at("tools").dump().find("\"enum\":[\"visual question\"]") != std::string::npos, valid) << mode;
+        if (valid) {
+            const auto& props = req.at("tools").front().at("function").at("parameters").at("properties");
+            EXPECT_EQ(props.at("app").at("enum"), json::array({"Paint"}));
+            EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
+        }
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionBindsOnlyOneNamedToolbar) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     int n = 0;
