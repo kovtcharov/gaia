@@ -697,6 +697,8 @@ def blank_count(provider, info, field):
             c for c, v in labels.items() if v and v.casefold() == name.casefold()
         ]
         if len(matches) != 1 or matches[0] in columns:
+            if columns:
+                raise ComputerError("Cannot identify a unique grouping column heading.")
             raise ComputerError("Cannot identify a unique column heading.")
         columns[matches[0]] = labels[matches[0]]
     tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
