@@ -253,6 +253,8 @@ def summarize(provider, info, metric, field):
         return f"Row {row} — lowest quantity {value}. I couldn't verify both invoice and description."
     context = [f"{labels[k]} {v}" for k, v in values.items() if k != column and v]
     summary = f"Row {row} — {name.lower()} {field} {value}."
+    if metric == "return":
+        summary += " The quantity alone does not confirm a return."
     return " ".join([summary] + [part + "." for part in context])
 
 
@@ -375,6 +377,11 @@ def _calc_table(info, selection, first, sheet_name):
     if not parent:
         raise Refused("The selected cell has no spreadsheet parent.")
     parent = parent.QueryInterface(interface)
+    if sheet_name is None:
+        title = parent.accName[0] or ""
+        if parent.accRole[0] != 24 or not title.startswith("Sheet ") or not title[6:]:
+            raise Refused("Cannot identify the selected sheet.")
+        return title[6:]
     if parent.accRole[0] != 24 or parent.accName[0] != "Sheet " + sheet_name:
         raise Refused("The spreadsheet tab changed.")
     table = parent.QueryInterface(IServiceProvider).QueryService(interface._iid_, Table)
@@ -449,6 +456,49 @@ def _matching_fields(provider, info, names, key, *, bulk=False):
     return columns, identifier, rows, tab
 
 
+def prefix_extreme(provider, info, metric, fields, key):
+    """Rank only matching records, then navigate to and verify the first winner."""
+    from .calc_bulk import scan_columns
+
+    field, term = fields.split(",")
+    header = sheet._jump(provider, info, "A1", reselect=True)
+    labels = _row(provider, info, header, "1")
+    columns = {}
+    for name in (term, field):
+        matches = [
+            c for c, v in labels.items() if v and v.casefold() == name.casefold()
+        ]
+        if len(matches) != 1 or matches[0] in columns:
+            raise ComputerError("Cannot identify distinct column headings.")
+        columns[matches[0]] = labels[matches[0]]
+    identifier, amount = columns
+    tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
+    result = scan_columns(provider, info, tab, columns, key, metric=metric)
+    if result is None:
+        return f"No rows in the active sheet have {term} starting with “{key}”."
+    value, number, code, ties = result
+    row = str(number)
+    selected = sheet._jump(provider, info, "A" + row, reselect=True)
+    description = [c for c, v in labels.items() if v and v.lower() == "description"]
+    if metric == "cancellation" and len(description) == 1:
+        columns[description[0]] = labels[description[0]]
+    record = _table_rows(provider, info, selected, [row], columns, tab)[0]
+    if record[identifier] != code or record[amount] != str(value):
+        raise Refused("The highlighted row disagrees with the scan.")
+    if metric == "cancellation":
+        if value >= 0:
+            return "I couldn't verify a negative quantity on a C-numbered invoice."
+        result = f"Assuming C-prefixed invoices are cancellations, the largest single line is {abs(value)} units (row {row}, {code}, Quantity {value})."
+        if len(description) == 1 and record.get(description[0]):
+            result += " " + record[description[0]] + "."
+    else:
+        kind = "Maximum" if metric == "prefix_max" else "Minimum"
+        result = f"{kind} {field} is {value} for {term} starting with “{key}” (row {row}, {code})."
+    if ties > 1:
+        result += f" Showing the first of {ties} tied rows."
+    return result
+
+
 def most_rows(provider, info, fields, key):
     """Rank categories by exact filtered row count, retaining ties."""
     from collections import Counter
@@ -459,9 +509,9 @@ def most_rows(provider, info, fields, key):
     )
     category = list(columns)[1]
     if rows is None:
-        from .calc_bulk import count_groups
+        from .calc_bulk import scan_columns
 
-        counts = count_groups(provider, info, tab, columns, key)
+        counts = scan_columns(provider, info, tab, columns, key)
         return _leaders(columns, counts, key)
     selected = sheet._jump(provider, info, "A" + rows[0], reselect=True)
     records = _table_rows(provider, info, selected, rows, columns, tab)

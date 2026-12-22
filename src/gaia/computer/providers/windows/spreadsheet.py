@@ -780,9 +780,21 @@ def _find_rows(
 def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
     from . import icons
 
+    prefix = statistic in ("prefix_min", "prefix_max", "cancellation")
     if (
         not provider.input_guard
         or not isinstance(row, str)
+        or (
+            prefix
+            and (
+                not isinstance(key, str)
+                or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,30}", key)
+            )
+        )
+        or (
+            statistic == "cancellation"
+            and (key != "C" or fields != "Quantity,InvoiceNo")
+        )
         or (
             key is None
             and statistic is None
@@ -793,13 +805,16 @@ def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
             and (
                 row
                 or not isinstance(key, str)
-                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{1,31}", key)
+                or (
+                    not prefix
+                    and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{1,31}", key)
+                )
             )
         )
         or not isinstance(fields, str)
         or len(fields) > 110
         or (
-            statistic in ("sum", "most_rows")
+            (prefix or statistic in ("sum", "most_rows"))
             and (
                 key is None
                 or not re.fullmatch(
@@ -809,6 +824,7 @@ def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
         )
         or (
             statistic is not None
+            and not prefix
             and statistic not in ("sum", "most_rows")
             and (
                 row
@@ -830,6 +846,10 @@ def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
     check = provider.input_guard.begin()
     if not provider.focus_window(info.hwnd, check):
         raise Refused("Could not focus the spreadsheet.")
+    if prefix:
+        from .sheet_summary import prefix_extreme
+
+        return prefix_extreme(provider, info, statistic, fields, key)
     if statistic == "most_rows":
         from .sheet_summary import most_rows
 
