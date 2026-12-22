@@ -982,7 +982,7 @@ def navigate(
             and (
                 row
                 or key is not None
-                or statistic not in ("min", "max", "return")
+                or statistic not in ("min", "max", "return", "blank_count")
                 or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,30}", fields)
                 or (statistic == "return" and fields.lower() != "quantity")
             )
@@ -1011,6 +1011,10 @@ def navigate(
             tie_id=tie_id,
             invoice_set=invoice_set,
         )
+    if statistic == "blank_count":
+        from .sheet_summary import blank_count
+
+        return blank_count(provider, info, fields)
     if statistic in ("most_rows", "most_status"):
         from .sheet_summary import most_rows
 

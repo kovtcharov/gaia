@@ -631,6 +631,28 @@ def prefix_extreme(
     return result
 
 
+def blank_count(provider, info, field):
+    """Resolve the header once, then scan the entire column in the bound tab."""
+    from .calc_bulk import scan_columns
+
+    header = sheet._jump(provider, info, "A1", reselect=True)
+    labels = _row(provider, info, header, "1")
+    columns = {
+        c: v for c, v in labels.items() if v and v.casefold() == field.casefold()
+    }
+    if len(columns) != 1:
+        raise ComputerError("Cannot identify a unique column heading.")
+    tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
+    missing, rows = scan_columns(
+        provider, info, tab, columns, None, metric="blank_count"
+    )
+    label = next(iter(columns.values()))
+    return (
+        f"{missing:,} of {rows:,} rows have blank {label} values "
+        "(empty or whitespace only, excluding the header, through the last used row)."
+    )
+
+
 def most_rows(provider, info, fields, key, *, fold_status=False):
     """Rank categories by exact filtered row count, retaining ties."""
     from collections import Counter
