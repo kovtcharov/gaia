@@ -677,7 +677,11 @@ private:
     bool readyToSummarize() const override;
     std::optional<bool> turnThinking(const std::string& model) const override;
     std::optional<int> stepReplyLimit(const AgentConfig& cfg) const override;
+    // Keep general chat discovery separate from narrow desktop schemas and
+    // from temporary verbs unlocked by inspecting a control.
+    std::set<std::string> chatTools_;
     std::set<std::string> selectedTools_;
+    void selectChatTools();
     json nativeToolSchemas() const override;
     void compactNativePrompt(json& messages) const override;
     const std::set<std::string>* nativeToolSelection() const override {
