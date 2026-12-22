@@ -630,6 +630,15 @@ def _dropdown_status(image, origin, query, lines, scaled):
         return None
     candidates = []
     for line in lines:
+        if len(line) == count + 1 and line[0][0] in (">", "›", "▸"):
+            arrow, first = line[0][1], line[1][1]
+            if (
+                0 < arrow.width <= 0.8 * first.height
+                and 0.6 * first.height <= arrow.height <= 1.3 * first.height
+                and 0 <= first.x - arrow.x - arrow.width <= first.height
+            ):
+                candidates.append(line[1:])
+            continue
         for end, (text, arrow) in enumerate(line):
             if text != "v" or end < count:
                 continue
@@ -662,6 +671,118 @@ def _dropdown_status(image, origin, query, lines, scaled):
     if zoom and all(abs(a - b) <= 2 for a, b in zip(hit.rect, zoom.rect)):
         return hit
     return None
+
+
+def _menu_item(image, origin, query, lines, scaled, *, retry=True):
+    """Distinguish a large leading icon from text in an aligned menu column."""
+    count = len(query.split())
+    if not count or min(image.size) < 80:
+        return None
+    terms = query.casefold().split()
+    for row in lines:
+        if len(row) != count + 1 or [w.casefold() for w, _ in row[1:]] != terms:
+            continue
+        glyph, icon = row[0]
+        word = row[1][1]
+        height = max(r.height for _, r in row[1:])
+        if (
+            len(glyph) != 1
+            or not 1.35 * height <= icon.height <= 2.2 * height
+            or not 0.8 * icon.height <= icon.width <= 1.2 * icon.height
+            or not 0.35 * height <= word.x - icon.x - icon.width <= height
+            or abs(icon.y + icon.height / 2 - word.y - word.height / 2) > height / 3
+        ):
+            continue
+        # Look for two more labels on the same text margin at regular
+        # vertical intervals, independent of the icon column.
+        offsets = [
+            box.y - word.y
+            for line in lines
+            for _, box in line
+            if abs(box.x - word.x) <= height / 4
+            and 0.7 * height <= box.height <= 1.4 * height
+        ]
+        if not any(
+            1.6 * height <= abs(d) <= 3 * height
+            and any(abs(e - 2 * d) < height / 3 for e in offsets)
+            for d in offsets
+        ):
+            if retry:
+                hit = match(lines, query, origin, image.size, scaled)
+                rows, size = _lines(_normalized_labels(image.convert("L")))
+                second = _menu_item(image, origin, query, rows, size, retry=False)
+                if second and all(
+                    abs(a - b) <= 2 for a, b in zip(hit.rect, second.rect)
+                ):
+                    return Label(hit.text, hit.rect, True)
+            continue
+        if not match([row[1:]], query, origin, image.size, scaled).standalone:
+            continue
+        hit = match(lines, query, origin, image.size, scaled)
+        l, t, r, b = hit.rect
+        zoom = read_small_label(image, origin, (l - 4, t - 4, r + 4, b + 4), query)
+        if zoom and all(abs(a - b) <= 2 for a, b in zip(hit.rect, zoom.rect)):
+            return Label(hit.text, hit.rect, True)
+    return None
+
+
+def _menu_band(image, origin, hit, groups, index):
+    """Check a flat menu bar using gutters and a second, enlarged view of the row."""
+    x, y = origin
+    l, t, r, b = hit.rect
+    height = b - t
+    top = t - y - height
+    bottom = b - y + 2 * height
+    if top < 0 or bottom >= image.height:
+        return False
+    start = index - 2 if index >= 2 else index - 1
+    peers = groups[start : start + 4]
+    gaps = [(a[1], b[0]) for a, b in zip(peers, peers[1:])]
+    widths = [end - begin for begin, end in gaps]
+    if min(widths) < 1.2 * height or max(widths) > 1.25 * min(widths):
+        return False
+    # Require continuous bar boundaries across all three gutters. A row of
+    # uniformly spaced text on a plain page isn't evidence of a menu.
+    gray = image.convert("L")
+    for begin, end in gaps:
+        col = int((begin + end) / 2)
+        above, fill, base, below = (
+            gray.getpixel((col, row)) for row in (top + 1, t - y - 2, b - y + 1, bottom)
+        )
+        if abs(fill - base) > 6 or min(abs(above - fill), abs(below - base)) < 9:
+            return False
+    mid = (l + r) // 2 - x
+    left, right = max(0, mid - 30 * height), min(image.width, mid + 30 * height)
+    if peers[0][0] < left or peers[-1][1] > right:
+        return False
+    crop = image.crop((left, top, right, b - y + height))
+    factor = min(4, max(1, 2200 // crop.width))
+    zoom = crop.resize((crop.width * factor, crop.height * factor))
+    rows, size = _lines(zoom)
+    other = match(rows, hit.text, (x + left, y + top), crop.size, size)
+    if (
+        not other
+        or not other.standalone
+        or any(abs(a - b) > 2 for a, b in zip(hit.rect, other.rect))
+    ):
+        return False
+    # At least two adjacent words must also split independently.
+    isolated = [
+        (
+            left + box.x * crop.width / size[0],
+            left + (box.x + box.width) * crop.width / size[0],
+        )
+        for row in rows
+        if len(row) == 1
+        for _, box in row
+    ]
+    return (
+        sum(
+            any(abs(a - u) <= 2 and abs(b - v) <= 2 for u, v in isolated)
+            for a, b in peers
+        )
+        >= 3
+    )
 
 
 def _tab_strip(image, origin, hit, lines, scaled):
@@ -704,8 +825,8 @@ def _tab_strip(image, origin, hit, lines, scaled):
     if min(left_gap, right_gap) < 1.2 * height or max(left_gap, right_gap) > 3 * height:
         return False
     gray = image.convert("L")
-    # Repeated spacing alone can be a table. Require one neighboring tab
-    # with a distinct fill bounded above and below the text.
+    # Repeated spacing alone can be a table. Look for a neighboring tab
+    # with a distinct fill, or verify the entire menu band independently.
     top, bottom = t - y - 2, b - y + 1
     if top <= height or bottom + height >= gray.height:
         return False
@@ -722,7 +843,7 @@ def _tab_strip(image, origin, hit, lines, scaled):
         )
 
     if not any(raised(groups[j]) for j in (i - 1, i + 1)):
-        return False
+        return _menu_band(image, origin, hit, groups, i)
     # Independent full-frame segmentation must isolate the exact same text.
     rows, size = _lines(_normalized_labels(gray))
     other = match(rows, hit.text, origin, image.size, size)
@@ -758,7 +879,9 @@ def read(image, origin, query, *, verify=False, whole_line=False, presence_only=
     found = match(lines, query, origin, image.size, scaled)
     if whole_line:
         if verify and not found:
-            return _dropdown_status(image, origin, query, original, scaled)
+            return _dropdown_status(
+                image, origin, query, original, scaled
+            ) or _menu_item(image, origin, query, original, scaled)
         return found
     if found and _choice_pixels(
         image, origin, Label(found.text, found.rect, True), radio=True
@@ -768,7 +891,9 @@ def read(image, origin, query, *, verify=False, whole_line=False, presence_only=
                 return item
         return Label(found.text, found.rect, False)
     if found and not found.standalone:
-        if not _tab_strip(image, origin, found, lines, scaled):
+        if not _menu_item(image, origin, query, lines, scaled) and not _tab_strip(
+            image, origin, found, lines, scaled
+        ):
             return found
         found = Label(found.text, found.rect, True)
     gray = image.convert("L")

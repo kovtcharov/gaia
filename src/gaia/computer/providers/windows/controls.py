@@ -1705,7 +1705,10 @@ class _Win32:
                 and abs(current.y - y) <= 1
                 and last_input()[0] == marker
             ):
-                user32.SetCursorPos(old.x, old.y)
+                # Leaving an image-targeted menu can dismiss it before the
+                # next frame. Keep the real pointer at the visible click.
+                if not visual_frame:
+                    user32.SetCursorPos(old.x, old.y)
                 return marker
         if sent != 3:
             raise ComputerError(

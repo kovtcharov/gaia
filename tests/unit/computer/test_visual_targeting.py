@@ -262,3 +262,98 @@ def test_dropdown_status_only_confirms_with_matching_zoom(
     assert not visual.read(*args).standalone
     zoom.assert_not_called()
     assert bool(visual.read(*args, whole_line=True, verify=True)) == valid
+
+
+@pytest.mark.parametrize("kind", ["valid", "flat", "joined", "shifted"])
+def test_flat_menu_needs_gutters_and_enlarged_peers(monkeypatch, kind):
+    image = frame()
+    if kind != "flat":
+        ImageDraw.Draw(image).rectangle((0, 34, 279, 61), fill="gray")
+    peers = [
+        line(word, x, 40)
+        for word, x in zip(("View", "Pick", "New", "More"), (20, 60, 100, 140))
+    ]
+    hit = visual.Label("New", (110, 50, 130, 62), False)
+    zoom = [line(row[0][0], row[0][1].x, 12) for row in peers]
+    if kind == "joined":
+        zoom[2] += zoom.pop()
+    if kind == "shifted":
+        zoom[2][0][1].x += 5
+    monkeypatch.setattr(visual, "_lines", lambda _: (zoom, (280, 36)))
+    assert visual._tab_strip(image, (10, 10), hit, peers, image.size) == (
+        kind == "valid"
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "retry", "letter", "space", "absent", "shifted"]
+)
+def test_icon_column_needs_glyph_geometry_two_peers_and_zoom(monkeypatch, case):
+    image = frame(0)
+    icon = line("V", 12, 36)
+    icon[0][1].height = 12 if case == "letter" else 20
+    rows = [icon + line("Shapes", 40, 40), line("Lines", 40, 64), line("Text", 40, 88)]
+    if case == "space":
+        rows[2][0][1].x = 70
+    if case == "absent":
+        rows.pop()
+
+    def reader(view):
+        if case == "retry" and view is image:
+            return rows[:1], image.size
+        return rows, image.size
+
+    monkeypatch.setattr(visual, "_lines", reader)
+    zoom = visual.Label("Shapes", (44 if case == "shifted" else 40, 40, 60, 52), False)
+    monkeypatch.setattr(visual, "read_small_label", lambda *args: zoom)
+    assert visual.read(image, (0, 0), "Shapes").standalone == (
+        case in ("valid", "retry")
+    )
+    assert bool(visual.read(image, (0, 0), "Shapes", verify=True, whole_line=True)) == (
+        case in ("valid", "retry")
+    )
+
+
+def test_disclosure_arrow_allows_verification_only(monkeypatch):
+    image = frame()
+    arrow = line(">", 20)
+    arrow[0][1].width = 8
+    row = arrow + line("New", 36) + line("Shape", 60)
+    monkeypatch.setattr(visual, "_lines", lambda _: ([row], image.size))
+    zoom = visual.Label("New Shape", (36, 20, 80, 32), False)
+    monkeypatch.setattr(visual, "read_small_label", lambda *args: zoom)
+    assert not visual.read(image, (0, 0), "New Shape").standalone
+    assert visual.read(image, (0, 0), "New Shape", verify=True, whole_line=True)
+
+
+@pytest.mark.parametrize("visual_click", [True, False])
+def test_only_image_clicks_leave_the_pointer_at_the_menu(monkeypatch, visual_click):
+    import ctypes
+    from ctypes import wintypes
+
+    from gaia.computer.providers.windows import controls, input_guard
+
+    user = Mock()
+    user.GetSystemMetrics.side_effect = {76: 0, 77: 0, 78: 1280, 79: 800}.get
+    user.GetAncestor.return_value = 7
+    user.GetForegroundWindow.return_value = 7
+    user.GetAsyncKeyState.return_value = 0
+    user.SendInput.return_value = 3
+    positions = iter([(10, 20), (100, 120)])
+
+    def cursor(ptr):
+        ptr._obj.x, ptr._obj.y = next(positions)
+        return True
+
+    user.GetCursorPos.side_effect = cursor
+    win = object.__new__(controls._Win32)
+    win.ctypes, win.wt, win.user32 = ctypes, wintypes, user
+    bounds = (0, 0, 800, 600)
+    monkeypatch.setattr(win, "window_frame", lambda _: bounds)
+    monkeypatch.setattr(input_guard, "last_input", lambda: (17, 0))
+    assert win.click(100, 120, 7, visual_frame=bounds if visual_click else ()) == 17
+    user.SendInput.assert_called_once()
+    if visual_click:
+        user.SetCursorPos.assert_not_called()
+    else:
+        user.SetCursorPos.assert_called_once_with(10, 20)
