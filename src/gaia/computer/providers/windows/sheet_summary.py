@@ -514,7 +514,7 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
         return f"No rows in the active sheet have {term} starting with “{key}”."
     value, number, code, ties, second = result
     fingerprint = None
-    if ties == 2:
+    if ties >= 2 and second is not None:
         import hashlib
         import json
 
@@ -542,13 +542,18 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
         scope = f" for {country}" if country else ""
         result = f"Assuming C-prefixed invoices are cancellations, the largest single line{scope} is {abs(value)} units (row {row}, {code}, Quantity {value})."
         if len(description) == 1 and record.get(description[0]):
-            result += " " + record[description[0]] + "."
+            result += " " + record[description[0]].rstrip().rstrip(".") + "."
     else:
         kind = "Maximum" if metric == "prefix_max" else "Minimum"
         result = f"{kind} {field} is {value} for {term} starting with “{key}” (row {row}, {code})."
     if tie_id is not None:
         return {
-            "observation": result + " This is the other tied row.",
+            "observation": result
+            + (
+                " This is the other tied row."
+                if ties == 2
+                else f" Showing the second of {ties} tied rows."
+            ),
             "selected_tie": fingerprint,
         }
     if ties > 1:

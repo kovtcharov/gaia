@@ -395,6 +395,17 @@ def test_prefix_rechecks_selected_row(monkeypatch, case):
             other = summary.prefix_extreme(*args, tie_id=token)
             assert other["selected_tie"] == token
             assert "row 93, C21" in other["observation"]
+            scan.return_value = (value, 89, "C20", 5, (93, "C21"))
+            with pytest.raises(Refused, match="tied rows changed"):
+                summary.prefix_extreme(*args, tie_id=token)
+            record["C"] = "C20"
+            record["B"] = "Item  "
+            first = summary.prefix_extreme(*args)
+            assert "Item. Showing the first of 5" in first["observation"]
+            record["C"] = "C21"
+            next_row = summary.prefix_extreme(*args, tie_id=first["tie_id"])
+            assert "row 93, C21" in next_row["observation"]
+            assert "second of 5 tied rows" in next_row["observation"]
             before = summary._table_rows.call_count
             for changed in [
                 None,
@@ -432,7 +443,7 @@ def test_tie_across_blocks_is_reset_by_a_better_result(monkeypatch):
     args = (tab, {"A": "Code", "B": "Score"}, "A", Mock())
     assert bulk._read(*args, metric="prefix_max") == (2, 16385, "A1", 2, (16386, "A2"))
     for code, score, expected in [
-        ("A3", 2, (2, 16385, "A1", 3, None)),
+        ("A3", 2, (2, 16385, "A1", 3, (16386, "A2"))),
         ("A4", 3, (3, 16388, "A4", 1, None)),
         ("A5", 3, (3, 16388, "A4", 2, (16389, "A5"))),
     ]:

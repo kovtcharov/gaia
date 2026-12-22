@@ -198,7 +198,8 @@ def _read(tab, columns, key, check, *, metric=None, fold_status=False, readonly=
                 elif candidate == best[0]:
                     ties += 1
                     # Bound memory even when every record ties.
-                    second = (number, value) if ties == 2 else None
+                    if ties == 2:
+                        second = (number, value)
                 continue
             # UNO returns raw numbers, not the formatted text in Find All.
             # Mixing them could silently omit matches such as zero-padded IDs.

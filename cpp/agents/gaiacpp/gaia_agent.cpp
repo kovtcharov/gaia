@@ -1005,12 +1005,12 @@ std::string priorSheetRequest(const std::string& content) {
 SheetRow sheetRow(const std::string& request);
 
 // A new literal key can continue a verified total. A request for the other
-// tied row can reuse only the immediately preceding verified two-way tie. Never resolve a workbook
+// tied row can reuse only the immediately preceding verified tie. Never resolve a workbook
 // from model prose, a failed action, a stale turn or a different identifier.
 std::string sheetContinuation(const std::string& request, const std::vector<Message>& history,
                               std::string& tie) {
     static const std::regex other(
-        R"(^(?:(?:can|could|would) you )?(?:please )?(?:show me|go to|select|jump to|what is|what's|which is) the (?:other|second) tied (?:row|record|line|invoice|entry)[.?!]?$)",
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:show me|go to|select|jump to|what is|what's|which is) the (?:other|second|next) tied (?:row|record|line|invoice|entry)(?: in (?:LibreOffice )?Calc)?[.?!]?$)",
         std::regex::icase);
     if (request.size() > 100) return {};
     static const std::regex follow(
@@ -6955,6 +6955,9 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         batch.front().name == "pc_app" && batch.front().succeeded &&
         sheetOperation(batch.front().args) && batch.front().args == batch.back().args)
         return verifiedSheetAnswer(batch.front().output);
+    if (error == "Argument validation failed: Use go_to_row once for the requested workbook." &&
+        sheetRow(sheetRequest()).app.empty())
+        return "I couldn't match that request to a verified row. Please include the workbook name and what to compare.";
     if (error == "No unique matching dropdown." && namedDropdownRequest(turnRequest()))
         return "I couldn't identify a single matching dropdown. I left the selection unchanged.";
     if (error == "No unique visible option in this dropdown." && namedDropdownRequest(turnRequest()))
