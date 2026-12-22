@@ -849,9 +849,10 @@ std::pair<std::string, std::string> documentPointerScope(const std::string& requ
 
 struct SheetRow {
     std::string app, title, number, fields;
+    std::string key{};
 };
 
-// Only a user-specified workbook and an absolute decimal row. Never pass
+// Bind an explicit workbook and a decimal row or literal identifier. Never pass
 // an arbitrary cell formula, shortcut or model-selected location to the worker.
 SheetRow sheetRow(const std::string& request) {
     if (request.size() > 260) return {};
@@ -865,6 +866,15 @@ SheetRow sheetRow(const std::string& request) {
     static const std::regex question(
         R"(^(?:what are|what is|what's|show me|tell me) ([a-z0-9 ,'-]{1,110}) (?:in|on|for) row ([1-9][0-9]{0,6}) (?:of|in) ([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc)[.?!]?$)",
         std::regex::icase);
+    static const std::regex lookup(
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|look up|locate) (invoice|order|record|ticket|product|customer|sku|id) +([a-z0-9][a-z0-9_-]{1,31}) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:(?:what|which) (?:item|product) (?:was|is) (?:returned|ordered|sold) and how many (?:units|pieces)|(?:what are|show me|tell me|read) (?:the )?(?:item |product )?description and quantity)[.?!]?)?(?: +leave the matching row selected[.!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
+        std::regex::icase);
+    if (std::regex_match(text, m, lookup)) {
+        const auto fields = detail::lowerAscii(text).find("quantity") != std::string::npos ||
+                            detail::lowerAscii(text).find("how many ") != std::string::npos
+            ? ", description and quantity" : "";
+        return {m.str(1), m.str(4), "", m.str(2) + fields, m.str(3)};
+    }
     if (std::regex_match(text, m, question)) {
         if (std::stoi(m.str(2)) > 1048576 || std::regex_search(m.str(1), mixed)) return {};
         return {m.str(4), m.str(3), m.str(2), m.str(1)};
@@ -2265,7 +2275,7 @@ void GaiaAgent::registerTools() {
                     throw std::invalid_argument("Use go_to_row once for the requested workbook.");
                 return args;
             }
-            if (args.contains("_sheet_row") || args.contains("_sheet_fields"))
+            if (args.contains("_sheet_row") || args.contains("_sheet_fields") || args.contains("_sheet_key"))
                 throw std::invalid_argument("Only the user can choose a spreadsheet row.");
             if (const auto appName = overviewApp(turnRequest()); !appName.empty()) {
                 // Local models sometimes paraphrase a window question despite the
@@ -2939,10 +2949,11 @@ void GaiaAgent::registerTools() {
                     if (row.app.empty() || options_.scheduledDesktop)
                         throw std::invalid_argument("No interactive row request.");
                     params["operation"] = "controls";
-                    params["app"] = row.app;
+                    params["app"] = detail::lowerAscii(row.app) == "calc" ? "LibreOffice Calc" : row.app;
                     params["query"] = "window " + row.title + " | ";
                     params["_sheet_row"] = row.number;
                     params["_sheet_fields"] = row.fields;
+                    if (!row.key.empty()) params["_sheet_key"] = row.key;
                 }
                 if (args.at("operation") == "controls" && !visualQuestionApp(turnRequest()).empty()) {
                     const auto title = documentObservation(turnRequest()).second;
@@ -4456,7 +4467,7 @@ std::string GaiaAgent::getSystemPrompt() const {
                    "A missing or ambiguous match is inconclusive.";
         if (!sheetRow(turnRequest()).app.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
-                   safety + "\nCall pc_app once with operation go_to_row. The harness uses the requested workbook and row.";
+                   safety + "\nCall pc_app once with operation go_to_row. The harness uses the requested workbook and row or identifier.";
         if (const auto app = visualQuestionApp(turnRequest()); !app.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app controls once with app " + app + " and query 'visual question'. "
@@ -6113,6 +6124,8 @@ json GaiaAgent::currentListingTrips() const {
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
+    if (!sheetRow(turnRequest()).key.empty() && error == "Calc did not show verified search results.")
+        return "Calc did not show a results list. I couldn't confirm a match for that identifier.";
     if (!sheetRow(turnRequest()).app.empty() && !desktopInputError(error) &&
         error != kWindowsPromptBlocked && !result.contains("hint"))
         return "I couldn't verify the requested spreadsheet row. Check the workbook and its address field.";
@@ -6651,10 +6664,12 @@ std::string GaiaAgent::completedToolAnswer() const {
         const auto row = sheetRow(turnRequest());
         if (row.app.empty() || !page.is_object() || page.contains("error") ||
             page["confirmed"] != true || page["row"] != row.number ||
+            (!row.key.empty() && page["key"] != row.key) ||
             !page["observation"].is_string()) return "I couldn't verify the requested row.";
         const auto text = detail::trim(page["observation"].get<std::string>());
         if (text.empty() || text.size() > 400 || text.find_first_of("\r\n<>[]") != std::string::npos ||
             text.find("://") != std::string::npos) return "I couldn't verify the row contents.";
+        if (!row.key.empty()) return text;
         return "Row " + row.number + " — " + text;
     }
     if (last.args.value("operation", "") == "controls") {
@@ -6933,7 +6948,8 @@ std::optional<bool> GaiaAgent::turnThinking(const std::string& model) const {
     // The local GGUF may be named by Lemonade or by a full llama.cpp shard path.
     const auto id = detail::lowerAscii(model);
     if (id.find("qwen4-35b-a3b") != std::string::npos &&
-        (id.find("gguf") != std::string::npos || id == "qwen4-35b-a3b-loom" || id == "qwen4-35b-a3b-flm"))
+        (id.find("gguf") != std::string::npos || id == "qwen4-35b-a3b-loom" ||
+         id == "qwen4-35b-a3b-flm" || id.find("qwen4-35b-a3b-ud-q") != std::string::npos))
         return false;
     return std::nullopt;
 }

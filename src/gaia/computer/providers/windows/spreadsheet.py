@@ -78,7 +78,9 @@ def _address(ui, hwnd):
             or not ident.focusable
             or state.get("offscreen") is not False
             or state.get("enabled") is not True
-            or not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,6}", ident.name)
+            or not re.fullmatch(
+                r"[A-Z]{1,3}[1-9][0-9]{0,6}(?::[A-Z]{1,3}[1-9][0-9]{0,6})?", ident.name
+            )
             or state.get("value") != ident.name
         ):
             continue
@@ -140,7 +142,15 @@ def _jump(provider, info, address):
             if (
                 provider._target_now(info.app) != info
                 or provider.win.foreground() != hwnd
-                or not ui.auto.CompareElements(element, ui.auto.GetFocusedElement())
+                or not (
+                    ui.auto.CompareElements(element, ui.auto.GetFocusedElement())
+                    or (
+                        element.CurrentHasKeyboardFocus == 1
+                        and ui.auto.CompareElements(
+                            ui.auto.ElementFromHandle(hwnd), ui.auto.GetFocusedElement()
+                        )
+                    )
+                )
             ):
                 raise Refused("The spreadsheet address field lost focus.")
             guard.check_since(release)
@@ -283,18 +293,211 @@ def _integer(strip):
     return values.pop()
 
 
-def navigate(provider, owner, row, fields, workbook):
+def _open_find(provider, info, check):
+    """Send only Ctrl+F to a foreground Calc workbook, releasing partial input."""
+    win = provider.win
+    Input = win._input_type()
+    events = (Input * 4)()
+    for i, key in enumerate((17, 70, 70, 17)):
+        events[i].type = 1
+        events[i].u.ki.wVk = key
+        events[i].u.ki.dwFlags = 0 if i < 2 else 2
+    if any(win.user32.GetAsyncKeyState(k) & 0x8000 for k in (16, 17, 18, 70, 91, 92)):
+        raise Refused("Release the keyboard before searching.")
+    check()
+    if provider._target_now(info.app) != info or win.foreground() != info.hwnd:
+        raise Refused("The spreadsheet lost focus.")
+
+    def send(batch):
+        return win.user32.SendInput(
+            len(batch), win.ctypes.byref(batch), win.ctypes.sizeof(Input)
+        )
+
+    sent = send(events)
+    if sent != 4:
+        if sent in (1, 2, 3):
+            count = 2 if sent == 2 else 1
+            if send((Input * count)(*events[-count:])) != count:
+                raise ComputerError("Incomplete search shortcut. Check Ctrl and F.")
+        raise ComputerError("Could not open Find. Do not replay the shortcut.")
+
+
+def _find_field(ui, hwnd):
+    rows = ui.walk(hwnd, listing=True)
+    fields = []
+    for ident, props, el in rows:
+        if (
+            ident.control_type != 50004
+            or ident.is_password
+            or ident.read_only
+            or props.get("offscreen") is not False
+            or props.get("enabled") is not True
+            or props.get("value") != ident.name
+            or not el.CurrentHasKeyboardFocus
+        ):
+            continue
+        x, y, right, bottom = ident.rect
+        height = bottom - y
+        peers = {
+            i.name: i
+            for i, p, _ in rows
+            if p.get("offscreen") is False and abs(i.rect[1] - y) < height / 2
+        }
+        close = peers.get("Close Find Bar")
+        if (
+            close
+            and close.control_type == 50000
+            and 0 <= x - close.rect[2] < height
+            and "Match Case" in peers
+            and "Find and Replace" in peers
+        ):
+            fields.append((ident, peers.get("Find All")))
+    if len(fields) != 1:
+        raise Refused("Cannot verify the focused Find bar.")
+    return fields[0]
+
+
+def _matches(cells, lines, key):
+    """Require agreement between the results footer and complete UIA records."""
+    counts = []
+    for line in lines:
+        match = re.fullmatch(
+            r"(one|[1-9][0-9]*) results? found",
+            " ".join(word for word, _ in line),
+            re.I,
+        )
+        if match:
+            counts.append(1 if match[1].lower() == "one" else int(match[1]))
+    if len(counts) != 1 or not cells or len(cells) != 3 * counts[0]:
+        raise ComputerError("Could not verify every search result.")
+    rows = []
+    for i in range(0, len(cells), 3):
+        sheet, address, value = cells[i : i + 3]
+        match = re.fullmatch(r"\$A\$([1-9][0-9]{0,6})", address)
+        if sheet != cells[0] or not match or int(match[1]) > 1048576 or value != key:
+            raise ComputerError("The search was not an exact first-column match.")
+        rows.append(match[1])
+    if len(set(rows)) != len(rows):
+        raise ComputerError("Duplicate result addresses.")
+    return rows
+
+
+def _find_rows(provider, info, key):
+    from . import visual
+
+    win, guard = provider.win, provider.input_guard
+    hwnd = info.hwnd
+    _, check = guard.checkpoint()
+    _open_find(provider, info, check)
+    check = guard.watch()
+    time.sleep(0.2)
+
+    def current():
+        check()
+        if provider._target_now(info.app) != info or win.foreground() != hwnd:
+            raise Refused("The spreadsheet lost focus.")
+
+    def field():
+        current()
+        return provider._com(lambda ui: _find_field(ui, hwnd))
+
+    before, _ = field()
+    if before.name != key:
+
+        def focused():
+            fresh, _ = field()
+            if fresh.rect != before.rect or fresh.name != before.name:
+                raise Refused("The Find bar changed.")
+            current()
+
+        win.type_query(hwnd, focused, key)
+        check = guard.watch()
+        time.sleep(0.18)
+    active, button = field()
+    if active.name != key or not button or button.control_type != 50000:
+        raise Refused("Could not verify the search text or Find All button.")
+    x, y = button.centre()
+    marker = guard.sample()[0]
+    current()
+    provider._pointer.show(x, y, marker, label="Find")
+    fresh, target = field()
+    if (
+        not target
+        or target.control_type != 50000
+        or fresh.name != key
+        or target.rect != button.rect
+    ):
+        raise Refused("The search changed.")
+    current()
+    sent = win.click(x, y, hwnd, on_sent=provider._pointer.pulse)
+    if sent is None:
+        raise Refused("Cannot confirm Find All.")
+    guard.note_click(sent)
+    until = time.monotonic() + 10
+    while time.monotonic() < until:
+        time.sleep(0.12)
+        guard.check_since(sent)
+        dialog = win.foreground()
+        if dialog != hwnd:
+            break
+    else:
+        raise ComputerError("Calc did not show verified search results.")
+
+    def owned():
+        guard.check_since(sent)
+        target = provider._window_info(dialog)
+        if (
+            win.foreground() != dialog
+            or target.pid != info.pid
+            or target.class_name != "SALSUBFRAME"
+            or target.title != "Search Results"
+            or win.user32.GetWindow(dialog, 4) != hwnd
+        ):
+            raise Refused("The search dialog does not belong to this workbook.")
+
+    owned()
+    time.sleep(0.18)
+    owned()
+    cells = provider._com(
+        lambda ui: [
+            i.name
+            for i, p, _ in ui.walk(dialog, listing=True)
+            if i.control_type == 50029
+            and p.get("offscreen") is False
+            and i.name == p.get("value")
+        ]
+    )
+    image, _ = visual.capture(dialog)
+    lines, _ = visual._lines(image)
+    owned()
+    win.dismiss(dialog, owned)
+    guard.note_click(guard.sample()[0])
+    time.sleep(0.15)
+    return _matches(cells, lines, key)
+
+
+def navigate(provider, owner, row, fields, workbook, key=None, *, expected=None):
     from . import icons
 
     if (
         not provider.input_guard
         or not isinstance(row, str)
-        or not re.fullmatch(r"[1-9][0-9]{0,6}", row)
-        or int(row) > 1048576
+        or (
+            key is None
+            and (not re.fullmatch(r"[1-9][0-9]{0,6}", row) or int(row) > 1048576)
+        )
+        or (
+            key is not None
+            and (
+                row
+                or not isinstance(key, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{1,31}", key)
+            )
+        )
         or not isinstance(fields, str)
         or len(fields) > 110
     ):
-        raise Refused("Use one absolute spreadsheet row.")
+        raise Refused("Use a single spreadsheet row or literal identifier.")
     info = provider._target_now(owner)
     if info.class_name != "SALFRAME" or not re.fullmatch(
         re.escape(workbook) + r"(?: \(read-only\))? [\u2014-] LibreOffice Calc",
@@ -305,6 +508,17 @@ def navigate(provider, owner, row, fields, workbook):
     check = provider.input_guard.begin()
     if not provider.focus_window(info.hwnd, check):
         raise Refused("Could not focus the spreadsheet.")
+    if key is not None:
+        if not fields:
+            raise Refused("Specify the identifier column.")
+        rows = _find_rows(provider, info, key)
+        if len(rows) > 1:
+            return f"{key} matches {len(rows)} rows ({', '.join(rows[:10])}). Which row should I read?"
+        row = rows[0]
+        if provider._target_now(owner) != info:
+            raise Refused("Workbook changed during search.")
+        result = navigate(provider, owner, row, fields, workbook, expected=key)
+        return f"Row {row} — {result}"
     if not fields:
         _jump(provider, info, "A" + row)
         return "Selected cell A" + row + "."
@@ -316,19 +530,24 @@ def navigate(provider, owner, row, fields, workbook):
     terms = re.findall(r"[a-zA-Z]{4,}", fields.lower())
     pair = None
     initial = None
+    if expected:
+        terms = [fields.split(",")[0].strip().lower()]
+    if expected and (not label or not any(label.lower().startswith(t) for t in terms)):
+        raise ComputerError("The first column does not match the requested identifier.")
     if label and any(label.lower().startswith(t) for t in terms):
         initial = _jump(provider, info, "A" + row)
         image, offset, address, _ = initial
         if image.size != header.size or address != rect or offset != origin:
             raise Refused("The spreadsheet moved or resized.")
         value = _formula_token(image, address, offset)
-        if not value:
+        if not value or (expected and value != expected):
             raise ComputerError("Could not verify the first column value.")
         pair = label, value
         fields = ", ".join(
             part
             for part in re.split(r",|\band\b", fields, flags=re.I)
             if part.strip()
+            and not (expected and part.strip().lower() == terms[0])
             and not any(
                 label.lower().startswith(word)
                 for word in re.findall(r"[a-z]{4,}", part.lower())

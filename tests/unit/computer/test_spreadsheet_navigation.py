@@ -54,6 +54,77 @@ def test_blank_cell_and_conflicting_quantity(monkeypatch):
         sheet._integer(strip)
 
 
+@pytest.mark.parametrize("value", ["", "=1+2", "A*", "A?B", "X" * 33, "A\n", 4])
+def test_literal_key_only(value):
+    provider = Mock()
+    with pytest.raises(Refused):
+        sheet.navigate(provider, "scalc", "", "invoice", "data.xlsx", value)
+    provider.focus_window.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case", ["one", "two", "partial", "other", "column", "duplicate", "sheet", "footer"]
+)
+def test_exact_results_only(case):
+    cells = ["Sales", "$A$35", "EX12"]
+    footer = "One result found"
+    if case != "one":
+        cells += ["Sales", "$A$98", "EX12"]
+        footer = "2 results found"
+    if case == "partial":
+        cells.pop()
+    elif case == "other":
+        cells[-1] = "EX123"
+    elif case == "column":
+        cells[-2] = "$B$98"
+    elif case == "duplicate":
+        cells[-2] = "$A$35"
+    elif case == "sheet":
+        cells[-3] = "Orders"
+    elif case == "footer":
+        footer = "3 results found"
+    lines = [[(word, None) for word in footer.split()]]
+    if case in ("one", "two"):
+        assert sheet._matches(cells, lines, "EX12") == (
+            ["35"] if case == "one" else ["35", "98"]
+        )
+    else:
+        with pytest.raises(ComputerError):
+            sheet._matches(cells, lines, "EX12")
+
+
+@pytest.mark.parametrize(
+    "sent,releases", [(0, []), (1, [17]), (2, [70, 17]), (3, [17]), (4, [])]
+)
+def test_partial_find_releases_accepted_keys(sent, releases):
+    import ctypes
+    from ctypes import wintypes
+
+    from gaia.computer.providers.windows.controls import _Win32
+
+    win = object.__new__(_Win32)
+    win.ctypes, win.wt = ctypes, wintypes
+    win.user32 = Mock()
+    win.user32.GetAsyncKeyState.return_value = 0
+    win.user32.GetForegroundWindow.return_value = 42
+    win.user32.GetAncestor.return_value = 42
+    win.user32.SendInput.side_effect = [sent, len(releases)]
+    provider = Mock(win=win)
+    info = SimpleNamespace(app="scalc", hwnd=42)
+    provider._target_now.return_value = info
+    if sent == 4:
+        sheet._open_find(provider, info, lambda: None)
+    else:
+        with pytest.raises(ComputerError):
+            sheet._open_find(provider, info, lambda: None)
+    assert win.user32.SendInput.call_count == 1 + bool(releases)
+    if releases:
+        batch = win.user32.SendInput.call_args.args[1]._obj
+        assert [(v.u.ki.wVk, v.u.ki.dwFlags) for v in batch] == [
+            (k, 2) for k in releases
+        ]
+
+
 def _control(name, role, x, width):
     return SimpleNamespace(
         name=name,
