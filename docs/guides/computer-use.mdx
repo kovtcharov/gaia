@@ -47,6 +47,24 @@ If you move the pointer or type during the calculation, GAIA pauses. Say or
 type “Resume” when you're ready. GAIA checks the display before continuing.
 If it can't verify the last step, check the app before starting over.
 
+### Rank groups in an open Calc workbook
+
+With a workbook open in LibreOffice Calc on Windows, ask for up to five
+groups by distinct identifier. Use the exact workbook name and the column
+headings from row one of the active sheet.
+
+> In Requests.xlsx, show me the top 3 Region by distinct TicketID starting with R.
+
+GAIA checks matching rows across the sheet through Calc's automation
+interface. It counts each identifier once within each group, ignores case
+and surrounding spaces in group names, and sorts ties alphabetically.
+It flags a tie that extends beyond the requested results.
+
+For retail data with Country and InvoiceNo columns, you can also ask
+“In Online Retail.xlsx, which 3 countries had the most distinct cancelled
+invoices?” This assumes a cancellation number starts with an uppercase C
+followed by digits. Check that convention before using the result.
+
 ### See what GAIA is checking
 
 Ask “What’s on my desktop?” for a fresh list of open app windows on each

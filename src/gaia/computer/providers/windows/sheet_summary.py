@@ -479,6 +479,23 @@ def _invoice_set(info, tab, key, counts):
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
 
 
+def _rank_groups(counts, lines, field, term, key, metric):
+    prefix, limit = key.split(":")
+    scope = (
+        "Distinct cancelled invoices by country (assuming C-prefixed invoices)"
+        if metric == "rank_cancellations"
+        else f"Distinct {term} starting with {prefix} by {field}"
+    )
+    if not counts:
+        return f"{scope}. No matching rows."
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0].casefold()))
+    top = ordered[: int(limit)]
+    tied = len(ordered) > len(top) and ordered[len(top)][1] == top[-1][1]
+    entries = ", ".join(f"{group} ({count:,})" for group, count in top)
+    note = " More groups tied at the cutoff." if tied else ""
+    return f"{scope}: {entries}. {lines:,} matching rows across {len(counts):,} groups.{note}"
+
+
 def prefix_extreme(
     provider, info, metric, fields, key, *, tie_id=None, invoice_set=None
 ):
@@ -508,6 +525,8 @@ def prefix_extreme(
     result = scan_columns(
         provider, info, tab, columns, key, metric=metric, tie_rank=rank
     )
+    if metric in ("rank_distinct", "rank_cancellations"):
+        return _rank_groups(*result, field, term, key, metric)
     if metric == "cancelled_units":
         counts, units = result
         current = _invoice_set(info, tab, key, counts)

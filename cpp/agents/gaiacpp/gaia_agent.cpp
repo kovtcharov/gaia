@@ -962,6 +962,24 @@ SheetRow sheetAggregate(const std::string& text) {
     } else return {};
     // Reuse the same document binding regardless of where the user
     // puts the workbook. A second condition must never become filter text.
+    // Rank the whole sheet in one pass. Only accept a complete question,
+    // so an additional filter cannot quietly disappear from the result.
+    static const std::regex topInvoices(
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:(?:which|what) ([1-5]) countries (?:had|have) the most|(?:show me |list )?(?:the )?top ([1-5]) countries by) (?:distinct|unique) cancell?ed invoices[.?!]?$)", std::regex::icase);
+    if (std::regex_match(question, m, topInvoices)) {
+        row.fields = "Country,InvoiceNo";
+        row.key = "C:" + (m[1].matched ? m.str(1) : m.str(2));
+        row.statistic = "rank_cancellations";
+        return row;
+    }
+    static const std::regex topGroups(
+        R"(^(?:please )?(?:show me |list )?(?:the )?top ([1-5]) ([a-z][a-z0-9_]{0,30}) by (?:distinct|unique) ([a-z][a-z0-9_]{0,30}) (?:starting|beginning) with ([a-z][a-z0-9_-]{0,30})[.?!]?$)", std::regex::icase);
+    if (std::regex_match(question, m, topGroups)) {
+        row.fields = m.str(2) + "," + m.str(3);
+        row.key = m.str(4) + ":" + m.str(1);
+        row.statistic = "rank_distinct";
+        return row;
+    }
     static const std::regex distinctFiltered(
         R"(^(?:(?:can|could|would) you )?(?:please )?(?:count|how many) (?:distinct|unique|different) ([a-z][a-z0-9_]{0,30}) (?:starting|beginning) with ([a-z][a-z0-9_-]{0,30}) where ([a-z][a-z0-9_]{0,30}) (?:is|equals) ([a-z][a-z -]{0,29}[a-z])[.?]?$)",
         std::regex::icase);
