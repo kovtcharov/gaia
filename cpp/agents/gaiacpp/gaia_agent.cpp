@@ -3037,7 +3037,24 @@ std::string runningAppName(const std::string& request) {
         std::regex::icase);
     std::smatch match;
     const auto text = detail::trim(request);
-    return std::regex_match(text, match, question) ? match[1].str() : std::string{};
+    if (std::regex_match(text, match, question)) return match[1].str();
+
+    // Unknown products can be named explicitly, including mixed-case brands
+    // and desktop shortcuts with punctuation. Don't turn a generic process,
+    // service, or job question into a desktop request.
+    static const std::regex named(
+        R"app(^(?:please +)?(?:is +|(?:can you +)?check (?:if |whether )+)(?:the )?(app )?("?)([a-z0-9][a-z0-9.+_-]{0,39}(?: [a-z0-9][a-z0-9.+_-]{0,29}){0,5}?)\2( app)? (?:currently )?running( on (?:my|this) (?:pc|computer|desktop))?(?: right now)?[?.!]?$)app",
+        std::regex::icase);
+    if (!std::regex_match(text, match, named)) return {};
+    const auto name = match[3].str();
+    static const std::regex mixed(
+        R"(\b(?:and|or|then|also|server|service|job|task|script|process|test|tests|workflow|build|pipeline|daemon|download|install|update)\b)",
+        std::regex::icase);
+    static const std::regex brand(R"([a-z][A-Z]|\+\+)");
+    if (std::regex_search(name, mixed) || name.size() > 64) return {};
+    if (!match[1].matched && match[2].length() == 0 && !match[4].matched && !match[5].matched &&
+        !std::regex_search(name, brand)) return {};
+    return name;
 }
 
 // Only standalone layout questions. A named window, a file or a follow-up
@@ -5626,7 +5643,8 @@ std::string GaiaAgent::getSystemPrompt() const {
         if (const auto app = standaloneLaunch(request); !app.empty() && !options_.scheduledDesktop)
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app once with operation open and query " + app + ". Stop on error.";
-        if (!runningAppName(request).empty())
+        // The product-name hint uses the user's original capitalization.
+        if (!runningAppName(turnRequest()).empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app find once for the requested app. Report only verified running status. "
                    "A missing or ambiguous match is inconclusive.";
@@ -8148,18 +8166,27 @@ std::string GaiaAgent::completedToolAnswer() const {
         auto page = json::parse(last.output, nullptr, false);
         const auto unknown = "I couldn't verify whether " + name + " is running.";
         if (!page.is_object() || page.contains("error") || page.contains("note") ||
-            page["total"] != 1 || !page["results"].is_array() || page["results"].size() != 1)
-            return unknown;
-        auto& row = page["results"][0];
-        if (!row.is_object() || row.contains("note") || !row["name"].is_string() ||
-            detail::lowerAscii(row["name"].get<std::string>()) != detail::lowerAscii(name) ||
-            !row["properties"].is_object() || !row["properties"]["running"].is_boolean())
-            return unknown;
-        const auto app = row["name"].get<std::string>();
-        if (row["properties"]["running"] == true && row["properties"]["windows"] == 0)
+            !page["results"].is_array() || !page["total"].is_number_unsigned() ||
+            page["total"] != page["results"].size()) return unknown;
+        // A search for Media Player can also return Windows Media Player Legacy.
+        // Resolve only a unique exact display name on a complete page.
+        const json* exact = nullptr;
+        for (const auto& row : page["results"]) {
+            if (!row.is_object() || !row.contains("name") || !row.at("name").is_string()) return unknown;
+            if (detail::lowerAscii(row.at("name").get<std::string>()) != detail::lowerAscii(name)) continue;
+            if (exact || row.contains("note")) return unknown;
+            exact = &row;
+        }
+        if (!exact || !exact->contains("properties")) return unknown;
+        const auto& props = exact->at("properties");
+        if (!props.is_object() || !props.contains("running") || !props.at("running").is_boolean()) return unknown;
+        const auto app = exact->at("name").get<std::string>();
+        const bool running = props.at("running").get<bool>();
+        if (props.contains("windows") && (!props.at("windows").is_number_unsigned() ||
+            (!running && props.at("windows") != 0))) return unknown;
+        if (running && props.contains("windows") && props.at("windows") == 0)
             return "Yes, " + app + " is running, but I don't see an open window.";
-        return row["properties"]["running"] == true ? "Yes, " + app + " is running."
-                                                    : "No, " + app + " isn't running.";
+        return running ? "Yes, " + app + " is running." : "No, " + app + " isn't running.";
     }
     if (last.args.value("operation", "") == "scroll") {
         const auto& direction = wheelDirection_;
