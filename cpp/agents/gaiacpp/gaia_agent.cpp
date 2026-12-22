@@ -1413,9 +1413,12 @@ SheetRow sheetRow(const std::string& request) {
         R"(\b(then|open|type|enter|send|write|edit|delete|save|paste|close|password|token|secret|upload|run|click|press|change|select|row|rows|export|copy|switch|move|sort|go|navigate)\b)", std::regex::icase);
     std::smatch m;
     const auto text = detail::trim(request);
-    static const std::regex question(
-        R"(^(?:what are|what is|what's|show me|tell me) ([a-z0-9_ ,'-]{1,110}) (?:in|on|for) row ([1-9][0-9]{0,6}) (?:of|in) ([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc)[.?!]?$)",
-        std::regex::icase);
+    // The user can name the open workbook before or after the row question.
+    static const std::string book = R"(([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc))";
+    static const std::string ask = R"((?:what are|what is|what's|show me|tell me) ([a-z0-9_ ,'-]{1,110}) (?:in|on|for) row ([1-9][0-9]{0,6}))";
+    static const std::regex question("^" + ask + " (?:of|in) " + book + "[.?!]?$", std::regex::icase);
+    static const std::regex bookFirst("^(?:please )?in (?:the (?:open )?)?" + book + ", +(?:please )?" +
+                                      ask + "[.?!]?$", std::regex::icase);
     // Calc computes over the selected column. Only accept a literal heading
     // from the request, never a model-supplied range or spreadsheet formula.
     if (const auto aggregate = sheetAggregate(text); !aggregate.app.empty()) return aggregate;
@@ -1472,6 +1475,10 @@ SheetRow sheetRow(const std::string& request) {
             std::regex::icase);
         return std::regex_search(std::regex_replace(fields, typeSuffix, "$1"), mixed);
     };
+    if (std::regex_match(text, m, bookFirst)) {
+        if (std::stoi(m.str(4)) > 1048576 || mixedRowFields(m.str(3))) return {};
+        return {m.str(2), m.str(1), m.str(4), m.str(3)};
+    }
     if (std::regex_match(text, m, question)) {
         if (std::stoi(m.str(2)) > 1048576 || mixedRowFields(m.str(1))) return {};
         return {m.str(4), m.str(3), m.str(2), m.str(1)};
