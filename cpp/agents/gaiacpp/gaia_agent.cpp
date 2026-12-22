@@ -1813,6 +1813,11 @@ VisualOutcome visualOutcome(const std::string& request) {
     return {app, m.str(2), m.str(3)};
 }
 
+// Without an explicit "tool", restrict shorthand to familiar editing actions.
+// Keep ambiguous app names such as Zoom on the ordinary app-switch path.
+constexpr const char* kEditingTools =
+    "rotate|scale|move|transform|select box|pan|crop|eraser|pencil|brush|eyedropper|annotate|measure";
+
 // One named image target. Leave mixed instructions and workflows unrestricted.
 // Only bind an explicit single click. Compound and inspection requests
 // stay on the ordinary discovery path.
@@ -1849,7 +1854,16 @@ std::pair<std::string, std::string> regionalIcon(const std::string& request) {
     const bool hasPurpose = std::regex_match(text, reason, purpose) &&
                             !std::regex_search(reason[2].first, reason[2].second, mixed);
     const auto selection = hasPurpose ? reason.str(1) : text;
+    // Switching to an existing window and selecting one tool is a single
+    // verified selection. Launching an app remains a separate operation.
+    static const std::string switchApp = lead + "switch (?:back )?to " + app + ",? (?:and|then) ";
+    static const std::regex switchTool(switchApp + choose + "[.?!]?$", std::regex::icase);
+    static const std::regex switchShort(
+        switchApp + "(?:choose|select|pick|activate) (?:the )?(" + kEditingTools + ")[.?!]?$",
+        std::regex::icase);
     const bool scoped = std::regex_match(selection, m, toolLast) ||
+                        std::regex_match(selection, m, switchTool) ||
+                        std::regex_match(selection, m, switchShort) ||
                         (hasPurpose && std::regex_match(selection, m, shorthand));
     if (scoped || std::regex_match(selection, m, toolFirst)) {
         auto program = m.str(scoped ? 1 : 2);
@@ -1890,7 +1904,8 @@ std::string paletteContinuation(const std::string& request, const std::vector<Me
         // A bare app name after "switch to" must remain an app switch.
         // Infer an omitted "tool" only for editing actions in a verified palette.
         static const std::regex editing(
-            R"(^(?:now,? |then |and )?(?:(?:can|could|would) you )?(?:please )?switch to (?:the )?(rotate|scale|move|transform|select box|pan|crop|eraser|pencil|brush|eyedropper|annotate|measure)[.?!]?$)",
+            std::string("^(?:now,? |then |and )?(?:(?:can|could|would) you )?(?:please )?switch to (?:the )?(") +
+            kEditingTools + ")[.?!]?$",
             std::regex::icase);
         std::smatch m;
         std::string scoped;
@@ -1986,7 +2001,7 @@ std::string screenshotIcon(const std::string& request) {
     if (request.size() > 160) return {};
     const auto text = detail::lowerAscii(detail::trim(request));
     if (text.find(" icon") == std::string::npos && text.find(" tool") == std::string::npos &&
-        text.find("switch to ") == std::string::npos) return {};
+        text.find("switch to ") == std::string::npos && text.find("switch back to ") == std::string::npos) return {};
     if (const auto region = regionalIcon(request); !region.first.empty()) return region.second;
     static const std::regex single(
         R"(^(?:please )?use (?:the )?(clock|calculator|slack|paint|notepad|claude|chrome|[a-z0-9-]+(?: [a-z0-9-]+)? window)(?: window)? (?:image|screenshot) to find (?:the )?([a-z0-9 -]{1,48}) icon and click it once[.!]?$)");

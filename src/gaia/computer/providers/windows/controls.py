@@ -3747,6 +3747,21 @@ class ControlProvider(Provider):
             auto = query.startswith("tool palette ")
             if auto and not approved:
                 return None
+            if auto:
+                # A requested selection also needs to surface its window when
+                # the tool is already active and no physical click is needed.
+                check_input = self.input_guard.watch()
+                if self.win.foreground() != info.hwnd:
+                    check_owner()
+                    if not self.focus_window(
+                        info.hwnd, check_input, activation_only=True
+                    ):
+                        raise Refused(
+                            "Could not bring the requested tool window to the front."
+                        )
+                    check_input()
+                    check_owner()
+                    frame, origin, check_owner = self._capture_window(info)
             requested = query
             # A cold vision read can outlast an entire window transition.
             # Recheck ownership and the predicted crop before offering a
@@ -3825,6 +3840,11 @@ class ControlProvider(Provider):
                     selected = not needs_tooltip or bool(
                         icons.tooltip_heading(fresh, position, rect, query)
                     )
+            if auto:
+                check_input()
+                check_owner()
+                if self.win.foreground() != info.hwnd:
+                    raise Refused("The tool window lost focus. Did not click.")
             return Identity(
                 name=query,
                 rect=rect,
