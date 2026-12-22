@@ -4003,18 +4003,21 @@ void GaiaAgent::registerTools() {
             auto& pipe = worker->pipe;
             // Negotiate with the worker. An older worker never receives
             // a notification and keeps its short per-action preview.
-            auto dispatchApp = [&](json request) -> json {
+            auto dispatchApp = [&](json request, bool namedIcon = false) -> json {
                 // A pipe can own a launched app's process tree or hold control
-                // handles needed by the next turn. Only self-contained reads
-                // and named sheet operations reacquire everything on each call.
+                // handles needed by the next turn. Named icon clicks resolve
+                // the window and consume their fresh reference in this call.
                 // Once pinned, even a later safe request must leave it pinned.
                 if (worker->disposable) {
                     const auto query = request.value("query", "");
                     const bool windowRead = query.rfind("window ", 0) == 0 &&
                                             query.find(" | visual question ") != std::string::npos;
-                    worker->disposable = request.value("operation", "") == "controls" &&
-                        (request.contains("_sheet_row") || request.contains("_primary_screen") ||
-                         query.rfind("visual question ", 0) == 0 || windowRead);
+                    const auto op = request.value("operation", "");
+                    worker->disposable =
+                        (namedIcon && (op == "controls" || op == "click")) ||
+                        (op == "controls" &&
+                         (request.contains("_sheet_row") || request.contains("_primary_screen") ||
+                          query.rfind("visual question ", 0) == 0 || windowRead));
                 }
                 request["_hold_pointer"] = true;
                 auto response = pipe->sendRequest("app.dispatch", request);
@@ -4203,6 +4206,7 @@ void GaiaAgent::registerTools() {
                      args.at("operation") == "compose_slide" || isFareComparison(args.at("operation")) ||
                      args.at("operation") == "settings_search") && desktopLookup_ && !options_.scheduledDesktop &&
                     !args.contains("control")) {
+                    bool namedIcon = false;
                     auto dispatch = [&](json step) -> json {
                         if (isCancelled() || (unattendedCheck_ && unattendedCheck_()))
                             return {{"status", "error"}, {"error", "Stopped before navigation input."}};
@@ -4218,7 +4222,7 @@ void GaiaAgent::registerTools() {
                                 step["_toolbar"] = true;
                         }
                         step["_turn"] = params.at("_turn");
-                        return dispatchApp(step);
+                        return dispatchApp(step, namedIcon);
                     };
                     if (isFareComparison(args.at("operation"))) {
                         json step = args;
@@ -4256,10 +4260,11 @@ void GaiaAgent::registerTools() {
                                                  clockVisibility(turnRequest()).expected);
                         return clickNamedTab(app, tab, dispatch, tabObservation(turnRequest()).expected);
                     }
-                    if (const auto target = screenshotClickApp(imageRequest()); !target.empty())
+                    if (const auto target = screenshotClickApp(imageRequest()); !target.empty()) {
+                        namedIcon = !screenshotIcon(imageRequest()).empty();
                         return clickWindowLabel(target, screenshotClickLabel(imageRequest()), dispatch,
-                                                !screenshotIcon(imageRequest()).empty(),
-                                                checkboxRequest(turnRequest()).expected);
+                                                namedIcon, checkboxRequest(turnRequest()).expected);
+                    }
                 }
                 if (args.at("operation") == "calculate") {
                     const auto request = detail::lowerAscii(turnRequest());
