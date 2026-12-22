@@ -9071,7 +9071,9 @@ TEST_F(GaiacppSidecar, DesktopLookupUnderscoredSpreadsheetRowUsesOneBoundOperati
     size_t expectedCalls = 0;
     for (const auto* question : {
         "What is the complaint_type in row 100001 of City Services.xlsx in LibreOffice Calc?",
-        "What are the facility type, complaint type and agency in row 100001 of City Services.xlsx in Calc?"
+        "What are the facility type, complaint type and agency in row 100001 of City Services.xlsx in Calc?",
+        "In City Services.xlsx in LibreOffice Calc, what's the status, closed date, incident zip and descriptor for row 100001?",
+        "In the open City Services.xlsx in Calc, show me complaint type and agency on row 100001."
     }) {
         const auto session = "column-navigation-" + std::to_string(expectedCalls);
         const json opts = {{"surface", "agent_ui"}, {"session_id", session}, {"model", "Qwen4-35B-A3B-GGUF"}};
