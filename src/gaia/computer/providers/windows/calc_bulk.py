@@ -98,6 +98,42 @@ def _prefix_blocks(tab, column, index, last):
     return blocks
 
 
+def count_blanks(indices, last, read):
+    """Count empty cells from complete, ordered column blocks."""
+    if len(indices) not in (1, 2):
+        raise ComputerError("Expected one column and an optional grouping.")
+    groups = Counter()
+    missing = 0
+    # Sparse prefix scans omit empty cells, precisely what we need here.
+    for start, end in _blocks(last):
+        labels = None
+        for offset, (value,) in enumerate(read(indices[0], start, end)):
+            if type(value) in (int, float):
+                continue
+            if not isinstance(value, str):
+                raise ComputerError("Unreadable spreadsheet cell.")
+            if value.strip():
+                continue
+            missing += 1
+            if len(indices) == 1:
+                continue
+            # Fetch group labels only for blocks containing missing data.
+            if labels is None:
+                labels = read(indices[1], start, end)
+            label = labels[offset][0]
+            if (
+                not isinstance(label, str)
+                or not label.strip()
+                or not label.isprintable()
+                or len(label) > 60
+            ):
+                raise ComputerError("Cannot verify a group label for a blank cell.")
+            groups[label.strip()] += 1
+            if len(groups) > 10000:
+                raise ComputerError("Too many distinct groups to verify.")
+    return (missing, last, groups) if len(indices) == 2 else (missing, last)
+
+
 def _read(
     tab,
     columns,
@@ -135,39 +171,9 @@ def _read(
 
     verify()
     if metric == "blank_count":
-        if len(indices) not in (1, 2):
-            raise ComputerError("Expected one column and an optional grouping.")
-        groups = Counter()
-        missing = 0
-        # Sparse prefix scans omit empty cells, precisely what we need here.
-        for start, end in _blocks(last):
-            labels = None
-            for offset, (value,) in enumerate(read(indices[0], start, end)):
-                if type(value) in (int, float):
-                    continue
-                if not isinstance(value, str):
-                    raise ComputerError("Unreadable spreadsheet cell.")
-                if value.strip():
-                    continue
-                missing += 1
-                if len(indices) == 1:
-                    continue
-                # Fetch group labels only for blocks containing missing data.
-                if labels is None:
-                    labels = read(indices[1], start, end)
-                label = labels[offset][0]
-                if (
-                    not isinstance(label, str)
-                    or not label.strip()
-                    or not label.isprintable()
-                    or len(label) > 60
-                ):
-                    raise ComputerError("Cannot verify a group label for a blank cell.")
-                groups[label.strip()] += 1
-                if len(groups) > 10000:
-                    raise ComputerError("Too many distinct groups to verify.")
+        result = count_blanks(indices, last, read)
         verify()
-        return (missing, last, groups) if len(indices) == 2 else (missing, last)
+        return result
     counts = Counter()
     country = ""
     ranked = metric in ("rank_distinct", "rank_cancellations")
