@@ -547,6 +547,60 @@ def _paged_matches(fetch, column, key, sheet_name):
     raise ComputerError("Too many spreadsheet matches to verify.")
 
 
+def _dialogs(provider, info, title):
+    win = provider.win
+    return [
+        w
+        for w in win.top_windows(process_id=info.pid)
+        if win.user32.GetWindow(w, 4) == info.hwnd
+        and win.class_name(w) == "SALSUBFRAME"
+        and provider._window_info(w).title == title
+    ]
+
+
+def _await_results(provider, info, sent):
+    """Find All can leave the new results behind the focused workbook."""
+    win = provider.win
+    until = time.monotonic() + 10
+
+    def check():
+        provider.input_guard.check_since(sent)
+        if provider._target_now(info.app) != info:
+            raise Refused("The workbook changed during search.")
+
+    while time.monotonic() < until:
+        time.sleep(0.12)
+        check()
+        front = win.foreground()
+        results = _dialogs(provider, info, "Search Results")
+        if not results:
+            if front == info.hwnd:
+                continue
+            # Calc can focus its dialog before it is visible to EnumWindows.
+            # Wait only for that workbook's child, never for a foreign window.
+            if (
+                front
+                and win.user32.GetWindow(front, 4) == info.hwnd
+                and win.class_name(front) == "SALSUBFRAME"
+                and win.pid(front) == info.pid
+            ):
+                continue
+        if len(results) != 1 or front not in (info.hwnd, results[0]):
+            raise Refused("The spreadsheet results lost focus.")
+        dialog = results[0]
+        if front == info.hwnd:
+            # Do not send input to activate a dialog or change the takeover marker.
+            check()
+            if win.foreground() == info.hwnd:
+                if not provider.focus_window(dialog, check, native_only=True):
+                    raise Refused("The spreadsheet results lost focus.")
+        check()
+        if win.foreground() != dialog:
+            raise Refused("The spreadsheet results lost focus.")
+        return dialog
+    raise ComputerError("Calc did not show verified search results.")
+
+
 def _range_results(provider, info, column, first, key):
     """Search a verified Calc selection with the non-modal Find and Replace dialog."""
     win, guard = provider.win, provider.input_guard
@@ -560,13 +614,7 @@ def _range_results(provider, info, column, first, key):
     address = f"{column}{first}:{column}1048576"
 
     def dialogs(title):
-        return [
-            w
-            for w in win.top_windows(process_id=info.pid)
-            if win.user32.GetWindow(w, 4) == hwnd
-            and win.class_name(w) == "SALSUBFRAME"
-            and provider._window_info(w).title == title
-        ]
+        return _dialogs(provider, info, title)
 
     if dialogs("Search Results") or dialogs("Find and Replace"):
         raise Refused("Close existing spreadsheet search dialogs first.")
@@ -680,6 +728,8 @@ def _find_rows(
     win, guard = provider.win, provider.input_guard
     hwnd = info.hwnd
     _, check = guard.checkpoint()
+    if _dialogs(provider, info, "Search Results"):
+        raise Refused("Close existing spreadsheet search dialogs first.")
     _open_find(provider, info, check)
     check = guard.watch()
     time.sleep(0.2)
@@ -725,15 +775,7 @@ def _find_rows(
     if sent is None:
         raise Refused("Cannot confirm Find All.")
     guard.note_click(sent)
-    until = time.monotonic() + 10
-    while time.monotonic() < until:
-        time.sleep(0.12)
-        guard.check_since(sent)
-        dialog = win.foreground()
-        if dialog != hwnd:
-            break
-    else:
-        raise ComputerError("Calc did not show verified search results.")
+    dialog = _await_results(provider, info, sent)
 
     def owned():
         guard.check_since(sent)
@@ -817,7 +859,14 @@ def navigate(
                 or not isinstance(key, str)
                 or (
                     not prefix
-                    and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{1,31}", key)
+                    and not re.fullmatch(
+                        (
+                            r"[A-Za-z0-9][A-Za-z0-9_ -]{0,30}[A-Za-z0-9_-]"
+                            if statistic == "most_rows"
+                            else r"[A-Za-z0-9][A-Za-z0-9_-]{1,31}"
+                        ),
+                        key,
+                    )
                 )
             )
         )

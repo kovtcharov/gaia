@@ -256,6 +256,8 @@ void expectSingleTerminal(const std::vector<json>& events, const std::string& ty
 
 class GaiacppSidecar : public ::testing::Test {
 protected:
+    void checkSheetFailure(const std::string& task, const std::string& error, const std::string& expected);
+
     struct Hold {
         std::promise<void> promise;
         bool released = false;
@@ -8300,16 +8302,16 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetPrefixMinimum) {
     EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
 }
 
-TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetBlockedFocus) {
+void GaiacppSidecar::checkSheetFailure(const std::string& task, const std::string& error, const std::string& expected) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
-        {"FAKE_GAIA_DESKTOP_REPLY", R"({"status":"error","error":"Could not focus the spreadsheet."})"}
+        {"FAKE_GAIA_DESKTOP_REPLY", json({{"status", "error"}, {"error", error}}).dump()}
     }));
     const json opts = {{"surface", "agent_ui"}, {"session_id", "key-navigation"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
     mock().pushResponse(answerReply("Unexpected additional model call."));
     Turn run(port_, queryBody("key-navigation",
-        "In LibreOffice Calc, look up case_id C472 in Work.xlsx. What are the department, status and priority?", opts));
+        task, opts));
     auto card = run.waitType("needs_confirmation");
     ASSERT_TRUE(card) << run.describe();
     auto decision = decideFor("key-navigation", "allow", (*card)["confirm_id"].get<std::string>());
@@ -8317,11 +8319,26 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetBlockedFocus) {
     ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
     auto final = run.waitType("final");
     ASSERT_TRUE(final);
-    EXPECT_NE(final->value("answer", "").find("open dialog"), std::string::npos) << run.describe();
+    EXPECT_NE(final->value("answer", "").find(expected), std::string::npos) << run.describe();
     const auto calls = modelRequests();
     ASSERT_EQ(calls.size(), 1u);
     EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
     EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetBlockedFocus) {
+    checkSheetFailure("In LibreOffice Calc, look up case_id C472 in Work.xlsx. What are the department, status and priority?",
+                      "Could not focus the spreadsheet.", "open dialog");
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetUnboundProfile) {
+    checkSheetFailure("In Cases.xlsx in Calc, which team has the most cases with status \"In Progress\"?",
+                      "Calc automation cannot identify this workbook window.", "LibreOffice profile");
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetMissingResults) {
+    checkSheetFailure("In Cases.xlsx in Calc, which team has the most cases with status Closed?",
+                      "Calc did not show verified search results.", "Search Results dialog");
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetSummaryUsesOnlyRequestedStatistic) {

@@ -993,10 +993,11 @@ SheetRow sheetRow(const std::string& request) {
     if (const auto total = sheetTotal(text); !total.app.empty()) return total;
     // A whole-sheet comparison cannot be answered from a visible crop.
     static const std::regex grouped(
-        R"(^(?:please )?(?:look at|check|in) (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc)[.,] +which ([a-z][a-z0-9_]{0,30}) has the most (?:rows|records|requests|tickets|orders|entries|cases) (?:with|where) ([a-z][a-z0-9_]{0,30}) (?:is |equals )?([a-z0-9][a-z0-9_-]{1,31})(?: (?:across|in) the (?:entire|whole) sheet)?(?:,? and how many)?[?.]?(?: leave the sheet (?:alone|unchanged)[.!]?)?$)",
+        R"group(^(?:please )?(?:look at|check|in) (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc)[.,] +which ([a-z][a-z0-9_]{0,30}) has the most (?:rows|records|requests|tickets|orders|entries|cases) (?:with|where) ([a-z][a-z0-9_]{0,30}) (?:is |equals )?(?:([a-z0-9][a-z0-9_-]{1,31})|"([a-z0-9][a-z0-9_ -]{0,30}[a-z0-9_-])")(?: (?:across|in) the (?:entire|whole) sheet)?(?:,? and how many)?[?.]?(?: leave the sheet (?:alone|unchanged)[.!]?)?$)group",
         std::regex::icase);
     if (std::regex_match(text, m, grouped))
-        return {m.str(2), m.str(1), "", m.str(3) + "," + m.str(4), m.str(5), "most_rows"};
+        return {m.str(2), m.str(1), "", m.str(3) + "," + m.str(4),
+                m[5].matched ? m.str(5) : m.str(6), "most_rows"};
     static const std::regex prefixExtreme(
         R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:find|show me|what is|what's) (?:the )?(lowest|minimum|highest|maximum) ([a-z][a-z0-9_]{0,30}) where ([a-z][a-z0-9_]{0,30}) (?:starts|begins) with ([a-z][a-z0-9_-]{0,30}) in ([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))[.?!]?$)",
         std::regex::icase);
@@ -5494,6 +5495,12 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "I couldn't identify one visible window with that title. Which window should I use?";
     if (error == "Could not focus the spreadsheet." && !sheetRow(sheetRequest()).app.empty())
         return "I couldn't bring the spreadsheet into focus. Check Calc for an open dialog, then try again.";
+    if (error == "Calc automation cannot identify this workbook window." &&
+        !sheetRow(sheetRequest()).app.empty())
+        return "I couldn't connect Calc's sheet reader to this window. Try opening the workbook in your main LibreOffice profile.";
+    if (error == "Calc did not show verified search results." &&
+        !sheetRow(sheetRequest()).app.empty())
+        return "I couldn't verify Calc's search results. Close any Search Results dialog and try again.";
     if (!sheetTie_.empty() && error == "The tied rows changed.")
         return "The sheet or tied rows changed. Please repeat the original comparison.";
     if (sheetRow(sheetRequest()).statistic == "most_rows" && !desktopInputError(error) &&
@@ -5508,8 +5515,6 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     if (!sheetRow(sheetRequest()).statistic.empty() && !desktopInputError(error) &&
         error != kWindowsPromptBlocked && !result.contains("hint"))
         return "I couldn't verify the column summary against the matching rows in Calc. Check the selection and status bar.";
-    if (!sheetRow(sheetRequest()).key.empty() && error == "Calc did not show verified search results.")
-        return "Calc did not show a results list. I couldn't confirm a match for that identifier.";
     if (!sheetRow(sheetRequest()).app.empty() && !desktopInputError(error) &&
         error != kWindowsPromptBlocked && !result.contains("hint"))
         return "I couldn't verify the requested spreadsheet row. Check the workbook and its address field.";
