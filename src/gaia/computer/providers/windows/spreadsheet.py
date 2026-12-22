@@ -857,6 +857,7 @@ def navigate(
     *,
     tie_id=None,
     invoice_set=None,
+    filter_state=None,
 ):
     from . import icons
 
@@ -882,7 +883,7 @@ def navigate(
             raise Refused("Choose an editable workbook in Calc.")
         if not provider.focus_window(info.hwnd, provider.input_guard.begin()):
             raise Refused("Could not focus the spreadsheet.")
-        return filter_rows(provider, info, fields, key)
+        return filter_rows(provider, info, fields, key, prior_state=filter_state)
 
     prefix = statistic in (
         "prefix_min",
