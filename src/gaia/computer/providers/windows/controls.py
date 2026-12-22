@@ -274,6 +274,7 @@ class Identity:
     visual: bool = False
     standalone: bool = False
     icon_pixels: bytes = field(default=b"", repr=False)
+    toolbar_group: tuple = ()
     # Physical screen origin and pixel dimensions of the captured window.
     visual_frame: tuple[int, ...] = ()
     dismissible: bool = False
@@ -895,6 +896,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.rect,
             ident.standalone,
             ident.icon_pixels,
+            ident.toolbar_group,
             ident.visual_frame,
             ident.visual_peer,
             ident.object_digest,
@@ -3894,7 +3896,22 @@ class ControlProvider(Provider):
         return rows
 
     def _visual_list(self, info, words, *, icon=False, menu=False):
-        ident = self._visual_match(info, " ".join(words), icon=icon, menu=menu)
+        query = " ".join(words)
+        recover = icon and getattr(self, "toolbar_request", None) == query
+        try:
+            ident = self._visual_match(info, query, icon=icon, menu=menu)
+        except ComputerError as exc:
+            if (
+                not recover
+                or str(exc)
+                != "The closer view did not confirm the icon. Did not click."
+            ):
+                raise
+            ident = None
+        if recover and not ident:
+            from . import toolbar
+
+            ident = toolbar.plan(self, info, query)
         if not ident:
             return []
         return self._visual_resource(info, ident)
@@ -4426,6 +4443,11 @@ class ControlProvider(Provider):
             self._check_window(hwnd)
             frame, origin = visual.capture(hwnd)
             live = self._translated_visual(hwnd, ident, (*origin, *frame.size))
+            if ident.toolbar_group:
+                from . import toolbar
+
+                if (*ident.toolbar_group, live.rect) not in toolbar.groups(ui, hwnd):
+                    raise Refused("The toolbar group changed. Did not click.")
             if icons.fingerprint(frame, origin, live.rect) != ident.icon_pixels:
                 raise NotFound(ident.name, "Icon changed or moved. Find it again.")
             return None, live, {"enabled": True}
@@ -5580,6 +5602,10 @@ class ControlProvider(Provider):
         )
         if guard and isinstance(release, int) and not isinstance(release, bool):
             self.input_guard.note_click(release)
+        if ident.toolbar_group:
+            from . import toolbar
+
+            return toolbar.select(self, hwnd, ident, release)
         if slide_text is not None:
             from gaia.computer.providers.windows import impress
 

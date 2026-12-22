@@ -3284,6 +3284,10 @@ void GaiaAgent::registerTools() {
                             if (!check.expected.empty() && step.value("_image_request", false))
                                 step["_expected_label"] = check.expected;
                         }
+                        if (step.at("operation") == "controls" && args.at("operation") == "click" &&
+                            step.value("query", "").find("visual icon top toolbar ") == 0 &&
+                            !regionalIcon(turnRequest()).first.empty())
+                            step["_toolbar"] = true;
                         step["_turn"] = params.at("_turn");
                         return dispatchApp(step);
                     };
@@ -6713,6 +6717,10 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             return "I couldn't identify a single clickable icon. I didn't click.";
         if (reason == "More than one window matches. Choose a single window.")
             return "I couldn't isolate one window. I didn't click. Which window should I use?";
+        if (reason == "Toolbar group opened without a unique matching tool.")
+            return "I opened the toolbar group but couldn't verify the requested icon. I left the group open.";
+        if (reason == "Toolbar selection was not confirmed.")
+            return "I clicked the tool but couldn't verify its selection. I didn't repeat the click.";
         if (reason.find("Icon changed or moved. Find it again.") != std::string::npos)
             return "The icon changed before I could click it. I didn't click.";
         if (reason.find("The window image changed size. Find the target again.") != std::string::npos)
@@ -7221,6 +7229,10 @@ std::string GaiaAgent::completedToolAnswer() const {
                 return "I clicked " + check.target + " in " + target + " and saw " + check.expected + ".";
             }
             if (!screenshotIcon(turnRequest()).empty()) {
+                if (result["toolbar_selected"] == true && result["now"] == "selected" &&
+                    label.find("top toolbar ") == 0 && label.size() > 12)
+                    return "I opened the collapsed toolbar in " + target + " and selected the " +
+                           label.substr(12) + " tool.";
                 auto answer = "I clicked the " + label + " icon in " + target + " once.";
                 if (result["navigation_open"].is_boolean())
                     answer += result["navigation_open"] == true ? " The pane is open." : " The pane is closed.";
