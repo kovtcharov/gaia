@@ -28,7 +28,45 @@ def _row_mask(ranges, column, last):
     return visible
 
 
-def _scan(tab, field, value, check):
+_HIDDEN = "Clear existing filters and hidden rows first."
+
+
+def _active_value(model, area, index):
+    """Only replace one exact text criterion on this entire table."""
+    tables = model.getPropertyValue("UnnamedDatabaseRanges")
+    if not tables.hasByTable(area.Sheet):
+        raise Refused(_HIDDEN)
+    table = tables.getByTable(area.Sheet)
+    bounds = table.getDataArea()
+    if (
+        not table.AutoFilter
+        or bounds.Sheet != area.Sheet
+        or bounds.StartRow != 0
+        or bounds.StartColumn != 0
+        or bounds.EndRow != area.EndRow
+        or bounds.EndColumn != area.EndColumn
+    ):
+        raise Refused(_HIDDEN)
+    desc = table.getFilterDescriptor()
+    fields = desc.getFilterFields3()
+    if (
+        not desc.ContainsHeader
+        or desc.IsCaseSensitive
+        or desc.CopyOutputData
+        or desc.SkipDuplicates
+        or desc.UseRegularExpressions
+        or len(fields) != 1
+        or fields[0].Field != index
+        or fields[0].Operator != 2  # com.sun.star.sheet.FilterOperator2.EQUAL
+    ):
+        raise Refused(_HIDDEN)
+    values = fields[0].Values
+    if len(values) != 1 or values[0].IsNumeric or not values[0].StringValue:
+        raise Refused(_HIDDEN)
+    return values[0].StringValue
+
+
+def _scan(tab, field, value, check, model):
     cursor = tab.createCursor()
     cursor.gotoEndOfUsedArea(False)
     area = cursor.getRangeAddress()
@@ -66,9 +104,18 @@ def _scan(tab, field, value, check):
     expected = _row_mask(matches, column, last)
     if not 0 < sum(expected) < last:
         raise Refused("Choose an exact text value that narrows the table.")
-    if visible != expected and not all(visible):
-        raise Refused("Clear existing filters and hidden rows first.")
-    return tab.getName(), column, expected, visible == expected
+    previous = None
+    if not all(visible):
+        previous = _active_value(model, area, index)
+        if previous.casefold() != value.casefold():
+            search.setSearchString(previous)
+            prior = source.findAll(search)
+            check()
+            if not prior or _row_mask(prior, column, last) != visible:
+                raise Refused(_HIDDEN)
+        elif visible != expected:
+            raise Refused(_HIDDEN)
+    return tab.getName(), column, expected, previous
 
 
 def _header(ui, info, column, field):
@@ -105,7 +152,7 @@ def _header(ui, info, column, field):
     raise Refused("Show the header row and first column in Calc.")
 
 
-def _popup(rows, value):
+def _popup(rows, value, *, replacing=False):
     rows = [
         (i, s)
         for i, s, _ in rows
@@ -142,7 +189,12 @@ def _popup(rows, value):
         and edit.rect[0] <= i.rect[0] < edit.rect[2]
         and edit.rect[3] <= i.rect[1] < ok.rect[1]
     ]
-    if ("Lock", 0) not in options or ("All", 1) not in options:
+    # Calc can keep the old mixed mark even after narrowing to one item.
+    marks = [mark for name, mark in options if name == "All"]
+    locks = [mark for name, mark in options if name == "Lock"]
+    if locks != [0] or not (
+        (marks == [2] and replacing) or (marks == [1] and (value or not replacing))
+    ):
         raise Refused("Unexpected filter selection.")
     if value and [
         (name.casefold(), mark) for name, mark in options if name not in ("Lock", "All")
@@ -190,13 +242,13 @@ def filter_rows(provider, info, field, value):
             end.EndRow,
         ):
             raise Refused("Choose a single table starting at A1.")
-        return _scan(tab, field, value, current)
+        return _scan(tab, field, value, current, controller.getModel())
 
     current()
-    sheet, column, expected, done = provider._com(scan, timeout=25)
+    sheet, column, expected, previous = provider._com(scan, timeout=25)
     current()
     receipt = {"field": field, "visible": sum(expected), "total": len(expected)}
-    if done:
+    if previous and previous.casefold() == value.casefold():
         return receipt
 
     def toolbar(ui):
@@ -218,6 +270,8 @@ def filter_rows(provider, info, field, value):
 
     point = heading()
     if not provider._com(toolbar):
+        if previous:
+            raise Refused(_HIDDEN)
         buttons = [
             r
             for r in provider.find("control", info.app + " AutoFilter")
@@ -248,7 +302,11 @@ def filter_rows(provider, info, field, value):
 
     def popup(text):
         current()
-        return provider._com(lambda ui: _popup(ui.walk(hwnd, listing=True), text))
+        return provider._com(
+            lambda ui: _popup(
+                ui.walk(hwnd, listing=True), text, replacing=bool(previous)
+            )
+        )
 
     def settled(text):
         for delay in (0.08, 0.14, 0.28, 0.45):
@@ -290,7 +348,18 @@ def filter_rows(provider, info, field, value):
     watch = click(ok, lambda: popup(value)[1], root)
     time.sleep(0.2)
     current()
-    if provider._com(scan, timeout=25) != (sheet, column, expected, True):
+    try:
+        name, col, mask, active = provider._com(scan, timeout=25)
+    except UserInterrupted:
+        raise
+    except Refused as exc:
+        # A preflight refusal promises no change. After OK the state is uncertain.
+        raise Refused("Cannot verify the sheet after applying the filter.") from exc
+    if (
+        (name, col, mask) != (sheet, column, expected)
+        or not active
+        or active.casefold() != value.casefold()
+    ):
         raise Refused("Filtered rows did not match the requested column.")
     current()
     return receipt
