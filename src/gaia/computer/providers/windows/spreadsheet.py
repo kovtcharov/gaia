@@ -674,7 +674,9 @@ def _range_results(provider, info, column, first, key):
     return cells, lines
 
 
-def _find_rows(provider, info, key, *, target_column=None, include_sheet=False):
+def _find_rows(
+    provider, info, key, *, target_column=None, include_sheet=False, bulk=False
+):
     win, guard = provider.win, provider.input_guard
     hwnd = info.hwnd
     _, check = guard.checkpoint()
@@ -755,7 +757,16 @@ def _find_rows(provider, info, key, *, target_column=None, include_sheet=False):
     win.dismiss(dialog, owned)
     guard.note_click(guard.sample()[0])
     time.sleep(0.15)
-    if include_sheet and target_column and len(cells) == 3000 and _page_count(lines):
+    total = (
+        _page_count(lines)
+        if include_sheet and target_column and len(cells) == 3000
+        else None
+    )
+    if total:
+        # The dialog lists only 1,000 addresses. For broad comparisons the
+        # caller can instead count the entire live column on this tab.
+        if bulk and total > 4000 and cells[0]:
+            return target_column, None, cells[0]
         return _paged_matches(
             lambda first: _range_results(provider, info, target_column, first, key),
             target_column,

@@ -428,7 +428,7 @@ def _table_rows(provider, info, selection, rows, columns, sheet_name):
     return result
 
 
-def _matching_fields(provider, info, names, key):
+def _matching_fields(provider, info, names, key, *, bulk=False):
     """Bind visible headings to a verified search on the same Calc tab."""
     if not 2 <= len(names) <= 5 or len(set(names)) != len(names):
         raise Refused("Specify distinct spreadsheet headings.")
@@ -444,7 +444,7 @@ def _matching_fields(provider, info, names, key):
         columns[matches[0]] = labels[matches[0]]
     identifier = next(iter(columns))
     _, rows, tab = sheet._find_rows(
-        provider, info, key, target_column=identifier, include_sheet=True
+        provider, info, key, target_column=identifier, include_sheet=True, bulk=bulk
     )
     return columns, identifier, rows, tab
 
@@ -455,9 +455,14 @@ def most_rows(provider, info, fields, key):
 
     group, term = fields.lower().split(",")
     columns, identifier, rows, tab = _matching_fields(
-        provider, info, [term, group], key
+        provider, info, [term, group], key, bulk=True
     )
     category = list(columns)[1]
+    if rows is None:
+        from .calc_bulk import count_groups
+
+        counts = count_groups(provider, info, tab, columns, key)
+        return _leaders(columns, counts, key)
     selected = sheet._jump(provider, info, "A" + rows[0], reselect=True)
     records = _table_rows(provider, info, selected, rows, columns, tab)
     counts = Counter()
@@ -473,13 +478,21 @@ def most_rows(provider, info, fields, key):
         counts[value] += 1
     if not counts or len(records) != len(rows):
         raise ComputerError("Incomplete spreadsheet results.")
+    return _leaders(columns, counts, key)
+
+
+def _leaders(columns, counts, key):
+    identifier = next(iter(columns))
     highest = max(counts.values())
     leaders = sorted(name for name, count in counts.items() if count == highest)
-    suffix = " each" if len(leaders) > 1 else ""
-    return (
-        f"{columns[category]}: {', '.join(leaders)} \u2014 {highest}{suffix} "
-        f"of {len(rows)} rows with {columns[identifier]} {key}."
+    total = sum(counts.values())
+    scope = (
+        f"{total:,} {'row' if total == 1 else 'rows'} with {columns[identifier]} {key}"
     )
+    if len(leaders) == 1:
+        return f"{leaders[0]} leads with {highest:,} of {scope}."
+    names = ", ".join(leaders[:-1]) + " and " + leaders[-1]
+    return f"{names} tie for first with {highest:,} each out of {scope}."
 
 
 def lookup_fields(provider, info, fields, key):
