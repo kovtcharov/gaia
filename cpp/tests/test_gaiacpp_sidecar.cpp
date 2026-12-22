@@ -9109,7 +9109,7 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetNamedHeader) {
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFilterUsesExactRequestedValue) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
-        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"statistic":"filter_rows","field":"Team","key":"West","visible":5,"total":20})"}
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"statistic":"filter_rows","field":"Team","key":"West","visible":9495,"total":1000000})"}
     }));
     for (const std::string value : {"West", "East"}) {
         const auto id = "filter-" + value;
@@ -9126,10 +9126,31 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFilterUsesExactRequestedVal
         auto final = run.waitType("final");
         ASSERT_TRUE(final);
         EXPECT_EQ(final->value("answer", ""), value == "West" ?
-            "Team filtered to West. 5 of 20 rows are visible. I left the workbook open without saving." :
+            "Team filtered to West. 9,495 of 1,000,000 rows are visible. I left the workbook open without saving." :
             "I couldn't verify the filtered rows.");
     }
     EXPECT_EQ(modelRequests().size(), 2u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFilterExplainsHiddenRows) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"status":"error","error":"Clear existing filters and hidden rows first."})"}
+    }));
+    const std::string id = "filtered-sheet";
+    const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "filter_rows"}}));
+    Turn run(port_, queryBody(id, "In Retail Check.xlsx in Calc, filter Country to France.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->value("answer", ""),
+        "Some rows are already hidden. I left the sheet unchanged. Clear any filters and unhide the rows in Calc, then try again.");
+    EXPECT_EQ(modelRequests().size(), 1u);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetBlankColumnCount) {
