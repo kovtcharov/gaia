@@ -623,6 +623,116 @@ def _normalized_labels(image):
     return normalized
 
 
+def _dropdown_status(image, origin, query, lines, scaled):
+    """Confirm a multiword value beside a small chevron, never a click target."""
+    count = len(query.split())
+    if count < 2:
+        return None
+    candidates = []
+    for line in lines:
+        for end, (text, arrow) in enumerate(line):
+            if text != "v" or end < count:
+                continue
+            span = line[end - count : end]
+            last = span[-1][1]
+            if not (
+                0 < arrow.height <= 0.75 * last.height
+                and 0 <= arrow.x - last.x - last.width <= last.height
+            ):
+                continue
+            if (
+                end + 1 < len(line)
+                and line[end + 1][1].x - arrow.x - arrow.width < last.height
+            ):
+                continue
+            # Icons can be recognized as punctuation and single stray glyphs.
+            if any(
+                not re.fullmatch(r"v|[A-Za-z]?[^\w\s_]*[_:\-•]+", token)
+                for token, _ in line[: end - count]
+            ):
+                continue
+            candidates.append(span)
+    hit = match(candidates, query, origin, image.size, scaled)
+    if not hit or not hit.standalone:
+        return None
+    left, top, right, bottom = hit.rect
+    zoom = read_small_label(
+        image, origin, (left - 5, top - 5, right + 5, bottom + 5), query
+    )
+    if zoom and all(abs(a - b) <= 2 for a, b in zip(hit.rect, zoom.rect)):
+        return hit
+    return None
+
+
+def _tab_strip(image, origin, hit, lines, scaled):
+    """Corroborate a merged OCR line only inside a visibly segmented tab strip."""
+    x, y = origin
+    l, t, r, b = hit.rect
+    height = b - t
+    if not 8 <= height <= 36 or b - y > min(140, image.height // 4):
+        return False
+    sx, sy = image.width / scaled[0], image.height / scaled[1]
+    words = sorted(
+        (box.x * sx, (box.x + box.width) * sx)
+        for line in lines
+        for _, box in line
+        if abs((box.y + box.height / 2) * sy - ((t + b) / 2 - y)) <= height / 3
+    )
+    if len(words) < 4:
+        return False
+    groups = []
+    for left, right in words:
+        if groups and left - groups[-1][1] < height:
+            groups[-1] = (groups[-1][0], max(groups[-1][1], right))
+        else:
+            groups.append((left, right))
+    if len(groups) < 4 or any(not 0 <= a < b <= image.width for a, b in groups):
+        return False
+    # Never split adjacent words within one tab or join across a gutter.
+    positions = [
+        i
+        for i, (left, right) in enumerate(groups)
+        if math.floor(left) == l - x and math.ceil(right) == r - x
+    ]
+    if len(positions) != 1:
+        return False
+    i = positions[0]
+    if i == 0 or i == len(groups) - 1:
+        return False
+    left_gap = groups[i][0] - groups[i - 1][1]
+    right_gap = groups[i + 1][0] - groups[i][1]
+    if min(left_gap, right_gap) < 1.2 * height or max(left_gap, right_gap) > 3 * height:
+        return False
+    gray = image.convert("L")
+    # Repeated spacing alone can be a table. Require one neighboring tab
+    # with a distinct fill bounded above and below the text.
+    top, bottom = t - y - 2, b - y + 1
+    if top <= height or bottom + height >= gray.height:
+        return False
+
+    def tone(pair, row):
+        return gray.getpixel((int(sum(pair) / 2), row))
+
+    def raised(pair):
+        fill = tone(pair, top)
+        return (
+            abs(fill - tone(pair, bottom)) <= 6
+            and abs(fill - tone(groups[i], top)) >= 12
+            and abs(fill - tone(pair, top - height)) >= 12
+        )
+
+    if not any(raised(groups[j]) for j in (i - 1, i + 1)):
+        return False
+    # Independent full-frame segmentation must isolate the exact same text.
+    rows, size = _lines(_normalized_labels(gray))
+    other = match(rows, hit.text, origin, image.size, size)
+    return bool(
+        other
+        and other.standalone
+        and all(abs(a - b) <= 2 for a, b in zip(hit.rect, other.rect))
+    )
+
+
 def read(image, origin, query, *, verify=False, whole_line=False, presence_only=False):
     lines, scaled = _lines(image)
     if verify and not any(lines):
@@ -632,6 +742,7 @@ def read(image, origin, query, *, verify=False, whole_line=False, presence_only=
         # Only a complete line can verify the outcome. Preserve all matches
         # for pointer targeting, where ambiguity must still stop the click.
         count = len(query.split())
+        original = lines
         lines = [line for line in lines if len(line) == count]
     if presence_only:
         # A tab may repeat a label in its heading and filter. For a
@@ -646,6 +757,8 @@ def read(image, origin, query, *, verify=False, whole_line=False, presence_only=
         return None
     found = match(lines, query, origin, image.size, scaled)
     if whole_line:
+        if verify and not found:
+            return _dropdown_status(image, origin, query, original, scaled)
         return found
     if found and _choice_pixels(
         image, origin, Label(found.text, found.rect, True), radio=True
@@ -655,7 +768,9 @@ def read(image, origin, query, *, verify=False, whole_line=False, presence_only=
                 return item
         return Label(found.text, found.rect, False)
     if found and not found.standalone:
-        return found
+        if not _tab_strip(image, origin, found, lines, scaled):
+            return found
+        found = Label(found.text, found.rect, True)
     gray = image.convert("L")
     if found is None and max(image.size) <= 2200:
         # Retry only an absent label. Never upgrade a substring into a click.

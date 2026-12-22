@@ -207,3 +207,58 @@ def test_tiny_repeated_corner_requires_a_unique_full_icon_and_a_peer(
     else:
         assert isinstance(failure.value, icons.PartialIcon)
         assert failure.value.rect == (-6, 144, 6, 156)
+
+
+@pytest.mark.parametrize("variant", ["valid", "flat", "close", "shifted", "outside"])
+def test_merged_workspace_strip(monkeypatch, variant):
+    image = frame()
+    if variant != "flat":
+        ImageDraw.Draw(image).rectangle((14, 35, 46, 57), fill="gray")
+    first = line("Start", 26 if variant == "close" else 20, 40)
+    tab = line("Stage", 60, 40)
+    lines = [
+        first + tab,
+        line("Next", 100, 40),
+        line("End", 300 if variant == "outside" else 140, 40),
+    ]
+    hit = visual.match(lines, "Stage", (-30, 20), image.size, image.size)
+    other = line("Stage", 64 if variant == "shifted" else 60, 40)
+    monkeypatch.setattr(visual, "_lines", lambda _: ([other], image.size))
+    assert visual._tab_strip(image, (-30, 20), hit, lines, image.size) == (
+        variant == "valid"
+    )
+
+
+@pytest.mark.parametrize(
+    "prefix, height, offset, valid",
+    [
+        ("E_:", 6, 0, True),
+        ("Not", 6, 0, False),
+        ("•", 12, 0, False),
+        ("•", 6, 5, False),
+    ],
+)
+def test_dropdown_status_only_confirms_with_matching_zoom(
+    monkeypatch, prefix, height, offset, valid
+):
+    image = frame()
+    arrow = line("v", 112)
+    arrow[0][1].height = height
+    row = (
+        line(prefix, 12)
+        + line("Edit", 60)
+        + line("Mode", 85)
+        + arrow
+        + line("View", 155)
+    )
+    monkeypatch.setattr(visual, "_lines", lambda _: ([row], image.size))
+    zoom = Mock(
+        return_value=visual.Label("Edit Mode", (60 + offset, 20, 105, 32), False)
+    )
+    monkeypatch.setattr(visual, "read_small_label", zoom)
+    args = image, (0, 0), "Edit Mode"
+    assert visual.read(*args, whole_line=True) is None
+    assert visual.read(*args, whole_line=True, verify=True, presence_only=True) is None
+    assert not visual.read(*args).standalone
+    zoom.assert_not_called()
+    assert bool(visual.read(*args, whole_line=True, verify=True)) == valid
