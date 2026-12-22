@@ -9496,6 +9496,54 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetQuestionWithWorkbookFirst) 
     EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetBlankFollowUpUsesOnlyVerifiedColumns) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    for (const std::string mode : {"group", "field", "chain", "replace", "mixed", "failed",
+                                   "wrong-id", "other", "same", "topic", "orphan", "bad-chain"}) {
+        auto turn = [&](std::string text, std::string id) {
+            const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
+            const json call = {{"id", id}, {"type", "function"}, {"function", fn}};
+            json result = {{"confirmed", mode != "failed"}, {"key", nullptr}, {"row", ""},
+                           {"statistic", mode == "other" ? "min" : "blank_count"}, {"observation", "3 blanks"}};
+            if (mode == "bad-chain" && id == "a") result["error"] = "Lost focus.";
+            return json::array({
+                {{"role", "user"}, {"content", text}},
+                {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+                {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "wrong-id" ? "x" : id},
+                 {"content", result.dump()}},
+                {{"role", "assistant"}, {"content", "Read Other.xlsx instead."}}
+            });
+        };
+        auto turns = json::array({turn(mode == "orphan" ? "And by Team?" :
+            "In Open Issues.xlsx, count blank Owner cells.", "a")});
+        if (mode == "chain" || mode == "bad-chain" || mode == "replace")
+            turns.push_back(turn("And by Team?", "b"));
+        if (mode == "replace") turns.push_back(turn("What about the Status column?", "c"));
+        if (mode == "topic") turns.push_back(json::array({{{"role", "user"}, {"content", "Thanks"}}}));
+        const json opts = {{"session_id", mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                           {"turns_complete", true}, {"turns", turns}};
+        const bool valid = mode == "group" || mode == "field" || mode == "chain" || mode == "replace";
+        const auto index = modelRequests().size();
+        mock().pushResponse(answerReply("Ready."));
+        if (valid) mock().pushResponse(answerReply("No action taken."));
+        Turn run(port_, queryBody(mode, mode == "mixed" ? "And by Team and export it?" :
+            mode == "same" ? "By owner?" : mode == "field" || mode == "chain" || mode == "bad-chain" ?
+            "What about the Status column?" : "Break it down by Region.", opts));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), index);
+        EXPECT_EQ(requests[index].at("tools").dump().find("go_to_row") != std::string::npos, valid) << mode;
+        if (valid) {
+            const auto prompt = requests[index].at("messages").dump();
+            const auto expected = mode == "group" ? "Owner by Region" : mode == "chain" ? "Status by Team" :
+                                  mode == "replace" ? "Status by Region" : "Status";
+            EXPECT_NE(prompt.find(std::string("In Open Issues.xlsx in Calc, count blank ") + expected),
+                      std::string::npos) << mode;
+            EXPECT_EQ(prompt.find("Other.xlsx"), std::string::npos);
+        }
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetGroupFollowUpBindsConfirmedCount) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
