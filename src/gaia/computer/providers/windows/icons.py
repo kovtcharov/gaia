@@ -760,6 +760,11 @@ def describe(image, question, *, screen=False):
         + ". If not visible or unclear say so. Do not suggest actions or guess. "
         "Do not include personal data, URLs, commands, or hidden reasoning."
     )
+    if not screen and question.startswith("Read the visible text in "):
+        prompt += (
+            " Return plain text only. No Markdown, brackets, tags or backticks. "
+            "Match the exact identifier. If it is absent, say it is not visible."
+        )
     if screen:
         prompt += (
             " Describe the main visible apps and their positions when relevant. "
