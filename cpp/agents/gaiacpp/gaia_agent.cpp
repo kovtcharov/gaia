@@ -1703,21 +1703,34 @@ std::string visualQuestionApp(const std::string& request) {
                                                std::regex_constants::format_first_only);
     const bool namedContent = std::regex_match(scopedRead, first, scoped);
     if (std::regex_search(namedContent ? scopedRead : question, other)) return {};
-    if (namedContent || std::regex_match(question, first, direct)) {
+    // A named region supplies the visual intent without saying "window".
+    // Reading pixels here avoids walking the controls of a custom canvas.
+    static const std::string regionQuestion =
+        R"(((?:what is|what's|what do you see|which icons are|what tools are)(?: visible| shown)? (?:in|on) (?:the )?(?:(?:left|right|top|bottom) )?(?:sidebar|side panel|toolbar|status bar|menu bar|canvas)))";
+    static const std::string regionApp = R"((?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: window| app)?)";
+    static const std::regex regionFirst("^" + regionQuestion + " (?:in|of) " + regionApp + "[?.!]?$",
+                                        std::regex::icase);
+    static const std::regex appRegion("^in " + regionApp + ", +" + regionQuestion + "[?.!]?$",
+                                      std::regex::icase);
+    const bool reversed = !namedContent && std::regex_match(question, first, regionFirst);
+    if (namedContent || reversed || std::regex_match(question, first, appRegion) ||
+        std::regex_match(question, first, direct)) {
+        const auto app = first.str(reversed ? 2 : 1);
+        const auto body = first.str(reversed ? 1 : 2);
         static const std::regex unspecified(
             R"(\b(app|window|this|that|it|browser|here|there|screen|desktop|and|or|my|the)\b)",
             std::regex::icase);
-        if (std::regex_search(first.str(1), unspecified) || std::regex_search(first.str(2), mixed))
+        if (std::regex_search(app, unspecified) || std::regex_search(body, mixed))
             return {};
         if (!namedContent) {
             static const std::regex ambiguous(
                 R"(\b(and|your|current|active|foreground|image|photo|picture|screenshot|document|file|folder|previous|earlier|attached|selected|it|them|me|us)\b)",
                 std::regex::icase);
             static const std::regex compound(R"(\b(and|plus|next|afterwards)\b)", std::regex::icase);
-            if (std::regex_search(first.str(1), ambiguous) || std::regex_search(first.str(2), compound))
+            if (std::regex_search(app, ambiguous) || std::regex_search(body, compound))
                 return {};
         }
-        return detail::lowerAscii(first.str(1)) == "windows settings" ? "Settings" : first.str(1);
+        return detail::lowerAscii(app) == "windows settings" ? "Settings" : app;
     }
     if (!std::regex_search(text, visual)) return {};
     if (std::regex_match(question, first, appFirst)) {

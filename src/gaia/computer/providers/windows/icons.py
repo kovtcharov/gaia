@@ -862,8 +862,11 @@ def _tab_target(image, buttons, description):
     button = buttons[index]
     _reject_duplicate(image, button)
     tile = image.crop(button)
+    # Enlarging a tiny glyph to 224px can make interpolated edges look
+    # like a different symbol. Keep the native crop for color and clicks.
+    side = 96 if max(tile.size) <= 32 else 224
     name = _read_image(
-        tile.resize((224, 224)),
+        tile.resize((side, side)),
         "Describe the symbol in this toolbar button. Give only its color and shape in 2 to 5 words.",
         box=False,
     )
