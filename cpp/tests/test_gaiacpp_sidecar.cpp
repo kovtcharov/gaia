@@ -8645,6 +8645,13 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionScopesContentAcrossEditors) {
     const std::vector<std::pair<std::string, std::string>> cases{
         {"Look at my slide in Impress. Which of the two red dots is closer to the bottom edge? Just tell me, leave the slide alone.", "Impress"},
         {"Inspect the timeline in Video Studio, how many tracks are visible?", "Video Studio"},
+        {"Can you check the handoff I have open in Notepad and tell me who's responsible for S-507 and when it's due?", "Notepad"},
+        {"Read my incident report in Text Editor and tell me when AB-123 closed.", "Text Editor"},
+        {"Please check the timeline I have open in Video Studio. How many tracks are visible?", "Video Studio"},
+        {"Look at the notes in Editor and tell me who owns Q-42 and delete it.", ""},
+        {"Check the notes I have open in Editor and tell me who owns Q-42 then save.", ""},
+        {"Check the handoff in Editor and tell me what to open in Paint.", ""},
+        {"Check the report in the browser and tell me when it is due.", ""},
         {"Look at Blender. Which object is selected in the Outliner?", "Blender"},
         {"Inspect the Video Studio window, how many tracks are visible?", "Video Studio"},
         {"Look at Paint. What is selected? Do not click anything.", "Paint"},
