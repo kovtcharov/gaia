@@ -8857,6 +8857,49 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionChangesOnlyTheNamedAppAfterAVe
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageIconSwitchAfterToolReadUsesLatestVerifiedWindow) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    for (const std::string mode : {"direct", "chain", "tab", "failed", "mismatch", "app", "mixed", "second"}) {
+        json turns = json::array();
+        auto add = [&](std::string text, std::string app, std::string id, bool click = false) {
+            const json args = {{"operation", click ? "click" : "controls"}, {"app", app},
+                               {"query", click ? "visual icon tool palette move" : "visual question"}};
+            const json fn = {{"name", "pc_app"}, {"arguments", args.dump()}};
+            const json call = {{"id", id}, {"type", "function"}, {"function", fn}};
+            json result = {{"source", "local vision"}, {"observation", "Scale"}};
+            if (click) result = {{"confirmed", true}, {"action", "click"}, {"now", "on"}, {"palette_tool", "move"}};
+            if (mode == "failed") result["error"] = "No image.";
+            turns.push_back(json::array({
+                {{"role", "user"}, {"content", text}},
+                {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+                {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "mismatch" ? "wrong" : id},
+                 {"content", result.dump()}},
+                {{"role", "assistant"}, {"content", "Scale"}}
+            }));
+        };
+        add(mode == "tab" ? "Which tab is active in Studio?" : "What tool is active in Studio?", "Studio", "a");
+        if (mode == "chain") add("And in Draw?", "Draw", "b");
+        if (mode == "second") add("Switch to Move.", "Studio", "c", true);
+        const json opts = {{"session_id", mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                           {"turns_complete", true}, {"turns", turns}};
+        const bool valid = mode == "direct" || mode == "chain" || mode == "second";
+        const auto index = modelRequests().size();
+        mock().pushResponse(answerReply("Unable to confirm."));
+        if (valid) mock().pushResponse(answerReply("No action taken."));
+        Turn run(port_, queryBody(mode, mode == "app" ? "Switch to Zoom." :
+            mode == "mixed" ? "Switch to Rotate and save." : "Switch to Rotate.", opts));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), index);
+        const auto& tools = requests[index].at("tools");
+        EXPECT_EQ(tools.dump().find("visual icon tool palette rotate") != std::string::npos, valid) << mode;
+        if (valid) {
+            const auto& props = tools.front().at("function").at("parameters").at("properties");
+            EXPECT_EQ(props.at("app").at("enum"), json::array({mode == "chain" ? "Draw" : "Studio"}));
+        }
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionBindsOnlyOneNamedToolbar) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     int n = 0;
