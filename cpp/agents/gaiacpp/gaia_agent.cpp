@@ -4717,6 +4717,11 @@ std::string GaiaAgent::getSystemPrompt() const {
                    "\nUse pc_app click once with app " + navigationApp(turnRequest()) + " and query '" + tab +
                    "'. Always check again for this new request. Previous turns cannot prove the current state. "
                    "It clicks only if needed and verifies selection.";
+        if (!documentTab(turnRequest()).title.empty())
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   "\nCall pc_app now using the exact click arguments in the schema. "
+                   "The tool selects each requested tab only if needed and reads its current content. "
+                   "Do not answer from prior observations.";
         if (const auto target = screenshotClickApp(turnRequest()); !target.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app click once with app " + target + " and query '" + visualQueryPrefix(turnRequest()) +
@@ -5695,6 +5700,18 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::compactNativePrompt(json& messages) const {
+    // A tab inspection binds the app, filenames and question in this turn.
+    // Earlier visual answers can make a planner replay stale text. Compact
+    // only this outbound decision. Preserve the session and tool history.
+    if (desktopLookup_ && !options_.scheduledDesktop && messages.size() > 2 &&
+        messages.front().value("role", "") == "system" &&
+        messages.back().value("role", "") == "user" &&
+        !documentTab(turnRequest()).title.empty() && turnToolCalls().empty() &&
+        messages.back().contains("content") && messages.back()["content"].is_string() &&
+        priorSheetRequest(messages.back()["content"].get<std::string>()) == detail::trim(turnRequest())) {
+        messages.erase(messages.begin() + 1, messages.end() - 1);
+        return;
+    }
     if (flightLookup_ && !options_.scheduledDesktop &&
         (comparisonMonth(turnRequest()) || !newFlightDates(turnRequest()).empty())) {
         compactGridHistory(messages, turnToolCalls().size(), true);
@@ -6620,6 +6637,9 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     }
     if (const auto doc = documentTab(turnRequest()); !doc.title.empty() && error.is_string() &&
         !desktopInputError(error) && error != kWindowsPromptBlocked && !result.contains("hint")) {
+        if (error == "The local image reader did not return plain text." ||
+            error == "The local image reader did not return a short observation.")
+            return "I couldn't verify the text on screen. Please keep the requested content visible and try again.";
         if (!doc.second.empty()) {
             if (error == "The other tab is not in the same window.")
                 return "Please put both tabs in the same window so I can compare them.";

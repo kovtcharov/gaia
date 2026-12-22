@@ -3061,6 +3061,23 @@ def test_local_only_verifies_reader_before_sending_pixels(
     assert not get.call_args.kwargs["allow_redirects"]
 
 
+def test_document_question_requests_plain_text_without_relaxing_validation(monkeypatch):
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    read = Mock(return_value="See [link]")
+    monkeypatch.setattr(icons, "_read_image", read)
+    image = Image.new("RGB", (320, 240))
+    with pytest.raises(icons.ComputerError, match="plain text"):
+        icons.describe(image, "Read the visible text in Case.txt. Who owns Q-42?")
+    assert "plain text only" in read.call_args.args[1]
+    assert "exact identifier" in read.call_args.args[1]
+    read.assert_called_once()
+
+
 def test_local_visual_question_has_no_tools_or_coordinate_schema(local_icon_server):
     from PIL import Image
 

@@ -7422,7 +7422,11 @@ TEST_F(GaiacppSidecar, DesktopLookupImageDocumentTabPair) {
             "When is the report due in the Brief.txt and Plan.txt tabs in VS Code?"}) {
         SCOPED_TRACE(question);
         const auto session = "doc-tab-" + std::to_string(++count);
-        const json opts = {{"surface", "agent_ui"}, {"session_id", session}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        json opts = {{"surface", "agent_ui"}, {"session_id", session}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        opts["turns_complete"] = true;
+        opts["turns"] = json::array({json::array({
+            {{"role", "user"}, {"content", "When was the first draft due?"}},
+            {{"role", "assistant"}, {"content", "Old deadline from last week."}}})});
         mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Visual Studio Code"},
                                                        {"query", "document tabs Brief.txt and Plan.txt"}}));
         Turn run(port_, queryBody(session, question, opts));
@@ -7435,6 +7439,9 @@ TEST_F(GaiacppSidecar, DesktopLookupImageDocumentTabPair) {
         ASSERT_TRUE(final);
         EXPECT_EQ(final->value("answer", ""), "**Brief.txt** — Due Tuesday.\n\n**Plan.txt** — Due Friday.") << run.describe();
         ASSERT_EQ(modelRequests().size(), count);
+        const auto messages = modelRequests().back().at("messages");
+        EXPECT_EQ(messages.dump().find("Old deadline"), std::string::npos);
+        EXPECT_NE(messages.dump().find("Brief.txt"), std::string::npos);
     }
 }
 
