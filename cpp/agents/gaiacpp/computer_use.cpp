@@ -2658,6 +2658,15 @@ json clickWindowLabel(const std::string& app, const std::string& label,
     if (!row.contains("actions") || row.at("actions") != json::array({"click"})) return missing;
     auto result = dispatch({{"operation", "click"}, {"app", page.at("app")}, {"control", ref}, {"_image_request", true}});
     if (result.contains("error")) return result;
+    // A hover can verify the active tool after the initial image lookup.
+    // Retain the read-only receipt and never describe it as a delivered click.
+    if (icon && wanted.find("tool palette ") == 0 && result.is_object() &&
+        !result.contains("unconfirmed_change") && result["action"] == "controls" &&
+        result["address"] == ref && result["confirmed"] == true &&
+        result["already_selected"] == true && result["now"] == "selected") {
+        result["palette_tool"] = wanted.substr(std::string("tool palette ").size());
+        return result;
+    }
     if (!result.is_object() || result.contains("unconfirmed_change") ||
         !result.contains("action") || result.at("action") != "click" ||
         !result.contains("address") || result.at("address") != ref ||

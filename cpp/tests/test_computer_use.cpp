@@ -1020,6 +1020,32 @@ TEST(ComputerUseAgentTest, ImageIconInfersOnlyToolLocation) {
     }
 }
 
+TEST(ComputerUseAgentTest, ImageIconHoverConfirmsOnlyTheRequestedActiveTool) {
+    const std::string ref = "left sidebar scale [abcdef123456]";
+    const json row = {{"address", ref}, {"name", "left sidebar scale"}, {"actions", {"click"}},
+        {"properties", {{"app", "editor"}, {"source", "window image"}, {"role", "visual icon"}, {"enabled", true}}}};
+    for (const std::string mode : {"active", "other", "ambiguous", "off", "unverified", "missing"}) {
+        int calls = 0;
+        auto result = clickWindowLabel("Editor", "tool palette scale", [&](const json& step) -> json {
+            if (++calls == 1) return {{"app", "app:editor"}, {"total", 1}, {"results", json::array({row})}};
+            EXPECT_EQ(step.at("control"), ref);
+            json receipt = {{"action", "controls"}, {"confirmed", mode != "unverified"},
+                            {"already_selected", mode != "missing"}, {"now", mode == "off" ? "off" : "selected"},
+                            {"address", mode == "other" ? "different" : ref}};
+            if (mode == "ambiguous") receipt["unconfirmed_change"] = true;
+            return receipt;
+        }, true);
+        EXPECT_EQ(calls, 2);
+        if (mode == "active") {
+            EXPECT_EQ(result.at("action"), "controls");
+            EXPECT_EQ(result.at("palette_tool"), "scale");
+            EXPECT_TRUE(result.at("already_selected").get<bool>());
+        } else {
+            EXPECT_TRUE(result.contains("error")) << mode;
+        }
+    }
+}
+
 TEST(ComputerUseAgentTest, ImageIconDoesNotToggleAnActiveToolOff) {
     const json row = {{"address", "top toolbar pencil [abcdef123456]"}, {"name", "top toolbar pencil"},
         {"actions", json::array()}, {"properties", {{"app", "mspaint"}, {"source", "window image"},

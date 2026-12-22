@@ -7466,6 +7466,62 @@ TEST_F(GaiacppSidecar, DesktopLookupImageIconToolSelectionLeavesLocationToWorker
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageIconResumeRebindsOnlyInterruptedSelection) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    for (const std::string mode : {"explicit", "chain", "orphan", "wrong-app", "changed", "unpaired",
+                                   "uncertain", "confirmed", "other-error", "not-paused", "mixed",
+                                   "after-resume", "wrong-resume", "reviewed", "unrelated"}) {
+        auto turn = [&](std::string text, std::string tool, bool paused) {
+            json args = {{"operation", "click"}, {"app", mode == "wrong-app" ? "Paint" : "Blender"},
+                         {"query", "visual icon tool palette " + tool}};
+            const json fn = {{"name", "pc_app"}, {"arguments", args.dump()}};
+            const json call = {{"type", "function"}, {"id", tool}, {"function", fn}};
+            json result = {{"action", "click"}, {"confirmed", true}, {"now", "selected"}, {"palette_tool", tool}};
+            if (paused) {
+                result = {{"status", "error"}, {"error", mode == "other-error" ? "Missing." :
+                    "The user resumed control. Recheck the target when idle."}};
+                if (mode == "uncertain") result["unconfirmed_change"] = true;
+                if (mode == "confirmed") result["confirmed"] = true;
+            }
+            return json::array({
+                {{"role", "user"}, {"content", text}},
+                {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+                {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "unpaired" ? "other" : tool},
+                 {"content", result.dump()}},
+                {{"role", "assistant"}, {"content", paused && mode != "not-paused" ?
+                    "Paused for your input. Say or type resume when you're ready." : "Done."}}});
+        };
+        auto turns = json::array();
+        if (mode == "chain") turns.push_back(turn("Choose the scale tool in Blender.", "scale", false));
+        turns.push_back(turn(mode == "chain" || mode == "orphan" ? "Now select the measure tool." :
+            "In Blender, choose the Measure tool.", mode == "changed" ? "rotate" : "measure", true));
+        const bool after = mode == "after-resume" || mode == "wrong-resume" ||
+                           mode == "reviewed" || mode == "unrelated";
+        if (after) {
+            auto resumed = turn("Resume", mode == "wrong-resume" ? "rotate" : "measure", false);
+            if (mode == "reviewed" || mode == "unrelated") {
+                resumed.insert(resumed.begin() + 1, json{{"role", "assistant"}, {"content", "An early draft."}});
+                resumed.insert(resumed.begin() + 2, json{{"role", "user"}, {"content", mode == "reviewed" ?
+                    "[Check before finishing] No click occurred. Use pc_app click once with the named app and requested visual query." :
+                    "[Check before finishing] Open another app."}});
+            }
+            turns.push_back(resumed);
+        }
+        const json opts = {{"session_id", "resume-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                           {"turns_complete", true}, {"turns", turns}};
+        const auto before = modelRequests().size();
+        const bool valid = mode == "explicit" || mode == "chain" || mode == "after-resume" || mode == "reviewed";
+        mock().pushResponse(answerReply("Ready."));
+        if (valid) mock().pushResponse(answerReply("No action taken."));
+        Turn run(port_, queryBody("resume-" + mode, after ? "Choose the move tool." : mode == "mixed" ? "Resume and save." : "Resume", opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), before);
+        const auto tools = requests[before].at("tools").dump();
+        EXPECT_EQ(tools.find(after ? "visual icon tool palette move" : "visual icon tool palette measure") != std::string::npos, valid) << mode;
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupImageIconFollowUpRequiresConfirmedApp) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     for (const std::string mode : {"selected", "checked", "chain", "failed", "unpaired", "wrong-app",

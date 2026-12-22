@@ -397,6 +397,51 @@ def test_tooltip_translation_before_press(monkeypatch, case):
         owner.win.click.assert_not_called()
 
 
+@pytest.mark.parametrize("case", ["active", "neighbor", "changed", "lost", "mismatch"])
+def test_palette_confirms_active_tool_without_a_press(monkeypatch, case):
+    from gaia.computer.providers.windows import controls
+
+    image = _sidebar_fixture([4])
+    y = 144 if case == "neighbor" else 182
+    rect = (13, y, 45, y + 32)
+    ident = controls.Identity(
+        name="left sidebar scale",
+        icon_pixels=icons.fingerprint(image, (0, 0), rect),
+        rect=rect,
+        needs_tooltip=True,
+        palette_selection=True,
+        visual_frame=(0, 0, *image.size),
+    )
+    owner = Mock()
+    owner._com.return_value = []
+    owner._table.owner.return_value = (1, "window")
+    owner.win.pid.return_value = 1
+    owner.win.class_name.return_value = "window"
+    owner.win.foreground.return_value = 2 if case == "lost" else 1
+    owner.win.hover_button.side_effect = [10, 11]
+    owner._verify_tooltip.side_effect = [False, True] if case == "neighbor" else [True]
+    owner._nearby_tooltip.side_effect = (
+        lambda *a: controls.ControlProvider._nearby_tooltip(owner, *a)
+    )
+    monkeypatch.setattr(controls, "_preview_click", Mock(return_value=ident.centre()))
+    monkeypatch.setattr(controls, "_wait_for_preview", Mock())
+    shots = [(image, (0, 0))] * (2 if case == "neighbor" else 1)
+    shots.append((_sidebar_fixture([5]) if case == "changed" else image, (0, 0)))
+    monkeypatch.setattr(visual, "capture", Mock(side_effect=shots))
+    headings = [None] * (3 if case == "neighbor" else 1)
+    headings.append(None if case == "mismatch" else (2, 5))
+    monkeypatch.setattr(icons, "tooltip_heading", Mock(side_effect=headings))
+    args = owner, 1, 1, 1, ident, None, (9, Mock())
+    if case in ("active", "neighbor"):
+        receipt = controls.ControlProvider._visual_click(*args)
+        assert receipt["action"] == "controls" and receipt["already_selected"]
+        assert receipt["confirmed"] and receipt["now"] == "selected"
+    else:
+        with pytest.raises(controls.Refused):
+            controls.ControlProvider._visual_click(*args)
+    owner.win.click.assert_not_called()
+
+
 @pytest.mark.parametrize("stale", [True, False])
 def test_uncertain_active_icon_is_never_pressed(monkeypatch, stale):
     from gaia.computer.providers.windows import controls
