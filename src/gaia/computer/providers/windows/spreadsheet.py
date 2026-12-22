@@ -843,7 +843,12 @@ def navigate(
 ):
     from . import icons
 
-    prefix = statistic in ("prefix_min", "prefix_max", "cancellation")
+    prefix = statistic in (
+        "prefix_min",
+        "prefix_max",
+        "cancellation",
+        "prefix_distinct",
+    )
     if (
         not provider.input_guard
         or not isinstance(row, str)
@@ -857,10 +862,20 @@ def navigate(
         )
         or (
             prefix
-            and statistic != "cancellation"
+            and statistic not in ("cancellation", "prefix_distinct")
             and (
                 not isinstance(key, str)
                 or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,30}", key)
+            )
+        )
+        or (
+            statistic == "prefix_distinct"
+            and (
+                tie_id is not None
+                or not isinstance(key, str)
+                or not re.fullmatch(
+                    r"[A-Za-z][A-Za-z0-9_-]{0,30}:[A-Za-z][A-Za-z -]{0,29}[A-Za-z]", key
+                )
             )
         )
         or (

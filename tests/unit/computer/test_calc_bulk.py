@@ -439,3 +439,27 @@ def test_tie_across_blocks_is_reset_by_a_better_result(monkeypatch):
         codes.append(code)
         scores.append(score)
         assert bulk._read(*args, metric="prefix_max") == expected
+
+
+def test_distinct_prefix_counts_ids_separately_from_matching_lines(monkeypatch):
+    data = [
+        ["TicketID", "R1", "R1", "R2", "R3", "r4", 42, "R5"],
+        ["Region", "West", " west ", "West", "East", "West", "West", ""],
+    ]
+    tab = Mock()
+
+    def block(col, start, right, end):
+        assert col == right
+        return Mock(getDataArray=lambda: [(x,) for x in data[col][start : end + 1]])
+
+    tab.getCellRangeByPosition.side_effect = block
+    monkeypatch.setattr(bulk, "_last_row", lambda tab: 7)
+    cols = {"A": "TicketID", "B": "Region"}
+    assert bulk._read(tab, cols, "R:West", Mock(), metric="prefix_distinct") == {
+        "R1": 2,
+        "R2": 1,
+    }
+    assert not bulk._read(tab, cols, "R:North", Mock(), metric="prefix_distinct")
+    data[1][3] = 2
+    with pytest.raises(ComputerError, match="text filter"):
+        bulk._read(tab, cols, "R:West", Mock(), metric="prefix_distinct")

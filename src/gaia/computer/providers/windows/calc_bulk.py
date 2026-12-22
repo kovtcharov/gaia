@@ -125,6 +125,9 @@ def _read(tab, columns, key, check, *, metric=None, fold_status=False, readonly=
     verify()
     counts = Counter()
     country = ""
+    if metric == "prefix_distinct":
+        key, filter_value = key.split(":")
+        filter_value = filter_value.casefold()
     if metric == "cancellation":
         key, _, country = key.partition(":")
     best = second = None
@@ -159,6 +162,14 @@ def _read(tab, columns, key, check, *, metric=None, fold_status=False, readonly=
                         "Cannot verify the cancellation numbering scheme."
                     )
                 if not value.startswith(key):
+                    continue
+                if metric == "prefix_distinct":
+                    if not isinstance(group, str):
+                        raise ComputerError("Expected a text filter column.")
+                    if group.strip().casefold() == filter_value:
+                        counts[value] += 1
+                        if len(counts) > 100000:
+                            raise ComputerError("Too many unique identifiers.")
                     continue
                 if (
                     type(group) not in (float, int)
@@ -199,6 +210,8 @@ def _read(tab, columns, key, check, *, metric=None, fold_status=False, readonly=
             if len(counts) > 65536:
                 raise ComputerError("Too many distinct spreadsheet groups.")
     verify()
+    if metric == "prefix_distinct":
+        return counts
     if metric:
         if best is None:
             return None  # Complete scan with no matches, not a failed read.

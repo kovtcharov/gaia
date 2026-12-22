@@ -490,6 +490,12 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
     identifier, amount, *region = columns
     tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
     result = scan_columns(provider, info, tab, columns, key, metric=metric)
+    if metric == "prefix_distinct":
+        prefix, target = key.split(":")
+        return (
+            f"{len(result)} distinct {term} values across {sum(result.values())} matching rows "
+            f"in the active sheet ({term} starts with “{prefix}”, {field} is “{target}”)."
+        )
     if result is None:
         if tie_id is not None:
             raise Refused("The tied rows changed.")
