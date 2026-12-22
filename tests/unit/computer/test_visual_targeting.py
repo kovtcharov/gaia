@@ -12,6 +12,71 @@ from gaia.computer.errors import ComputerError
 from gaia.computer.providers.windows import icons, visual
 
 
+def _inset_panel(size=26, *, duplicate=False, second=False):
+    image = Image.new("RGB", (900, 750), "#434343")
+    pen = ImageDraw.Draw(image)
+    for x in ([675, 800] if second else [675]):
+        pen.rectangle((x, 120, x + size, 700), "#1d1d1d")
+        for i in range(8):
+            y = 150 + i * (size + 2)
+            cx, radius = x + size // 2, size // 4
+            if i == 5 or (duplicate and i == 1):
+                pen.ellipse(
+                    (cx - radius, y - radius, cx + radius, y + radius), fill="#a7575f"
+                )
+            else:
+                pen.rectangle(
+                    (cx - radius, y - radius, cx + radius, y + radius),
+                    fill=(116, 159 + i, 255),
+                )
+    return image
+
+
+@pytest.mark.parametrize("size", [20, 26, 40, 52])
+def test_grid_maps_one_verified_tile_to_physical_screen(monkeypatch, size):
+    frame = _inset_panel(size)
+    reader = Mock(side_effect=["F", "pink globe icon"])
+    monkeypatch.setattr(icons, "_read_image", reader)
+    target = icons.locate(frame, (-1380, -100), "right sidebar red globe")
+    assert target is not None
+    left, top, right, bottom = target
+    assert (left + right) // 2 == 675 + size // 2 - 1380
+    assert (top + bottom) // 2 == 150 + 5 * (size + 2) - 100
+    first, second = reader.call_args_list
+    assert first.args[0].size == (400, 208)
+    assert second.args[0].size == (224, 224)
+    assert "globe" not in second.args[1]
+
+
+@pytest.mark.parametrize(
+    "answer,check",
+    [
+        ("X", None),
+        ("S", None),
+        ("A or F", None),
+        ("F", "white box"),
+        ("F", "not a globe"),
+        ("F", "globe or circle"),
+        ("B", "red globe"),
+    ],
+)
+def test_grid_rejects_missing_ambiguous_and_conflicting_answers(
+    monkeypatch, answer, check
+):
+    reader = Mock(side_effect=[answer, check])
+    monkeypatch.setattr(icons, "_read_image", reader)
+    assert icons.locate(_inset_panel(), (0, 0), "right sidebar red globe") is None
+    assert reader.call_count == (1 if check is None else 2)
+
+
+def test_grid_never_picks_between_duplicate_symbols_or_panels(monkeypatch):
+    reader = Mock(return_value="F")
+    monkeypatch.setattr(icons, "_read_image", reader)
+    with pytest.raises(ComputerError, match="Repeated icon"):
+        icons.locate(_inset_panel(duplicate=True), (0, 0), "right sidebar globe")
+    assert icons._tab_buttons(_inset_panel(second=True)) is None
+
+
 @pytest.mark.parametrize(
     "case",
     [
