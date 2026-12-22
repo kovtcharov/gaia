@@ -2620,8 +2620,16 @@ json clickWindowLabel(const std::string& app, const std::string& label,
     const auto& row = page.at("results").front();
     if (!row.is_object() || !row.contains("properties") || !row.at("properties").is_object() ||
         !row.contains("name") || !row.at("name").is_string() ||
-        detail::lowerAscii(row.at("name").get<std::string>()) != detail::lowerAscii(label) ||
         !row.contains("address") || !row.at("address").is_string()) return missing;
+    const auto found = detail::lowerAscii(row.at("name").get<std::string>());
+    const auto wanted = detail::lowerAscii(label);
+    if (icon && wanted.find("tool palette ") == 0) {
+        // Only the location is inferred. Keep the exact requested name and
+        // require the address below to carry the same concrete region.
+        const auto tool = wanted.substr(std::string("tool palette ").size());
+        if (tool.empty() || (found != "left sidebar " + tool && found != "right sidebar " + tool &&
+                             found != "top toolbar " + tool)) return missing;
+    } else if (found != wanted) return missing;
     const auto& props = row.at("properties");
     if (!props.contains("source") || props.at("source") != "window image" ||
         !props.contains("role") || props.at("role") != (icon ? "visual icon" : "visible text") ||
@@ -2642,7 +2650,10 @@ json clickWindowLabel(const std::string& app, const std::string& label,
     }
     if (props.contains("selected") && props.at("selected") == true) {
         if (row.contains("actions") && row.at("actions") != json::array()) return missing;
-        return {{"confirmed", true}, {"action", "controls"}, {"already_selected", true}, {"address", ref}};
+        json selected = {{"confirmed", true}, {"action", "controls"}, {"already_selected", true}, {"address", ref}};
+        if (icon && wanted.find("tool palette ") == 0)
+            selected["palette_tool"] = wanted.substr(std::string("tool palette ").size());
+        return selected;
     }
     if (!row.contains("actions") || row.at("actions") != json::array({"click"})) return missing;
     auto result = dispatch({{"operation", "click"}, {"app", page.at("app")}, {"control", ref}, {"_image_request", true}});
@@ -2665,6 +2676,10 @@ json clickWindowLabel(const std::string& app, const std::string& label,
                 result["navigation_open"] = state["navigation_open"];
         }
     }
+    // The address above is bound to the concrete region, not the abstract
+    // query. Preserve the verified name for the turn's direct answer.
+    if (icon && wanted.find("tool palette ") == 0)
+        result["palette_tool"] = wanted.substr(std::string("tool palette ").size());
     // Carry the single measured region through live and persisted activity.
     result["results"] = page.at("results");
     return result;

@@ -1628,6 +1628,7 @@ class AppSession:
                                 "visual icon top toolbar ",
                                 "visual icon left sidebar ",
                                 "visual icon right sidebar ",
+                                "visual icon tool palette ",
                             )
                         )
                     )
