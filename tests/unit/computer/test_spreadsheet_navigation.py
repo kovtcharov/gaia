@@ -65,7 +65,7 @@ def test_named_fields_follow_verified_key(monkeypatch, case):
         "Row 59 \u2014 Case_ID 0012, Team East, Status Open."
     )
     find.assert_called_once_with(
-        None, None, "0012", target_column="B", include_sheet=True
+        None, None, "0012", target_column="B", include_sheet=True, bulk=False
     )
     read.assert_called_once_with(None, None, "selection", rows, labels, "Cases")
 
@@ -94,11 +94,11 @@ def test_most_rows_checks_entire_filtered_group(monkeypatch, case):
             summary.most_rows(*args)
         return
     answer = summary.most_rows(*args)
-    matched.assert_called_once_with(None, None, ["state", "team"], "Active")
+    matched.assert_called_once_with(None, None, ["state", "team"], "Active", bulk=True)
     assert answer == (
-        "Team: East, West \u2014 2 each of 4 rows with State Active."
+        "East and West tie for first with 2 each out of 4 rows with State Active."
         if case == "tie"
-        else "Team: West \u2014 3 of 4 rows with State Active."
+        else "West leads with 3 of 4 rows with State Active."
     )
 
 

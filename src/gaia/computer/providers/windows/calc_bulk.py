@@ -1,0 +1,132 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Count large groups via the active Calc frame's UNO automation bridge."""
+
+from array import array
+from collections import Counter
+
+from gaia.computer.errors import ComputerError, Refused
+
+
+def _handle(frame):
+    # XSystemDependentWindowPeer.SYSTEM_WIN32 returns a signed 32-bit HWND.
+    return (
+        int(frame.getContainerWindow().getWindowHandle(array("b", [0]), 1)) & 0xFFFFFFFF
+    )
+
+
+def _frame(desktop, hwnd):
+    frames = desktop.getFrames()
+    matches = []
+    for i in range(frames.getCount()):
+        frame = frames.getByIndex(i)
+        if _handle(frame) == hwnd:
+            matches.append(frame)
+    if len(matches) != 1:
+        raise Refused("Calc automation cannot identify this workbook window.")
+    return matches[0]
+
+
+def _last_row(tab):
+    cursor = tab.createCursor()
+    cursor.gotoEndOfUsedArea(False)
+    return cursor.getRangeAddress().EndRow
+
+
+def _read(tab, columns, key, check):
+    last = _last_row(tab)
+    if not 1 <= last < 1048576:
+        raise ComputerError("Cannot verify the used spreadsheet range.")
+    indices = []
+    for col in columns:
+        index = 0
+        for letter in col:
+            index = index * 26 + ord(letter) - 64
+        indices.append(index - 1)
+
+    def read(index, start, end):
+        check()
+        values = tab.getCellRangeByPosition(index, start, index, end).getDataArray()
+        if len(values) != end - start + 1 or any(len(row) != 1 for row in values):
+            raise ComputerError("Incomplete spreadsheet results.")
+        return values
+
+    def verify():
+        if _last_row(tab) != last or any(
+            read(index, 0, 0)[0][0] != label
+            for index, label in zip(indices, columns.values())
+        ):
+            raise Refused("The spreadsheet range or headings changed.")
+
+    verify()
+    counts = Counter()
+    for start in range(1, last + 1, 16384):
+        end = min(last, start + 16383)
+        filters, groups = (read(i, start, end) for i in indices)
+        for (value,), (group,) in zip(filters, groups):
+            # UNO returns raw numbers, not the formatted text in Find All.
+            # Mixing them could silently omit matches such as zero-padded IDs.
+            if not isinstance(value, str):
+                raise ComputerError("The filter column must contain text values.")
+            if value != key:
+                continue
+            if (
+                not isinstance(group, str)
+                or not group
+                or group.strip() != group
+                or not group.isprintable()
+            ):
+                raise ComputerError("Cannot verify every matching spreadsheet row.")
+            counts[group] += 1
+            if len(counts) > 65536:
+                raise ComputerError("Too many distinct spreadsheet groups.")
+    verify()
+    if not counts:
+        raise ComputerError("No exact value matched the selected column.")
+    return counts
+
+
+def count_groups(provider, info, name, columns, key):
+    """Read just the two bound columns. Never open a file or switch documents."""
+    from comtypes.client import CreateObject
+
+    watch = provider.input_guard.watch()
+
+    def current():
+        watch()
+        if (
+            provider.win.foreground() != info.hwnd
+            or provider._target_now(info.app) != info
+        ):
+            raise Refused("The spreadsheet lost focus.")
+
+    def scan(ui):
+        current()
+        manager = CreateObject("com.sun.star.ServiceManager", dynamic=True)
+        frame = _frame(manager.createInstance("com.sun.star.frame.Desktop"), info.hwnd)
+        controller = frame.getController()
+        tab = controller.getActiveSheet()
+
+        def check():
+            ui.cancel.check()
+            current()
+            if (
+                _handle(frame) != info.hwnd
+                or frame.getTitle() != info.title
+                or frame.getController().getActiveSheet().getName() != name
+                or tab.getName() != name
+            ):
+                raise Refused("The spreadsheet window or tab changed.")
+
+        check()
+        counts = _read(tab, columns, key, check)
+        if not controller.getModel().isReadonly() and counts != _read(
+            tab, columns, key, check
+        ):
+            raise Refused("The spreadsheet counts changed.")
+        check()
+        return counts
+
+    result = provider._com(scan, timeout=25.0)
+    current()
+    return result
