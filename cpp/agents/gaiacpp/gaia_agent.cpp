@@ -849,6 +849,50 @@ std::pair<std::string, std::string> documentPointerScope(const std::string& requ
     return {match.str(1), {}};
 }
 
+bool opensDropdownApp(const std::string& request) {
+    const auto text = detail::lowerAscii(request);
+    return text.rfind("open ", 0) == 0 || text.rfind("please open ", 0) == 0;
+}
+
+// Resolve the control live, but never let a retry substitute another option.
+bool namedDropdownRequest(const std::string& request, std::string* option = nullptr,
+                          std::string* app = nullptr, std::string* field = nullptr) {
+    if (request.size() > 180) return false;
+    static const std::regex assignment(
+        R"(^(?:please )?(?:open ([a-z0-9][a-z0-9 -]{1,40}) and |in ([a-z0-9][a-z0-9 -]{1,40}), )(?:set|change) (?:the )?(font|typeface|character set|[a-z][a-z -]{0,30} (?:dropdown|drop-down|combo box)) to ([a-z0-9][a-z0-9 -]{0,48}?)[.!]?(?: leave it open[.!]?)?$)",
+        std::regex::icase);
+    static const std::regex mixed(R"(\b(?:then|also|save|send|delete|script|website|browser|file|folder|export)\b|\bto .+ and\b)", std::regex::icase);
+    std::smatch match;
+    if (!std::regex_match(request, match, assignment) || std::regex_search(request, mixed)) return false;
+    if (option) *option = detail::trim(match.str(4));
+    if (app) *app = detail::trim(match[1].matched ? match.str(1) : match.str(2));
+    if (field) {
+        static const std::regex suffix(R"( (?:dropdown|drop-down|combo box)$)", std::regex::icase);
+        *field = detail::trim(std::regex_replace(match.str(3), suffix, ""));
+    }
+    return true;
+}
+
+// Resolve only a complete, unique, live listing. A model may omit the
+// opaque address or copy a reference from an earlier turn.
+std::string exactDropdown(const json& page, const std::string& field) {
+    if (!page.is_object() || !page.contains("results") || !page.at("results").is_array() ||
+        !page.contains("total") || page.at("total") != page.at("results").size()) return {};
+    std::string found;
+    for (const auto& row : page.at("results")) {
+        if (!row.is_object() || !row.contains("properties") || !row.at("properties").is_object() ||
+            row.at("properties").value("role", "") != "combo box") continue;
+        auto label = detail::trim(row.value("name", ""));
+        if (!label.empty() && label.back() == ':') label.pop_back();
+        if (detail::lowerAscii(detail::trim(label)) != detail::lowerAscii(field)) continue;
+        if (!found.empty() || !row.contains("actions") || !row.at("actions").is_array() ||
+            std::find(row.at("actions").begin(), row.at("actions").end(), "select") == row.at("actions").end() ||
+            row.value("address", "").empty()) return {};
+        found = row.at("address").get<std::string>();
+    }
+    return found;
+}
+
 struct SheetRow {
     std::string app, title, number, fields;
     std::string key{}, statistic{};
@@ -2749,15 +2793,15 @@ void GaiaAgent::registerTools() {
                           "For controls, app is REQUIRED (app name), query filters by control label. "
                           "Never launch to inspect. Only when asked to open an app use open with its exact name in query. "
                           "For running apps use find with query running. Never launch for discovery. Only use an action "
-                          "listed for a returned control. For type and click copy app and control (full address). "
-                          "Use value for typed text. Omit query on actions. Verify the result. Never retry an uncertain action.";
+                          "listed for a returned control. Copy app and control (full address) for actions. "
+                          "For a combo box offering select, use select with the exact option in value. Omit query on actions. Verify the result. Never retry an uncertain action.";
         app.parameters = {
             {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (listed dropdown or template picker), type, focus, click, scroll (controls query scroll area, value up/down), reorder (tabs only), drag (query visual object COLOR then value left/right/up/down to move a solid object, or query canvas in Paint or canvas rectangle/oval/line on a blank drawing page), calculate (Calculator only), refresh (Google Flights only), workflow (named native steps)"},
             {"app", ToolParamType::STRING, false, "Required for controls: app name. For actions use exact app: address from results"},
             {"query", ToolParamType::STRING, false, "App name for open or find, label for controls"},
             {"offset", ToolParamType::INTEGER, false, "Next page offset"},
             {"control", ToolParamType::STRING, false, "Exact address with label and reference returned by controls. For reorder use source tab here and before or after plus the exact destination reference in value"},
-            {"value", ToolParamType::STRING, false, "Text for type. For drag use canvas percentages like 25,25 75,75. For workflow use query for name, value for listed action with control to draft, or save, discard, review, run, forget"}};
+            {"value", ToolParamType::STRING, false, "Text for type or exact combo box option for select. For drag use canvas percentages like 25,25 75,75. For workflow use query for name, value for listed action with control to draft, or save, discard, review, run, forget"}};
         app.policy = ToolPolicy::CONFIRM;
         app.atomic = true;
         app.usesWorkingFolder = false;
@@ -2773,6 +2817,29 @@ void GaiaAgent::registerTools() {
                     !args.value("app", "").empty()))
                     throw std::invalid_argument("Saved workflow matched. Use pc_app operation workflow, value run, "
                                                 "query the exact name, no app. Do not infer other actions.");
+            }
+            std::string option, dropdownApp, dropdownField;
+            if (desktopLookup_ && !options_.scheduledDesktop &&
+                namedDropdownRequest(turnRequest(), &option, &dropdownApp, &dropdownField)) {
+                if (op == "open" && turnToolCalls().empty() && opensDropdownApp(turnRequest())) {
+                    args["query"] = dropdownApp;
+                } else if (op == "controls") {
+                    args["app"] = dropdownApp;
+                    args["query"] = dropdownField;
+                } else if (op == "select") {
+                    const auto& calls = turnToolCalls();
+                    if (calls.empty() || !calls.back().succeeded || calls.back().name != "pc_app" ||
+                        calls.back().args.value("operation", "") != "controls")
+                        throw std::invalid_argument("Inspect the requested dropdown first.");
+                    const auto page = json::parse(calls.back().output, nullptr, false);
+                    const auto target = exactDropdown(page, dropdownField);
+                    if (target.empty()) throw std::invalid_argument("No unique matching dropdown.");
+                    args["app"] = page.at("app");
+                    args["control"] = target;
+                    args["value"] = option;
+                } else {
+                    throw std::invalid_argument("Inspect the named dropdown and select the exact option only.");
+                }
             }
             const bool comparison = flightLookup_ && !options_.scheduledDesktop && comparisonMonth(turnRequest()) &&
                                  !observeDesktopControls(turnRequest());
@@ -4967,6 +5034,13 @@ std::string GaiaAgent::getSystemPrompt() const {
                    safety + "\n==== SKILL: computer-use ====\n" + guide;
         }
         if (!options_.scheduledDesktop) {
+            if (namedDropdownRequest(request)) {
+                return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
+                    safety + "\nUse only pc_app. Open only if requested, then use controls with the app and field label "
+                    "in query. For one matching combo box offering select, copy the returned app and control addresses "
+                    "and use select with the requested option in value. Never type or expand. A confirmed now value "
+                    "is the readback. Report only that value and stop. If missing or uncertain, explain and stop.";
+            }
             const auto doc = documentPointerScope(turnRequest());
             if (!doc.first.empty()) {
                 auto guide = skills_->loadEffective("computer-use").body;
@@ -6083,6 +6157,7 @@ bool desktopImageRequest(const std::string& text) {
 enum class DesktopRoute { General, Native, Flights };
 DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<Message>& history, bool webEnabled) {
     if (request.empty() || request.size() > 512) return DesktopRoute::General;
+    if (namedDropdownRequest(request)) return DesktopRoute::Native;
     if (pointerInspection(request) || !calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
         !overviewApp(request).empty() ||
         !checkboxRequest(request).expected.empty() || !regionalIcon(request).first.empty() ||
@@ -6286,6 +6361,32 @@ bool continuingFlightGrid(const std::string& request, const std::vector<Message>
 
 json GaiaAgent::nativeToolSchemas() const {
     auto schemas = Agent::nativeToolSchemas();
+    std::string dropdownOption;
+    if (desktopLookup_ && !options_.scheduledDesktop && namedDropdownRequest(turnRequest(), &dropdownOption)) {
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            const bool launch = opensDropdownApp(turnRequest()) &&
+                                turnToolCalls().empty();
+            fn["description"] = launch ? "Open the requested desktop app by exact name." :
+                "Inspect one field with controls. Select only a listed combo box by its full address.";
+            auto& params = fn["parameters"];
+            params["properties"] = {
+                {"operation", {{"type","string"}, {"enum",launch ? json::array({"open"}) : json::array({"controls","select"})}}},
+                {"query", {{"type","string"}, {"description",launch ? "Exact app name" : "Field label for controls"}}}};
+            if (launch) {
+                params["required"] = {"operation","query"};
+            } else {
+                auto& fields = params["properties"];
+                fields["app"] = {{"type","string"}, {"description","App name for controls, returned app: address for select"}};
+                fields["control"] = {{"type","string"}, {"description","For select, full reference with brackets"}};
+                fields["value"] = {{"type","string"}, {"enum",{dropdownOption}}};
+                params["required"] = {"operation","app"};
+            }
+            return json::array({schema});
+        }
+        return json::array();
+    }
     if (desktopImageRequest(detail::lowerAscii(turnRequest()))) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
@@ -6773,6 +6874,10 @@ json GaiaAgent::currentListingTrips() const {
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
+    if (error == "Argument validation failed: No unique matching dropdown." && namedDropdownRequest(turnRequest()))
+        return "I couldn't identify a single matching dropdown. I left the selection unchanged.";
+    if (error == "No unique exact option in this dropdown." && namedDropdownRequest(turnRequest()))
+        return "I couldn't find one exact match for that option. I left the selection unchanged.";
     // Preserve the worker's diagnosis before a retry hits the one-read limit.
     if (error.is_string() && error.get_ref<const std::string&>().size() < 200) {
         static const std::regex unreadableCell(
@@ -7179,6 +7284,14 @@ std::string GaiaAgent::completedToolAnswer() const {
     if (turnToolCalls().empty() || options_.scheduledDesktop) return {};
     const auto& last = turnToolCalls().back();
     if (!last.succeeded || last.name != "pc_app" || !last.args.is_object()) return {};
+    std::string dropdownOption;
+    if (last.args.value("operation", "") == "select" && namedDropdownRequest(turnRequest(), &dropdownOption)) {
+        const auto result = json::parse(last.output, nullptr, false);
+        if (result.is_object() && !result.contains("error") && result.value("confirmed", false) &&
+            result.contains("now") && result.at("now").is_string() &&
+            detail::lowerAscii(result.value("now", "")) == detail::lowerAscii(dropdownOption))
+            return "Selected " + result.value("now", "") + ".";
+    }
     // Exact save, forget and run commands are complete after the worker or
     // memory store confirms them. Avoid another inference and raw tool output.
     if (last.args.value("operation", "") == "workflow") {
