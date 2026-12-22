@@ -653,6 +653,11 @@ private:
     // Recomputed from this chat at each turn. No prior control reference is reused.
     std::string wheelDirection_, wheelPane_, wheelApp_, wheelTitle_;
     std::string optionEditApp_;
+    // An omitted app may be resolved only from this chat's verified tool turns.
+    std::string paletteFollowUp_;
+    const std::string& imageRequest() const {
+        return paletteFollowUp_.empty() ? turnRequest() : paletteFollowUp_;
+    }
     std::string sheetFollowUp_;
     std::string sheetTie_;
     const std::string& sheetRequest() const {

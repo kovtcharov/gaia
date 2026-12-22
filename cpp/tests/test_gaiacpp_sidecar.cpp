@@ -7414,6 +7414,50 @@ TEST_F(GaiacppSidecar, DesktopLookupImageIconToolSelectionLeavesLocationToWorker
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageIconFollowUpRequiresConfirmedApp) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    for (const std::string mode : {"selected", "checked", "chain", "failed", "unpaired", "wrong-app",
+                                   "changed", "topic", "mixed", "off", "orphan"}) {
+        auto turn = [&](std::string text, std::string tool) {
+            const json args = {{"operation", "click"}, {"app", mode == "wrong-app" ? "Editor" : "Paint"},
+                               {"query", "visual icon tool palette " + tool}};
+            const json fn = {{"name", "pc_app"}, {"arguments", args.dump()}};
+            const json call = {{"type", "function"}, {"id", tool}, {"function", fn}};
+            const json result = {{"confirmed", mode != "failed"}, {"palette_tool", mode == "changed" ? "brush" : tool},
+                                 {"action", mode == "checked" ? "controls" : "click"},
+                                 {"already_selected", mode == "checked"}, {"now", mode == "off" ? "off" : "on"}};
+            return json::array({
+                {{"role", "user"}, {"content", text}},
+                {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+                {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "unpaired" ? "other" : tool},
+                 {"content", result.dump()}},
+                {{"role", "assistant"}, {"content", "Use Blender next."}}});
+        };
+        auto turns = json::array({turn(mode == "orphan" ? "Select the eraser tool." :
+                                      "Choose the eraser tool in Paint.", "eraser")});
+        if (mode == "chain") turns.push_back(turn("Now switch to the pencil tool.", "pencil"));
+        if (mode == "topic") turns.push_back(json::array({{{"role", "user"}, {"content", "What time is it?"}},
+                                                         {{"role", "assistant"}, {"content", "No clock."}}}));
+        const json opts = {{"session_id", "palette-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                           {"turns_complete", true}, {"turns", turns}};
+        const auto before = modelRequests().size();
+        mock().pushResponse(answerReply("Unable to confirm."));
+        const bool valid = mode == "checked" || mode == "selected" || mode == "chain";
+        if (valid) mock().pushResponse(answerReply("No action taken."));
+        Turn run(port_, queryBody("palette-" + mode, mode == "mixed" ?
+            "Now switch to the move tool and save." : "Now switch to the move tool.", opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), before);
+        const auto tools = requests[before].at("tools");
+        EXPECT_EQ(tools.dump().find("visual icon tool palette move") != std::string::npos, valid) << mode;
+        if (valid) {
+            const auto& props = tools.front().at("function").at("parameters").at("properties");
+            EXPECT_EQ(props.at("app").at("enum"), json::array({"Paint"}));
+        }
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupImageDocumentTabReadsOnce) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
