@@ -71,6 +71,72 @@ def test_grid_rejects_missing_ambiguous_and_conflicting_answers(
     assert reader.call_count == (1 if check is None else 2)
 
 
+@pytest.mark.parametrize("right", [False, True])
+def test_wide_gutter_uses_disjoint_icons_at_their_actual_centres(monkeypatch, right):
+    frame = Image.new("RGB", (900, 600), "#444444")
+    pen = ImageDraw.Draw(frame)
+    x = 830 if right else 20
+    pen.rectangle((x, 60, x + 46, 530), fill="#191919")
+    cx = x + (28 if right else 18)
+    for i in range(8):
+        y = 100 + i * 35
+        if i == 3:
+            pen.ellipse((cx - 10, y - 10, cx + 9, y + 9), fill="#1e8bcd")
+        else:
+            pen.rectangle((cx - 10, y - 10, cx + 9, y + 9), fill="white")
+    boxes = icons._tab_buttons(frame)
+    assert len(boxes) == 8
+    assert all(a[3] < b[1] for a, b in zip(boxes, boxes[1:]))
+    reader = Mock(side_effect=["D", "blue compass in circle"])
+    monkeypatch.setattr(icons, "_read_image", reader)
+    side = "right" if right else "left"
+    rect = icons.locate(frame, (-900, 40), f"{side} sidebar blue compass")
+    assert rect == (cx - 915, 230, cx - 885, 260)
+    assert reader.call_args.args[0].size == (96, 96)
+    before = icons.fingerprint(frame, (-900, 40), rect)
+    pen.rectangle((cx - 17, 188, cx + 15, 222), outline="gray")
+    assert icons.fingerprint(frame, (-900, 40), rect) == before
+
+
+@pytest.mark.parametrize("case", ["selected", "broken", "crowded"])
+def test_gutter_only_discounts_a_closed_selection_frame(case):
+    frame = Image.new("RGB", (500, 500), "#444444")
+    pen = ImageDraw.Draw(frame)
+    pen.rectangle((400, 60, 446, 440), fill="#191919")
+    for i in range(8):
+        y = 100 + i * 35
+        if i == 2:
+            pen.rectangle((407, y - 17, 439, y + 17), fill="#262626", outline="gray")
+            if case == "broken":
+                pen.point((423, y - 17), fill="#262626")
+            if case == "crowded":
+                pen.point((410, y), fill="white")
+        pen.ellipse((413, y - 10, 432, y + 9), fill="white")
+    boxes = icons._tab_buttons(frame)
+    if case == "selected":
+        assert len(boxes) == 8
+        assert boxes[2] == (408, 155, 438, 185)
+    else:
+        assert boxes is None
+
+
+@pytest.mark.parametrize("color", ["cyan", "purple", "red"])
+def test_blue_tab_requires_blue_pixels(color):
+    assert not icons._tab_color(Image.new("RGB", (32, 32), color), "blue")
+
+
+@pytest.mark.parametrize("case", ["uneven", "clipped"])
+def test_wide_gutter_rejects_unreliable_spacing_and_cut_off_icons(case):
+    frame = Image.new("RGB", (500, 500), "#444444")
+    pen = ImageDraw.Draw(frame)
+    pen.rectangle((400, 60, 446, 440), fill="#191919")
+    for i in range(8):
+        y = 100 + i * 35 + (9 if case == "uneven" and i == 3 else 0)
+        radius = 17 if case == "clipped" and i == 3 else 10
+        pen.rectangle((423 - radius, y - 10, 422 + radius, y + 9), fill="white")
+    assert icons._tab_buttons(frame) is None
+
+
 def test_grid_never_picks_between_duplicate_symbols_or_panels(monkeypatch):
     reader = Mock(return_value="F")
     monkeypatch.setattr(icons, "_read_image", reader)

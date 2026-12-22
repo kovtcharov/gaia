@@ -7818,7 +7818,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             return "I opened the toolbar group but couldn't verify the requested icon. I left the group open.";
         if (reason == "Toolbar selection was not confirmed.")
             return "I clicked the tool but couldn't verify its selection. I didn't repeat the click.";
-        if (reason.find("Icon changed or moved. Find it again.") != std::string::npos)
+        if (reason == "The icon changed during preview. Did not click." ||
+            reason.find("Icon changed or moved. Find it again.") != std::string::npos)
             return "The icon changed before I could click it. I didn't click.";
         if (reason.find("The window image changed size. Find the target again.") != std::string::npos)
             return "The window resized before I could verify the target. I didn't click.";

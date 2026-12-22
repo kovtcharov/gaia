@@ -724,6 +724,24 @@ def tab_highlight_moved(before, after):
     return None
 
 
+def _outlined_face(pixels, l, t, r, b):
+    """Require a closed frame with a uniform margin around the symbol."""
+    if pixels[l, t] == pixels[l + 3, t + 3]:
+        return False
+    for pad in (0, 3):
+        left, top, right, bottom = l + pad, t + pad, r - 1 - pad, b - 1 - pad
+        color = pixels[left, top]
+        if any(
+            pixels[x, top] != color or pixels[x, bottom] != color
+            for x in range(left, right + 1)
+        ) or any(
+            pixels[left, y] != color or pixels[right, y] != color
+            for y in range(top, bottom + 1)
+        ):
+            return False
+    return True
+
+
 def _tab_buttons(image):
     """Find one narrow vertical panel with evenly spaced, isolated glyphs."""
     from collections import Counter
@@ -751,12 +769,12 @@ def _tab_buttons(image):
             continue
         runs = []
         for y in range(height):
-            color = pixels[left + 3, y]
-            if pixels[right - 3, y] != color:
+            color = pixels[left + 1, y]
+            if pixels[right - 2, y] != color:
                 continue
             ink = [
                 x
-                for x in range(left + 4, right - 3)
+                for x in range(left + 2, right - 1)
                 if max(abs(a - b) for a, b in zip(pixels[x, y], color)) >= 28
             ]
             if not ink:
@@ -765,21 +783,29 @@ def _tab_buttons(image):
                 runs.append([])
             runs[-1].append((y, ink[0], ink[-1], color))
         buttons = []
+        glyphs = []
         for run in runs:
             t, b = run[0][0], run[-1][0] + 1
             l = min(row[1] for row in run)
             r = max(row[2] for row in run) + 1
+            # A selected button may have a thin rectangular frame around
+            # the glyph. Only discount a closed outline with a clear inset.
+            if min(r - l, b - t) >= max(20, size * 0.68) and _outlined_face(
+                pixels, l, t, r, b
+            ):
+                l, t, r, b = l + 3, t + 3, r - 3, b - 3
             if not (
                 size * 0.26 <= b - t <= size * 0.8
                 and size * 0.26 <= r - l <= size * 0.8
             ):
                 continue
-            if abs(l + r - left - right) > size * 0.22:
+            if abs(l + r - left - right) > size * 0.27:
                 continue
             x, y = (l + r) // 2, (t + b) // 2
             half = size // 2
             if min(x, y, width - x, height - y) < half:
                 continue
+            glyphs.append((l, t, r, b))
             buttons.append(
                 ((x - half, y - half, x + half, y + half), run[len(run) // 2][3])
             )
@@ -788,9 +814,22 @@ def _tab_buttons(image):
         if sum(color == base for _, color in buttons) < len(buttons) - 2:
             continue
         boxes = [rect for rect, _ in buttons]
-        if not all(
-            0.91 * size <= v[1] - u[1] <= 1.55 * size for u, v in zip(boxes, boxes[1:])
-        ):
+        steps = [v[1] - u[1] for u, v in zip(boxes, boxes[1:])]
+        pitch = sorted(steps)[len(steps) // 2]
+        if 0.6 * size <= pitch < 0.91 * size:
+            # A collapsed panel can include a wide gutter. Use the spacing
+            # between icons only when it gives disjoint, complete crops.
+            if any(abs(step - pitch) > max(2, pitch // 8) for step in steps):
+                continue
+            # Stay inside the hover outline as the pointer approaches.
+            half = min((min(steps) - 1) // 2, (pitch - 5) // 2)
+            if half < 9 or any(max(r - l, b - t) >= 2 * half for l, t, r, b in glyphs):
+                continue
+            boxes = []
+            for l, t, r, b in glyphs:
+                x, y = (l + r) // 2, (t + b) // 2
+                boxes.append((x - half, y - half, x + half, y + half))
+        elif not all(0.91 * size <= step <= 1.55 * size for step in steps):
             continue
         if boxes not in candidates:
             candidates.append(boxes)
@@ -842,7 +881,7 @@ def _tab_color(tile, color):
         total += count
         hue = rgb_to_hsv(r, g, b)[0] * 360
         delta = abs((hue - hues[color] + 180) % 360 - 180)
-        if delta <= (40 if color == "green" else 13):
+        if delta <= {"green": 40, "blue": 20}.get(color, 13):
             matches += count
     return matches >= max(12, total * 0.85)
 
