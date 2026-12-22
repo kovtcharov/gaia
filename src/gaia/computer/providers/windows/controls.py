@@ -6165,6 +6165,7 @@ class ControlProvider(Provider):
             check()
         self.step_check = None
         sidebar = None
+        strip = None
         if ident.icon_pixels and ident.name.startswith(
             ("left sidebar ", "right sidebar ")
         ):
@@ -6174,6 +6175,8 @@ class ControlProvider(Provider):
             if (*origin, *frame.size) != ident.visual_frame:
                 raise Refused("The window moved. Inspect it again.")
             sidebar = icons.sidebar_column(frame, origin, ident.rect, ident.name)
+            if not sidebar:
+                strip = icons.tab_strip(frame, origin, ident.rect)
             if ident.needs_tooltip and (
                 not sidebar
                 or not guard
@@ -6281,6 +6284,26 @@ class ControlProvider(Provider):
                         "now": "selected",
                         "detail": "Verified the active tool by its tooltip. No click sent.",
                     }
+            elif guard and strip:
+                # Custom panels can consume the first press as a hover
+                # update when move/down/up arrive in a single input batch.
+                marker = self.win.hover_button(hwnd, point, check)
+                self._pointer.acknowledge_hover(marker)
+                time.sleep(0.08)
+                self.input_guard.check_since(marker)
+                frame, origin = visual.capture(hwnd)
+                if (
+                    (*origin, *frame.size) != ident.visual_frame
+                    or self.win.foreground() != hwnd
+                    or self._table.owner(hwnd)
+                    != (self.win.pid(hwnd), self.win.class_name(hwnd))
+                ):
+                    raise Refused("The sidebar changed during preview. Did not click.")
+                pixels = icons.fingerprint(frame, origin, ident.rect)
+                if max(abs(a - b) for a, b in zip(pixels, ident.icon_pixels)) > 48:
+                    raise Refused("The icon changed during preview. Did not click.")
+                strip = icons.tab_strip(frame, origin, ident.rect)
+                self.input_guard.check_since(marker)
             elif guard:
                 check()
         if self.require_submenu is True:
@@ -6537,6 +6560,10 @@ class ControlProvider(Provider):
                         )
                         if icons.changed_glyph(ident.icon_pixels, pixels):
                             effect = pixels
+                        elif strip:
+                            effect = icons.tab_highlight_moved(
+                                strip, icons.tab_strip(frame, origin, ident.rect)
+                            )
                 else:
                     frame, origin = visual.capture(hwnd)
                     if self.win.class_name(hwnd).startswith(
@@ -6613,7 +6640,16 @@ class ControlProvider(Provider):
                         "confirmed": True,
                         "detail": "Clicked once. The same item now reads as selected. Do not click again.",
                     }
-                if sidebar:
+                if sidebar or (
+                    strip
+                    and isinstance(effect, tuple)
+                    and effect[:1] == ("tab-highlight",)
+                ):
+                    if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
+                        self.win.pid(hwnd),
+                        self.win.class_name(hwnd),
+                    ):
+                        break
                     return {
                         "confirmed": True,
                         "now": "selected",

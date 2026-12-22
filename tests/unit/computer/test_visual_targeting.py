@@ -14,6 +14,111 @@ from gaia.computer.providers.windows import icons, visual
 
 @pytest.mark.parametrize(
     "case",
+    [
+        "moved",
+        "hover",
+        "wrong",
+        "ambiguous",
+        "shift",
+        "repaint",
+        "empty",
+        "other",
+        "isolated",
+        "left",
+    ],
+)
+def test_inset_sidebar_requires_reciprocal_highlight(case):
+    origin = (-1024, 40)
+    rect = (-592, 232, -576, 248)
+
+    def capture(active, dx=0, redraw=False):
+        frame = Image.new("RGB", (610, 380), "#202020")
+        pen = ImageDraw.Draw(frame)
+        if case != "isolated":
+            edge = 426 if case == "left" else 454
+            pen.line((edge, 0, edge, frame.height - 1), "#343434")
+        for row in range(6):
+            x = 440 + dx
+            y = 72 + row * 32
+            if row in active:
+                pen.rectangle((x - 13, y - 13, x + 13, y + 13), "#343434")
+            if case != "empty":
+                if redraw:
+                    pen.rectangle((x - 8, y - 8, x + 8, y + 8), "orange")
+                else:
+                    color = "#80bcff" if row in active else "#598ad0"
+                    pen.line((x - 6, y - 6, x + 6, y + 6), color, width=4)
+        return icons.tab_strip(frame, origin, rect)
+
+    before = capture([1, 2] if case == "ambiguous" else [1])
+    after = capture(
+        {"hover": [1, 4], "wrong": [3]}.get(case, [4]),
+        dx=7 if case == "shift" else 0,
+        redraw=case == "repaint",
+    )
+    if case == "other":
+        after = capture([4], dx=22)
+    assert bool(icons.tab_highlight_moved(before, after)) == (case in ("moved", "left"))
+    if case in ("moved", "left"):
+        # Reversing the same transition clears the target. The inactive
+        # strip on its outer edge must not be mistaken for the panel.
+        assert icons.tab_highlight_moved(after, before) is None
+
+
+@pytest.mark.parametrize("case", ["selected", "interrupted", "moved", "changed"])
+def test_sidebar_hover_precedes_single_verified_press(monkeypatch, case):
+    from gaia.computer.providers.windows import controls
+
+    def frame(active, hover=False):
+        image = Image.new("RGB", (600, 400), "#1d1d1d")
+        pen = ImageDraw.Draw(image)
+        pen.rectangle((453, 0, 599, 399), "#303030")
+        for y in (100, 128):
+            fill = "#303030" if active == y else "#232323" if hover else "#1d1d1d"
+            pen.rectangle((427, y - 13, 452, y + 12), fill)
+            pen.rectangle((434, y - 6, 446, y + 6), outline="#99bbff", width=2)
+        return image
+
+    initial, preview, final = frame(100), frame(100, True), frame(128)
+    rect = (432, 120, 448, 136)
+    if case == "changed":
+        ImageDraw.Draw(preview).rectangle(rect, fill="white")
+    ident = controls.Identity(
+        name="right sidebar square",
+        rect=rect,
+        visual_frame=(0, 0, *initial.size),
+        icon_pixels=icons.fingerprint(initial, (0, 0), rect),
+    )
+    owner = Mock(expected_visual_label=None)
+    owner._table.owner.return_value = (1, "window")
+    owner.win.pid.return_value = owner.win.foreground.return_value = 1
+    owner.win.class_name.return_value = "window"
+    owner.win.hover_button.return_value = 10
+    owner._com.side_effect = [[], (ident, None), (ident, None), [], []]
+    if case == "interrupted":
+        owner.input_guard.check_since.side_effect = controls.UserInterrupted("Stop")
+    shots = [
+        (initial, (0, 0)),
+        (preview, (20, 0) if case == "moved" else (0, 0)),
+        (final, (0, 0)),
+        (final, (0, 0)),
+    ]
+    monkeypatch.setattr(controls.time, "sleep", Mock())
+    monkeypatch.setattr(visual, "capture", Mock(side_effect=shots))
+    args = (owner, 1, 1, 1, ident, None, (9, Mock()))
+    if case == "selected":
+        assert controls.ControlProvider._visual_click(*args)["now"] == "selected"
+        owner.win.click.assert_called_once()
+        assert visual.capture.call_count == 4
+    else:
+        with pytest.raises((controls.UserInterrupted, ComputerError)):
+            controls.ControlProvider._visual_click(*args)
+        owner.win.click.assert_not_called()
+    owner.win.hover_button.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "case",
     ["aligned", "duplicate", "other row", "too far", "shifted", "missing", "extra"],
 )
 def test_split_heading_requires_agreement_at_both_scales(monkeypatch, case):
