@@ -1670,6 +1670,22 @@ class _Win32:
                 raise NotConfirmed("control", "dismiss", "Escape", "incomplete input")
             raise ComputerError("Refresh input was incomplete. Do not repeat it.")
 
+    def tooltip_over(self, hwnd, point):
+        """Recognize only local, non-activating tooltip-sized popups."""
+        popup = self.root(self.user32.WindowFromPoint(self.wt.POINT(*point)))
+        if (
+            not popup
+            or popup == hwnd
+            or self.foreground() != hwnd
+            or self.class_name(popup) not in (WINUI_POPUP, "tooltips_class32")
+            or self.owner(popup) != hwnd
+            or self.pid(popup) != self.pid(hwnd)
+            or not self.user32.GetWindowLongW(popup, -20) & 0x08000000
+        ):
+            return False
+        _, _, width, height = self.window_frame(popup)
+        return 0 < width <= 480 and 0 < height <= 128
+
     def hover_button(self, hwnd, point, check):
         """Give a custom-drawn toolbar time to resolve a new hover before pressing."""
         from .gestures import absolute
@@ -2072,6 +2088,24 @@ class _SidebarMoved(Refused):
     def __init__(self, frame):
         super().__init__("The window moved. Inspect it again.")
         self.frame = frame
+
+
+def _clear_hover_tip(provider, hwnd, point, aim, check):
+    """Move without pressing, then revalidate the original point after dismissal."""
+    win = provider.win
+    marker = win.hover_button(hwnd, point, check)
+    provider._pointer.acknowledge_hover(marker)
+    for _ in range(8):
+        time.sleep(0.035)
+        provider.input_guard.check_since(marker)
+        if win.foreground() != hwnd:
+            break
+        if win.root(win.user32.WindowFromPoint(win.wt.POINT(*point))) == hwnd:
+            if aim() != point:
+                raise Refused("The control moved during the preview. Did not click.")
+            provider.input_guard.check_since(marker)
+            return
+    raise Refused("The control is still covered or lost focus. Did not click.")
 
 
 def _preview_click(aim, show, check, can_reaim, initial=None, during_preview=None):
@@ -2846,8 +2880,18 @@ class ControlProvider(Provider):
             if len(frames) == 1:
                 frame = frames[0]
                 popup = next(w for w in open_ if w.class_name == WINUI_POPUP)
+                # A passive hover can survive a focus switch. Only a bound
+                # palette request can activate the underlying frame here.
+                target = " ".join(_image_terms(query, plan.words)) if icon else ""
+                palette = (
+                    self.input_guard
+                    and getattr(self, "toolbar_request", None) == target
+                    and (
+                        target.startswith("tool palette ") or target.endswith(" swatch")
+                    )
+                )
                 if (
-                    frame.hwnd == win.foreground()
+                    (frame.hwnd == win.foreground() or palette)
                     and frame.pid == popup.pid
                     and frame.app == popup.app
                     and win.owner(popup.hwnd) == frame.hwnd
@@ -6163,6 +6207,15 @@ class ControlProvider(Provider):
                 raise ComputerError("Could not verify a submenu arrow. Did not click.")
             if guard:
                 check()
+        # The overlay glides independently of the system cursor. A tooltip
+        # from the previous physical hover can still cover an adjacent icon.
+        if (
+            guard
+            and ident.icon_pixels
+            and not sidebar
+            and self.win.tooltip_over(hwnd, point) is True
+        ):
+            _clear_hover_tip(self, hwnd, point, aim, check)
         release = self.win.click(
             *point,
             hwnd,

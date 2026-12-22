@@ -188,6 +188,9 @@ class FakeWin:
         self.user32 = SimpleNamespace(GetLastActivePopup=lambda hwnd: hwnd)
         self.images = {pid: image}
 
+    def tooltip_over(self, hwnd, point):
+        return False
+
     def window_frame(self, hwnd):
         return None
 
@@ -4443,6 +4446,33 @@ def test_visual_menu_disambiguates_only_owned_winui_popup(monkeypatch, case):
         with pytest.raises(ComputerError, match="single window"):
             provider.find("control", query)
         assert seen == []
+
+
+@pytest.mark.parametrize("case", ["swatch", "tool", "mismatch", "menu", "foreign"])
+def test_background_palette_ignores_only_its_own_verified_tooltip(monkeypatch, case):
+    from unittest.mock import Mock
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    win = provider._win
+    win.pids[12] = 6 if case == "foreign" else 5
+    win.classes[12] = c.WINUI_POPUP
+    win.owner = lambda hwnd: 10
+    win.foreground = lambda: 80
+    win.top_windows = lambda: [12, 10]
+    provider.input_guard = Mock()
+    monkeypatch.setattr(provider, "_window_app", lambda hwnd: "app")
+    monkeypatch.setattr(provider, "_tooltip_only", lambda hwnd: case != "menu")
+    lookup = Mock(return_value=[])
+    monkeypatch.setattr(provider, "_visual_list", lookup)
+    query = "tool palette move" if case == "tool" else "black swatch"
+    provider.toolbar_request = "blue swatch" if case == "mismatch" else query
+    if case in ("tool", "swatch"):
+        provider.find("control", "app visual icon " + query)
+        assert lookup.call_args.args[0].hwnd == 10
+    else:
+        with pytest.raises(ComputerError, match="single window"):
+            provider.find("control", "app visual icon " + query)
+        lookup.assert_not_called()
 
 
 @pytest.mark.parametrize("case", ["same", "different", "state", "orphan", "missing"])
