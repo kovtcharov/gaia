@@ -3508,7 +3508,21 @@ class ControlProvider(Provider):
             # Recheck ownership and the predicted crop before offering a
             # control. Only discovery can retry, never an approved click.
             for attempt in range(2):
-                rect = icons.locate(frame, origin, query)
+                peer = ()
+                try:
+                    rect = icons.locate(frame, origin, query)
+                except icons.PartialIcon as partial:
+                    check_owner()
+                    rect = partial.rect
+                    point = Identity(name=query, rect=rect, visual=True)
+                    tab = self._com(
+                        lambda reader: self._visual_tab(
+                            reader, info.hwnd, point, exact=True
+                        )
+                    )
+                    if tab is None or not tab.runtime_id:
+                        raise
+                    peer = tab.runtime_id
                 check_owner()
                 if rect is None:
                     return None
@@ -3531,6 +3545,7 @@ class ControlProvider(Provider):
                 name=query,
                 rect=rect,
                 automation_id="visual icon",
+                visual_peer=peer,
                 visual=True,
                 standalone=True,
                 icon_pixels=pixels,
@@ -5319,7 +5334,19 @@ class ControlProvider(Provider):
         }
 
     @staticmethod
-    def _visual_tab(ui, hwnd, icon):
+    def _activity_tab(item, state, selected):
+        # A dual-purpose tab is ambiguous in a normal control list. Only
+        # accept it at a verified image point when both states agree.
+        return (
+            item.control_type == TABITEM
+            and item.patterns == {SELECT, EXPAND}
+            and state.get("selected") is selected
+            and state.get("expanded") == int(selected)
+            and "click" in replace(item, patterns=frozenset({SELECT})).actions
+        )
+
+    @staticmethod
+    def _visual_tab(ui, hwnd, icon, *, exact=False):
         """Corroborate an image point without redirecting it to a different control."""
         x, y = icon.centre()
         tabs = []
@@ -5330,16 +5357,35 @@ class ControlProvider(Provider):
             if left <= x < right and top <= y < bottom:
                 tabs.append((item, state, el))
         if not tabs:
+            if icon.icon_pixels and icon.visual_peer:
+                raise ComputerError("The tab changed before the click. Did not click.")
             return None
         if len(tabs) != 1:
             raise ComputerError("Multiple tabs cover the icon. Did not click.")
         item, state, el = tabs[0]
         if icon.visual_peer and item.runtime_id != icon.visual_peer:
             raise ComputerError("The tab changed before the click. Did not click.")
-        label = item.name.strip().casefold()
-        if not label or not re.search(
-            r"(?<!\w)" + re.escape(label) + r"(?!\w)", icon.name.casefold()
-        ):
+        # Ignore only a trailing accelerator for comparison. Keep the full
+        # accessible name for the hover and post-click identity checks.
+        label = re.sub(
+            r" \((?:(?:ctrl|alt|shift|win)\+){1,4}(?:[a-z0-9]|f[1-9][0-9]?)\)$",
+            "",
+            item.name.strip().casefold(),
+        )
+        requested = re.sub(
+            r"^(?:top toolbar|bottom toolbar|bottom status bar|left sidebar|right sidebar) ",
+            "",
+            icon.name.casefold(),
+        )
+        strict = (
+            exact or EXPAND in item.patterns or (icon.visual_peer and icon.icon_pixels)
+        )
+        matches = (
+            label == requested
+            if strict
+            else re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", requested)
+        )
+        if not label or not matches:
             raise ComputerError("The icon points to a different tab. Did not click.")
         # Chrome and other tab strips may also expose a close button.
         hit = ui.auto.ElementFromPoint(ui.U.tagPOINT(x, y))
@@ -5348,9 +5394,16 @@ class ControlProvider(Provider):
                 break
             if ui.auto.CompareElements(hit, el):
                 if SELECT not in item.patterns:
+                    if icon.icon_pixels and icon.visual_peer:
+                        raise ComputerError(
+                            "The tab changed before the click. Did not click."
+                        )
                     return None
                 if (
-                    "click" not in item.actions
+                    (
+                        "click" not in item.actions
+                        and not ControlProvider._activity_tab(item, state, False)
+                    )
                     or not item.runtime_id
                     or state.get("enabled") is not True
                     or state.get("selected") is not False
@@ -5387,9 +5440,13 @@ class ControlProvider(Provider):
         before = icon_state() if ident.icon_pixels else None
 
         check_tab = (
-            not ident.icon_pixels
-            and self.win.class_name(hwnd).startswith("Chrome_WidgetWin")
-        ) or (before and any(row[0] == TABITEM for row in before.values()))
+            bool(ident.icon_pixels and ident.visual_peer)
+            or (
+                not ident.icon_pixels
+                and self.win.class_name(hwnd).startswith("Chrome_WidgetWin")
+            )
+            or (before and any(row[0] == TABITEM for row in before.values()))
+        )
         aimed = None
         sampled = False
 
@@ -5885,7 +5942,11 @@ class ControlProvider(Provider):
             item, state = matches[0]
             if (
                 item.rect != target.rect
-                or "click" not in item.actions
+                or (
+                    not self._activity_tab(item, state, True)
+                    if target.control_type == TABITEM and EXPAND in target.patterns
+                    else "click" not in item.actions
+                )
                 or state.get("enabled") is not True
                 or (toggle_to is None and state.get("selected") is not True)
                 or (

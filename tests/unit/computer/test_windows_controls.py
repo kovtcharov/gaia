@@ -5757,3 +5757,47 @@ def test_selected_tab_verifies_named_edit_field_without_reading_contents(
     )
     p._capture_window.assert_not_called()
     p.win.click.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["shortcut", "renamed", "suffix", "wrong_id", "gone", "lost_select", "substring"],
+)
+def test_refined_icon_requires_exact_live_tab(case):
+    from unittest.mock import Mock
+
+    ui, el = Mock(), Mock()
+    ui.auto.ElementFromPoint.return_value = el
+    ui.auto.CompareElements.side_effect = lambda a, b: a is b
+    name = {"renamed": "Other", "suffix": "Search (preview)"}.get(
+        case, "Search (Ctrl+Shift+F)"
+    )
+    item = ident(
+        name,
+        c.TABITEM,
+        (c.EXPAND,) if case == "lost_select" else (c.SELECT, c.EXPAND),
+        rect=(10, 30, 50, 70),
+        runtime_id=(7,),
+    )
+    state = {"selected": False, "enabled": True, "offscreen": False, "expanded": 0}
+    ui.walk.return_value = [] if case == "gone" else [(item, state, el)]
+    icon = c.Identity(
+        name=(
+            "left sidebar search" if case != "substring" else "left sidebar search next"
+        ),
+        rect=(20, 40, 40, 60),
+        visual_peer=(5,) if case == "wrong_id" else (7,),
+        icon_pixels=b"verified",
+        visual=True,
+    )
+    if case == "shortcut":
+        assert "click" not in item.actions and "reorder" not in item.actions
+        assert c.ControlProvider._visual_tab(ui, 1, icon) is item
+        state["expanded"] = 1
+        with pytest.raises(ComputerError, match="Did not click"):
+            c.ControlProvider._visual_tab(ui, 1, icon)
+        state["selected"] = True
+        assert c.ControlProvider._activity_tab(item, state, True)
+    else:
+        with pytest.raises(ComputerError, match="Did not click"):
+            c.ControlProvider._visual_tab(ui, 1, icon)

@@ -1467,17 +1467,29 @@ VisualOutcome visualOutcome(const std::string& request) {
 // control elsewhere in the same window is not an interchangeable target.
 std::pair<std::string, std::string> regionalIcon(const std::string& request) {
     if (request.size() > 160 || request.find(" ") == std::string::npos) return {};
-    static const std::regex route(
-        R"(^(?:please )?click (?:the )?([a-z0-9][a-z0-9 -]{0,39}) icon (?:in|on) (?:the )?(top toolbar|bottom toolbar|bottom status bar|left sidebar|right sidebar) (?:of|in) ([a-z0-9][a-z0-9-]{1,29}(?: [a-z0-9-]{2,24})??)(?: window)?[.!]?$)", std::regex::icase);
+    // Capture the whole application name in either conversational order.
+    // The desktop inventory must still resolve one exact display name.
+    static const std::string app = R"(([a-z0-9][a-z0-9-]{1,29}(?: [a-z0-9-]{2,24}){0,3}?)(?: window)?)";
+    static const std::string action =
+        R"(click (?:on )?(?:the )?([a-z0-9][a-z0-9 -]{0,39}) icon (?:in|on) (?:the )?(top toolbar|bottom toolbar|bottom status bar|left sidebar|right sidebar))";
+    static const std::string lead = R"(^(?:(?:can|could|would) you )?(?:please )?)";
+    static const std::regex route(lead + action + " (?:of|in) " + app + "[.?!]?$", std::regex::icase);
+    static const std::regex appFirst(lead + "in " + app + ",? (?:please )?" + action + "[.?!]?$", std::regex::icase);
     static const std::regex mixed(
         R"(\b(and|or|then|not|except|never|instead|click|press|type|only|without|if|unless|this|that|window|screenshot|image)\b)", std::regex::icase);
     const auto text = detail::trim(request);
     std::smatch m;
-    if (!std::regex_match(text, m, route) || std::regex_search(m.str(1), mixed) ||
-        std::regex_search(m.str(3), mixed)) return {};
+    const bool first = std::regex_match(text, m, appFirst);
+    if (!first && !std::regex_match(text, m, route)) return {};
+    auto name = m.str(first ? 1 : 3);
+    const auto icon = m.str(first ? 2 : 1);
+    static const std::regex qualifier(R"(\b(before|after|twice|again|when|once|with|using|please|now|save|delete|send|open|close)\b)", std::regex::icase);
+    if (std::regex_search(icon, mixed) || std::regex_search(name, mixed) ||
+        std::regex_search(name, qualifier)) return {};
+    if (detail::lowerAscii(name) == "vs code") name = "Visual Studio Code";
     static const std::regex separators("[- ]+");
-    const auto label = detail::lowerAscii(detail::trim(std::regex_replace(m.str(1), separators, " ")));
-    return {m.str(3), detail::lowerAscii(m.str(2)) + " " + label};
+    const auto label = detail::lowerAscii(detail::trim(std::regex_replace(icon, separators, " ")));
+    return {name, detail::lowerAscii(m.str(first ? 3 : 2)) + " " + label};
 }
 
 std::string screenshotIcon(const std::string& request) {
@@ -4968,7 +4980,7 @@ bool desktopLookupRequest(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     if (pointerInspection(request) || !calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
         !overviewApp(request).empty() ||
-        !checkboxRequest(request).expected.empty() ||
+        !checkboxRequest(request).expected.empty() || !regionalIcon(request).first.empty() ||
         !settingsSearch(request).empty() || !tabRoute(request).steps.empty() || !navigationLabel(request).empty() || !visualOutcome(request).expected.empty() ||
         slideDraft(request) || blankSlideEdit(request) || insertImpressSlide(request) || dismissImpressPicker(request) || !standaloneLaunch(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
         !wheelDirection(request).empty()) return true;
