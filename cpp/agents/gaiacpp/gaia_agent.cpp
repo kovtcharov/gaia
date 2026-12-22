@@ -869,6 +869,15 @@ SheetRow sheetRow(const std::string& request) {
         std::regex::icase);
     // Calc computes over the selected column. Only accept a literal heading
     // from the request, never a model-supplied range or spreadsheet formula.
+    // Bind the measure, matching column and literal independently. A model
+    // must never supply an address, formula or replacement identifier.
+    static const std::regex total(
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:(?:what is|what's|show me|calculate|find) (?:the )?)?(?:(?:net|total|sum|reconcile) (?:of )?(?:the )?([a-z][a-z0-9_]{0,30})|how many (units|pieces)(?: in total)?) (?:for|on|where) (?:the )?([a-z][a-z0-9_]{0,30}) (?:is |equals )?([a-z0-9][a-z0-9_-]{1,31}) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?$)",
+        std::regex::icase);
+    if (std::regex_match(text, m, total)) {
+        const auto field = m[3].matched ? "quantity" : m.str(2);
+        return {m.str(1), m.str(6), "", field + "," + m.str(4), m.str(5), "sum"};
+    }
     static const std::regex extreme(
         R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's|which row has) (?:the )?(?:(largest|biggest) (?:single )?(?:return|cancellation) by (?:quantity|units)|(lowest|smallest|minimum|highest|largest|maximum) ([a-z][a-z0-9_]{0,30})) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?(?: +(?:show me|include|tell me) (?:the )?invoice(?: number)?(?:,? (?:item )?description)? and (?:quantity|item|description)[.?!]?)?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
         std::regex::icase);
@@ -5910,7 +5919,7 @@ json GaiaAgent::nativeToolSchemas() const {
                 continue;
             }
             if (!sheetRow(turnRequest()).app.empty()) {
-                fn["description"] = "Select the requested row using the spreadsheet address field and verify it.";
+                fn["description"] = "Verify the requested row or calculation in the named Calc workbook.";
                 auto& params = fn["parameters"];
                 params["properties"] = {{"operation", {{"type","string"}, {"enum", {"go_to_row"}}}}};
                 params["required"] = {"operation"};
@@ -6191,6 +6200,12 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     const auto& error = result.at("error");
     if (error == "No unique visible window matches that title. Check the title or bring the document into view.")
         return "I couldn't identify one visible window with that title. Which window should I use?";
+    if (sheetRow(turnRequest()).statistic == "sum" && !desktopInputError(error) &&
+        error != kWindowsPromptBlocked && !result.contains("hint")) {
+        if (error == "Could not verify every search result." || error == "Too many separated matches.")
+            return "I couldn't check every matching row in Calc, so I left out the total. Try a more specific identifier.";
+        return "I couldn't verify an exact identifier and a whole number on every matching row. Check the headings and values in Calc.";
+    }
     if (!sheetRow(turnRequest()).statistic.empty() && !desktopInputError(error) &&
         error != kWindowsPromptBlocked && !result.contains("hint"))
         return "I couldn't verify the column summary against the matching rows in Calc. Check the selection and status bar.";

@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Verify an integer extremum in the active Calc sheet using its status bar."""
+"""Verify integer extrema and grouped totals in the active Calc sheet."""
 
 import re
 import time
@@ -254,3 +254,122 @@ def summarize(provider, info, metric, field):
     context = [f"{labels[k]} {v}" for k, v in values.items() if k != column and v]
     summary = f"Row {row} — {name.lower()} {field} {value}."
     return " ".join([summary] + [part + "." for part in context])
+
+
+def _read_group(provider, info, selection, rows, columns):
+    """Batch point reads for one viewport. Recheck both addresses on every row."""
+    frame, (x, y), _, (top, bottom, left, _) = selection
+    check = provider.input_guard.watch()
+
+    def read(ui):
+        u = ui.U
+        req = ui.auto.CreateCacheRequest()
+        for prop in (
+            u.UIA_ProcessIdPropertyId,
+            u.UIA_NamePropertyId,
+            u.UIA_ControlTypePropertyId,
+            u.UIA_BoundingRectanglePropertyId,
+            u.UIA_ValueValuePropertyId,
+        ):
+            req.AddProperty(prop)
+
+        def cell(px, py):
+            el = ui.auto.ElementFromPointBuildCache(u.tagPOINT(px, py), req)
+            get = el.GetCachedPropertyValue
+            if (
+                get(u.UIA_ProcessIdPropertyId) != info.pid
+                or get(u.UIA_ControlTypePropertyId) != 50029
+            ):
+                return None
+            box = get(u.UIA_BoundingRectanglePropertyId)
+            return get(u.UIA_NamePropertyId), get(u.UIA_ValueValuePropertyId), box
+
+        py = y + (top + bottom) // 2
+        px = x + left + 5
+        points = {}
+        for _ in range(32):
+            if px >= x + frame.width or len(points) == len(columns):
+                break
+            found = cell(px, py)
+            if not found:
+                break
+            name, _, box = found
+            match = re.fullmatch(r"([A-Z]{1,3})" + rows[0], name or "")
+            if not match:
+                break
+            if match[1] in columns:
+                points[match[1]] = px
+            px = round(box[0] + box[2]) + 3
+        if points.keys() != columns:
+            return []
+        result = []
+        for row in rows:
+            check()
+            ui.cancel.check()
+            if py >= y + frame.height:
+                break
+            values = {}
+            edges = set()
+            for col, px in points.items():
+                found = cell(px, py)
+                if not found or found[0] != col + row:
+                    return result
+                values[col] = found[1]
+                edges.add(round(found[2][1] + found[2][3]))
+            if len(edges) != 1 or min(edges) <= py:
+                return result
+            result.append(values)
+            py = edges.pop() + 3
+        return result
+
+    result = provider._com(read)
+    check()
+    if provider._target_now(info.app) != info or provider.win.foreground() != info.hwnd:
+        raise Refused("The spreadsheet lost focus.")
+    return result
+
+
+def reconcile(provider, info, fields, key):
+    """Sum a named integer field for all exact matches of a literal key."""
+    field, term = fields.lower().split(",")
+    header = sheet._jump(provider, info, "A1", reselect=True)
+    labels = _row(provider, info, header, "1")
+    measures = [c for c, v in labels.items() if v and v.casefold() == field]
+    identifiers = [c for c, v in labels.items() if sheet._identifier_label(v, term)]
+    if len(measures) != 1 or len(identifiers) != 1 or measures == identifiers:
+        raise ComputerError("Cannot identify distinct column headings.")
+    measure, identifier = measures[0], identifiers[0]
+    _, rows = sheet._find_rows(provider, info, key, target_column=identifier)
+    remaining = sorted(rows, key=int)
+    quantities = []
+    # Avoid hundreds of address jumps for sparse matches. Never report a partial sum.
+    if sum(int(b) != int(a) + 1 for a, b in zip(remaining, remaining[1:])) >= 12:
+        raise ComputerError("Too many separated matches.")
+    max_pages = 12
+    while remaining:
+        if not max_pages:
+            raise ComputerError("Too many separated matches.")
+        max_pages -= 1
+        selected = sheet._jump(provider, info, "A" + remaining[0], reselect=True)
+        group = _read_group(provider, info, selected, remaining, {measure, identifier})
+        if not group:
+            raise ComputerError("Could not verify all matching cells.")
+        for values in group:
+            raw = values[measure]
+            if (
+                values[identifier] != key
+                or not isinstance(raw, str)
+                or not re.fullmatch(r"-?[0-9]{1,15}", raw)
+            ):
+                raise ComputerError(
+                    "Cannot verify the identifier and integer on every row."
+                )
+            quantities.append(int(raw))
+        del remaining[: len(group)]
+    positive = sum(x for x in quantities if x > 0)
+    negative = sum(x for x in quantities if x < 0)
+    return (
+        f"{labels[identifier]} {key} — net {labels[measure]} {positive+negative:,}. "
+        f"Positive {positive:,}, negative {negative:,} across {len(rows)} matching "
+        + ("row." if len(rows) == 1 else "rows.")
+    )
