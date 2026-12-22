@@ -257,7 +257,7 @@ const desktopIntent = `(?i)^(?:i['’]ll|i will|let me) (?:first )?`
 const desktopSubject = `the (?:file|sheet|workbook|spreadsheet|app|application|window|document)`
 
 var desktopSetup = regexp.MustCompile(desktopIntent +
-	`(?:open|find|locate|check|inspect) ` + desktopSubject + `(?: first| for you)?\.?$`)
+	`(?:open|(?:find|locate)(?: and open)?|check|inspect) ` + desktopSubject + `(?: first| for you)?\.?$`)
 var filterPlan = regexp.MustCompile(desktopIntent +
 	`(?:open ` + desktopSubject + ` and )?(?:(?:apply|change|switch) the filter|filter the (?:rows|spreadsheet))(?: for you)?\.?$`)
 

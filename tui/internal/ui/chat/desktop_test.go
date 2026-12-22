@@ -58,6 +58,9 @@ func TestDesktopPreambleRemainsInExpandedView(t *testing.T) {
 
 func TestDesktopSetupNarrationOnlyFoldsBeforeDesktopSteps(t *testing.T) {
 	target := "I'll help you filter the Country column to Italy in Sales Review.xlsx."
+	if got := compactDesktopNote(target+" Let me first locate and open the file.", true); got != target {
+		t.Errorf("unexpected setup after named workbook: %q", got)
+	}
 	if got := compactDesktopNote(target+" Let me first locate the file.", true); got != target {
 		t.Errorf("named target lost or setup repeated: %q", got)
 	}

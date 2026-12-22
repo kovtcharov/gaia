@@ -1083,6 +1083,13 @@ std::string priorSheetRequest(const std::string& content) {
 
 SheetRow sheetRow(const std::string& request);
 
+// Keep quotes around multi-word labels in reconstructed prompts, never in Calc.
+const std::string filterLabel = R"label(("[a-z0-9][a-z0-9_-]*(?: [a-z0-9][a-z0-9_-]*)*"|[a-z0-9][a-z0-9_-]{0,30}))label";
+
+std::string filterText(const std::string& label) {
+    return label.front() == '"' ? label.substr(1, label.size() - 2) : label;
+}
+
 // Only retry a fresh column read after a known Calc lookup error. Names
 // still come from the user's messages. Never inherit a failed measurement,
 // a permission decision, or an interrupted action.
@@ -1144,10 +1151,12 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
     const bool changeBlank = std::regex_match(request, blank, blankFollow) || !pending.empty();
     std::string grouping = blank.str(1), field = blank.str(2);
     static const std::regex switchFilter(
-        R"(^(?:now |please )?(?:switch(?: it| the filter)?|change (?:it|the filter)|filter(?: it)?) to ([a-z0-9][a-z0-9_-]{0,30})(?: instead)?[.!]?$)",
+        R"(^(?:now |please )?(?:switch(?: it| the filter)?|change (?:it|the filter)|filter(?: it)?) to )" +
+        filterLabel + R"((?: instead)?[.!]?$)",
         std::regex::icase);
     std::smatch next;
-    const bool switching = std::regex_match(request, next, switchFilter);
+    const bool switching = request.size() <= 100 && std::regex_match(request, next, switchFilter) &&
+                           filterText(next.str(1)).size() <= 31;
     if (!switching && !tied && !replaceKey && !replaceGroup && !total && !changeBlank) return {};
     std::string filterState, filterField;
     static const std::regex nextTie(R"(\bnext tied\b)", std::regex::icase);
@@ -1185,7 +1194,8 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
                 if (page.at("field") != filterField) return {};
                 std::smatch intermediate;
                 if (text.size() <= 100 && std::regex_match(text, intermediate, switchFilter)) {
-                    if (page.at("key") != intermediate.str(1)) return {};
+                    const auto value = filterText(intermediate.str(1));
+                    if (value.size() > 31 || page.at("key") != value) return {};
                     result = nullptr;
                     paired = false;
                     continue;
@@ -1376,11 +1386,15 @@ SheetRow sheetRow(const std::string& request) {
     // A visible filter changes the sheet. Bind its operands only to a
     // complete, affirmative user command, never to a previous lookup.
     static const std::regex filter(
-        R"(^(?:please )?in (?:the )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods))(?: window)? in (LibreOffice Calc|Calc), +(?:please )?(?:use the desktop controls to )?filter (?:the )?([a-z][a-z0-9_]{0,30})(?: column)? (?:to|by|for) ([a-z0-9][a-z0-9_-]{0,30})[.!]?(?: +leave (?:the filtered sheet|it) open(?: without saving)?[.!]?)?$)",
+        R"(^(?:please )?in (?:the )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods))(?: window)? in (LibreOffice Calc|Calc), +(?:please )?(?:use the desktop controls to )?filter (?:the )?([a-z][a-z0-9_]{0,30})(?: column)? (?:to|by|for) )" +
+        filterLabel + R"([.!]?(?: +leave (?:the filtered sheet|it) open(?: without saving)?[.!]?)?$)",
         std::regex::icase);
     std::smatch filterMatch;
-    if (std::regex_match(request, filterMatch, filter))
-        return {filterMatch[2], filterMatch[1], "", filterMatch[3], filterMatch[4], "filter_rows"};
+    if (std::regex_match(request, filterMatch, filter)) {
+        const auto value = filterText(filterMatch.str(4));
+        if (value.size() > 31) return {};
+        return {filterMatch[2], filterMatch[1], "", filterMatch[3], value, "filter_rows"};
+    }
     static const std::regex route(
         R"(^(?:please )?in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: window)? in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?), +(?:please )?(?:go to|navigate to|jump to) row ([1-9][0-9]{0,6})(?: and (?:read|tell me|show me|report) ([a-z0-9 ,'-]{1,110}))?[.?!]?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
         std::regex::icase);
