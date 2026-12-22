@@ -3866,14 +3866,23 @@ class ControlProvider(Provider):
 
                     button = self._com(
                         lambda reader: toolbar.visible_button(
-                            reader, info.hwnd, query, (*origin, *frame.size)
+                            reader,
+                            info.hwnd,
+                            query,
+                            (*origin, *frame.size),
+                            allow_pressed=not auto,
                         )
                     )
                 try:
                     if button:
                         rect = button[2]
                         names = self._com(
-                            lambda reader: toolbar.peer_names(reader, info.hwnd, rect)
+                            lambda reader: toolbar.peer_names(
+                                reader,
+                                info.hwnd,
+                                rect,
+                                pressed=button[0][:1] == ("pressed",),
+                            )
                         )
                         toolbar.verify_icon(frame, origin, query, rect, names)
                     elif auto and query.startswith("top toolbar "):
@@ -4812,7 +4821,13 @@ class ControlProvider(Provider):
             if ident.toolbar_button:
                 from . import toolbar
 
-                if toolbar.visible_button(ui, hwnd, ident.name, live.visual_frame) != (
+                if toolbar.visible_button(
+                    ui,
+                    hwnd,
+                    ident.name,
+                    live.visual_frame,
+                    allow_pressed=ident.toolbar_button[0][:1] == ("pressed",),
+                ) != (
                     *ident.toolbar_button,
                     live.rect,
                 ):
@@ -6497,7 +6512,11 @@ class ControlProvider(Provider):
                     rid, initial = ident.toolbar_button
                     current = self._com(
                         lambda ui: toolbar.visible_button(
-                            ui, hwnd, ident.name, ident.visual_frame
+                            ui,
+                            hwnd,
+                            ident.name,
+                            ident.visual_frame,
+                            allow_pressed=rid[:1] == ("pressed",),
                         )
                     )
                     effect = True if current == (rid, 1 - initial, ident.rect) else None
@@ -6527,7 +6546,7 @@ class ControlProvider(Provider):
                     effect = match[1] if match[2] else None
                 elif slider:
                     effect = _slider_change(slider, slider_state(), adjustment[1])
-                elif legacy and legacy_state() == (*legacy[:2], legacy[2] ^ 8):
+                elif legacy and legacy_state() == (*legacy[:2], 1 - legacy[2]):
                     # Ignore hover/focus changes. Only the original named
                     # button showing the new state twice confirms a change.
                     if previous == "pressed-state" and self.win.foreground() == hwnd:
