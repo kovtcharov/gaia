@@ -135,18 +135,39 @@ def _read(
 
     verify()
     if metric == "blank_count":
-        if len(indices) != 1:
-            raise ComputerError("Expected a single column.")
+        if len(indices) not in (1, 2):
+            raise ComputerError("Expected one column and an optional grouping.")
+        groups = Counter()
         missing = 0
         # Sparse prefix scans omit empty cells, precisely what we need here.
         for start, end in _blocks(last):
-            for (value,) in read(indices[0], start, end):
-                if isinstance(value, str):
-                    missing += not value.strip()
-                elif type(value) not in (int, float):
+            labels = None
+            for offset, (value,) in enumerate(read(indices[0], start, end)):
+                if type(value) in (int, float):
+                    continue
+                if not isinstance(value, str):
                     raise ComputerError("Unreadable spreadsheet cell.")
+                if value.strip():
+                    continue
+                missing += 1
+                if len(indices) == 1:
+                    continue
+                # Fetch group labels only for blocks containing missing data.
+                if labels is None:
+                    labels = read(indices[1], start, end)
+                label = labels[offset][0]
+                if (
+                    not isinstance(label, str)
+                    or not label.strip()
+                    or not label.isprintable()
+                    or len(label) > 60
+                ):
+                    raise ComputerError("Cannot verify a group label for a blank cell.")
+                groups[label.strip()] += 1
+                if len(groups) > 10000:
+                    raise ComputerError("Too many distinct groups to verify.")
         verify()
-        return missing, last
+        return (missing, last, groups) if len(indices) == 2 else (missing, last)
     counts = Counter()
     country = ""
     ranked = metric in ("rank_distinct", "rank_cancellations")

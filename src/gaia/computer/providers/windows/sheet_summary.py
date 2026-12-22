@@ -637,16 +637,35 @@ def blank_count(provider, info, field):
 
     header = sheet._jump(provider, info, "A1", reselect=True)
     labels = _row(provider, info, header, "1")
-    columns = {
-        c: v for c, v in labels.items() if v and v.casefold() == field.casefold()
-    }
-    if len(columns) != 1:
-        raise ComputerError("Cannot identify a unique column heading.")
+    columns = {}
+    for name in field.split(","):
+        matches = [
+            c for c, v in labels.items() if v and v.casefold() == name.casefold()
+        ]
+        if len(matches) != 1 or matches[0] in columns:
+            raise ComputerError("Cannot identify a unique column heading.")
+        columns[matches[0]] = labels[matches[0]]
     tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
-    missing, rows = scan_columns(
-        provider, info, tab, columns, None, metric="blank_count"
-    )
+    result = scan_columns(provider, info, tab, columns, None, metric="blank_count")
+    missing, rows = result[:2]
     label = next(iter(columns.values()))
+    if len(columns) == 2:
+        groups = result[2]
+        category = list(columns.values())[1]
+        answer = f"Blank {label} by {category} ({missing:,} of {rows:,} rows)."
+        if not groups:
+            return answer + " No blanks found."
+        # Keep the verified answer within the harness limit and disclose omissions.
+        ordered = sorted(groups.items(), key=lambda pair: (-pair[1], pair[0]))
+        for index, (name, count) in enumerate(ordered):
+            entry = f" {name} ({count:,})"
+            if len(answer) + len(entry) > 340:
+                return (
+                    answer.rstrip(",")
+                    + f". Plus {len(groups) - index:,} more groups with blanks."
+                )
+            answer += entry + ("," if index + 1 < len(groups) else "")
+        return answer + ". Other groups have zero blanks."
     return (
         f"{missing:,} of {rows:,} rows have blank {label} values "
         "(empty or whitespace only, excluding the header, through the last used row)."
