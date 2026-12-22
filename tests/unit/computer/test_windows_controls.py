@@ -4122,6 +4122,48 @@ def test_icon_discovery_rechecks_the_candidate_before_listing(monkeypatch, case)
     provider._win.click.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "name,direction",
+    [
+        ("bottom status bar zoom in", 1),
+        ("zoom out", -1),
+        ("zoom", None),
+        ("volume down", -1),
+        ("brightness up", 1),
+        ("magnifying glass", None),
+    ],
+)
+def test_visual_adjustment_needs_explicit_direction(name, direction):
+    step = c._icon_adjustment(name)
+    assert (step[1] if step else None) == direction
+
+
+def test_slider_verification_requires_same_adjacent_control_and_direction():
+    icon = (205, 45, 225, 65)
+    slider = Identity(
+        name="Zoom", control_type=c.SLIDER, runtime_id=(1,), rect=(80, 40, 200, 70)
+    )
+    state = {"enabled": True, "offscreen": False, "range": 100}
+    row = slider, state, None
+    before = c._nearby_slider([row], icon, "zoom")
+    assert before == ((1,), slider.rect, 100)
+    assert c._nearby_slider([row, row], icon, "zoom") is None
+    assert c._nearby_slider([row], icon, "volume") is None
+    assert c._nearby_slider([row], (320, 45, 340, 65), "zoom") is None
+    assert c._nearby_slider([row], (205, 145, 225, 165), "zoom") is None
+    for wrong in ({"enabled": False}, {"offscreen": True}, {"range": float("nan")}):
+        assert (
+            c._nearby_slider([(slider, dict(state, **wrong), None)], icon, "zoom")
+            is None
+        )
+    after = ((1,), slider.rect, 110)
+    assert c._slider_change(before, after, 1) == ("slider", 110)
+    assert c._slider_change(before, after, -1) is None
+    assert c._slider_change(before, ((2,), slider.rect, 110), 1) is None
+    assert c._slider_change(before, before, 1) is None
+    assert c._slider_change(before, None, 1) is None
+
+
 def test_icon_discovery_rejects_replaced_window_during_inference(monkeypatch):
     from gaia.computer.providers.windows import icons
 
