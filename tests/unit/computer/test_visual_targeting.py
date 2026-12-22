@@ -206,7 +206,9 @@ def test_hover_requires_adjacent_heading(monkeypatch, right):
         assert icons.tooltip_heading(*args) is None
 
 
-@pytest.mark.parametrize("case", ["stable", "moving", "lost", "interrupt", "shift"])
+@pytest.mark.parametrize(
+    "case", ["stable", "late", "moving", "lost", "interrupt", "shift"]
+)
 def test_hover_confirmation(monkeypatch, case):
     from gaia.computer.providers.windows import controls
 
@@ -222,17 +224,19 @@ def test_hover_confirmation(monkeypatch, case):
     heading = Mock(
         side_effect=[None, (1, 2), (2, 2), (2, 3) if case == "moving" else (2, 2)]
     )
+    if case == "late":
+        heading.side_effect = [None, None, (2, 2), (2, 2)]
     monkeypatch.setattr(icons, "tooltip_heading", heading)
     if case == "interrupt":
         owner.input_guard.check_since.side_effect = controls.Refused("Interrupted")
-    if case == "stable":
-        controls.ControlProvider._verify_tooltip(owner, 10, target, 3)
+    if case in ("stable", "late", "moving"):
+        verified = controls.ControlProvider._verify_tooltip(owner, 10, target, 3)
+        assert verified is (case != "moving")
         assert heading.call_count == 4
     else:
         with pytest.raises(controls.Refused):
             controls.ControlProvider._verify_tooltip(owner, 10, target, 3)
-        if case != "moving":
-            heading.assert_not_called()
+        heading.assert_not_called()
 
 
 @pytest.mark.parametrize(

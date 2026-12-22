@@ -5811,12 +5811,12 @@ class ControlProvider(Provider):
             )
             self._pointer.acknowledge_hover(marker)
             if self._verify_tooltip(
-                hwnd, candidate, marker, probe=True, baseline=frame
+                hwnd, candidate, marker, neighbor=True, baseline=frame
             ):
                 return candidate, before, point, marker
         raise Refused("No distinct icon at the predicted location.")
 
-    def _verify_tooltip(self, hwnd, ident, marker, *, probe=False, baseline=None):
+    def _verify_tooltip(self, hwnd, ident, marker, *, neighbor=False, baseline=None):
         from . import icons, visual
 
         previous = None
@@ -5832,14 +5832,15 @@ class ControlProvider(Provider):
                 image, origin, ident.rect, ident.name, baseline=baseline
             )
             self.input_guard.check_since(marker)
-            if probe and attempt == 1 and not previous and not heading:
+            # A preceding tooltip may disappear for several frames before
+            # the next one opens. Give the proposed row the full interval.
+            if neighbor and attempt == 1 and not previous and not heading:
                 return False
             if heading and heading == previous:
                 return True
             previous = heading
         else:
-            if probe:
-                return False
+            return False
         raise Refused("No distinct icon at the predicted location.")
 
     def _visual_click(self, hwnd, gen, n, ident, expected, guard, *, slide_text=None):
@@ -5951,7 +5952,7 @@ class ControlProvider(Provider):
                     self._pointer.acknowledge_hover(marker)
                     if ident.needs_tooltip:
                         search = not self._verify_tooltip(
-                            hwnd, ident, marker, probe=True, baseline=baseline
+                            hwnd, ident, marker, baseline=baseline
                         )
                     else:
                         time.sleep(0.08)
