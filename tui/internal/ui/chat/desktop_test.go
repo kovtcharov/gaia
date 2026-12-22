@@ -56,6 +56,79 @@ func TestDesktopPreambleRemainsInExpandedView(t *testing.T) {
 	}
 }
 
+func TestDesktopSetupNarrationOnlyFoldsBeforeDesktopSteps(t *testing.T) {
+	target := "I'll help you filter the Country column to Italy in Sales Review.xlsx."
+	if got := compactDesktopNote(target+" Let me first locate the file.", true); got != target {
+		t.Errorf("named target lost or setup repeated: %q", got)
+	}
+	if got := compactDesktopNote("I found 4 matches. I'll check the window.", false); got != "I found 4 matches." {
+		t.Errorf("finding lost: %q", got)
+	}
+	call := desktopCall(json.RawMessage(`{"operation":"controls","app":"Paint"}`))
+	items := []ActivityItem{{Kind: "note"}, {Kind: "tool", Tool: "pc_app", Call: call, Done: true}}
+	for _, note := range []string{"I'll locate the file first.", "Let me inspect the window.", "I’ll first check the app."} {
+		items[0].Content = note
+		if len(buildEntries(items, false, true)) != 1 || len(buildEntries(items, true, true)) != 2 {
+			t.Errorf("unexpected handling of %q", note)
+		}
+	}
+	for _, note := range []string{"I'll locate the file first. Is it open?", "I'll check the window and save.", "I’ll open the Budget workbook.", "I'll apply the filter."} {
+		items[0].Content = note
+		if len(buildEntries(items, false, true)) != 2 {
+			t.Errorf("lost %q", note)
+		}
+	}
+	items[0].Content, items[1].Tool = "I'll locate the file first.", "file_search"
+	if len(buildEntries(items, false, true)) != 2 {
+		t.Fatal("folded non-desktop narration")
+	}
+}
+
+func TestDesktopFilterActivityReflectsVerifiedResult(t *testing.T) {
+	call := desktopCall(json.RawMessage(`{"operation":"filter_rows"}`))
+	note := "I'll open the file and apply the filter for you."
+	items := []ActivityItem{{Kind: "note", Content: note}, {Kind: "tool", Tool: "pc_app", Call: call, Content: call.Derived}}
+	if got := buildEntries(items, false, false); len(got) != 0 {
+		t.Fatalf("duplicated the live status with a prediction: %+v", got)
+	}
+	items[1].Approval = approvalWaiting
+	if got := buildEntries(items, false, false); len(got) != 1 || entryText(got[0]) != "Filter rows in Calc" {
+		t.Fatalf("lost pending filter: %+v", got)
+	}
+	ok := true
+	items[1].Approval, items[1].Done, items[1].Success = "approved", true, &ok
+	receipt := event.CanonicalToolResultEvent{Tool: "pc_app", Data: json.RawMessage(`{"confirmed":true,"statistic":"filter_rows","visible":803,"total":541909}`)}
+	items[1].Detail = toolResultDetail(receipt)
+	if got := buildEntries(items, false, true); len(got) != 1 || entryText(got[0]) != "Verified filtered rows in Calc" || got[0].items[0].Detail != "" {
+		t.Fatalf("expected one verified action: %+v", got)
+	}
+	if got := buildEntries(items, true, true); len(got) != 2 || got[0].text != note || got[1].items[0].Detail == "" {
+		t.Fatal("expanded history lost the plan or receipt")
+	}
+	for _, s := range []string{"I'll apply the filter and save it.", "Should I apply the filter?", "I found 4 rows.", "I'll apply the filter, but the workbook is locked."} {
+		items[0].Content = s
+		if len(buildEntries(items, false, true)) != 2 {
+			t.Errorf("hid %q", s)
+		}
+	}
+	for _, data := range []string{
+		`{"confirmed":false,"statistic":"filter_rows","visible":3,"total":5}`,
+		`{"confirmed":true,"statistic":"filter_rows","visible":6,"total":5}`,
+		`{"confirmed":true,"statistic":"filter_rows","visible":1.5,"total":5}`,
+		`{"confirmed":true,"statistic":"filter_rows","unconfirmed_change":true}`,
+	} {
+		receipt.Data = json.RawMessage(data)
+		if strings.Contains(toolResultDetail(receipt), "Verified") {
+			t.Errorf("claimed success for %s", data)
+		}
+	}
+	ok = false
+	items[1].Detail = "failed: The previous filter view changed."
+	if got := failureLine(items[1], true); !strings.Contains(got, "Filter changed") || strings.Contains(got, "failed:") {
+		t.Fatalf("unexpected error summary %q", got)
+	}
+}
+
 func TestDesktopImpressActivityNamesOnlyKnownFields(t *testing.T) {
 	for _, tc := range []struct{ op, app, query, control, want string }{
 		{"month_fares", "", "", "", "Compare flexible dates on Google Flights"},

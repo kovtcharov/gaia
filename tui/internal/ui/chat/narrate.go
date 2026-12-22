@@ -334,6 +334,16 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 	if e.Tool == "pc_app" && toolResultSucceeded(e.Data) {
 		data := decodeObject(e.Data)
 		if data["unconfirmed_change"] != true && data["confirmed"] == true {
+			if data["statistic"] == "filter_rows" {
+				visible, _ := data["visible"].(json.Number)
+				total, _ := data["total"].(json.Number)
+				n, errN := visible.Int64()
+				rows, errRows := total.Int64()
+				if errN == nil && errRows == nil && n > 0 && n < rows && rows <= 1048575 {
+					return "Verified filtered rows in Calc"
+				}
+				return ""
+			}
 			if data["centered_grid_pending"] == true && data["calendar_status"] == "loading" && data["calendar"] == nil {
 				if search, ok := data["listing_search"].(string); ok && search != "" {
 					return "No grid prices yet. Checking individual listings"
