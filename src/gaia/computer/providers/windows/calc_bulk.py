@@ -125,7 +125,8 @@ def _read(tab, columns, key, check, *, metric=None, fold_status=False, readonly=
     verify()
     counts = Counter()
     country = ""
-    if metric == "prefix_distinct":
+    distinct = metric in ("prefix_distinct", "distinct_cancellations")
+    if distinct:
         key, filter_value = key.split(":")
         filter_value = filter_value.casefold()
     if metric == "cancellation":
@@ -163,7 +164,13 @@ def _read(tab, columns, key, check, *, metric=None, fold_status=False, readonly=
                     )
                 if not value.startswith(key):
                     continue
-                if metric == "prefix_distinct":
+                if distinct:
+                    if metric == "distinct_cancellations" and not re.fullmatch(
+                        "C[0-9]+", value
+                    ):
+                        raise ComputerError(
+                            "Cannot verify the cancellation numbering scheme."
+                        )
                     if not isinstance(group, str):
                         raise ComputerError("Expected a text filter column.")
                     if group.strip().casefold() == filter_value:
@@ -209,9 +216,17 @@ def _read(tab, columns, key, check, *, metric=None, fold_status=False, readonly=
             counts[group] += 1
             if len(counts) > 65536:
                 raise ComputerError("Too many distinct spreadsheet groups.")
+    if distinct:
+        # Sparse prefix scans skip numeric IDs. A zero alone cannot tell
+        # whether the requested filter exists anywhere in the workbook.
+        present = bool(counts) or any(
+            isinstance(cell, str) and cell.strip().casefold() == filter_value
+            for start, end in _blocks(last)
+            for (cell,) in read(indices[1], start, end)
+        )
+        verify()
+        return counts, present
     verify()
-    if metric == "prefix_distinct":
-        return counts
     if metric:
         if best is None:
             return None  # Complete scan with no matches, not a failed read.
