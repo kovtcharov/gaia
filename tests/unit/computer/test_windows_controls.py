@@ -2941,6 +2941,40 @@ def test_zoom_sends_labeled_crops_together(
     assert frame.size == (2001, 1001)
 
 
+@pytest.mark.parametrize("case", ["unique", "duplicate", "absent", "two tables"])
+def test_zoom_requires_one_visible_record_and_header(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons, visual
+
+    def word(text, x, y):
+        return (text, SimpleNamespace(x=x, y=y, width=60, height=12))
+
+    header = [word("Item", 10, 100), word("Weight", 150, 100), word("Size", 300, 100)]
+    menu = [word("File", 10, 20), word("Edit", 70, 20), word("Sheet", 140, 20)]
+    lines = [menu, header]
+    if case != "absent":
+        lines.append([word("A904", 10, 300)])
+    if case == "duplicate":
+        lines.append([word("A904", 10, 350)])
+    if case == "two tables":
+        lines.append([word(text, box.x, 200) for text, box in header])
+    monkeypatch.setattr(visual, "_lines", lambda image: (lines, image.size))
+    frame = Image.new("RGB", (800, 500))
+    question = "Look at Sheet.xlsx in Editor. What is the weight of part A904? Leave the sheet alone."
+    if case != "unique":
+        with pytest.raises(ComputerError, match="one visible item"):
+            icons._record_views(frame, question)
+        return
+    assert icons._record_views(frame, question) == [
+        ("Header", (0, 76, 480, 136), 1152),
+        ("Detail", (0, 276, 480, 336), 1152),
+    ]
+    assert icons._record_views(frame, "What item is visible?") is None
+
+
 def test_local_visual_question_has_no_tools_or_coordinate_schema(local_icon_server):
     from PIL import Image
 

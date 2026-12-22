@@ -543,6 +543,84 @@ def _image_part(image, cap):
     }, frame.size
 
 
+def _record_views(image, question):
+    """Find a visible identifier and its header in native window coordinates."""
+    keys = re.findall(
+        r"\b(?:sku|stock|item|part|product|record)(?: (?:number|id|code))? +#?([a-z0-9-]{4,24})\b",
+        question,
+        re.I,
+    )
+    if len(keys) != 1 or not any(c.isdigit() for c in keys[0]):
+        return None
+    from . import visual
+
+    w, h = image.size
+    if w > 6400 or h > 2400:
+        raise ComputerError("Zoom in on a single table to read this item.")
+    # Overlap to avoid clipping an identifier. A token belongs to the
+    # strip containing its center, never to the overlap of its neighbors.
+    words = []
+    for start in range(0, w, 1600):
+        left = max(0, start - 100)
+        view = image.crop((left, 0, min(w, start + 1700), h))
+        lines, size = visual._lines(view)
+        sx, sy = view.width / size[0], h / size[1]
+        for line in lines:
+            for text, box in line:
+                cx = left + (box.x + box.width / 2) * sx
+                if start <= cx < start + 1600:
+                    words.append(
+                        (
+                            text,
+                            cx,
+                            (box.y + box.height / 2) * sy,
+                            box.height * sy,
+                            box.width * sx,
+                        )
+                    )
+    matches = [row for row in words if row[0].casefold() == keys[0].casefold()]
+    failure = "I couldn't identify one visible item and its table header."
+    if len(matches) != 1:
+        raise ComputerError(failure)
+    _, x, y, height, _ = matches[0]
+    # The harness includes the window title and may append a separate
+    # instruction. Those words can also match the title or menu bar.
+    clause = next(
+        part
+        for part in re.split(r"[.!?]+\s+", question.casefold())
+        if keys[0].casefold() in part
+    )
+    terms = set(re.findall(r"[a-z]{4,}", clause))
+    headers = []
+    for text, _, cy, size, _ in words:
+        if text.casefold() not in terms or cy > y - height or size < 5:
+            continue
+        if any(abs(cy - row[0]) < size * 0.55 for row in headers):
+            continue
+        labels = [r for r in words if abs(r[2] - cy) < size * 0.55 and r[0].isalpha()]
+        if len(labels) >= 3:
+            headers.append((cy, size, labels))
+    if len(headers) != 1:
+        raise ComputerError(failure)
+    cy, size, labels = headers[0]
+    right = min(w, round(max(r[1] + r[4] / 2 for r in labels) + 10 * size))
+    if x >= right:
+        raise ComputerError(failure)
+    return [
+        (
+            name,
+            (
+                0,
+                max(0, round(mid - 2.5 * size)),
+                right,
+                min(h, round(mid + 2.5 * size)),
+            ),
+            1152,
+        )
+        for name, mid in (("Header", cy), ("Detail", y))
+    ]
+
+
 def _window_views(image, rect):
     """One local request, one coordinate space and at most three images."""
     w, h = image.size
@@ -555,6 +633,10 @@ def _window_views(image, rect):
         y = max(0, min(h - rh, (top + bottom - rh) // 2))
         views.append(("Region", (x, y, x + rw, y + rh), 384))
     views.append(("Detail", rect, 704))
+    return _encode_views(image, views)
+
+
+def _encode_views(image, views):
     parts = []
     for name, bounds_px, cap in views:
         source = image if name == "Overview" else image.crop(bounds_px)
@@ -589,7 +671,11 @@ def describe(image, question, *, screen=False):
             "Do not quote text, messages, filenames, people or account details."
         )
     detail = None if screen else _detail_region(image, question)
-    if detail:
+    if not screen and re.search(
+        r"\b(?:sku|stock|item|part|product|record)\b", question, re.I
+    ):
+        text = _read_image(image, prompt, box=False, detail=detail, record=question)
+    elif detail:
         text = _read_image(image, prompt, box=False, detail=detail)
     else:
         text = _read_image(image, prompt, box=False)
@@ -605,11 +691,21 @@ def describe(image, question, *, screen=False):
     return answer
 
 
-def _read_image(image, prompt, *, box, detail=None):
+def _read_image(image, prompt, *, box, detail=None, record=None):
     import requests
 
     url, model, headers = _local_reader()
-    if detail and not box and model.casefold().startswith("qwen4"):
+    if not box and model.casefold().startswith("qwen4") and record:
+        crops = _record_views(image, record)
+    else:
+        crops = None
+    if crops:
+        content = _encode_views(image, [("Overview", (0, 0, *image.size), 384)] + crops)
+        prompt = (
+            "Read the requested identifier in the last image using the second image for column headers. "
+            + prompt
+        )
+    elif detail and not box and model.casefold().startswith("qwen4"):
         content = _window_views(image, detail)
         prompt = "Use the last detail image for fine text. " + prompt
     else:

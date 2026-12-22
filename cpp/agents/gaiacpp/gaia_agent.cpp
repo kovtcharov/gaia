@@ -2606,6 +2606,37 @@ void GaiaAgent::registerTools() {
                             ". Click only a matching button offering click. Check visible_text in the result.";
                     }
                 }
+                // A different unsuccessful spelling between two probes is
+                // not progress. Reset on input, a new app or an actual match.
+                if (args.at("operation") == "controls" && !options_.scheduledDesktop &&
+                    args.value("app", "") != "app:managedchrome" &&
+                    args.contains("query") && args.at("query").is_string() &&
+                    !args.at("query").get_ref<const std::string&>().empty() &&
+                    (!args.contains("offset") || args.at("offset") == 0) &&
+                    result.contains("results") && result.at("results") == json::array() &&
+                    result.contains("total") && result.at("total") == 0 &&
+                    !result.contains("error") && !result.contains("coverage") &&
+                    !result.contains("calendar") && !result.contains("observation")) {
+                    const auto query = detail::lowerAscii(detail::trim(args.at("query").get<std::string>()));
+                    unsigned misses = 1;
+                    for (auto it = turnToolCalls().rbegin(); it != turnToolCalls().rend(); ++it) {
+                        if (it->name != "pc_app" || !it->succeeded || !it->args.is_object() ||
+                            it->args.value("operation", "") != "controls" ||
+                            it->args.value("app", "") != args.value("app", "")) break;
+                        const auto prior = json::parse(it->output, nullptr, false);
+                        if (!prior.contains("results") || prior.at("results") != json::array() ||
+                            !prior.contains("total") || prior.at("total") != 0 ||
+                            prior.contains("error") || prior.contains("coverage") ||
+                            prior.contains("calendar") || prior.contains("observation")) break;
+                        if (detail::lowerAscii(detail::trim(it->args.value("query", ""))) == query)
+                            ++misses;
+                    }
+                    if (misses >= 3)
+                        return json{{"status", "error"}, {"error", "Repeated empty desktop lookup."}};
+                    if (misses == 2)
+                        result["guidance"] = "That control was not found twice. Inspect the window visually "
+                                             "or list controls without a filter. Do not repeat the same search.";
+                }
                 // Give recovery advice only on the first empty filtered inspection.
                 // Adding it to every schema encouraged redundant searches after a hit.
                 if (args.at("operation") == "controls" && args.contains("query") && args.at("query") != "" &&
@@ -5148,6 +5179,8 @@ bool GaiaAgent::readyToSummarize() const {
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
+    if (error == "Repeated empty desktop lookup.")
+        return "I couldn't find the control in this window. I stopped the repeated search.";
     // A looser image question must not turn an incomplete table into a
     // verified answer. Preserve the worker's actionable explanation.
     if (error == "I couldn't verify the visible rows. Zoom in on one complete table and try again." ||
