@@ -10695,6 +10695,64 @@ TEST_F(GaiacppSidecar, DesktopLookupRunningAppUsesOneRead) {
     EXPECT_EQ(props.at("query").at("enum"), json::array({"Notepad"}));
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupRunningAppMatchesUnknownProductsAndRejectsAmbiguity) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_query":{
+            "LibreOffice Calc":{"total":1,"results":[{"name":"LibreOffice Calc","properties":{"running":true,"windows":2}}]},
+            "Media Player":{"total":2,"results":[{"name":"Windows Media Player Legacy","properties":{"running":true}},{"name":"Media Player","properties":{"running":false,"windows":0}}]},
+            "Vector Desk":{"total":2,"results":[{"name":"Vector Desk","properties":{"running":true}},{"name":"Vector Desk","properties":{"running":false}}]},
+            "Notepad++":{"total":1,"results":[{"name":"Notepad++","properties":{"running":false,"windows":2}}]},
+            "Orbit":{"total":2,"results":[{"name":"Orbit","properties":{"running":true}}]}
+        }})"}
+    }));
+    const auto check = [&](const std::string& id, const std::string& prompt, const std::string& name,
+                           const std::string& answer) {
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "find"}, {"query", name}}));
+        Turn run(port_, queryBody(id, prompt, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto result = run.waitType("final");
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result->value("answer", ""), answer);
+        const auto request = modelRequests().back();
+        EXPECT_NE(request.at("messages").front().at("content").get<std::string>().find(
+            "Use pc_app find once for the requested app."), std::string::npos);
+        const auto tools = request.at("tools");
+        ASSERT_EQ(tools.size(), 1u);
+        EXPECT_EQ(tools[0]["function"]["parameters"]["properties"]["query"]["enum"], json::array({name}));
+    };
+    ASSERT_NO_FATAL_FAILURE(check("calc-live", "Is LibreOffice Calc running?", "LibreOffice Calc", "Yes, LibreOffice Calc is running."));
+    ASSERT_NO_FATAL_FAILURE(check("media", "Is the Media Player app running?", "Media Player", "No, Media Player isn't running."));
+    ASSERT_NO_FATAL_FAILURE(check("duplicate", "Is \"Vector Desk\" running?", "Vector Desk", "I couldn't verify whether Vector Desk is running."));
+    ASSERT_NO_FATAL_FAILURE(check("editor", "Is Notepad++ running?", "Notepad++", "I couldn't verify whether Notepad++ is running."));
+    ASSERT_NO_FATAL_FAILURE(check("partial", "Is Orbit running on my PC?", "Orbit", "I couldn't verify whether Orbit is running."));
+    EXPECT_EQ(modelRequests().size(), 5u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupRunningAppDoesNotCaptureUnrelatedRequests) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int seq = 0;
+    for (const auto* prompt : {"Is the backup job running?", "Is the MyApp service running?",
+                               "Is John running?", "Is MyApp running and can you update it?",
+                               "Is MyApp or OtherApp running?", "Is the PowerShell script running?"}) {
+        const auto id = "not-inventory-" + std::to_string(++seq);
+        const auto before = modelRequests().size();
+        mock().pushResponse(answerReply("Ready."));
+        Turn run(port_, queryBody(id, prompt, {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), before);
+        const auto& request = requests[before];
+        EXPECT_EQ(request.at("messages").front().at("content").get<std::string>().find(
+            "Use pc_app find once for the requested app."), std::string::npos) << prompt;
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupRunningAppRequiresExactMatch) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
