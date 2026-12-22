@@ -138,6 +138,8 @@ func desktopCall(args json.RawMessage) callInfo {
 		info.Derived = "Compare flexible dates on Google Flights"
 	case "weekend_fares":
 		info.Derived = "Compare three-night weekends on Google Flights"
+	case "go_to_row":
+		info.Derived = "Check spreadsheet rows in Calc"
 	case "compose_slide":
 		info.Derived = "Create and verify a slide in Impress"
 	case "settings_search":

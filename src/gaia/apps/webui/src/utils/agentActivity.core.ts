@@ -427,6 +427,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: last.active ? t('activity.flightComparing') : toolRowText(last, t), urgent, readingSince: last.timestamp };
     if (desktopArgs(last.detail).operation === 'weekend_fares')
         return { label: last.active ? t('activity.comparingWeekends') : toolRowText(last, t), urgent };
+    if (desktopArgs(last.detail).operation === 'go_to_row')
+        return { label: last.active ? t('activity.checkingSheet') : toolRowText(last, t), urgent };
     if (desktopArgs(last.detail).operation === 'compose_slide')
         return { label: last.active ? t('activity.composingSlide') : toolRowText(last, t), urgent };
     const field = slideField(last.detail);
@@ -558,6 +560,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         };
         if (args.operation === 'weekend_fares') return {
             label: ref('activity.checkedWeekends'), activeLabel: ref('activity.comparingWeekends'),
+        };
+        if (args.operation === 'go_to_row') return {
+            label: ref('activity.checkedSheet'), activeLabel: ref('activity.checkingSheet'),
         };
         if (args.operation === 'compose_slide') return {
             label: ref('activity.composedSlide'), activeLabel: ref('activity.composingSlide'),
@@ -834,6 +839,9 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         if (desktopArgs(step.detail).operation === 'weekend_fares' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success ? 'activity.checkedWeekends' : 'activity.weekendsIncomplete');
+        if (desktopArgs(step.detail).operation === 'go_to_row' && !step.active && !step.skipped
+            && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
+            return t(step.success ? 'activity.checkedSheet' : 'activity.sheetUnconfirmed');
         if (desktopArgs(step.detail).operation === 'compose_slide' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success ? 'activity.composedSlide' : 'activity.desktopStepsUnconfirmed');
@@ -1435,7 +1443,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);
     if (rows.length === 1 && rows[0].tool === 'pc_app'
-        && (['compose_slide', 'weekend_fares', 'month_fares'].includes(String(desktopArgs(rows[0].detail).operation ?? '')) || desktopOperation(rows[0].detail) === '_open'
+        && (['go_to_row', 'compose_slide', 'weekend_fares', 'month_fares'].includes(String(desktopArgs(rows[0].detail).operation ?? '')) || desktopOperation(rows[0].detail) === '_open'
             || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail)))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);

@@ -1107,6 +1107,13 @@ it('keeps slide creation to one task and distinguishes an incomplete slide', () 
     expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
 });
 
+it('summarizes Calc lookups without exposing the workbook or claiming an unverified match', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'go_to_row', query: 'private.xlsx' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking spreadsheet rows in Calc');
+    expect(stepsSummary([row])).toBe('Checked spreadsheet rows in Calc');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the spreadsheet row');
+});
+
 it('folds the Slide menu into one verified edit and preserves uncertainty', () => {
     const lookup = { ...reads[0], detail: 'app: app:simpress, operation: controls' };
     const menu = { ...reads[1], detail: JSON.stringify({
