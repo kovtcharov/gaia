@@ -1020,6 +1020,59 @@ def _menu_root_lines(image, origin, query, lines, scaled):
     return lines
 
 
+def read_heading(image, origin, query, *, bullet=False):
+    """Read a large heading at reduced scale, preserving window coordinates."""
+    scale = 800 / max(image.size)
+    smaller = image.resize(tuple(max(1, round(d * scale)) for d in image.size))
+    lines, size = _lines(smaller)
+    if bullet:
+        lines = [line[1:] if line and line[0][0] == "•" else line for line in lines]
+    hit = match(lines, query, origin, image.size, size)
+    return hit if hit and hit.standalone else None
+
+
+def _split_heading(image, origin, query, lines, scaled):
+    """Recheck large labels that Windows split into two aligned OCR lines."""
+    terms = query.casefold().split()
+    if not 2 <= len(terms) <= 24 or max(scaled) < 1600:
+        return None
+    prefixes, suffixes = [], []
+    for line in lines:
+        if not 0 < len(line) < len(terms):
+            continue
+        words = [word.casefold() for word, _ in line]
+        if words == terms[: len(line)]:
+            prefixes.append(line)
+        if words == terms[-len(line) :]:
+            suffixes.append(line)
+    if len(prefixes) != 1 or len(suffixes) != 1:
+        return None
+    left, right = prefixes[0], suffixes[0]
+    if len(left) + len(right) != len(terms):
+        return None
+    a, b = left[-1][1], right[0][1]
+    height = min(a.height, b.height)
+    if (
+        height < 32
+        or abs(a.height - b.height) > height / 3
+        or abs(a.y + a.height - b.y - b.height) > height / 5
+        or not 0 < b.x - a.x - a.width <= height * 0.6
+    ):
+        return None
+    candidate = match([left + right], query, origin, image.size, scaled)
+    if not candidate or not candidate.standalone:
+        return None
+    # _recognize doubles small images. Keep the second pass below 1,600 px
+    # and map both sets of boxes directly to the original window.
+    hit = read_heading(image, origin, query)
+    if not hit:
+        return None
+    tolerance = max(3, (candidate.rect[3] - candidate.rect[1]) / 5)
+    if all(abs(x - y) <= tolerance for x, y in zip(candidate.rect, hit.rect)):
+        return hit
+    return None
+
+
 def read(
     image,
     origin,
@@ -1035,12 +1088,12 @@ def read(
         lines = _menu_root_lines(image, origin, query, lines, scaled)
     if verify and not any(lines):
         raise ComputerError("No readable text in the new window image.")
+    original = lines
     if whole_line:
         # A heading such as Display may also occur inside its own subtitle.
         # Only a complete line can verify the outcome. Preserve all matches
         # for pointer targeting, where ambiguity must still stop the click.
         count = len(query.split())
-        original = lines
         lines = [line for line in lines if len(line) == count]
     if presence_only:
         # A tab may repeat a label in its heading and filter. For a
@@ -1054,6 +1107,8 @@ def read(
                 return found
         return None
     found = match(lines, query, origin, image.size, scaled)
+    if not found and not menu_root:
+        found = _split_heading(image, origin, query, original, scaled)
     if whole_line:
         if verify and not found:
             return (

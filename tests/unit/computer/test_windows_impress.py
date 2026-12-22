@@ -131,6 +131,61 @@ def test_insert_stops_on_interruption():
     read.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "names,selected,counter,expected",
+    [
+        (["Draft"], [0], (1, 1), (1, 1)),
+        (["Draft", "Slide 2"], [1], (2, 2), (2, 2)),
+        (["Slide 7", "Draft", "Summary"], [1], (8, 15), (8, 15)),
+        (["Slide 6", "Draft"], [1], (8, 15), None),
+        (["Draft", "Summary"], [0], (2, 2), None),
+        (["Draft", "Summary"], [1], (1, 2), None),
+        (["Draft", "Draft"], [0], (1, 2), None),
+        (["Draft", "Summary"], [0, 1], (1, 2), None),
+        (["Draft"], [], (1, 1), None),
+        (["Draft"], [0], None, None),
+    ],
+)
+def test_named_slides_require_matching_selection_and_counter(
+    monkeypatch, names, selected, counter, expected
+):
+    ui = Mock()
+    name = names[selected[0]] if selected else names[0]
+    page = Mock(CurrentName="PageShape: " + name, CurrentIsOffscreen=False)
+    view = Mock(CurrentName="Slides View", CurrentIsOffscreen=False)
+    tiles = [Mock(CurrentName=label) for label in names]
+    for i, tile in enumerate(tiles):
+        tile.GetCurrentPropertyValue.return_value = 2 if i in selected else 0
+    view.FindAll.return_value = Mock(
+        Length=len(tiles), GetElement=Mock(side_effect=tiles.__getitem__)
+    )
+    ui.auto.ElementFromHandle.return_value.FindAll.return_value = Mock(
+        Length=2, GetElement=Mock(side_effect=[page, view])
+    )
+    monkeypatch.setattr(impress, "_status_position", Mock(return_value=counter))
+    assert impress.position(ui, 123) == expected
+
+
+def test_position_isolates_counter_from_selection_description(monkeypatch):
+    ui, root = Mock(), Mock()
+    bar = Mock(CurrentIsOffscreen=False)
+    bar.CurrentBoundingRectangle = Mock(left=-8, top=1370, right=3440, bottom=1392)
+    root.FindAll.return_value = Mock(Length=1, GetElement=Mock(return_value=bar))
+    fields = [Mock(), Mock(), Mock()]
+    fields[1].CurrentBoundingRectangle = Mock(left=21, right=86)
+    fields[2].CurrentBoundingRectangle = Mock(left=92)
+    bar.FindAll.return_value = Mock(
+        Length=3, GetElement=Mock(side_effect=fields.__getitem__)
+    )
+    read = Mock(return_value=(4, 4))
+    monkeypatch.setattr(impress, "read_counter", read)
+    assert impress._status_position(ui, root, 123, 4, 4) == (4, 4)
+    read.assert_called_once_with(123, 4, 4, (-8, 1370, 92, 1392))
+    fields[2].CurrentBoundingRectangle.left = 32
+    impress._status_position(ui, root, 123, 4, 4)
+    read.assert_called_with(123, 4, 4, (-8, 1370, 3440, 1392))
+
+
 def test_position_uses_unique_visible_page_and_real_slide_list(monkeypatch):
     def collection(*items):
         return Mock(Length=len(items), GetElement=Mock(side_effect=items.__getitem__))
@@ -194,6 +249,38 @@ def test_counter_uses_status_bar_for_virtualized_slides(monkeypatch, value, expe
     monkeypatch.setattr(impress.visual, "_lines", read)
     assert impress.read_counter(123, 8, 8, (15, 600, 815, 620)) == expected
     assert impress.read_counter(123, 8, 8, (14, 600, 815, 620)) is None
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [("Slide 3 of 7", (3, 7)), ("Slide 8 of 7", None), ("Slide 1 of 1", None)],
+)
+def test_named_page_counter_checks_visible_count(monkeypatch, text, expected):
+    frame = Image.new("RGB", (400, 200))
+    monkeypatch.setattr(impress.visual, "capture", lambda hwnd: (frame, (0, 0)))
+    monkeypatch.setattr(
+        impress.visual, "_lines", lambda strip: ([[(text, None)]], None)
+    )
+    assert impress.read_counter(123, None, 2, (0, 170, 400, 190)) == expected
+
+
+@pytest.mark.parametrize(
+    "line,editing",
+    [
+        ("Slide 2 of 2 1 TextEdit Paragraph I, Row I, Column I", True),
+        ("TextEdit: Paragraph 1", True),
+        ("Slide 1 of 2", False),
+        ("Slide 2 of 2 TextEdit", False),
+        ("TextEdit unavailable", False),
+    ],
+)
+def test_edit_marker_uses_left_status_region(monkeypatch, line, editing):
+    def read(strip):
+        assert strip.size == (1000, 36)
+        return [[(word, None) for word in line.split()]], None
+
+    monkeypatch.setattr(impress.visual, "_lines", read)
+    assert impress._editing(Image.new("RGB", (3456, 1408))) is editing
 
 
 def test_bullet_prompt_needs_a_unique_outliner():

@@ -12,6 +12,65 @@ from gaia.computer.errors import ComputerError
 from gaia.computer.providers.windows import icons, visual
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["aligned", "duplicate", "other row", "too far", "shifted", "missing", "extra"],
+)
+def test_split_heading_requires_agreement_at_both_scales(monkeypatch, case):
+    def box(x, y=80, height=40):
+        return SimpleNamespace(x=x, y=y, width=height, height=height)
+
+    left = [("Pick", box(200)), ("a", box(250))]
+    right = [
+        (
+            "color",
+            box(350 if case == "too far" else 300, 130 if case == "other row" else 80),
+        )
+    ]
+    lines = [right, left]
+    if case == "duplicate":
+        lines.append(left)
+    offset = 80 if case == "shifted" else 0
+    retry = [
+        (w, box(offset + i, 64, 32))
+        for i, w in zip((160, 200, 240), ("Pick", "a", "color"))
+    ]
+    if case == "extra":
+        retry.append(("now", box(280, 64, 32)))
+    read = Mock(
+        side_effect=[
+            (lines, (2000, 1000)),
+            ([] if case == "missing" else [retry], (1600, 800)),
+        ]
+    )
+    monkeypatch.setattr(visual, "_lines", read)
+    hit = visual.read(
+        Image.new("RGB", (3000, 1500)), (-500, 20), "Pick a color", whole_line=True
+    )
+    if case == "aligned":
+        assert hit.standalone and hit.rect == (-200, 140, 10, 200)
+        assert read.call_args.args[0].size == (800, 400)
+    else:
+        assert hit is None
+    if case in ("duplicate", "other row", "too far"):
+        read.assert_called_once()
+
+
+def test_reduced_heading_preserves_coordinates_and_only_ignores_a_bullet(monkeypatch):
+    def word(text, x):
+        return text, SimpleNamespace(x=x, y=100, width=40, height=40)
+
+    line = [word("•", 50), word("Quarterly", 100), word("review", 150)]
+    monkeypatch.setattr(visual, "_lines", lambda image: ([line], (1600, 800)))
+    args = Image.new("RGB", (3200, 1600)), (-400, 20), "Quarterly review"
+    assert visual.read_heading(*args) is None
+    assert visual.read_heading(*args, bullet=True).rect == (-200, 220, -20, 300)
+    line[0] = word("Other", 50)
+    assert visual.read_heading(*args, bullet=True) is None
+    line.pop(0)
+    assert visual.read_heading(*args).rect == (-200, 220, -20, 300)
+
+
 @pytest.mark.parametrize("heading", ["Team", "Owner", "Agent"])
 def test_who_ranking_requires_matching_metric(monkeypatch, heading):
     def word(text, x, y):

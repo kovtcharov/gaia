@@ -4066,6 +4066,16 @@ class ControlProvider(Provider):
                 if menu_root
                 else visual.read(frame, origin, query)
             )
+        if (
+            not found
+            and info.app == "simpress"
+            and query.casefold() == "click to add text"
+            and max(frame.size) > 2200
+        ):
+            found = visual.read_heading(frame, origin, query, bullet=True)
+            if found:
+                # Only the outliner check below can make this a typing target.
+                found = visual.Label(found.text, found.rect, False)
         if not found:
             return None
         bullet = False

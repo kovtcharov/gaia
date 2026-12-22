@@ -10443,7 +10443,11 @@ TEST_F(GaiacppSidecar, DesktopLookupWeekendFaresPreservesPartial) {
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupComposesImpressSlideWithOneDecision) {
-    const auto replies = impressSlideReplies();
+    auto replies = impressSlideReplies();
+    auto& choices = replies["New Slide"]["results"];
+    choices[0]["properties"] = {{"role", "menu item"}, {"enabled", true}};
+    choices.push_back({{"address", "New Slide [111222333444]"}, {"actions", json::array({"press", "click"})},
+                       {"properties", {{"role", "button"}, {"enabled", true}}}});
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
         {"FAKE_GAIA_DESKTOP_REPLY", json{{"by_target", replies}}.dump()}
@@ -10461,6 +10465,29 @@ TEST_F(GaiacppSidecar, DesktopLookupComposesImpressSlideWithOneDecision) {
     ASSERT_TRUE(result) << run.describe();
     EXPECT_EQ(result->value("answer", ""), "I added slide 3 and verified the title and body text.") << run.describe();
     ASSERT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupStopsOnDuplicateImpressMenuItems) {
+    auto replies = impressSlideReplies();
+    auto& choices = replies["New Slide"]["results"];
+    choices[0]["properties"] = {{"role", "menu item"}, {"enabled", true}};
+    choices.push_back({{"address", "New Slide [111222333444]"}, {"actions", json::array({"press"})},
+                       {"properties", {{"role", "menu item"}, {"enabled", true}}}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", json{{"by_target", replies}}.dump()}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "duplicate-slide"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "compose_slide"}}));
+    Turn run(port_, queryBody("duplicate-slide", "Add a slide in Impress titled Review with a bullet Results.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("duplicate-slide", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "I couldn't verify a new slide. Check Impress before adding another.");
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupStopsAfterUnconfirmedImpressTitle) {
