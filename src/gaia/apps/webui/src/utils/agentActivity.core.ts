@@ -148,6 +148,13 @@ export function desktopConnectorFailure(step: AgentStep | undefined, t: Translat
             if (step.result?.replace(/^error: /, '') === 'More than one visible area can scroll in that window.'
                 || step.result?.replace(/^error: /, '') === 'Cannot identify a separate scroll area on that side.')
                 return t('activity.paneUnclear');
+            if ([
+                'No distinct icon at the predicted location.',
+                'No unique clickable icon in the window image.',
+                'The closer view did not confirm the icon. Did not click.',
+                'The sidebar changed during preview. Did not click.',
+            ].includes(step.result?.replace(/^error: /, '') ?? ''))
+                return t('activity.iconUnverified');
             if (step.result?.replace(/^error: /, '') === 'No unique visible menu matches that label.')
                 return t('activity.menuUnclear');
             break;

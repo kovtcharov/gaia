@@ -64,6 +64,43 @@ def test_sidebar_rejects_missing_or_ambiguous_rows(monkeypatch, index):
     reader.assert_called_once()
 
 
+@pytest.mark.parametrize("right", [False, True])
+def test_sidebar_phrase_requires_exact_tooltip_and_single_model_read(
+    monkeypatch, right
+):
+    reader = Mock(return_value="3")
+    monkeypatch.setattr(icons, "_read_image", reader)
+    x = 675 if right else 13
+    name = "right sidebar select box" if right else "left sidebar select box"
+    image = _sidebar_fixture([0], x)
+    origin = (-800, 10)
+    with pytest.raises(icons.NeedsTooltip) as proposed:
+        icons.locate(image, origin, name)
+    reader.assert_called_once()
+    rect = proposed.value.rect
+    assert rect == (x - 800, 116, x - 768, 148)
+    # A short popup occludes part of an unrelated caption in the original.
+    start = x - 90 if right else x + 38
+    ImageDraw.Draw(image).text((start, 106), "Unrelated background text", fill="black")
+    after = image.copy()
+    ImageDraw.Draw(after).rectangle((start, 100, start + 79, 127), fill="black")
+    ocr = Mock(return_value=([line("Select", 8, 3) + line("Box", 34, 3)], (80, 28)))
+    monkeypatch.setattr(visual, "_lines", ocr)
+
+    def read(label):
+        return icons.tooltip_heading(after, origin, rect, label, baseline=image)
+
+    assert read(name)
+    assert ocr.call_args.args[0].size == (80, 28)
+    for label in ("select", "box", "box select", "select all"):
+        assert read(name.replace("select box", label)) is None
+    ocr.return_value = ([line("Select", 8, 3) + line("Box", 55, 3)], (80, 28))
+    assert read(name) is None
+    ocr.reset_mock()
+    assert icons.tooltip_heading(after, origin, rect, name, baseline=after) is None
+    ocr.assert_not_called()
+
+
 def test_sidebar_keeps_short_final_face_when_active_row_changes():
     receipts = []
     for selected in (1, 2):

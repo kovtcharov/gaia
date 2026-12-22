@@ -503,6 +503,22 @@ it('explains a missing or ambiguous menu once', () => {
     expect(container.querySelector('.flow-tool-failure')).toBeNull();
 });
 
+it.each([
+    'No distinct icon at the predicted location.',
+    'No unique clickable icon in the window image.',
+    'The closer view did not confirm the icon. Did not click.',
+    'The sidebar changed during preview. Did not click.',
+])('explains when inspection ended before a click for %s', (reason) => {
+    const row = { ...reads[0], success: false,
+        detail: 'app: Blender, operation: click, query: visual icon left sidebar private',
+        result: 'error: ' + reason };
+    const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(screen.getByText('Icon unverified · No click')).toBeInTheDocument();
+    expect(container.textContent).not.toContain('private');
+    expect(transcriptSummary([{ ...row, result: 'Click sent but effect uncertain' }]))
+        .not.toContain('No click');
+});
+
 it('shows one explanation when an overview cannot identify the app', () => {
     const row = { ...reads[0], detail: 'app: Blender, operation: controls, query: visual overview', success: false,
         result: 'error: No unique exact app match. Use find and ask which app to open.' };

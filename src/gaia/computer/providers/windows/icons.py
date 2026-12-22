@@ -410,24 +410,42 @@ class NeedsTooltip(ComputerError):
         self.rect = rect
 
 
-def tooltip_heading(image, origin, rect, name):
+def tooltip_heading(image, origin, rect, name, *, baseline=None):
     """Read a short first line beside the proposed button, never the body."""
     from .visual import _lines
 
     right = name.startswith("right sidebar ")
-    word = name.split()[-1].casefold()
+    expected = name.casefold().split()[2:]
     l, t, r, b = rect
     edge = (l if right else r) - origin[0]
     x = max(0, edge - 340) if right else edge
     y = max(0, t - origin[1] - 16)
-    crop = image.crop(
-        (
-            x,
-            y,
-            edge if right else min(image.width, edge + 340),
-            min(image.height, b - origin[1] + 26),
-        )
+    area = (
+        x,
+        y,
+        edge if right else min(image.width, edge + 340),
+        min(image.height, b - origin[1] + 26),
     )
+    crop = image.crop(area)
+    inset = 0
+    span = crop.width
+    if baseline is not None:
+        # A short popup can cover only part of a longer line of canvas text.
+        # Trim unchanged margins before OCR so trailing fragments stay out.
+        from PIL import ImageChops
+
+        if baseline.size != image.size:
+            return None
+        delta = ImageChops.difference(
+            crop.convert("RGB"), baseline.crop(area).convert("RGB")
+        )
+        bounds = delta.point(lambda value: 255 if value >= 12 else 0).getbbox()
+        if not bounds:
+            return None
+        inset, top = bounds[:2]
+        crop = crop.crop(bounds)
+    else:
+        top = 0
     if min(crop.size) < 12:
         return None
     lines, (width, height) = _lines(crop)
@@ -435,12 +453,22 @@ def tooltip_heading(image, origin, rect, name):
     if not rows:
         return None
     first = min(rows, key=lambda row: min(box.y for _, box in row))
-    if len(first) != 1 or first[0][0].casefold() != word:
+    if [text.casefold() for text, _ in first] != expected:
         return None
+    # OCR may combine unrelated captions on the same baseline.
+    for (_, left), (_, right_box) in zip(first, first[1:]):
+        gap = right_box.x - left.x - left.width
+        if not 0 <= gap <= max(left.height, right_box.height):
+            return None
     box = first[0][1]
-    px = round(box.x * crop.width / width)
-    py = round(box.y * crop.height / height)
-    gap = crop.width - round((box.x + box.width) * crop.width / width) if right else px
+    px = inset + round(box.x * crop.width / width)
+    py = top + round(box.y * crop.height / height)
+    last = first[-1][1]
+    gap = (
+        span - inset - round((last.x + last.width) * crop.width / width)
+        if right
+        else px
+    )
     if not (0 <= gap <= 48 and 0 <= py <= b - t + 16):
         return None
     return px, py
@@ -479,6 +507,11 @@ def _column_target(image, column, description):
     if index >= len(buttons):
         return None
     button = buttons[index]
+    _reject_duplicate(image, button)
+    # A one-word icon classification cannot verify a phrase. Use the
+    # application's complete hover title instead of a second model call.
+    if " " in description:
+        raise NeedsTooltip(button)
     answer = _read_image(
         image.crop(button).resize((224, 192)),
         "What is the name of this toolbar icon? Give only its most common one-word name.",
@@ -488,9 +521,7 @@ def _column_target(image, column, description):
         not isinstance(answer, str)
         or answer.strip().casefold() != description.casefold()
     ):
-        _reject_duplicate(image, button)
         raise NeedsTooltip(button)
-    _reject_duplicate(image, button)
     return button
 
 
@@ -533,7 +564,11 @@ def locate(image, origin, description):
     sidebar = description.casefold().startswith(("left sidebar ", "right sidebar "))
     right = description.casefold().startswith("right sidebar ")
     region, origin, description = _icon_region(image, origin, description)
-    if sidebar and description.isalpha() and region.width >= 112:
+    if (
+        sidebar
+        and region.width >= 112
+        and re.fullmatch(r"[a-zA-Z0-9]+(?: [a-zA-Z0-9]+){0,3}", description)
+    ):
         column = _column(region, right)
         if column:
             try:

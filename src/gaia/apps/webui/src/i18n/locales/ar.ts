@@ -1343,6 +1343,7 @@ const messages: Messages = {
     'activity.desktopClickMoved': 'تغيّر الهدف أو تحرّك · لم يتم النقر',
     'activity.desktopTargetMissing': 'لا توجد مطابقة واضحة · لم يتم النقر',
     'activity.desktopClickUnconfirmed': 'تعذّر التحقق من النقرة',
+    'activity.iconUnverified': 'تعذّر التحقق من الأيقونة · لم يتم النقر',
     'activity.menuUnclear': 'تعذّر تحديد القائمة',
     'activity.paneUnclear': 'تعذّر تحديد منطقة التمرير',
     'activity.windowUnclear': 'تعذّر تحديد النافذة',
