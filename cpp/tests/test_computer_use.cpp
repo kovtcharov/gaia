@@ -791,6 +791,20 @@ TEST(ComputerUseAgentTest, SettingsSearchTypesOnlyInAttestedBoxAndRequiresCurren
     }
 }
 
+TEST(ComputerUseAgentTest, MenuMissingRootReportsNoClick) {
+    int calls = 0;
+    auto result = navigateMenu({{"Editor","Insert","Table"},{"Editor","Table","Insert Table"}},
+        [&](const json& action) -> json {
+            ++calls;
+            EXPECT_EQ(action.at("operation"), "controls");
+            EXPECT_TRUE(action.value("_menu_root", false));
+            return {{"error","More than one visual match."}};
+        }, false);
+    EXPECT_EQ(calls, 1);
+    EXPECT_FALSE(result.at("menu_click_attempted").get<bool>());
+    EXPECT_TRUE(result.at("verified_steps").empty());
+}
+
 TEST(ComputerUseAgentTest, MenuRequiresEvidenceAndNeverRetriesAnUncertainClick) {
     const std::vector<NavigationStep> route = {
         {"Editor","Insert","Shapes"}, {"Editor","Shapes","Oval"}, {"Editor","Oval","Insert Oval"}};
@@ -801,6 +815,7 @@ TEST(ComputerUseAgentTest, MenuRequiresEvidenceAndNeverRetriesAnUncertainClick) 
             auto ref = item.tab + " [abcdef123456]";
             if (action.at("operation") == "controls") {
                 EXPECT_EQ(action.at("query"), "visual label " + item.tab);
+                EXPECT_EQ(action.value("_menu_root", false), clicks == 0);
                 json row = {{"name",item.tab},{"address",ref},{"actions",json::array({"click"})},
                             {"properties",{{"app","editor"},{"enabled",true},{"role","visible text"},{"source","window image"}}}};
                 return {{"app","app:editor"},{"total",1},{"results",json::array({row})}};
@@ -813,6 +828,7 @@ TEST(ComputerUseAgentTest, MenuRequiresEvidenceAndNeverRetriesAnUncertainClick) 
                     {"visible_label",bad ? "Wrong" : item.expected}};
         }, true);
         EXPECT_EQ(receipt.contains("error"), fail >= 0);
+        if (fail >= 0) EXPECT_TRUE(receipt.at("menu_click_attempted").get<bool>());
         EXPECT_EQ(clicks, fail < 0 ? 3 : fail + 1);
         EXPECT_EQ(receipt.at("verified_steps").size(), fail < 0 ? 3 : fail);
     }

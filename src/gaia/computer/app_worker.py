@@ -1625,6 +1625,15 @@ class AppSession:
                         and not offset
                         and query.startswith("visual icon top toolbar ")
                     )
+                    menu_root = (
+                        request.get("_menu_root") is True
+                        and not managed
+                        and not offset
+                        and query.startswith("visual label ")
+                    )
+                    if menu_root:
+                        controls = self.pc._providers_for("control")[0]
+                        controls.menu_root_request = True
                     if toolbar:
                         controls = self.pc._providers_for("control")[0]
                         controls.toolbar_request = query[len("visual icon ") :]
@@ -1640,6 +1649,8 @@ class AppSession:
                                 closest_matches=False,
                             )
                         finally:
+                            if menu_root:
+                                controls.menu_root_request = False
                             if toolbar:
                                 controls.toolbar_request = None
                     except NotFound:

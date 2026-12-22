@@ -986,8 +986,53 @@ def _short_receipt(image, origin, query, lines, scaled):
     return None
 
 
-def read(image, origin, query, *, verify=False, whole_line=False, presence_only=False):
+def _menu_root_lines(image, origin, query, lines, scaled):
+    """Ignore a longer disclosure caption only for a separately verified menu bar."""
+    terms = query.casefold().split()
+    if not terms:
+        return lines
+    kept = []
+    for row in lines:
+        if (
+            len(row) > len(terms) + 1
+            and row[0][0] in (">", "›", "▸")
+            and [w.casefold() for w, _ in row[1 : 1 + len(terms)]] == terms
+        ):
+            arrow, first = row[0][1], row[1][1]
+            last = row[len(terms)][1]
+            extra = row[len(terms) + 1][1]
+            if (
+                first.y >= scaled[1] / 2
+                and 0 < arrow.width <= 0.8 * first.height
+                and 0.6 * first.height <= arrow.height <= 1.3 * first.height
+                and 0 <= first.x - arrow.x - arrow.width <= first.height
+                and 0 <= extra.x - last.x - last.width <= last.height
+                and abs(extra.y - last.y) <= last.height / 3
+                and sum(w.casefold() == terms[0] for w, _ in row) == 1
+            ):
+                continue
+        kept.append(row)
+    if len(kept) == len(lines):
+        return lines
+    hit = match(kept, query, origin, image.size, scaled)
+    if hit and _tab_strip(image, origin, hit, lines, scaled):
+        return kept
+    return lines
+
+
+def read(
+    image,
+    origin,
+    query,
+    *,
+    verify=False,
+    whole_line=False,
+    presence_only=False,
+    menu_root=False,
+):
     lines, scaled = _lines(image)
+    if menu_root and not (verify or whole_line or presence_only):
+        lines = _menu_root_lines(image, origin, query, lines, scaled)
     if verify and not any(lines):
         raise ComputerError("No readable text in the new window image.")
     if whole_line:

@@ -461,3 +461,32 @@ def test_short_status_needs_three_aligned_observations(monkeypatch, variant):
     assert bool(visual.read(image, (0, 0), "All", whole_line=True, verify=True)) == (
         variant == "valid"
     )
+
+
+@pytest.mark.parametrize(
+    "case", ["panel", "plain", "upper", "wide", "gap", "two", "flat"]
+)
+def test_only_menu_requests_distinguish_a_lower_disclosure_caption(monkeypatch, case):
+    image = frame(0)
+    command = line("Add", 60, 40)
+    y = 80 if case == "upper" else 214
+    icon = line(">" if case != "plain" else "X", 20, y)
+    icon[0][1].width = 16 if case == "wide" else 8
+    panel = icon + line("Add", 36, y) + line("Shape", 80 if case == "gap" else 60, y)
+    rows = [command, panel]
+    if case == "two":
+        rows.append(line("Add", 140, 40))
+    monkeypatch.setattr(visual, "_lines", lambda _: (rows, image.size))
+    monkeypatch.setattr(visual, "_tab_strip", lambda *_: case != "flat")
+    with pytest.raises(ComputerError, match="More than one"):
+        visual.read(image, (0, 0), "Add")
+    if case == "panel":
+        assert visual.read(image, (0, 0), "Add", menu_root=True).rect == (
+            60,
+            40,
+            80,
+            52,
+        )
+    else:
+        with pytest.raises(ComputerError, match="More than one"):
+            visual.read(image, (0, 0), "Add", menu_root=True)
