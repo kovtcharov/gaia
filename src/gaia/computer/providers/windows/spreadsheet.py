@@ -23,7 +23,8 @@ def _selected(frame, below):
     """Find a highlighted row heading joined to an actual cell outline."""
     px = frame.load()
     found = set()
-    for x in range(2, min(42, frame.width), 3):
+    # Five-digit row numbers may leave just one solid pixel beside the text.
+    for x in range(2, min(42, frame.width)):
 
         def colored(y):
             color = px[x, y]
@@ -112,7 +113,7 @@ def _address(ui, hwnd):
     return fields[0]
 
 
-def _jump(provider, info, address):
+def _jump(provider, info, address, *, reselect=False):
     hwnd = info.hwnd
     guard = provider.input_guard
     marker, check = guard.checkpoint()
@@ -125,7 +126,7 @@ def _jump(provider, info, address):
     def select(ui):
         field, _ = _address(ui, hwnd)
         current()
-        if field.name == address:
+        if field.name == address and not reselect:
             return field.rect
         x, y = field.centre()
         provider._pointer.show(x, y, marker, label="Select")
@@ -196,8 +197,18 @@ def _jump(provider, info, address):
     raise ComputerError("The selected spreadsheet address could not be confirmed.")
 
 
-def _column(frame, selection, fields, label="description"):
-    """If requested, expose a truncated description in the formula bar."""
+def _identifier_label(label, term):
+    # An invoice date or a customer name is not an identifier.
+    return bool(
+        label
+        and term
+        and label.casefold()
+        in {term, term + "no", term + "number", term + "id", term + "code"}
+    )
+
+
+def _column(frame, selection, fields, label="description", *, identifier=False):
+    """Resolve a requested field from the visible headers and grid dividers."""
     from . import visual
 
     if not re.search(r"\b" + label + r"\b", fields, re.I):
@@ -208,16 +219,44 @@ def _column(frame, selection, fields, label="description"):
     if y < 0:
         raise ComputerError("Cannot read the spreadsheet column headings.")
     crop = frame.crop((0, y, min(frame.width, 1280), bottom + height))
-    lines, size = visual._lines(crop)
-    hits = [
-        (b.x + b.width / 2) * crop.width / size[0]
-        for line in lines
-        for text, b in line
-        if text.casefold() == label
-        and top <= y + (b.y + b.height / 2) * crop.height / size[1] < bottom
-    ]
+    hits = []
+    if not identifier:
+        lines, size = visual._lines(crop)
+        hits = [
+            (b.x + b.width / 2) * crop.width / size[0]
+            for line in lines
+            for text, b in line
+            if text.casefold() == label
+            and top <= y + (b.y + b.height / 2) * crop.height / size[1] < bottom
+        ]
+    if not hits:
+        # Red spell-check underlines and the selected cell's border can
+        # obscure adjacent headings. Isolate the rest of row 1 at 2x.
+        from PIL import ImageOps
+
+        x = right + 2
+        if x >= crop.width:
+            raise ComputerError("No additional headings are visible.")
+        strip = frame.crop((x, top + 1, crop.width, bottom - 1))
+        strip = strip.getchannel("R").convert("RGB")
+        strip = ImageOps.expand(
+            strip.resize((strip.width * 2, strip.height * 2)), 12, "white"
+        )
+        lines, size = visual._lines(strip)
+        hits = [
+            x + ((b.x + b.width / 2) * strip.width / size[0] - 12) / 2
+            for line in lines
+            for text, b in line
+            if (
+                _identifier_label(text, label)
+                if identifier
+                else text.casefold() == label
+            )
+        ]
     if len(hits) != 1:
         raise ComputerError(f"Cannot identify one {label} column.")
+    if left < hits[0] < right:
+        return "A"
     # Count the vertical header dividers to the left of the label.
     pixels = frame.load()
     edges = list(
@@ -370,16 +409,29 @@ def _matches(cells, lines, key):
             counts.append(1 if match[1].lower() == "one" else int(match[1]))
     if len(counts) != 1 or not cells or len(cells) != 3 * counts[0]:
         raise ComputerError("Could not verify every search result.")
+    column = None
     rows = []
     for i in range(0, len(cells), 3):
         sheet, address, value = cells[i : i + 3]
-        match = re.fullmatch(r"\$A\$([1-9][0-9]{0,6})", address)
-        if sheet != cells[0] or not match or int(match[1]) > 1048576 or value != key:
-            raise ComputerError("The search was not an exact first-column match.")
-        rows.append(match[1])
+        match = re.fullmatch(r"\$([A-Z]{1,3})\$([1-9][0-9]{0,6})", address)
+        if (
+            not match
+            or int(match[2]) > 1048576
+            or int(match[2]) < 2
+            or (len(match[1]) == 3 and match[1] > "XFD")
+            or not sheet
+            or sheet != cells[0]
+            or value != key
+            or (column and column != match[1])
+        ):
+            raise ComputerError(
+                "The search did not resolve to one exact identifier column."
+            )
+        column = match[1]
+        rows.append(match[2])
     if len(set(rows)) != len(rows):
         raise ComputerError("Duplicate result addresses.")
-    return rows
+    return column, rows
 
 
 def _find_rows(provider, info, key):
@@ -476,7 +528,7 @@ def _find_rows(provider, info, key):
     return _matches(cells, lines, key)
 
 
-def navigate(provider, owner, row, fields, workbook, key=None, *, expected=None):
+def navigate(provider, owner, row, fields, workbook, key=None):
     from . import icons
 
     if (
@@ -508,76 +560,99 @@ def navigate(provider, owner, row, fields, workbook, key=None, *, expected=None)
     check = provider.input_guard.begin()
     if not provider.focus_window(info.hwnd, check):
         raise Refused("Could not focus the spreadsheet.")
+    identifier = "A"
     if key is not None:
         if not fields:
             raise Refused("Specify the identifier column.")
-        rows = _find_rows(provider, info, key)
-        if len(rows) > 1:
-            return f"{key} matches {len(rows)} rows ({', '.join(rows[:10])}). Which row should I read?"
-        row = rows[0]
+        identifier, rows = _find_rows(provider, info, key)
         if provider._target_now(owner) != info:
             raise Refused("Workbook changed during search.")
-        result = navigate(provider, owner, row, fields, workbook, expected=key)
-        return f"Row {row} — {result}"
+        row = rows[0]
+        prefix = f"Row {row} — "
+    else:
+        prefix = ""
     if not fields:
         _jump(provider, info, "A" + row)
         return "Selected cell A" + row + "."
-    header, origin, rect, first = _jump(provider, info, "A1")
-    col = _column(header, first, fields)
-    # A clipped cell can turn an alphabetic prefix into a digit. For
-    # requested first-column IDs, read the expanded value before moving on.
-    label = _formula_token(header, rect, origin)
-    terms = re.findall(r"[a-zA-Z]{4,}", fields.lower())
+    # Find All can leave the old address displayed over a new selection.
+    header, origin, rect, first = _jump(provider, info, "A1", reselect=bool(key))
+
+    # Find All identifies the column, but even a literal match can belong to
+    # an unrelated field. Read its full heading before reporting any matches.
+    def jump(address):
+        result = _jump(provider, info, address)
+        image, offset, field, _ = result
+        if image.size != header.size or offset != origin or field != rect:
+            raise Refused("The spreadsheet moved or resized.")
+        return result
+
+    def heading_label(column):
+        image = header if column == "A" else jump(column + "1")[0]
+        return _formula_token(image, rect, origin)
+
+    label = heading_label(identifier)
+    terms = re.findall(
+        r"\b(invoice|order|record|ticket|product|customer|sku|id)\b(?! +(?:date|total|name|description)\b)",
+        fields.lower(),
+    )
     pair = None
     initial = None
-    if expected:
+    if key:
         terms = [fields.split(",")[0].strip().lower()]
-    if expected and (not label or not any(label.lower().startswith(t) for t in terms)):
-        raise ComputerError("The first column does not match the requested identifier.")
-    if label and any(label.lower().startswith(t) for t in terms):
-        initial = _jump(provider, info, "A" + row)
+        if not _identifier_label(label, terms[0]):
+            raise ComputerError("The column does not match the requested identifier.")
+        if len(rows) > 1:
+            return f"{key} matches {len(rows)} rows ({', '.join(rows[:10])}). Which row should I read?"
+    elif len(terms) == 1 and not _identifier_label(label, terms[0]):
+        identifier = _column(header, first, fields, terms[0], identifier=True)
+        label = heading_label(identifier)
+        if not _identifier_label(label, terms[0]):
+            raise ComputerError("Cannot verify the requested identifier column.")
+    if any(_identifier_label(label, t) for t in terms):
+        initial = jump(identifier + row)
         image, offset, address, _ = initial
-        if image.size != header.size or address != rect or offset != origin:
-            raise Refused("The spreadsheet moved or resized.")
         value = _formula_token(image, address, offset)
-        if not value or (expected and value != expected):
-            raise ComputerError("Could not verify the first column value.")
+        if not value or (key and value != key):
+            raise ComputerError("Could not verify the identifier value.")
         pair = label, value
         fields = ", ".join(
             part
             for part in re.split(r",|\band\b", fields, flags=re.I)
             if part.strip()
-            and not (expected and part.strip().lower() == terms[0])
+            and not (
+                part.strip().lower() in terms
+                and _identifier_label(label, part.strip().lower())
+            )
             and not any(
                 label.lower().startswith(word)
                 for word in re.findall(r"[a-z]{4,}", part.lower())
             )
         )
         if not fields:
-            return f"{label} {value}."
+            return prefix + f"{label} {value}."
+    col = _column(header, first, fields)
     frame, pos, field, selected = (
-        initial if initial and col == "A" else _jump(provider, info, col + row)
+        initial if initial and col == identifier else jump(col + row)
     )
-    if frame.size != header.size or field != rect or origin != pos:
-        raise Refused("The spreadsheet moved or resized.")
     top, bottom, left, right = selected
     height = bottom - top
-    if col != "A" and not first[3] < left:
+    # The right and left selection outlines of adjacent cells overlap.
+    if col != "A" and left < first[3] - 4:
         raise ComputerError("The intended column was not selected.")
-    if col != "A" and _uniform(frame.crop((left + 4, top + 3, right - 4, bottom - 3))):
+    if re.search(r"\bdescription\b", fields, re.I) and _uniform(
+        frame.crop((left + 4, top + 3, right - 4, bottom - 3))
+    ):
         if not _uniform(_formula_strip(frame, field, pos)):
             raise ComputerError("The cell and formula bar disagree.")
         answer = f"{pair[0]} {pair[1]}. " if pair else ""
         answer += "Description appears blank."
         if re.search(r"\bquantity\b", fields, re.I):
             qty = _column(header, first, fields, "quantity")
-            image, offset, address, _ = _jump(provider, info, qty + row)
-            if image.size != header.size or address != rect or offset != origin:
-                raise Refused("The spreadsheet moved or resized.")
+            image, offset, address, _ = jump(qty + row)
             answer += (
                 " Quantity " + _integer(_formula_strip(image, address, offset)) + "."
             )
-        return answer
+        return prefix + answer
     width = min(frame.width, max(1200, right + 80))
     a, b = first[:2]
     header_box = (0, max(0, a - height - 3), width, min(header.height, b + 4))
@@ -608,7 +683,9 @@ def navigate(provider, owner, row, fields, workbook, key=None, *, expected=None)
     )
     if pair:
         prompt += (
-            " Omit the first column "
+            " Omit column "
+            + identifier
+            + " "
             + json.dumps(label)
             + " entirely. It is reported separately. Return only the other fields."
         )
@@ -623,5 +700,5 @@ def navigate(provider, owner, row, fields, workbook, key=None, *, expected=None)
     if pair:
         if re.search(r"\b" + re.escape(pair[0]) + r"\b", text, re.I):
             raise ComputerError("The identifier was reported twice.")
-        return f"{pair[0]} {pair[1]}. {text.strip()}"
+        return prefix + f"{pair[0]} {pair[1]}. {text.strip()}"
     return text.strip()
