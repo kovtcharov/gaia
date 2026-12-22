@@ -1050,13 +1050,14 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
                 tie = id;
                 return text;
             }
-            if (page.at("statistic") == "distinct_cancellations" ||
+            const bool ranking = page.at("statistic") == "most_status";
+            if (ranking || page.at("statistic") == "distinct_cancellations" ||
                 page.at("statistic") == "prefix_distinct") {
                 if (!replaceGroup || !page.at("key").is_string()) return {};
                 const auto key = page.at("key").get<std::string>();
                 const auto colon = key.find(':');
-                if (colon == std::string::npos || colon == 0 || colon > 31) return {};
-                const auto prefix = key.substr(0, colon + 1);
+                if (!ranking && (colon == std::string::npos || colon == 0 || colon > 31)) return {};
+                const auto prefix = ranking ? std::string{} : key.substr(0, colon + 1);
                 const auto kind = page.at("statistic").get<std::string>();
                 if (!earlierGroups.empty() && (kind != countKind || prefix != countPrefix)) return {};
                 // Apply the same article rule when validating a chain of receipts.
@@ -1081,7 +1082,19 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
                 const auto comma = prior.fields.find(',');
                 if (comma == std::string::npos) return {};
                 auto question = [&](const std::string& value) -> std::string {
-                    const auto query = "In " + prior.app + ", count distinct " +
+                    // Status rankings have one replaceable filter. Rebuild the
+                    // complete request and revalidate all operands, including
+                    // every intermediate status in a conversational chain.
+                    if (ranking) {
+                        static const std::regex compound(
+                            R"(\b(and|or|except|excluding|only|then|with|where|without|not)\b)",
+                            std::regex::icase);
+                        if (std::regex_search(value, compound)) return {};
+                    }
+                    const auto query = ranking ?
+                        "In " + prior.app + ", which " + prior.fields.substr(0, comma) +
+                        " has the most " + value + " rows in " + prior.title :
+                        "In " + prior.app + ", count distinct " +
                         (kind == "distinct_cancellations" ? "cancelled invoices in " :
                          prior.fields.substr(comma + 1) + " starting with " +
                          prefix.substr(0, colon) + " where " + prior.fields.substr(0, comma) + " is ") +
