@@ -13,6 +13,134 @@ from gaia.computer.providers.windows import icons, visual
 
 
 @pytest.mark.parametrize(
+    "case", ["match", "hidden", "moved", "wrong", "duplicate", "sensitive"]
+)
+def test_popup_pairs_visible_text_with_one_native_menu_row(case):
+    from gaia.computer.providers.windows import controls
+
+    ui = Mock()
+    items = []
+    rows = []
+    for i, (glyph, name) in enumerate(
+        [
+            ("Q ", "Zoom"),
+            ("", "Gridlines"),
+            ("V ", "Status bar"),
+            ("L'A ", "Full screen"),
+        ]
+    ):
+        y = 130 + 28 * i
+        item = controls.Identity(
+            name=name,
+            control_type=controls.MENUITEM,
+            rect=(108, y, 310, y + 28),
+            is_password=case == "sensitive",
+        )
+        items.append((item, {"offscreen": case == "hidden"}, None))
+        if case == "moved":
+            y += 160
+        text = "Wrong" if case == "wrong" else glyph + name
+        rows.append(
+            visual.Label(text, (130 if glyph else 160, y + 6, 274, y + 18), False)
+        )
+    ui.walk.return_value = items
+    if case == "duplicate":
+        rows *= 2
+    found = controls.ControlProvider._popup_labels(ui, 17, rows)
+    if case == "match":
+        receipt = visual.new_label_column([], found, (125, 115))
+        assert [r.text for r in receipt] == [
+            "Zoom",
+            "Gridlines",
+            "Status bar",
+            "Full screen",
+        ]
+    else:
+        assert not found
+
+
+@pytest.mark.parametrize("case", ["matching", "open", "different", "unreadable"])
+def test_merged_menu_matches_one_closed_native_control(monkeypatch, case):
+    from gaia.computer.providers.windows import controls
+
+    provider = Mock()
+    frame = Image.new("RGB", (800, 600))
+    provider._capture_window.return_value = (frame, (0, 0), Mock())
+    info = SimpleNamespace(hwnd=7, class_name="Editor", app="studio")
+    peer = controls.Identity(
+        name="View",
+        runtime_id=(7, 4),
+        rect=(50, 30, 100, 60) if case != "different" else (110, 30, 160, 60),
+    )
+    provider._menu_peer.return_value = peer, case == "open", Mock()
+    label = visual.Label("View", (64, 36, 86, 48), False)
+    monkeypatch.setattr(visual, "read", Mock(return_value=label))
+    zoom = Mock(return_value=None if case == "unreadable" else label)
+    monkeypatch.setattr(visual, "read_small_label", zoom)
+    result = controls.ControlProvider._visual_match(
+        provider, info, "View", menu_root=True, ui=Mock()
+    )
+    zoom.assert_called_once_with(frame, (0, 0), peer.rect, "View")
+    if case == "matching":
+        assert result.menu_open is False
+        assert result.rect == peer.rect
+        assert result.runtime_id == peer.runtime_id
+    else:
+        assert result is None
+
+
+def test_punctuation_only_allowed_for_menu_receipts(monkeypatch):
+    image = Image.new("RGB", (300, 630))
+    names = ["What's This?", "User Guides", "Check for Updates...", "Details…"]
+    names += ["Option " + chr(65 + i) for i in range(14)]
+    rows = [line(name, 40, 10 + 28 * i) for i, name in enumerate(names)]
+    rows.append(line("Shift+Esc", 180, 38))
+    monkeypatch.setattr(visual, "_lines", lambda crop: (rows, crop.size))
+    origin = (-180, 45)
+    assert not any("?" in row.text for row in visual.overview(image, origin))
+    labels = visual.nearby_labels(image, origin, origin, popup=True)
+    result = visual.new_label_column([], labels, origin)
+    assert [label.text for label in result] == names[:16]
+    assert result[-1].rect[1] > origin[1] + 320
+
+
+@pytest.mark.parametrize("ink", [True, False])
+def test_word_gap_requires_ink_inside_the_gap(ink):
+    image = Image.new("RGB", (110, 55), "white")
+    if ink:
+        ImageDraw.Draw(image).rectangle((43, 24, 47, 30), fill="black")
+    row = line("Report", 20) + line("Bug", 52)
+    label = next(visual._short_labels(image, (-80, 16), [row], image.size, menu=True))
+    assert label.missing_at == int(ink)
+    assert not next(visual._short_labels(image, (0, 0), [row], image.size)).missing_at
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Report a Bug",
+        "Report a File",
+        "Report Bug",
+        "Report a new Bug",
+        "a Report Bug",
+        None,
+    ],
+)
+def test_menu_gap_only_inserts_one_word_at_observed_position(monkeypatch, reply):
+    image = Image.new("RGB", (110, 55))
+    label = visual.Label("Report Bug", (-60, 36, -8, 48), False, missing_at=1)
+    reader = Mock(return_value=reply)
+    monkeypatch.setattr(icons, "_read_image", reader)
+    if reply == "Report a Bug":
+        assert visual.read_menu_gap(image, (-80, 16), label) == reply
+    else:
+        with pytest.raises(ComputerError, match="missing word"):
+            visual.read_menu_gap(image, (-80, 16), label)
+    assert reader.call_count == 1
+    assert reader.call_args.args[0].size == (124, 44)
+
+
+@pytest.mark.parametrize(
     "case",
     ["stable", "slow", "transient", "old", "far", "ambiguous", "secret", "stale"],
 )

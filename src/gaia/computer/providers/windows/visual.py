@@ -18,6 +18,7 @@ class Label:
     standalone: bool
     above: str = ""
     radio_group: tuple = ()
+    missing_at: int = 0
 
 
 def label_outline(frame, origin, rect):
@@ -511,20 +512,23 @@ def _checkbox_candidates(image, origin, lines, scaled, *, retry, skip=()):
             return
 
 
-def overview(image, origin):
+def overview(image, origin, *, menu=False):
     """Locate short label candidates. Keep paragraphs and raw pixels local."""
-    yield from _short_labels(image, origin, *_lines(image))
+    yield from _short_labels(image, origin, *_lines(image), menu=menu)
 
 
-def nearby_labels(image, origin, point):
+def nearby_labels(image, origin, point, *, popup=False):
     """Bound the OCR work and retain screen coordinates."""
     x, y = point
     ox, oy = origin
     left, top = max(x - 320, ox), max(y - 320, oy)
     right = min(x + 320, ox + image.width)
     bottom = min(y + 320, oy + image.height)
+    if popup:
+        # A separate, owner-verified menu can extend well below the cursor.
+        top, bottom = oy, min(oy + image.height, oy + 900)
     area = image.crop((left - ox, top - oy, right - ox, bottom - oy))
-    return list(overview(area, (left, top)))
+    return list(overview(area, (left, top), menu=True))
 
 
 def new_label_column(before, after, point):
@@ -535,7 +539,7 @@ def new_label_column(before, after, point):
     for row in sorted(after, key=lambda label: label.rect[1]):
         left, top, _, bottom = row.rect
         if row.text.casefold() in known or not re.fullmatch(
-            r"[A-Za-z][A-Za-z &'-]{1,35}", row.text
+            r"[A-Za-z][A-Za-z &'’-]{1,35}(?:\?|\.\.\.|…)?", row.text
         ):
             continue
         for group in groups:
@@ -561,10 +565,55 @@ def new_label_column(before, after, point):
     ]
     if len(hits) != 1:
         return ()
-    return tuple((row.text, row.rect[:2]) for row in hits[0][:8])
+    return tuple(hits[0][:16])
 
 
-def _short_labels(image, origin, lines, scaled):
+def _word_gap(image, boxes, sx, top, bottom):
+    """Look for actual ink between OCR boxes, excluding the two word edges."""
+    for i, (a, b) in enumerate(zip(boxes, boxes[1:]), 1):
+        start = math.ceil((a.x + a.width) * sx) + 1
+        end = math.floor(b.x * sx) - 1
+        if end - start < max(5, (bottom - top) * 0.6):
+            continue
+        gap = image.crop((start, top, end, bottom)).convert("L")
+        lo, hi = gap.getextrema()
+        if hi - lo >= 80:
+            return i
+    return 0
+
+
+def read_menu_gap(image, origin, label):
+    """Accept one short insertion only at the detected gap. Never use it for input."""
+    from gaia.computer.providers.windows import icons
+
+    x, y = origin
+    left, top, right, bottom = label.rect
+    box = (
+        max(0, left - x - 5),
+        max(0, top - y - 5),
+        min(image.width, right - x + 5),
+        min(image.height, bottom - y + 5),
+    )
+    crop = image.crop(box)
+    crop = crop.resize((2 * crop.width, 2 * crop.height))
+    answer = icons._read_image(
+        crop,
+        "Transcribe this single menu label verbatim. Include every short word. "
+        "Return only the text, no quotes or commentary.",
+        box=False,
+    )
+    words = label.text.split()
+    seen = answer.split() if isinstance(answer, str) else []
+    i = label.missing_at
+    if len(seen) == len(words) + 1 and 0 < i < len(words):
+        inserted = seen.pop(i)
+        if re.fullmatch(r"[A-Za-z]{1,3}", inserted) and seen == words:
+            words.insert(i, inserted)
+            return " ".join(words)
+    raise ComputerError("Could not verify the missing word in a menu option.")
+
+
+def _short_labels(image, origin, lines, scaled, *, menu=False):
     sw, sh = scaled
     x, y = origin
     sx, sy = image.width / sw, image.height / sh
@@ -579,7 +628,7 @@ def _short_labels(image, origin, lines, scaled):
         if re.search(r"(.)\1{3,}", text.casefold().replace(" ", "")):
             continue
         if any(len(word) > 20 for word in words) or not all(
-            c.isalnum() or c in " &+/-'’()" for c in text
+            c.isalnum() or c in " &+/-'’()" or (menu and c in "?.…") for c in text
         ):
             continue
         if any(
@@ -592,7 +641,12 @@ def _short_labels(image, origin, lines, scaled):
         right = math.ceil(max(b.x + b.width for b in boxes) * sx)
         bottom = math.ceil(max(b.y + b.height for b in boxes) * sy)
         if 0 <= left < right <= image.width and 0 <= top < bottom <= image.height:
-            yield Label(text, (x + left, y + top, x + right, y + bottom), False)
+            yield Label(
+                text,
+                (x + left, y + top, x + right, y + bottom),
+                False,
+                missing_at=_word_gap(image, boxes, sx, top, bottom) if menu else 0,
+            )
 
 
 def _check_small_labels(gray, origin, hit):

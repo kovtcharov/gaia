@@ -8557,7 +8557,8 @@ TEST_F(GaiacppSidecar, DesktopLookupLabelReadbackUsesOnlyObservedChoices) {
         {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:studio","resolved_app":{"name":"Studio","address":"app:studio"},"total":1,
             "results":[{"name":"Preview","address":"Preview [abcdef123456]","actions":["click"],
             "properties":{"app":"studio","role":"visible text","enabled":true,"source":"window image"}}],
-            "address":"Preview [abcdef123456]","confirmed":true,"action":"click","new_labels":["Page","Spread","Book"]})"}
+            "address":"Preview [abcdef123456]","confirmed":true,"action":"click",
+            "new_labels":["Page","Spread","Book","Print...","What's This?","Fit","Zoom","Layout","Options"]})"}
     }));
     int i = 0;
     for (const auto& prompt : {"In Studio, click Preview and tell me what appears.",
@@ -8574,7 +8575,8 @@ TEST_F(GaiacppSidecar, DesktopLookupLabelReadbackUsesOnlyObservedChoices) {
         ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
         auto result = run.waitType("final");
         ASSERT_TRUE(result);
-        EXPECT_EQ(result->value("answer", ""), "I clicked Preview in Studio once. New labels nearby include Page, Spread, Book.");
+        EXPECT_EQ(result->value("answer", ""), "I clicked Preview in Studio once. I can see these options.\n\n"
+                  "- Page\n- Spread\n- Book\n- Print...\n- What's This?\n- Fit\n- Zoom\n- Layout\n- Options");
         EXPECT_EQ(modelRequests().size(), i);
         EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
     }
