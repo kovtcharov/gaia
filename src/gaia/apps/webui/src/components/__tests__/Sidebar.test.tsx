@@ -360,7 +360,7 @@ describe('Sidebar width', () => {
     beforeEach(() => localStorage.removeItem('gaia-chat-sidebar-width'));
 
     const handle = () => screen.getByRole('separator', { name: 'Resize sidebar' });
-    const width = () => screen.getByRole('complementary', { name: 'Chats' }).style.width;
+    const width = () => screen.getByRole('complementary', { name: 'Chats' }).style.flexBasis;
 
     it('resizes from the keyboard and remembers the width', () => {
         const { unmount } = render(<Sidebar onNewChat={vi.fn()} />);

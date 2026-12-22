@@ -703,7 +703,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     return (
         <aside
             className={`sb${sidebarOpen ? ' is-open' : ''}${isCollapsed ? ' is-collapsed' : ''}${pane.resizing ? ' is-resizing' : ''}`}
-            style={resizable ? { width: pane.width, minWidth: pane.width } : undefined}
+            style={{ flexBasis: collapsed ? 'var(--sb-rail-width, 56px)' : pane.width }}
             aria-label={t('sidebar.label')}
         >
             {resizable && pane.handle}
