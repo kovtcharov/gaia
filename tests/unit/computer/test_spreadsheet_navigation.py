@@ -486,6 +486,9 @@ def test_summary_requires_exact_sign_and_requested_column():
     [
         ("return", "Price", "", None),
         ("cancellation", "Quantity,InvoiceNo", "", "X"),
+        ("cancellation", "Quantity,InvoiceNo", "", "C:"),
+        ("cancellation", "Quantity,InvoiceNo", "", "C:DE:FR"),
+        ("prefix_min", "Quantity,InvoiceNo", "", "C:France"),
         ("prefix_max", "Quantity,InvoiceNo", "", "3"),
         ("prefix_min", "Quantity,InvoiceNo", "12", "C"),
         ("prefix_min", "Quantity", "", "X"),

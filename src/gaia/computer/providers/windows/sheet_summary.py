@@ -478,19 +478,23 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
     header = sheet._jump(provider, info, "A1", reselect=True)
     labels = _row(provider, info, header, "1")
     columns = {}
-    for name in (term, field):
+    country = key.partition(":")[2] if metric == "cancellation" else ""
+    names = (term, field, "Country") if country else (term, field)
+    for name in names:
         matches = [
             c for c, v in labels.items() if v and v.casefold() == name.casefold()
         ]
         if len(matches) != 1 or matches[0] in columns:
             raise ComputerError("Cannot identify distinct column headings.")
         columns[matches[0]] = labels[matches[0]]
-    identifier, amount = columns
+    identifier, amount, *region = columns
     tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
     result = scan_columns(provider, info, tab, columns, key, metric=metric)
     if result is None:
         if tie_id is not None:
             raise Refused("The tied rows changed.")
+        if country:
+            return f"No C-prefixed invoices found for {country} in the active sheet."
         return f"No rows in the active sheet have {term} starting with “{key}”."
     value, number, code, ties, second = result
     fingerprint = None
@@ -512,12 +516,15 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
     if metric == "cancellation" and len(description) == 1:
         columns[description[0]] = labels[description[0]]
     record = _table_rows(provider, info, selected, [row], columns, tab)[0]
+    if country and record[region[0]].strip().casefold() != country.casefold():
+        raise Refused("The highlighted country disagrees with the scan.")
     if record[identifier] != code or record[amount] != str(value):
         raise Refused("The highlighted row disagrees with the scan.")
     if metric == "cancellation":
         if value >= 0:
             return "I couldn't verify a negative quantity on a C-numbered invoice."
-        result = f"Assuming C-prefixed invoices are cancellations, the largest single line is {abs(value)} units (row {row}, {code}, Quantity {value})."
+        scope = f" for {country}" if country else ""
+        result = f"Assuming C-prefixed invoices are cancellations, the largest single line{scope} is {abs(value)} units (row {row}, {code}, Quantity {value})."
         if len(description) == 1 and record.get(description[0]):
             result += " " + record[description[0]] + "."
     else:

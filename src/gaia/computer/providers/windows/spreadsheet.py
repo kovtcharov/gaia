@@ -857,6 +857,7 @@ def navigate(
         )
         or (
             prefix
+            and statistic != "cancellation"
             and (
                 not isinstance(key, str)
                 or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,30}", key)
@@ -864,7 +865,11 @@ def navigate(
         )
         or (
             statistic == "cancellation"
-            and (key != "C" or fields != "Quantity,InvoiceNo")
+            and (
+                not isinstance(key, str)
+                or not re.fullmatch(r"C(?::[A-Za-z][A-Za-z -]{0,29}[A-Za-z])?", key)
+                or fields != "Quantity,InvoiceNo"
+            )
         )
         or (
             key is None
