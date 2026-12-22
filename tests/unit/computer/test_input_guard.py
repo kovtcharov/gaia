@@ -10,6 +10,48 @@ from gaia.computer.providers.windows.input_guard import InputGuard, _idle_second
 from gaia.computer.providers.windows.pointer import _Transition, opacity
 
 
+def test_hover_keeps_pointer_without_click_pulse():
+    from gaia.computer.providers.windows.pointer import TargetPointer
+
+    pointer = TargetPointer()
+    pointer._target = object()
+    pointer.acknowledge_hover(12)
+    assert pointer._pulse[:2] == (pointer._target, 12)
+    assert pointer._pulse[3] is False
+    pointer.pulse(13)
+    assert pointer._pulse[:2] == (pointer._target, 13)
+    assert pointer._pulse[3] is True
+
+
+@pytest.mark.parametrize("case", ["move", "held", "lost focus", "cancel", "rejected"])
+def test_hover_injects_only_one_move(monkeypatch, case):
+    from unittest.mock import Mock
+
+    from gaia.computer.errors import Refused
+    from gaia.computer.providers.windows import controls, input_guard
+
+    win = Mock()
+    api = win.user32
+    api.GetSystemMetrics.side_effect = {76: 0, 77: 0, 78: 1920, 79: 1080}.__getitem__
+    api.GetAsyncKeyState.return_value = 0x8000 if case == "held" else 0
+    api.SendInput.return_value = 0 if case == "rejected" else 1
+    win.foreground.return_value = 11 if case == "lost focus" else 10
+    monkeypatch.setattr(input_guard, "last_input", lambda: (20, 0))
+    check = Mock(side_effect=Cancelled if case == "cancel" else None)
+    run = controls._Win32.hover_button
+    if case == "move":
+        assert run(win, 10, (32, 44), check) == 20
+    else:
+        with pytest.raises(Cancelled if case == "cancel" else Refused):
+            run(win, 10, (32, 44), check)
+    if case in ("move", "rejected"):
+        api.SendInput.assert_called_once()
+        assert api.SendInput.call_args.args[0] == 1
+        assert win._input_type()().u.mi.dwFlags == 0xC001
+    else:
+        api.SendInput.assert_not_called()
+
+
 def test_pointer_recovers_only_its_own_dispatch_race():
     anim = _Transition(0, True, duration=100)
     assert anim.frame(1, False) == 255

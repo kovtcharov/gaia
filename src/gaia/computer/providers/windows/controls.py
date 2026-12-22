@@ -1567,6 +1567,28 @@ class _Win32:
                 raise NotConfirmed("control", "dismiss", "Escape", "incomplete input")
             raise ComputerError("Refresh input was incomplete. Do not repeat it.")
 
+    def hover_button(self, hwnd, point, check):
+        """Give a custom-drawn toolbar time to resolve a new hover before pressing."""
+        from .gestures import absolute
+        from .input_guard import last_input
+
+        api = self.user32
+        x, y = point
+        event = self._input_type()()
+        event.type = 0
+        mouse = event.u.mi
+        mouse.dwFlags = 0x0001 | 0x8000 | 0x4000
+        mouse.dx = absolute(x, api.GetSystemMetrics(76), api.GetSystemMetrics(78))
+        mouse.dy = absolute(y, api.GetSystemMetrics(77), api.GetSystemMetrics(79))
+        check()
+        if self.foreground() != hwnd or any(
+            api.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4)
+        ):
+            raise Refused("Cannot preview this button. Did not click.")
+        if api.SendInput(1, self.ctypes.byref(event), self.ctypes.sizeof(event)) != 1:
+            raise Refused("Could not move to the icon. Did not click.")
+        return last_input()[0]
+
     def window_frame(self, hwnd: int) -> tuple[int, int, int, int]:
         rect = self.wt.RECT()
         if not self.user32.GetWindowRect(hwnd, self.ctypes.byref(rect)):
@@ -5681,6 +5703,33 @@ class ControlProvider(Provider):
         if guard:
             check()
         self.step_check = None
+        sidebar = None
+        if ident.icon_pixels and ident.name.startswith(
+            ("left sidebar ", "right sidebar ")
+        ):
+            from . import icons
+
+            frame, origin = visual.capture(hwnd)
+            if (*origin, *frame.size) != ident.visual_frame:
+                raise Refused("The window moved. Inspect it again.")
+            sidebar = icons.sidebar_column(frame, origin, ident.rect, ident.name)
+            if sidebar and guard:
+                marker = self.win.hover_button(hwnd, point, check)
+                self._pointer.acknowledge_hover(marker)
+                time.sleep(0.08)
+                self.input_guard.check_since(marker)
+                frame, origin = visual.capture(hwnd)
+                current = icons.sidebar_column(frame, origin, ident.rect, ident.name)
+                pixels = icons.fingerprint(frame, origin, ident.rect, observing=True)
+                if (
+                    (*origin, *frame.size) != ident.visual_frame
+                    or current != sidebar
+                    or max(abs(a - b) for a, b in zip(pixels, ident.icon_pixels)) > 16
+                ):
+                    raise Refused("The sidebar changed during preview. Did not click.")
+                self.input_guard.check_since(marker)
+            elif guard:
+                check()
         if self.require_submenu is True:
             frame, origin = visual.capture(hwnd)
             if (*origin, *frame.size) != ident.visual_frame or not visual.submenu_arrow(
@@ -5845,6 +5894,16 @@ class ControlProvider(Provider):
                         )
                     )
                     effect = True if current == (rid, 1 - initial, ident.rect) else None
+                elif sidebar:
+                    frame, origin = visual.capture(hwnd)
+                    if (*origin, *frame.size) != ident.visual_frame:
+                        break
+                    current = icons.sidebar_column(
+                        frame, origin, ident.rect, ident.name
+                    )
+                    effect = (
+                        current if icons.selection_moved(sidebar, current) else None
+                    )
                 elif slider:
                     effect = _slider_change(slider, slider_state(), adjustment[1])
                 elif ident.icon_pixels:
@@ -5929,6 +5988,12 @@ class ControlProvider(Provider):
                     return {
                         "confirmed": True,
                         "detail": "Clicked once. The same item now reads as selected. Do not click again.",
+                    }
+                if sidebar:
+                    return {
+                        "confirmed": True,
+                        "now": "selected",
+                        "detail": "The sidebar highlight moved to the clicked button in two consecutive images.",
                     }
                 if ident.toolbar_button:
                     return {

@@ -311,9 +311,13 @@ class TargetPointer:
         self._wake.set()
         return arrived
 
+    def acknowledge_hover(self, marker):
+        """Keep the overlay visible after GAIA moves the mouse without clicking."""
+        self._pulse = (self._target, marker, time.monotonic(), False)
+
     def pulse(self, marker):
         """Called after dispatch, never during hit testing or a denied action."""
-        self._pulse = (self._target, marker, time.monotonic())
+        self._pulse = (self._target, marker, time.monotonic(), True)
 
     def close(self):
         self._stop.set()
@@ -386,7 +390,7 @@ class TargetPointer:
                         if self._released is not target:
                             transition.acknowledge(signal[2], marker, observed)
                         age = now - signal[2]
-                        if motion.value and 0 <= age < 0.32:
+                        if signal[3] and motion.value and 0 <= age < 0.32:
                             pulse = age / 0.32
                     fade = transition.frame(
                         now, self._released is target or observed != marker
