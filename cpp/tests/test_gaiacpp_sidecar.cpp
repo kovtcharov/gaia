@@ -8103,6 +8103,28 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualDocumentPointerUsesOnlyScopedControls)
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualStopsRepeatedEmptyControlSearch) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:finance","results":[],"total":0})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "repeat-check"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    for (const auto* query : {"Name Box", "Cell reference", "name box", "Name Box"})
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Finance Desk"},
+                                                       {"query", query}}));
+    mock().pushResponse(answerReply("Unexpected guess."));
+    Turn run(port_, queryBody("repeat-check", "In Finance Desk, sort by revenue descending.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("repeat-check", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("stopped the repeated search"), std::string::npos);
+    EXPECT_EQ(modelRequests().size(), 4u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualTableDoesNotGuessAfterFailedVerification) {
     const std::string error = "I couldn't verify the visible rows. Zoom in on one complete table and try again.";
     ASSERT_NO_FATAL_FAILURE(startSidecar({
