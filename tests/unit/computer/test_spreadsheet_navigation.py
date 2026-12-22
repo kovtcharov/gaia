@@ -339,3 +339,104 @@ def test_restore_original_summary_after_disagreement(monkeypatch, enabled):
     assert [call.kwargs for call in option.call_args_list] == (
         [] if enabled else [{}, {"restoring": True}]
     )
+
+
+@pytest.mark.parametrize(
+    "key, fields",
+    [
+        (None, "units,order"),
+        ("X2", "units"),
+        ("X2", "=A2,id"),
+        ("X2", "units,customer,order"),
+    ],
+)
+def test_invalid_sum_never_focuses(key, fields):
+    provider = Mock()
+    with pytest.raises(Refused):
+        sheet.navigate(provider, "scalc", "", fields, "Book.xlsx", key, "sum")
+    provider.focus_window.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "duplicate heading",
+        "wrong key",
+        "decimal",
+        "blank",
+        "missing",
+        "sparse",
+        "incomplete",
+    ],
+)
+def test_reconcile_never_sums_partial_or_ambiguous_rows(monkeypatch, case):
+    labels = {"C": "OrderNo", "A": "Units"}
+    if case == "duplicate heading":
+        labels["D"] = "OrderID"
+    rows = [str(n) for n in range(2, 29, 2)] if case == "sparse" else ["26", "2", "3"]
+    jump = Mock()
+    monkeypatch.setattr(sheet, "_jump", jump)
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    monkeypatch.setattr(sheet, "_find_rows", Mock(return_value=("C", rows)))
+    value = {"decimal": "4.2", "blank": "", "missing": None}.get(case, "-1234")
+    last = {"C": "Y2" if case == "wrong key" else "X2", "A": value}
+    group = Mock(
+        side_effect=[
+            [{"C": "X2", "A": "1200"}, {"C": "X2", "A": "34"}],
+            [] if case == "incomplete" else [last],
+        ]
+    )
+    monkeypatch.setattr(summary, "_read_group", group)
+    if case == "ok":
+        assert summary.reconcile(Mock(), Mock(), "units,order", "X2") == (
+            "OrderNo X2 — net Units 0. Positive 1,234, negative -1,234 across 3 matching rows."
+        )
+        assert [x.args[2] for x in jump.call_args_list] == ["A1", "A2", "A26"]
+    else:
+        with pytest.raises(ComputerError):
+            summary.reconcile(Mock(), Mock(), "units,order", "X2")
+        if case in ("sparse", "duplicate heading"):
+            group.assert_not_called()
+
+
+@pytest.mark.parametrize("changed", ["address", "pid", "type", "focus", "none"])
+def test_group_stops_at_unverified_cell(changed):
+    ui = Mock()
+    u = ui.U
+    provider = Mock()
+    info = SimpleNamespace(pid=70, app="scalc", hwnd=22)
+    provider._target_now.return_value = info
+    provider.win.foreground.return_value = 23 if changed == "focus" else 22
+    provider._com = lambda read: read(ui)
+    u.tagPOINT = lambda x, y: (x, y)
+
+    def point(coords, req):
+        x, y = coords
+        col = "A" if x < 100 else "B"
+        row = "2" if y < 120 else "3"
+        bad = col == "B" and row == "3"
+        props = {
+            u.UIA_ProcessIdPropertyId: 71 if bad and changed == "pid" else 70,
+            u.UIA_ControlTypePropertyId: 50020 if bad and changed == "type" else 50029,
+            u.UIA_NamePropertyId: "B4" if bad and changed == "address" else col + row,
+            u.UIA_ValueValuePropertyId: "X2" if col == "A" else "6",
+            u.UIA_BoundingRectanglePropertyId: (
+                0 if col == "A" else 100,
+                100 if row == "2" else 120,
+                100,
+                20,
+            ),
+        }
+        return SimpleNamespace(GetCachedPropertyValue=props.get)
+
+    ui.auto.ElementFromPointBuildCache = point
+    selection = (Image.new("RGB", (300, 200)), (0, 0), None, (100, 120, 0, 100))
+    args = (provider, info, selection, ["2", "3"], {"A", "B"})
+    if changed == "focus":
+        with pytest.raises(Refused):
+            summary._read_group(*args)
+    else:
+        assert summary._read_group(*args) == [{"A": "X2", "B": "6"}] * (
+            2 if changed == "none" else 1
+        )

@@ -519,9 +519,11 @@ def _find_rows(provider, info, key, *, target_column=None):
     cells = provider._com(
         lambda ui: [
             i.name
-            for i, p, _ in ui.walk(dialog, listing=True)
+            # In the verified Calc results dialog, include virtual rows for
+            # column lookups. The footer must still prove a complete list.
+            for i, p, _ in ui.walk(dialog, listing=target_column is None)
             if i.control_type == 50029
-            and p.get("offscreen") is False
+            and (target_column is not None or p.get("offscreen") is False)
             and i.name == p.get("value")
         ]
     )
@@ -556,7 +558,17 @@ def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
         or not isinstance(fields, str)
         or len(fields) > 110
         or (
+            statistic == "sum"
+            and (
+                key is None
+                or not re.fullmatch(
+                    r"[a-zA-Z][a-zA-Z0-9_]{0,30},[a-zA-Z][a-zA-Z0-9_]{0,30}", fields
+                )
+            )
+        )
+        or (
             statistic is not None
+            and statistic != "sum"
             and (
                 row
                 or key is not None
@@ -577,6 +589,10 @@ def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
     check = provider.input_guard.begin()
     if not provider.focus_window(info.hwnd, check):
         raise Refused("Could not focus the spreadsheet.")
+    if statistic == "sum":
+        from .sheet_summary import reconcile
+
+        return reconcile(provider, info, fields, key)
     if statistic is not None:
         from .sheet_summary import summarize
 
