@@ -2855,6 +2855,52 @@ def test_frozen_desktop_worker_starts_without_importing_cli(monkeypatch):
     serve.assert_called_once_with()
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_document_menu_checks_owner_and_handle_before_listing(app, monkeypatch, changed):
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.controls import WindowInfo
+
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    monkeypatch.setattr(app_worker.sys, "platform", "win32")
+    providers = Computer._providers_for
+    original = WindowInfo(12, 1, "settings", "Demo.txt")
+    target = WindowInfo(13, 1, "settings", "Demo.txt") if changed else original
+    scopes = {}
+
+    def bind(pc, kind):
+        rows = providers(pc, kind)
+        if kind == "control":
+            monkeypatch.setattr(rows[0], "window_targets", scopes, raising=False)
+            monkeypatch.setattr(
+                rows[0], "document_window", lambda title: original, raising=False
+            )
+            monkeypatch.setattr(
+                rows[0],
+                "target_window",
+                lambda owner, title: scopes.update({owner: target}),
+                raising=False,
+            )
+        return rows
+
+    monkeypatch.setattr(Computer, "_providers_for", bind)
+    find = Computer.find
+
+    def lookup(pc, kind, query, **kwargs):
+        assert not changed
+        assert query == "settings visual menu View"
+        return find(pc, kind, "night light", **kwargs)
+
+    monkeypatch.setattr(Computer, "find", lookup)
+    query = "window Demo.txt | visual menu View"
+    if changed:
+        with pytest.raises(ComputerError, match="document changed"):
+            app("controls", "Document window", query=query, _turn=1)
+    else:
+        page = app("controls", "Document window", query=query, _turn=1)
+        assert page["app"] == "app:settings"
+        assert scopes == {"settings": original}
+
+
 def test_window_query_binds_one_turn_and_expires_previous_controls(app, monkeypatch):
     from gaia.computer import app_worker
 

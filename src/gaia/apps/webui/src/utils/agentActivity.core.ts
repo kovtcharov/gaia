@@ -706,6 +706,12 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             const app = knownApp(args.app);
             const expand = menuClick ? mcp?.desktopObservation === 'expanded' : op === '_expand';
             const confirmed = mcp?.desktopObservation === (expand ? 'expanded' : 'collapsed');
+            // A document lookup can resolve a different app from the model's
+            // guess. Only the returned app address identifies the click owner.
+            if (menuClick && confirmed && (!app || !String(args.app).startsWith('app:'))) return {
+                label: ref(expand ? 'activity.desktopMenuOpened' : 'activity.desktopMenuClosed'),
+                activeLabel: ref(expand ? 'activity.desktopExpanding' : 'activity.desktopCollapsing'),
+            };
             const menu = notepadMenu(args);
             if (confirmed && menu) return {
                 label: ref(expand ? 'activity.notepadMenuOpened' : 'activity.notepadMenuClosed', { menu }),
@@ -713,7 +719,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             };
             return {
                 label: confirmed && app
-                    ? ref(expand ? 'activity.desktopExpandedIn' : 'activity.desktopCollapsedIn', { app })
+                    ? menuClick
+                        ? ref(expand ? 'activity.desktopMenuOpenedIn' : 'activity.desktopMenuClosedIn', { app })
+                        : ref(expand ? 'activity.desktopExpandedIn' : 'activity.desktopCollapsedIn', { app })
                     : ref(expand ? 'activity.desktopExpandSent' : 'activity.desktopCollapseSent'),
                 activeLabel: ref(expand ? 'activity.desktopExpanding' : 'activity.desktopCollapsing'),
             };
@@ -1334,6 +1342,12 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
 function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undefined {
     const calls = rows.filter(row => row.type !== 'thinking' && !desktopSetup(row));
     const selection = calls[calls.length - 1];
+    if (calls.length === 2 && calls.every(row => row.tool === 'pc_app' && row.success && !row.active
+        && !row.skipped && !row.refused && !desktopUnconfirmed(row) && (row.count ?? 1) === 1)
+        && desktopArgs(calls[0].detail).operation === 'controls' && calls[0].windowRegion != null
+        && desktopArgs(selection.detail).operation === 'click'
+        && (selection.desktopObservation === 'expanded' || selection.desktopObservation === 'collapsed'))
+        return toolRowText(selection, t);
     const fontApp = selection && fontSelectionApp(selection);
     if (fontApp && calls.every((row, index) => {
         if (row.tool !== 'pc_app' || row.active || !row.success || row.skipped || row.refused

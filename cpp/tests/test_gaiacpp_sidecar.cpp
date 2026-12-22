@@ -10866,7 +10866,6 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsOnVerifiedPhysicalMenuClick) {
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Notepad"}}));
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:notepad"},
                                                   {"control", "View [abcdef123456]"}}));
-    mock().pushResponse(answerReply("Unexpected extra model call."));
     Turn run(port_, queryBody("menu-click", "In Notepad, click the View menu in the GAIA-Review.txt window.", opts));
     auto card = run.waitType("needs_confirmation");
     ASSERT_TRUE(card) << run.describe();
@@ -10881,6 +10880,24 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsOnVerifiedPhysicalMenuClick) {
     const auto& props = requests[1].at("tools")[0].at("function").at("parameters").at("properties");
     EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls", "click"}));
     EXPECT_TRUE(props.contains("control"));
+
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "find"}, {"app", "Notepad"}, {"query", "GAIA Review"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:notepad"},
+                                                  {"control", "View [abcdef123456]"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    auto fresh = opts;
+    fresh["session_id"] = "menu-retry";
+    Turn next(port_, queryBody("menu-retry",
+        "In the GAIA Review.txt window, use the mouse to open the View menu so I can see the display options. Leave the menu open.", fresh));
+    auto second = next.waitType("needs_confirmation");
+    ASSERT_TRUE(second) << next.describe();
+    auto granted = decideFor("menu-retry", "allow", (*second)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(granted && granted->status == 200);
+    ASSERT_TRUE(next.waitDone(seconds(20))) << next.describe();
+    auto done = next.waitType("final");
+    ASSERT_TRUE(done) << next.describe();
+    EXPECT_EQ(done->value("answer", ""), "The menu is open.") << next.describe();
+    EXPECT_EQ(modelRequests().size(), 4u);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupReadsMenusBeforeOfferingActions) {

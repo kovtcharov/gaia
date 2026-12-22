@@ -2568,6 +2568,8 @@ def test_visual_lookup_requires_app_grant_and_one_window(monkeypatch):
         "unknown",
         "stuck",
         "replaced",
+        "no_id",
+        "no_id_moved",
     ],
 )
 def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case):
@@ -2605,9 +2607,14 @@ def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case)
         if click.called:
             observations.append(True)
         rid = (1, 3) if click.called and case == "replaced" else (1, 2)
-        item = ident(
-            result.text, c.MENUITEM, (c.EXPAND,), runtime_id=rid, rect=result.rect
+        if case.startswith("no_id"):
+            rid = ()
+        rect = (
+            (100, 100, 130, 120)
+            if click.called and case == "no_id_moved"
+            else result.rect
         )
+        item = ident(result.text, c.MENUITEM, (c.EXPAND,), runtime_id=rid, rect=rect)
         state = {
             "enabled": case != "disabled",
             "offscreen": False,
@@ -2627,18 +2634,20 @@ def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case)
             ui.auto.ElementFromPoint.assert_not_called()
             return provider.act(rows[0].address, "click", {})
 
-    if case == "open":
+    if case in ("open", "no_id"):
         response = run()
         assert response["menu_click"] and response["now"] == "expanded"
         assert len(observations) >= 2
     elif case == "missing":
         assert run() is None
-    elif case in ("stuck", "replaced"):
+    elif case in ("stuck", "replaced", "no_id_moved"):
         assert run()["confirmed"] is False
     else:
         with pytest.raises(ComputerError):
             run()
-    assert click.call_count == int(case in ("open", "stuck", "replaced"))
+    assert click.call_count == int(
+        case in ("open", "stuck", "replaced", "no_id", "no_id_moved")
+    )
     if case in ("open", "covered"):
         assert focused and ui.auto.ElementFromPoint.called
 
@@ -5161,6 +5170,20 @@ def _two_documents():
     p.visible_to = lambda app: app == "notepad"
     p._find_in = lambda window, words: [(window.hwnd, words)]
     return p, titles
+
+
+def test_document_owner_needs_one_exact_filename_across_windows():
+    p, titles = _two_documents()
+    titles[10] = "Other Online Retail.xlsx - Editor"
+    titles[20] = "Online Retail.xlsx (read-only) — Calc"
+    assert p.document_window("ONLINE RETAIL.xlsx").hwnd == 20
+    with pytest.raises(c.Refused, match="complete document"):
+        p.document_window("Retail")
+    with pytest.raises(c.Refused, match="No unique"):
+        p.document_window("Retail.xlsx")
+    titles[10] = "Online Retail.xlsx - Editor"
+    with pytest.raises(c.Refused, match="No unique"):
+        p.document_window("Online Retail.xlsx")
 
 
 def test_title_selection_stays_on_document_despite_focus_and_order_changes():
