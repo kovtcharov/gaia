@@ -389,7 +389,7 @@ def test_reconcile_never_sums_partial_or_ambiguous_rows(monkeypatch, case):
     monkeypatch.setattr(summary, "_table_rows", Mock(return_value=[]))
     if case == "ok":
         assert summary.reconcile(Mock(), Mock(), "units,order", "X2") == (
-            "OrderNo X2 — net Units 0. Positive 1,234, negative -1,234 across 3 matching rows."
+            "0 units across 3 rows for Order X2. Positive entries total 1,234 and negative entries total -1,234."
         )
         assert [x.args[2] for x in jump.call_args_list] == ["A1", "A2", "A26"]
     else:
@@ -397,6 +397,22 @@ def test_reconcile_never_sums_partial_or_ambiguous_rows(monkeypatch, case):
             summary.reconcile(Mock(), Mock(), "units,order", "X2")
         if case in ("sparse", "duplicate heading"):
             group.assert_not_called()
+
+
+def test_short_totals_keep_identifiers_signs_and_non_quantity_fields():
+    answer = summary._total_answer
+    assert (
+        answer("InvoiceNo", "001", "Quantity", 40, 0, 7)
+        == "40 units across 7 rows for Invoice 001."
+    )
+    assert (
+        answer("InvoiceNo", "C1", "Units", 0, -1, 1)
+        == "-1 unit across 1 row for Invoice C1."
+    )
+    assert (
+        answer("Region", "NW", "Cost", 0, 0, 2)
+        == "Cost totals 0 across 2 rows for Region NW."
+    )
 
 
 @pytest.mark.parametrize("changed", ["address", "pid", "type", "focus", "none"])
@@ -504,7 +520,7 @@ def test_scattered_matching_rows_require_complete_verified_table(monkeypatch, ca
         ui.cancel.check.side_effect = [None, Refused("interrupted")]
     if case == "ready":
         assert summary.reconcile(provider, info, "quantity,stock", "X2") == (
-            "StockCode X2 — net Quantity 472. Positive 474, negative -2 across 475 matching rows."
+            "472 units across 475 rows for Stock code X2. Positive entries total 474 and negative entries total -2."
         )
         bind.assert_called_once_with(info, jump.return_value, "2", "Sales")
         assert [a.args[2] for a in jump.call_args_list] == ["A1", "A2"]
