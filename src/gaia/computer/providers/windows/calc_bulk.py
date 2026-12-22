@@ -136,7 +136,9 @@ def _read(
     verify()
     counts = Counter()
     country = ""
-    distinct = metric in ("prefix_distinct", "distinct_cancellations")
+    ranked = metric in ("rank_distinct", "rank_cancellations")
+    distinct = ranked or metric in ("prefix_distinct", "distinct_cancellations")
+    labels = {}
     if distinct:
         key, filter_value = key.split(":")
         filter_value = filter_value.casefold()
@@ -183,16 +185,26 @@ def _read(
                 if not value.startswith(key):
                     continue
                 if distinct:
-                    if metric == "distinct_cancellations" and not re.fullmatch(
-                        "C[0-9]+", value
-                    ):
+                    if metric in (
+                        "distinct_cancellations",
+                        "rank_cancellations",
+                    ) and not re.fullmatch("C[0-9]+", value):
                         raise ComputerError(
                             "Cannot verify the cancellation numbering scheme."
                         )
                     if not isinstance(group, str):
                         raise ComputerError("Expected a text filter column.")
-                    if group.strip().casefold() == filter_value:
-                        counts[value] += 1
+                    normalized = group.strip().casefold()
+                    if ranked:
+                        label = group.strip()
+                        if not label or not label.isprintable():
+                            raise ComputerError(
+                                "Missing or unreadable group on a matching row."
+                            )
+                        labels.setdefault(normalized, label)
+                    if ranked or normalized == filter_value:
+                        # Count an ID once per group, including across block boundaries.
+                        counts[(labels[normalized], value) if ranked else value] += 1
                         if len(counts) > 100000:
                             raise ComputerError("Too many unique identifiers.")
                     continue
@@ -247,6 +259,9 @@ def _read(
             counts[group] += 1
             if len(counts) > 65536:
                 raise ComputerError("Too many distinct spreadsheet groups.")
+    if ranked:
+        verify()
+        return Counter(group for group, _ in counts), sum(counts.values())
     if distinct:
         # Sparse prefix scans skip numeric IDs. A zero alone cannot tell
         # whether the requested filter exists anywhere in the workbook.

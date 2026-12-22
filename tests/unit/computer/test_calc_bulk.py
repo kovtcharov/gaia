@@ -585,6 +585,36 @@ def test_invoice_follow_up_rechecks_identity_and_line_counts(monkeypatch):
             summary.prefix_extreme(*args, invoice_set=prior["invoice_set"])
 
 
+def test_grouped_distinct_across_blocks_with_ties_and_missing_labels(monkeypatch):
+    data = [
+        ["ID", "C1", "C2", "C1", "C1", "C3", 42, "C4"],
+        ["Region", "West", " west ", "WEST", "East", "South", "", "North"],
+    ]
+    tab = Mock()
+
+    def block(col, start, right, end):
+        return Mock(getDataArray=lambda: [(x,) for x in data[col][start : end + 1]])
+
+    tab.getCellRangeByPosition.side_effect = block
+    monkeypatch.setattr(bulk, "_last_row", lambda tab: 7)
+    monkeypatch.setattr(bulk, "_blocks", lambda last: [(1, 2), (3, 7)])
+    args = (tab, {"A": "ID", "B": "Region"}, "C:2", Mock())
+    counts, lines = bulk._read(*args, metric="rank_distinct")
+    assert counts == {"West": 2, "East": 1, "South": 1, "North": 1}
+    assert lines == 6
+    answer = summary._rank_groups(counts, lines, "Region", "ID", "C:2", "rank_distinct")
+    assert "West (2), East (1)" in answer
+    assert "6 matching rows across 4 groups" in answer
+    assert "tied" in answer
+    data[1][-1] = " "
+    with pytest.raises(ComputerError, match="unreadable group"):
+        bulk._read(*args, metric="rank_distinct")
+    data[1][-1] = "North"
+    data[0][-1] = "Credit"
+    with pytest.raises(ComputerError, match="numbering scheme"):
+        bulk._read(*args, metric="rank_cancellations")
+
+
 def test_distinct_prefix_counts_ids_separately_from_matching_lines(monkeypatch):
     data = [
         ["TicketID", "R1", "R1", "R2", "R3", "r4", 42, "R5"],

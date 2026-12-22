@@ -857,6 +857,8 @@ def navigate(
         "prefix_max",
         "cancellation",
         "prefix_distinct",
+        "rank_distinct",
+        "rank_cancellations",
         "distinct_cancellations",
         "cancelled_units",
     )
@@ -877,6 +879,8 @@ def navigate(
             not in (
                 "cancellation",
                 "prefix_distinct",
+                "rank_distinct",
+                "rank_cancellations",
                 "distinct_cancellations",
                 "cancelled_units",
             )
@@ -904,6 +908,18 @@ def navigate(
                     "Country,InvoiceNo"
                     if statistic == "distinct_cancellations"
                     else "Quantity,InvoiceNo"
+                )
+            )
+        )
+        or (
+            statistic in ("rank_distinct", "rank_cancellations")
+            and (
+                tie_id is not None
+                or not isinstance(key, str)
+                or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,30}:[1-5]", key)
+                or (
+                    statistic == "rank_cancellations"
+                    and (fields != "Country,InvoiceNo" or not key.startswith("C:"))
                 )
             )
         )
