@@ -8502,6 +8502,36 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFollowUpRequiresVerifiedMat
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetOtherTieRequiresPairedVerifiedResult) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
+    const json call = {{"id", "lookup"}, {"type", "function"}, {"function", fn}};
+    for (const std::string mode : {"match", "wrong-id", "unconfirmed", "other-key", "malformed", "mixed", "wrong-stat"}) {
+        const std::string original = "In Calc, find the highest Score where Team starts with X in Work.xlsx.";
+        const json result = {{"confirmed", mode != "unconfirmed"}, {"key", mode == "other-key" ? "A" : "X"},
+                             {"statistic", mode == "wrong-stat" ? "prefix_min" : "prefix_max"},
+                             {"tie_id", mode == "malformed" ? "bad" : "0123456789abcdef0123456789abcdef"}};
+        const json prior = json::array({
+            {{"role", "user"}, {"content", original}},
+            {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+            {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "wrong-id" ? "other" : "lookup"},
+             {"content", result.dump()}},
+            {{"role", "assistant"}, {"content", "Two tied rows."}}
+        });
+        json chat = {{"session_id", "sheet-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                     {"turns_complete", true}, {"turns", json::array({prior})}};
+        const auto before = modelRequests().size();
+        mock().pushResponse(answerReply("Ready."));
+        if (mode == "match") mock().pushResponse(answerReply("No action taken."));
+        Turn run(port_, queryBody("sheet-" + mode, mode == "mixed" ?
+            "Show me the other tied row and save it." : "Can you show me the other tied row?", chat));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), before);
+        EXPECT_EQ(requests[before].at("tools").dump().find("go_to_row") != std::string::npos, mode == "match") << mode;
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetIncompleteResultsNeverClaimATotal) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

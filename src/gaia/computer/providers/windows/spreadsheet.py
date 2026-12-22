@@ -777,13 +777,23 @@ def _find_rows(
     return (*matched, cells[0]) if include_sheet else matched
 
 
-def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
+def navigate(
+    provider, owner, row, fields, workbook, key=None, statistic=None, *, tie_id=None
+):
     from . import icons
 
     prefix = statistic in ("prefix_min", "prefix_max", "cancellation")
     if (
         not provider.input_guard
         or not isinstance(row, str)
+        or (
+            tie_id is not None
+            and (
+                not prefix
+                or not isinstance(tie_id, str)
+                or not re.fullmatch("[a-f0-9]{32}", tie_id)
+            )
+        )
         or (
             prefix
             and (
@@ -849,7 +859,7 @@ def navigate(provider, owner, row, fields, workbook, key=None, statistic=None):
     if prefix:
         from .sheet_summary import prefix_extreme
 
-        return prefix_extreme(provider, info, statistic, fields, key)
+        return prefix_extreme(provider, info, statistic, fields, key, tie_id=tie_id)
     if statistic == "most_rows":
         from .sheet_summary import most_rows
 

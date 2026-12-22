@@ -1374,6 +1374,12 @@ class AppSession:
                             self.window_titles[owner],
                             request.get("_sheet_key"),
                             request.get("_sheet_stat"),
+                            tie_id=request.get("_sheet_tie"),
+                        )
+                        details = (
+                            observation
+                            if isinstance(observation, dict)
+                            else {"observation": observation}
                         )
                         entry.confirmed = True
                         return {
@@ -1382,7 +1388,7 @@ class AppSession:
                             "row": row,
                             "key": request.get("_sheet_key"),
                             "statistic": request.get("_sheet_stat"),
-                            "observation": observation,
+                            **details,
                         }
                     finally:
                         self.pc.journal.record(entry)

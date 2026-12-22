@@ -60,7 +60,7 @@ def _read(tab, columns, key, check, *, metric=None):
 
     verify()
     counts = Counter()
-    best = None
+    best = second = None
     ties = 0
     for start in range(1, last + 1, 16384):
         end = min(last, start + 16383)
@@ -98,8 +98,11 @@ def _read(tab, columns, key, check, *, metric=None):
                 ):
                     best = (candidate, number, value)
                     ties = 1
+                    second = None
                 elif candidate == best[0]:
                     ties += 1
+                    # Bound memory even when every record ties.
+                    second = (number, value) if ties == 2 else None
                 continue
             # UNO returns raw numbers, not the formatted text in Find All.
             # Mixing them could silently omit matches such as zero-padded IDs.
@@ -121,7 +124,7 @@ def _read(tab, columns, key, check, *, metric=None):
     if metric:
         if best is None:
             return None  # Complete scan with no matches, not a failed read.
-        return (*best, ties)
+        return (*best, ties, second)
     if not counts:
         raise ComputerError("No exact value matched the selected column.")
     return counts
