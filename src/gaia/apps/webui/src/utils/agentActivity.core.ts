@@ -118,6 +118,7 @@ function operationKey(args: Record<string, unknown>): string {
 
 /** Keep successful desktop setup in the trace without interrupting its headline. */
 export function desktopSetup(row: ActivityRow): boolean {
+    if (row.type === 'commentary') return row.desktopPreface === true;
     if (row.type !== 'tool' || !row.success || row.active || row.skipped || row.declined ||
         row.refused || row.timedOut || row.autoDeclined) return false;
     if (row.tool === 'search_tools') return true;
@@ -462,7 +463,14 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (!last || rows.some(r => r.type !== 'thinking' && r.tool !== 'pc_app' && !desktopSetup(r))) return null;
     const paused = desktopPaused(last);
     const urgent = waiting || paused || last.success === false;
-    if (waiting) return { label: t('activity.desktopPermission'), urgent };
+    if (waiting) {
+        const op = last.active && desktopArgs(last.detail).operation;
+        const label = op === 'filter_rows' ? t('activity.allowFilter')
+            : op === 'go_to_row' ? t('activity.allowSheetRead')
+            : op === 'compose_slide' ? t('activity.allowSlide')
+            : t('activity.desktopPermission');
+        return { label, urgent };
+    }
     if (urgent) return { label: toolRowText(last, t), urgent };
     if (!last.active && last.success && last.desktopObservation === 'unchanged_toggle')
         return { label: t('activity.desktopNoChange'), urgent };
@@ -1112,6 +1120,8 @@ export type PlanItemStatus = 'done' | 'running' | 'failed' | 'stopped' | 'pendin
 
 /** A display row: an agent step, plus how many identical calls it stands for. */
 export interface ActivityRow extends AgentStep {
+    /** Generic narration kept in the expanded desktop activity. */
+    desktopPreface?: boolean;
     /** Identical tool calls merged into this row (absent for a single call). */
     count?: number;
     /** Per-plan-step status, parallel to planSteps (plan rows with a known current step). */
@@ -1293,16 +1303,20 @@ function isBrowserTool(tool?: string): boolean {
     return bare.startsWith('browser_');
 }
 
-function isPreBrowserCommentary(rows: ActivityRow[], index: number): boolean {
+function nextCall(rows: ActivityRow[], index: number): ActivityRow | undefined {
     for (let i = index + 1; i < rows.length; i++) {
         const candidate = rows[i];
         if (candidate.type === 'status' || candidate.type === 'thinking' || candidate.type === 'commentary') {
             continue;
         }
-        return candidate.type === 'tool' && isBrowserTool(candidate.tool);
+        return candidate.type === 'tool' ? candidate : undefined;
     }
-    return false;
 }
+
+// Match only a complete setup sentence. Never fold a question, named
+// target, result or extra instruction into the desktop call.
+const setupPromise = /^(?:i['’]ll|i will|let me) (?:first )?(?:open|(?:find|locate)(?: and open)?|check|inspect) the (?:file|sheet|workbook|spreadsheet|app|application|window|document)(?: first| for you)?\.?$/i;
+const filterPromise = /^(?:i['’]ll|i will|let me) (?:first )?(?:open the (?:file|sheet|workbook|spreadsheet)(?: and| first, then) )?(?:(?:apply|change|switch) the filter|filter the (?:rows|spreadsheet))(?: for you)?\.?$/i;
 
 /**
  * Split display rows at the agent's notes, so the turn reads note, steps, note, steps.
@@ -1320,7 +1334,10 @@ export function toTimeline(rows: ActivityRow[], answer = ''): TimelineItem[] {
         if (row.type === 'commentary') {
             const text = row.detail?.trim();
             if (!text || answer.trimStart().startsWith(text)) return;
-            if (isPreBrowserCommentary(rows, index)) pushStep(row);
+            const call = nextCall(rows, index);
+            if (call?.tool === 'pc_app' && (setupPromise.test(text) || (isRowFilter(call.detail) && filterPromise.test(text))))
+                pushStep({ ...row, desktopPreface: true });
+            else if (isBrowserTool(call?.tool)) pushStep(row);
             else items.push({ kind: 'note', row });
             return;
         }

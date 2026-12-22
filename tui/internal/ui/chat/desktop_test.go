@@ -57,6 +57,10 @@ func TestDesktopPreambleRemainsInExpandedView(t *testing.T) {
 }
 
 func TestDesktopSetupNarrationOnlyFoldsBeforeDesktopSteps(t *testing.T) {
+	plan := "I'll open the file first, then apply the filter."
+	if compactDesktopNote(plan, true) != "" || compactDesktopNote(plan, false) != plan {
+		t.Fatal("only fold the setup before a matching filter operation")
+	}
 	target := "I'll help you filter the Country column to Italy in Sales Review.xlsx."
 	if got := compactDesktopNote(target+" Let me first locate and open the file.", true); got != target {
 		t.Errorf("unexpected setup after named workbook: %q", got)
