@@ -9,6 +9,7 @@ import pytest
 from PIL import Image, ImageDraw
 
 from gaia.computer.errors import ComputerError, Refused
+from gaia.computer.providers.windows import sheet_summary as summary
 from gaia.computer.providers.windows import spreadsheet as sheet
 
 
@@ -272,3 +273,69 @@ def test_selected_row_requires_a_joined_outline():
     draw.rectangle((80, 179, 220, 200), outline="blue", width=2)
     with pytest.raises(ComputerError):
         sheet._selected(image, 100)
+
+
+def test_summary_requires_exact_sign_and_requested_column():
+    cells = [
+        "Sales",
+        "$D$20",
+        "-80995",
+        "Sales",
+        "$A$3",
+        "80995",
+        "Sales",
+        "$D$19",
+        "80995",
+    ]
+    lines = [[("3 results found", None)]]
+    for key, row in [("80995", "19"), ("-80995", "20")]:
+        assert sheet._matches(cells, lines, key, target_column="D") == ("D", [row])
+    with pytest.raises(ComputerError):
+        sheet._matches(cells, lines, "80995", target_column="B")
+    with pytest.raises(ComputerError):
+        sheet._matches(cells[:-3], lines, "80995", target_column="D")
+    cells[0] = "Other"
+    with pytest.raises(ComputerError):
+        sheet._matches(cells, lines, "80995", target_column="D")
+
+
+@pytest.mark.parametrize(
+    "stat, field, row, key",
+    [
+        ("return", "Price", "", None),
+        ("sum", "Cost", "", None),
+        ("min", "=D2", "", None),
+        ("max", "Total", "1", None),
+        ("max", "Total", "", "A3"),
+    ],
+)
+def test_bad_summary_never_focuses(stat, field, row, key):
+    provider = Mock()
+    with pytest.raises(Refused):
+        sheet.navigate(provider, "scalc", row, field, "Book.xlsx", key, stat)
+    provider.focus_window.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "bad", ["Min: 1.2", "Min: 5,000", "Min: 7; Min: 8", "Max: 8", "Min: --2"]
+)
+def test_summary_rejects_unclear_numbers(bad):
+    assert summary._parse("Average: 8; Min: -80995; Sum: 9", "Min") == "-80995"
+    with pytest.raises(ComputerError):
+        summary._parse(bad, "Min")
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_restore_original_summary_after_disagreement(monkeypatch, enabled):
+    option = Mock()
+    before = "Sum: 42" + ("; Max: 12" if enabled else "")
+    monkeypatch.setattr(summary, "_panel", Mock())
+    monkeypatch.setattr(summary, "_option", option)
+    monkeypatch.setattr(
+        summary, "_text", Mock(side_effect=[before, "Max: 12", "Max: 2", before])
+    )
+    with pytest.raises(ComputerError, match="disagree"):
+        summary._extreme(Mock(), Mock(), Mock(), "Maximum")
+    assert [call.kwargs for call in option.call_args_list] == (
+        [] if enabled else [{}, {"restoring": True}]
+    )

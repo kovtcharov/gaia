@@ -1554,6 +1554,7 @@ class _Win32:
         visual_frame: tuple[int, ...] = (),
         activate_edit: Optional[Tuple[int, int]] = None,
         activate_toggle: Optional[Tuple[int, int]] = None,
+        context_menu: bool = False,
     ) -> Optional[int]:
         """Click the foreground target or activate a verified exposed control.
 
@@ -1575,7 +1576,8 @@ class _Win32:
         ny = absolute(y, vy, vh)
         move = 0x0001 | 0x8000 | 0x4000  # MOVE | ABSOLUTE | VIRTUALDESK
         events = (INPUT * 3)()
-        for i, flags in enumerate((move, 0x0002, 0x0004)):  # LEFTDOWN, LEFTUP
+        down, up = (8, 16) if context_menu else (2, 4)
+        for i, flags in enumerate((move, down, up)):
             events[i].type = 0
             # One move followed by a stationary press and release. Extra
             # MOVE flags during the press can turn a cell click into a drag.
@@ -1628,12 +1630,18 @@ class _Win32:
                 "Did not click: another window is in front of the control or has "
                 "taken the focus. Call pc_find again once it is gone."
             )
+        if context_menu and any(
+            user32.GetAsyncKeyState(k) & 0x8000 for k in (2, 4, 16, 17, 18, 91, 92)
+        ):
+            raise Refused(
+                "Release the mouse buttons and modifiers before opening a menu."
+            )
         if user32.GetAsyncKeyState(1) & 0x8000:
             raise Refused("The left mouse button is held. Did not click.")
         sent = user32.SendInput(3, ctypes.byref(events), size)
         if sent == 2:
             # MOVE and DOWN were accepted but the paired UP was dropped.
-            release(self, INPUT)
+            release(self, INPUT, right=context_menu)
             raise ComputerError("Partial click. Check the result before continuing.")
         # Give the target a few frames to process the release at the actual
         # hit point. Do not pull the pointer back if the person has taken over.

@@ -1,0 +1,256 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Verify an integer extremum in the active Calc sheet using its status bar."""
+
+import re
+import time
+
+from gaia.computer.errors import ComputerError, Refused
+
+from . import spreadsheet as sheet
+from . import visual
+
+
+def _value(ui, element):
+    pattern = element.GetCurrentPattern(10002)
+    if pattern:
+        return pattern.QueryInterface(ui.U.IUIAutomationValuePattern).CurrentValue
+    return None
+
+
+def _row(provider, info, selection, row, columns=None):
+    """Read only visible named cells in the highlighted row of this window."""
+    image, origin, _, (top, bottom, left, _) = selection
+    y = origin[1] + (top + bottom) // 2
+
+    def read(ui):
+        x = origin[0] + left + 5
+        result = {}
+        for _ in range(32):
+            if x >= origin[0] + image.width - 8:
+                break
+            el = ui.auto.ElementFromPoint(ui.U.tagPOINT(x, y))
+            match = re.fullmatch(r"([A-Z]{1,3})" + row, el.CurrentName or "")
+            if (
+                el.CurrentProcessId != info.pid
+                or el.CurrentControlType != 50029
+                or not match
+            ):
+                break
+            col = match[1]
+            if columns is None or col in columns:
+                result[col] = _value(ui, el)
+                if columns and len(result) == len(columns):
+                    break
+            edge = el.CurrentBoundingRectangle.right
+            if edge <= x:
+                break
+            x = edge + 3
+        return result
+
+    check = provider.input_guard.watch()
+    result = provider._com(read)
+    check()
+    if provider._target_now(info.app) != info or provider.win.foreground() != info.hwnd:
+        raise Refused("The spreadsheet lost focus.")
+    return result
+
+
+def _panel(provider, info, selection):
+    image, origin, rect, _ = selection
+    x = origin[0] + image.width * 5 // 6
+    y = origin[1] + image.height - (rect[3] - rect[1]) - 5
+
+    def locate(ui):
+        el = ui.auto.ElementFromPoint(ui.U.tagPOINT(x, y))
+        if (
+            el.CurrentProcessId != info.pid
+            or el.CurrentControlType != 50020
+            or ui.auto.RawViewWalker.GetParentElement(el).CurrentControlType != 50017
+        ):
+            raise Refused("Calc's status bar is not visible.")
+        box = el.CurrentBoundingRectangle
+        return box.left, box.top, box.right, box.bottom
+
+    return provider._com(locate)
+
+
+def _text(provider, info, panel, scale):
+    from PIL import ImageOps
+
+    frame, (x, y), owner = provider._capture_window(info)
+    owner()
+    l, t, r, b = panel
+    strip = frame.crop((l - x, t - y, r - x, b - y)).convert("L")
+    if strip.getpixel((2, 2)) < 128:
+        strip = ImageOps.invert(strip)
+    zoom = strip.resize((strip.width * scale, strip.height * scale))
+    lines, _ = visual._lines(ImageOps.expand(zoom, 16, 255).convert("RGB"))
+    return " ".join(word for line in lines for word, _ in line)
+
+
+def _parse(text, label):
+    match = re.findall(r"\b" + label + r":\s*(-?[0-9]{1,10})(?=;|\s*$)", text)
+    if len(match) != 1:
+        raise ComputerError("Could not verify an integer in the Calc status bar.")
+    return match[0]
+
+
+def _option(provider, info, panel, name, *, restoring=False):
+    win, guard = provider.win, provider.input_guard
+    l, t, r, b = panel
+    x, y = (l + r) // 2, (t + b) // 2
+    marker, check = guard.checkpoint()
+
+    def current():
+        check()
+        if provider._target_now(info.app) != info or win.foreground() != info.hwnd:
+            raise Refused("The spreadsheet lost focus.")
+
+    provider._pointer.show(x, y, marker, label="Summary")
+    current()
+    sent = win.click(
+        x, y, info.hwnd, on_sent=provider._pointer.pulse, context_menu=True
+    )
+    if sent is None:
+        raise Refused("Cannot verify the status bar click.")
+    guard.note_click(sent)
+    check = lambda: guard.check_since(sent)
+    time.sleep(0.18)
+
+    def menu(ui):
+        el = ui.auto.ElementFromPoint(ui.U.tagPOINT(x + 12, y - 2 * (b - t)))
+        parent = ui.auto.RawViewWalker.GetParentElement(el)
+        child = ui.auto.RawViewWalker.GetFirstChildElement(parent)
+        entries = {}
+        for _ in range(10):
+            if not child:
+                break
+            if child.CurrentName in entries:
+                raise Refused("Duplicate statistics menu entry.")
+            if child.CurrentProcessId != info.pid or child.CurrentControlType != 50025:
+                raise Refused("Calc's statistics menu could not be verified.")
+            state = (
+                child.GetCurrentPattern(10018)
+                .QueryInterface(ui.U.IUIAutomationLegacyIAccessiblePattern)
+                .CurrentState
+            )
+            box = child.CurrentBoundingRectangle
+            entries[child.CurrentName] = (
+                (box.left + box.right) // 2,
+                (box.top + box.bottom) // 2,
+                bool(state & 16),
+            )
+            child = ui.auto.RawViewWalker.GetNextSiblingElement(child)
+        if set(entries) != {
+            "Average",
+            "CountA",
+            "Count",
+            "Maximum",
+            "Minimum",
+            "Sum",
+            "Selection count",
+            "None",
+        }:
+            raise Refused("Calc's statistics menu changed.")
+        return entries[name]
+
+    current()
+    a, d, enabled = provider._com(menu)
+    root = win.root(win.user32.WindowFromPoint(win.wt.POINT(a, d)))
+    target = provider._window_info(root)
+    if (
+        target.pid != info.pid
+        or target.class_name != "SALTMPSUBFRAME"
+        or enabled != restoring
+    ):
+        raise Refused("Cannot confirm the Calc summary setting.")
+    provider._pointer.show(a, d, sent, label="Restore" if restoring else name)
+    if provider._com(menu) != (a, d, enabled):
+        raise Refused("The menu changed.")
+    current()
+    release = win.click(
+        a,
+        d,
+        root,
+        activate_toggle=(info.hwnd, info.pid),
+        on_sent=provider._pointer.pulse,
+    )
+    if release is None:
+        raise Refused("Could not verify the summary selection.")
+    guard.note_click(release)
+    time.sleep(0.2)
+    guard.check_since(release)
+
+
+def _extreme(provider, info, selection, name):
+    panel = _panel(provider, info, selection)
+    label = name[:3]
+    before = _text(provider, info, panel, 2)
+    if not re.search(r"\b(?:Average|Sum|Count|Min|Max)\b", before):
+        raise ComputerError("No numeric selection summary was visible.")
+    change = not re.search(r"\b" + label + r":", before)
+    if change:
+        _option(provider, info, panel, name)
+    check = provider.input_guard.watch()
+    try:
+        values = {
+            _parse(
+                _text(provider, info, _panel(provider, info, selection), scale), label
+            )
+            for scale in (2, 3)
+        }
+        check()
+        if len(values) != 1:
+            raise ComputerError("The two readings disagree.")
+        return values.pop()
+    finally:
+        if change:
+            check()
+            _option(
+                provider, info, _panel(provider, info, selection), name, restoring=True
+            )
+            if _text(provider, info, _panel(provider, info, selection), 2) != before:
+                raise ComputerError(
+                    "Check the Calc status bar. Its original summary could not be verified."
+                )
+
+
+def summarize(provider, info, metric, field):
+    header = sheet._jump(provider, info, "A1", reselect=True)
+    labels = _row(provider, info, header, "1")
+    columns = [
+        col for col, v in labels.items() if v and v.casefold() == field.casefold()
+    ]
+    if len(columns) != 1:
+        raise ComputerError("Cannot identify one matching column heading.")
+    column = columns[0]
+    name = "Maximum" if metric == "max" else "Minimum"
+    selection = sheet._jump(provider, info, column + "2:" + column + "1048576")
+    value = _extreme(provider, info, selection, name)
+    if metric == "return" and int(value) >= 0:
+        raise ComputerError("No negative quantity was verified.")
+    sheet._jump(provider, info, "A1", reselect=True)
+    found, rows = sheet._find_rows(provider, info, value, target_column=column)
+    if found != column:
+        raise ComputerError("The value is in a different column.")
+    if len(rows) > 1:
+        return f"{name} {field} {value} occurs {len(rows)} times. First matches in rows {', '.join(rows[:10])}."
+    row = rows[0]
+    selected = sheet._jump(provider, info, "A" + row, reselect=True)
+    cols = {
+        k
+        for k, v in labels.items()
+        if v and metric == "return" and v.lower() in ("invoiceno", "description")
+    }
+    values = _row(provider, info, selected, row, cols | {column})
+    if values.get(column) != value:
+        raise ComputerError("The selected row disagrees with the column summary.")
+    if metric == "return" and {labels[k].lower() for k in cols if values.get(k)} != {
+        "description",
+        "invoiceno",
+    }:
+        return f"Row {row} — lowest quantity {value}. I couldn't verify both invoice and description."
+    context = [f"{labels[k]} {v}" for k, v in values.items() if k != column and v]
+    summary = f"Row {row} — {name.lower()} {field} {value}."
+    return " ".join([summary] + [part + "." for part in context])
