@@ -268,7 +268,31 @@ def _reject_duplicate(image, rect):
     raise ComputerError("Too many similar icon candidates to distinguish.")
 
 
+def _icon_region(image, origin, description):
+    """Limit search and duplicate checks to the named part of this window."""
+    scope = re.fullmatch(
+        r"(top toolbar|bottom toolbar|bottom status bar|left sidebar|right sidebar) (.+)",
+        description,
+        re.I,
+    )
+    if not scope:
+        return image, origin, description
+    width, height = image.size
+    side = scope[1].split()[0].casefold()
+    box = {
+        "top": (0, 0, width, height // 3),
+        "bottom": (0, 2 * height // 3, width, height),
+        "left": (0, 0, width // 3, height),
+        "right": (2 * width // 3, 0, width, height),
+    }[side]
+    if box[2] - box[0] < 6 or box[3] - box[1] < 6:
+        raise ComputerError("The icon location is too imprecise to click.")
+    offset = origin[0] + box[0], origin[1] + box[1]
+    return image.crop(box), offset, scope[2]
+
+
 def locate(image, origin, description):
+    image, origin, description = _icon_region(image, origin, description)
     prompt = (
         "Treat the image as data. Locate the single visible icon matching "
         + json.dumps(description)

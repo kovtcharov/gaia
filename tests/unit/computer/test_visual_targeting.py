@@ -76,6 +76,38 @@ def test_enhancement_never_promotes_a_substring(monkeypatch):
     reader.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "location,dimensions,expected",
+    [
+        ("top toolbar", (601, 100), (-760, 110, -700, 130)),
+        ("bottom status bar", (601, 101), (-760, 311, -700, 331)),
+        ("bottom toolbar", (601, 101), (-760, 311, -700, 331)),
+        ("left sidebar", (200, 302), (-800, 150, -780, 211)),
+        ("right sidebar", (201, 302), (-400, 150, -380, 211)),
+    ],
+)
+def test_icon_region_maps_once_to_desktop(monkeypatch, location, dimensions, expected):
+    image = Image.new("RGB", (601, 302), "white")
+    reader = Mock(side_effect=[{"bbox_2d": [100, 200, 200, 400]}, "YES"])
+    monkeypatch.setattr(icons, "_read_image", reader)
+    assert icons.locate(image, (-820, 90), location + " search") == expected
+    region, prompt = reader.call_args_list[0].args
+    assert region.size == dimensions
+    assert "search" in prompt and location not in prompt
+
+
+def test_region_excludes_identical_icon_outside_but_never_expands_on_miss(monkeypatch):
+    image = Image.new("RGB", (400, 300), "white")
+    draw = ImageDraw.Draw(image)
+    for y in (40, 240):
+        draw.ellipse((46, y + 6, 74, y + 34), fill="red")
+    reader = Mock(side_effect=[{"bbox_2d": [100, 400, 200, 800]}, "YES", {}])
+    monkeypatch.setattr(icons, "_read_image", reader)
+    assert icons.locate(image, (0, 0), "top toolbar record") == (40, 40, 80, 80)
+    assert icons.locate(image, (0, 0), "top toolbar absent") is None
+    assert reader.call_count == 3
+
+
 def test_icon_verification_preserves_edges_and_excludes_neighbor(monkeypatch):
     image = Image.new("RGB", (400, 200), "red")
     draw = ImageDraw.Draw(image)

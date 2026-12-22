@@ -7188,6 +7188,34 @@ TEST_F(GaiacppSidecar, DesktopLookupDistinguishesMissedPhrasesFromSingleLabels) 
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageIconBindsUserRegionAndApp) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "region"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int i = 0;
+    for (const auto& prompt : {
+        "Click the magnifying glass icon in the top toolbar of Paint.",
+        "Click the magnifying glass icon in the top toolbar of Paint and save.",
+        "Click the magnifying glass icon in the top toolbar of Paint only if active.",
+        "Click the magnifying glass icon in the top toolbar of Paint or Clock."}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("region-" + std::to_string(++i), prompt, opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto tools = modelRequests().back().at("tools");
+        const auto app = std::find_if(tools.begin(), tools.end(), [](const json& tool) {
+            return tool.at("function").at("name") == "pc_app";
+        });
+        if (i == 1) {
+            ASSERT_NE(app, tools.end());
+            const auto& props = app->at("function").at("parameters").at("properties");
+            EXPECT_EQ(props.at("operation").at("enum"), json::array({"click"}));
+            EXPECT_EQ(props.at("app").at("enum"), json::array({"Paint"}));
+            EXPECT_EQ(props.at("query").at("enum"), json::array({"visual icon top toolbar magnifying glass"}));
+        } else {
+            EXPECT_EQ(tools.dump().find("visual icon top toolbar magnifying glass"), std::string::npos);
+        }
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupImageUnconfirmedIconStopsAfterOneAttempt) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

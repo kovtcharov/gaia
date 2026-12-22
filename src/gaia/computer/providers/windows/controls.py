@@ -1028,6 +1028,48 @@ def _keyed(rows: Sequence[FpRow]) -> Dict[Tuple[Any, Any, int], FpRow]:
     return out
 
 
+def _icon_adjustment(name):
+    """Map only explicitly directional controls to a named slider."""
+    match = re.fullmatch(
+        r"(?:(?:top toolbar|bottom toolbar|bottom status bar|left sidebar|right sidebar) )?"
+        r"(zoom in|zoom out|volume up|volume down|brightness up|brightness down)",
+        name.casefold(),
+    )
+    if not match:
+        return None
+    label, direction = match[1].split()
+    return label, 1 if direction in ("in", "up") else -1
+
+
+def _nearby_slider(rows, rect, label):
+    """A unique, visible slider beside the icon can verify a numeric step."""
+    l, t, r, b = rect
+    candidates = []
+    for item, state, _ in rows:
+        if item.control_type != SLIDER or item.name.casefold() != label:
+            continue
+        x, y, right, bottom = item.rect
+        if not (
+            y <= (t + b) // 2 <= bottom
+            and 0 <= max(x - r, l - right) <= 48
+            and state.get("offscreen") is False
+            and state.get("enabled") is True
+            and item.runtime_id
+        ):
+            continue
+        value = state.get("range")
+        if type(value) not in (int, float) or not math.isfinite(value):
+            return None
+        candidates.append((item.runtime_id, item.rect, value))
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _slider_change(before, after, direction):
+    if after and before[:2] == after[:2] and (after[2] - before[2]) * direction > 0:
+        return ("slider", after[2])
+    return None
+
+
 def _structure(rows: Sequence[FpRow]) -> Counter:
     """The window's operable controls, by type, id and label."""
     return Counter((r[0], r[1], r[2]) for r in rows if r[0] in INTERACTIVE_TYPES)
@@ -5332,6 +5374,16 @@ class ControlProvider(Provider):
             rows = self._com(lambda ui: ui.fingerprint(hwnd))
             return _keyed([r[:6] for r in rows if r[0] in INTERACTIVE_TYPES])
 
+        adjustment = _icon_adjustment(ident.name) if ident.icon_pixels else None
+
+        def slider_state():
+            return self._com(
+                lambda ui: _nearby_slider(
+                    ui.walk(hwnd, listing=True), ident.rect, adjustment[0]
+                )
+            )
+
+        slider = slider_state() if adjustment else None
         before = icon_state() if ident.icon_pixels else None
 
         check_tab = (
@@ -5531,6 +5583,8 @@ class ControlProvider(Provider):
                         )
                     )
                     effect = True if selected == ident.visual_peer else None
+                elif slider:
+                    effect = _slider_change(slider, slider_state(), adjustment[1])
                 elif ident.icon_pixels:
                     after = icon_state()
                     effect = after if before and after and before != after else None
@@ -5627,6 +5681,17 @@ class ControlProvider(Provider):
                             "Verify the requested state with controls query 'visual label <exact words>' "
                             "before claiming success. If unavailable, report uncertainty."
                         ),
+                    }
+                if slider:
+                    if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
+                        self.win.pid(hwnd),
+                        self.win.class_name(hwnd),
+                    ):
+                        break
+                    return {
+                        "confirmed": True,
+                        "changed": [adjustment[0]],
+                        "detail": "Clicked once and verified the adjacent slider changed in the requested direction twice.",
                     }
                 if ident.icon_pixels:
                     # Use the ordinary press receipt so the planner can check a
