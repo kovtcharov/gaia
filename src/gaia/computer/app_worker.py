@@ -2293,6 +2293,18 @@ class AppSession:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")
                 self.pending_gesture = True
             expected_label = request.get("_expected_label")
+            observe = None
+            if request.get("_observe_icon") is True:
+                if (
+                    op != "click"
+                    or not previous[5]
+                    or not request.get("_image_request")
+                    or expected_label is not None
+                    or sys.platform != "win32"
+                    or simulated()
+                ):
+                    raise Refused("Choose a window image icon to inspect.")
+                observe = self.pc._providers_for("control")[0].icon_observer(raw)
             if expected_label is not None:
                 if (
                     op != "click"
@@ -2329,6 +2341,13 @@ class AppSession:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")
                 self.pending_gesture = False
             result["address"] = control
+            if observe and result.get("confirmed") is True:
+                # A failed read must never cause a second click.
+                try:
+                    result["observation"] = observe()
+                    result["source"] = "local vision"
+                except ComputerError as exc:
+                    result["observation_error"] = str(exc)
             if (
                 owner == "managedchrome"
                 and self.verify_dates

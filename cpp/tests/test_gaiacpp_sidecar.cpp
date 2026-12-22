@@ -7812,6 +7812,56 @@ TEST_F(GaiacppSidecar, DesktopLookupImageIconReportsAlignment) {
     }, seconds(20)));
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageIconStopsOnLostPanel) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({
+            "app":"app:blender","resolved_app":{"name":"Blender","address":"app:blender"},
+            "total":1,"results":[{"name":"right sidebar blue wrench","address":"right sidebar blue wrench [abcdef123456]",
+              "actions":["click"],"properties":{"app":"blender","role":"visual icon","source":"window image","enabled":true}}],
+            "action":"click","confirmed":true,"address":"right sidebar blue wrench [abcdef123456]","observation_error":"Focus changed"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "reader"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Blender"},
+                                                   {"query", "visual icon right sidebar blue wrench"}}));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("reader", "In Blender, click the blue wrench icon in the right sidebar and tell me what opens.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("reader", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->value("answer", ""), "I clicked the right sidebar blue wrench icon in Blender once. I couldn't verify what appeared.") << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupImageIconReadsPanelOnce) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({
+            "app":"app:blender","resolved_app":{"name":"Blender","address":"app:blender"},
+            "total":1,"results":[{"name":"right sidebar blue wrench","address":"right sidebar blue wrench [abcdef123456]",
+              "actions":["click"],"properties":{"app":"blender","role":"visual icon","source":"window image","enabled":true}}],
+            "action":"click","confirmed":true,"address":"right sidebar blue wrench [abcdef123456]","source":"local vision","observation":"Add Modifier is visible."})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "reader"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Blender"},
+                                                   {"query", "visual icon right sidebar blue wrench"}}));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("reader", "In Blender, click the blue wrench in the right sidebar and tell me what appears.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("reader", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->value("answer", ""), "I clicked the right sidebar blue wrench icon in Blender once. Add Modifier is visible.") << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupImageIconReportsVerifiedState) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
@@ -9797,7 +9847,7 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSameRecordRequiresContinuousKey) 
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
     const json call = {{"id", "lookup"}, {"type", "function"}, {"function", fn}};
-    for (const std::string mode : {"match", "chain", "wrong-key", "wrong-id", "failed", "sum", "mixed", "broken"}) {
+    for (const std::string mode : {"match", "chain", "paired", "wrong-key", "wrong-id", "failed", "sum", "mixed", "broken"}) {
         const json result = {{"confirmed", mode != "failed"}, {"key", mode == "wrong-key" ? "A42" : "B42"},
                              {"statistic", mode == "sum" ? json("sum") : json(nullptr)}};
         const json prior = json::array({
@@ -9819,10 +9869,11 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSameRecordRequiresContinuousKey) 
             chat["turns"].push_back(next);
         }
         const auto before = modelRequests().size();
-        const bool bound = mode == "match" || mode == "chain";
+        const bool bound = mode == "match" || mode == "chain" || mode == "paired";
         mock().pushResponse(answerReply("Ready."));
         if (bound) mock().pushResponse(answerReply("No action taken."));
         Turn run(port_, queryBody(session, mode == "mixed" ? "Show me priority and save for that record." :
+                                  mode == "paired" ? "What was the complaint, and which borough was it in?" :
                                   "What are the owner and age for that record?", chat));
         ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
         const auto requests = modelRequests();

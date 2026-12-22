@@ -275,10 +275,19 @@ def test_substring_match_never_moves_focus():
         "empty",
         "multiline",
         "missing",
+        "short",
+        "multiple",
+        "short-key",
     ],
 )
 def test_named_fields_follow_verified_key(monkeypatch, case):
     labels = {"A": "Status", "B": "Case_ID", "C": "Team"}
+    if case in {"short", "multiple"}:
+        labels["C"] = "Team_Type"
+    if case == "multiple":
+        labels["D"] = "Team_Name"
+    if case == "short-key":
+        labels["B"] = "Case_ID_Type"
     if case == "ambiguous":
         labels["D"] = "team"
     if case == "missing":
@@ -300,6 +309,11 @@ def test_named_fields_follow_verified_key(monkeypatch, case):
     monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
     monkeypatch.setattr(summary, "_table_rows", read)
     args = (None, None, "case_id, team and status", "0012")
+    if case == "short":
+        assert summary.lookup_fields(*args) == (
+            "Row 59 \u2014 Case_ID 0012, Team_Type East, Status Open."
+        )
+        return
     if case in {"blank", "empty"}:
         assert summary.lookup_fields(*args) == (
             "Row 59 \u2014 Case_ID 0012, Team is blank, Status Open."

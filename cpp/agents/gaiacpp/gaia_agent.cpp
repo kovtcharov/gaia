@@ -1171,8 +1171,19 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
     static const std::regex recordFields(
         R"(^(?:and |now )?(?:what are|what is|what's|show me|tell me) (?:the )?([a-z][a-z0-9_]*(?:(?:, |,? and )[a-z][a-z0-9_]*){0,3}) (?:for|on|in) (?:that|this|the same) (?:record|row|entry)[.?!]?$)",
         std::regex::icase);
-    std::smatch columns;
-    const bool sameRecord = std::regex_match(request, columns, recordFields);
+    static const std::regex pairedFields(
+        R"(^what (?:was|is) the ([a-z][a-z0-9_]*),? and (?:which|what) ([a-z][a-z0-9_]*) (?:was|is) it in[.?!]?$)",
+        std::regex::icase);
+    const auto recordColumns = [](const std::string& text) -> std::string {
+        if (text.size() > 100) return {};
+        std::smatch columns;
+        if (std::regex_match(text, columns, recordFields)) return columns.str(1);
+        if (std::regex_match(text, columns, pairedFields))
+            return columns.str(1) + " and " + columns.str(2);
+        return {};
+    };
+    const auto fields = recordColumns(request);
+    const bool sameRecord = !fields.empty();
     if (!switching && !tied && !replaceKey && !replaceGroup && !total && !changeBlank && !sameRecord) return {};
     std::string recordKey;
     std::string filterState, filterField;
@@ -1203,7 +1214,7 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
                     page.at("key") == "" || page.at("key").get_ref<const std::string&>().size() > 32 ||
                     (!recordKey.empty() && page.at("key") != recordKey)) return {};
                 recordKey = page.at("key").get<std::string>();
-                if (text.size() <= 100 && std::regex_match(text, recordFields)) {
+                if (!recordColumns(text).empty()) {
                     paired = false;
                     result = nullptr;
                     continue;
@@ -1212,10 +1223,10 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
                 if (!prior.statistic.empty() || prior.key != recordKey || !prior.number.empty()) return {};
                 const auto heading = prior.fields.substr(0, prior.fields.find(','));
                 const auto query = "In " + prior.app + ", find " + heading + " " + prior.key +
-                                   " in " + prior.title + ". Show me " + columns.str(1);
+                                   " in " + prior.title + ". Show me " + fields;
                 const auto bound = sheetRow(query);
                 if (bound.title != prior.title || bound.app != prior.app || bound.key != recordKey ||
-                    bound.fields != heading + ", " + columns.str(1) || !bound.statistic.empty()) return {};
+                    bound.fields != heading + ", " + fields || !bound.statistic.empty()) return {};
                 return query;
             }
             if (switching) {
@@ -2187,6 +2198,16 @@ constexpr const char* kEditingTools =
 // stay on the ordinary discovery path.
 // Keep an explicit location bound to a single icon. A similarly named
 // control elsewhere in the same window is not an interchangeable target.
+std::string iconReadbackBase(const std::string& request) {
+    if (request.size() > 160) return {};
+    static const std::regex suffix(
+        R"(,? (?:and (?:then )?|then )(?:tell me|describe) what (?:appears|opens|you see)[.?!]?$)",
+        std::regex::icase);
+    std::smatch match;
+    if (!std::regex_search(request, match, suffix)) return {};
+    return match.prefix().str();
+}
+
 std::pair<std::string, std::string> regionalIcon(const std::string& request) {
     if (request.size() > 160 || request.find(" ") == std::string::npos) return {};
     // Capture the whole application name in either conversational order.
@@ -2258,13 +2279,27 @@ std::pair<std::string, std::string> regionalIcon(const std::string& request) {
         if (detail::lowerAscii(program) == "vs code") program = "Visual Studio Code";
         return {program, "tool palette " + label};
     }
-    const bool first = std::regex_match(text, m, appFirst);
-    if (!first && !std::regex_match(text, m, route)) return {};
+    auto command = iconReadbackBase(text);
+    const bool observe = !command.empty();
+    if (!observe) command = text;
+    if (observe) {
+        static const std::regex region(
+            R"( (?:in|on) (?:the )?(?:top toolbar|bottom toolbar|bottom status bar|left sidebar|right sidebar)\b)",
+            std::regex::icase);
+        std::smatch where;
+        if (std::regex_search(command, where, region)) {
+            const auto pos = where.position();
+            if (pos >= 5 && detail::lowerAscii(command.substr(pos - 5, 5)) != " icon")
+                command.insert(pos, " icon");
+        }
+    }
+    const bool first = std::regex_match(command, m, appFirst);
+    if (!first && !std::regex_match(command, m, route)) return {};
     auto name = m.str(first ? 1 : 3);
     const auto icon = m.str(first ? 2 : 1);
     static const std::regex qualifier(R"(\b(before|after|twice|again|when|once|with|using|please|now|save|delete|send|open|close)\b)", std::regex::icase);
     if (std::regex_search(icon, mixed) || std::regex_search(name, mixed) ||
-        std::regex_search(name, qualifier)) return {};
+        std::regex_search(name, qualifier) || (observe && std::regex_search(icon, qualifier))) return {};
     if (detail::lowerAscii(name) == "vs code") name = "Visual Studio Code";
     static const std::regex separators("[- ]+");
     const auto label = detail::lowerAscii(detail::trim(std::regex_replace(icon, separators, " ")));
@@ -2391,7 +2426,8 @@ std::string screenshotIcon(const std::string& request) {
     const auto text = detail::lowerAscii(detail::trim(request));
     if (text.find(" icon") == std::string::npos && text.find(" tool") == std::string::npos &&
         text.find(" swatch") == std::string::npos && text.find(" color") == std::string::npos &&
-        text.find(" colour") == std::string::npos &&
+        text.find(" colour") == std::string::npos && text.find(" sidebar") == std::string::npos &&
+        text.find(" status bar") == std::string::npos &&
         text.find("switch to ") == std::string::npos && text.find("switch back to ") == std::string::npos) return {};
     if (const auto region = regionalIcon(request); !region.first.empty()) return region.second;
     static const std::regex single(
@@ -4262,6 +4298,9 @@ void GaiaAgent::registerTools() {
                             const auto check = visualOutcome(turnRequest());
                             if (!check.expected.empty() && step.value("_image_request", false))
                                 step["_expected_label"] = check.expected;
+                            else if (namedIcon && step.value("_image_request", false) &&
+                                     !iconReadbackBase(turnRequest()).empty())
+                                step["_observe_icon"] = true;
                         }
                         if (step.at("operation") == "controls" && args.at("operation") == "click" &&
                             step.value("query", "").find("visual icon ") == 0) {
@@ -8477,6 +8516,15 @@ std::string GaiaAgent::completedToolAnswer() const {
                 return "I clicked " + check.target + " in " + target + " and saw " + check.expected + ".";
             }
             if (!screenshotIcon(imageRequest()).empty()) {
+                if (!iconReadbackBase(turnRequest()).empty()) {
+                    const auto clicked = "I clicked the " + label + " icon in " + target + " once.";
+                    if (result["source"] == "local vision" && result["observation"].is_string()) {
+                        const auto seen = detail::trim(result["observation"].get<std::string>());
+                        if (!seen.empty() && seen.size() <= 512 && seen.find_first_of("\r\n<>") == std::string::npos)
+                            return clicked + " " + seen;
+                    }
+                    return clicked + " I couldn't verify what appeared.";
+                }
                 if (result["swatch_selected"] == true && result["now"] == "selected" &&
                     label.size() > 7 && label.substr(label.size() - 7) == " swatch")
                     return "I set the drawing color to " + label.substr(0, label.size() - 7) + " in " + target + ".";

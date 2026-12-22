@@ -3630,6 +3630,47 @@ class ControlProvider(Provider):
                     return []
         return labels
 
+    def icon_observer(self, address):
+        """Bind the read before input can invalidate the listed control."""
+        from gaia.computer.providers.windows import icons
+
+        hwnd, _, _, ident = self._entry(address)
+        region = re.match(
+            r"^(left sidebar|right sidebar|top toolbar|bottom toolbar|bottom status bar) ",
+            ident.name,
+        )
+        if not ident.visual or not region:
+            raise ComputerError("Choose an icon in a named window region.")
+        info = self._window_info(hwnd)
+        check_owner = self._window_guard(info)
+        area = region.group(1)
+
+        def check():
+            check_owner()
+            if self.win.foreground() != hwnd:
+                raise ComputerError("Focus changed during the visual check.")
+
+        def observe():
+            check()
+            time.sleep(0.15)
+            check()
+            image, _, _ = self._capture_window(info)
+            check()
+            width, height = image.size
+            if area == "right sidebar":
+                image = image.crop((width * 2 // 3, 0, width, height))
+            elif area == "left sidebar":
+                image = image.crop((0, 0, width // 3, height))
+            answer = icons.describe(
+                image,
+                f"What is visible in the {area}? Name the panel heading and "
+                "one visible control if present.",
+            )
+            check()
+            return answer
+
+        return observe
+
     def _visual_question(self, info, question):
         from gaia.computer.providers.windows import icons
 
