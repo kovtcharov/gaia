@@ -796,6 +796,8 @@ def create_app(
 
     # Store shared state on app.state so routers can access via Depends
     app.state.db = db
+    # The model lease consumes GAIA_APP_PID. Keep the original desktop owner.
+    app.state.desktop_pid = _APP_PID
     app.state.ui_api_token = api_token.load_or_create_token()
     app.state.launch_codes = api_token.LaunchCodes()
     app.state.indexing_tasks = indexing_tasks
