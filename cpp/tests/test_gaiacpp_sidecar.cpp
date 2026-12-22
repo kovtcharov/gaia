@@ -8214,6 +8214,7 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionScopesContentAcrossEditors) {
         {"Look at my document in LibreOffice Draw. Where is the legend? Leave it alone.", "LibreOffice Draw"},
         {"Look at Tickets.xlsx in LibreOffice Calc. Which team has the most open tickets, and how many? Leave the sheet alone.", "LibreOffice Calc"},
         {"Inspect Project 42.svg in Inkscape. Where is the logo?", "Inkscape"},
+        {"In Counts.xlsx in LibreOffice Calc, which owner has the most assigned cases? Leave the sheet unchanged.", "LibreOffice Calc"},
         {"In Backlog.xlsx in LibreOffice Calc, which team has the most open tickets and how many? Leave the sheet unchanged.", "LibreOffice Calc"},
         {"In diagram.svg in Inkscape, where is the legend? Leave it unchanged.", "Inkscape"},
         {"In draft.ods in Studio, which row is first and open it?", ""},
@@ -8362,6 +8363,30 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetGroupedCount) {
     EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetNaturalStatus) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"","key":"in progress","statistic":"most_status","observation":"West 11"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "key-navigation"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("key-navigation",
+        "In Calc, which team had the most in progress cases in Work.xlsx?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("key-navigation", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("West 11"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetPrefixMinimum) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
@@ -8418,6 +8443,16 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetBlockedFocus) {
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetUnboundProfile) {
     checkSheetFailure("In Cases.xlsx in Calc, which team has the most cases with status \"In Progress\"?",
                       "Calc automation cannot identify this workbook window.", "LibreOffice profile");
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetPoliteStatus) {
+    checkSheetFailure("Can you check Work.xlsx in LibreOffice Calc and tell me which team had the most open cases?",
+                      "Could not focus the spreadsheet.", "open dialog");
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetStatusFirst) {
+    checkSheetFailure("Which team has the most assigned cases in Work.xlsx in Calc?",
+                      "Could not focus the spreadsheet.", "open dialog");
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetMissingResults) {
@@ -8626,6 +8661,9 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualRejectsAmbiguousSpreadsheetRowInput) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     int n = 0;
     for (const std::string text : {"In Calc, find the highest =SUM(A1) in Orders.xlsx.",
+                                   "Which team has the most assigned cases in ../Work.xlsx in Calc?",
+                                   "In Work.xlsx in Calc, which team had the most open cases and then save?",
+                                   "Which team has the most pending cases with status Closed in Work.xlsx in Calc?",
                                    "In Calc, sum quantity for invoice X27 in Data.xlsx then delete it.",
                                    "In Calc, sum quantity for invoice =X27 in Data.xlsx.",
                                    "In Calc, find the lowest price in Data.xlsx then save.",
