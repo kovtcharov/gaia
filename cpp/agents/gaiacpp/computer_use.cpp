@@ -2520,6 +2520,42 @@ json searchWindowsSettings(const std::string& topic, const std::function<json(co
     return result;
 }
 
+json navigateMenu(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,
+                  bool inferCategory) {
+    if (steps.size() < 2 || steps.size() > (inferCategory ? 3u : 4u))
+        return {{"status", "error"}, {"error", "Invalid menu length."}};
+    std::string path = steps.front().app + " ";
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const auto& step = steps[i];
+        if (step.app.empty() || step.app != steps.front().app || step.tab.empty() || step.expected.empty() ||
+            (i+1 < steps.size() && step.expected != steps[i+1].tab))
+            return {{"status", "error"}, {"error", "Inconsistent menu path."}};
+        if (i) path += " > ";
+        path += step.tab;
+    }
+    json done = json::array();
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const auto& step = steps[i];
+        auto result = clickWindowLabel(step.app, step.tab, [&](json action) {
+            if (action.at("operation") == "click") {
+                action["_expected_label"] = step.expected;
+                if (inferCategory && i == 1 && steps.size() == 3) action["_menu_category"] = true;
+            }
+            return dispatch(action);
+        });
+        if (result.contains("error") || result.value("action","") != "click" ||
+            detail::lowerAscii(result.value("visible_label","")) != detail::lowerAscii(step.expected)) {
+            if (!result.contains("error"))
+                result = {{"status","error"}, {"error","Menu transition not confirmed."}};
+            result["menu_query"] = path;
+            result["verified_steps"] = done;
+            return result;
+        }
+        done.push_back({{"app",step.app}, {"tab",step.tab}, {"visible_label",step.expected}});
+    }
+    return {{"confirmed",true}, {"menu_query",path}, {"verified_steps",done}};
+}
+
 json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,
                   const json& verified) {
     const bool resuming = !verified.is_null();

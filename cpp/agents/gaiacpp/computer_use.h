@@ -189,6 +189,8 @@ json searchWindowsSettings(const std::string& topic, const std::function<json(co
 struct NavigationStep {
     std::string app, tab, expected;
 };
+json navigateMenu(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,
+                  bool inferCategory);
 json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,
                   const json& verified = nullptr);
 

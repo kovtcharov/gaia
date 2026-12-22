@@ -791,6 +791,33 @@ TEST(ComputerUseAgentTest, SettingsSearchTypesOnlyInAttestedBoxAndRequiresCurren
     }
 }
 
+TEST(ComputerUseAgentTest, MenuRequiresEvidenceAndNeverRetriesAnUncertainClick) {
+    const std::vector<NavigationStep> route = {
+        {"Editor","Insert","Shapes"}, {"Editor","Shapes","Oval"}, {"Editor","Oval","Insert Oval"}};
+    for (int fail : {-1,0,1,2}) {
+        int clicks = 0;
+        auto receipt = navigateMenu(route, [&](const json& action) -> json {
+            const auto& item = route.at(clicks);
+            auto ref = item.tab + " [abcdef123456]";
+            if (action.at("operation") == "controls") {
+                EXPECT_EQ(action.at("query"), "visual label " + item.tab);
+                json row = {{"name",item.tab},{"address",ref},{"actions",json::array({"click"})},
+                            {"properties",{{"app","editor"},{"enabled",true},{"role","visible text"},{"source","window image"}}}};
+                return {{"app","app:editor"},{"total",1},{"results",json::array({row})}};
+            }
+            EXPECT_EQ(action.at("control"), ref);
+            EXPECT_EQ(action.at("_expected_label"), item.expected);
+            EXPECT_EQ(action.value("_menu_category",false), clicks == 1);
+            bool bad = clicks++ == fail;
+            return {{"action","click"},{"confirmed",true},{"address",ref},
+                    {"visible_label",bad ? "Wrong" : item.expected}};
+        }, true);
+        EXPECT_EQ(receipt.contains("error"), fail >= 0);
+        EXPECT_EQ(clicks, fail < 0 ? 3 : fail + 1);
+        EXPECT_EQ(receipt.at("verified_steps").size(), fail < 0 ? 3 : fail);
+    }
+}
+
 TEST(ComputerUseAgentTest, TabSequenceStopsOnMissingEvidenceAndDoesNotRepeatSelection) {
     for (bool found : {true, false}) {
         int calls = 0;

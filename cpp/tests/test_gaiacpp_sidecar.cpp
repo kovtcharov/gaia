@@ -7850,6 +7850,28 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsIdenticalRejectedLookupsInTerminal) {
     EXPECT_EQ(modelRequests().size(), 2u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupMenuPlannerCanOnlySupplyOneIntermediateCategory) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface","agent_ui"}, {"model","Qwen4-35B-A3B-GGUF"}};
+    int index = 0;
+    for (const auto& query : {"Editor Insert > Shapes > Oval", "Other Insert > Shapes > Oval",
+                              "Editor Insert > Shapes > Delete", "Editor Insert > A > B > Oval"}) {
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","navigate"},{"query",query}}));
+        auto chat = opts;
+        const auto id = "menu-plan-" + std::to_string(++index);
+        chat["session_id"] = id;
+        Turn run(port_, queryBody(id, "In Editor, use the menus to insert an oval.", chat));
+        if (index == 1) {
+            auto card = run.waitType("needs_confirmation");
+            ASSERT_TRUE(card) << run.describe();
+            EXPECT_EQ((*card)["args"]["query"], query);
+            auto decision = decideFor(id, "deny", (*card)["confirm_id"].get<std::string>());
+            ASSERT_TRUE(decision && decision->status == 200);
+        }
+        ASSERT_TRUE(run.waitDone(seconds(10))) << run.describe();
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupTabRouteBindsOnlyCompleteLeadingStepsBeforeApproval) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json opts = {{"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"}};

@@ -357,3 +357,52 @@ def test_only_image_clicks_leave_the_pointer_at_the_menu(monkeypatch, visual_cli
         user.SetCursorPos.assert_not_called()
     else:
         user.SetCursorPos.assert_called_once_with(10, 20)
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "square", "back", "no_edge", "text", "clipped"]
+)
+def test_planned_submenu_requires_a_right_arrow_and_panel_edge(case):
+    image = Image.new("RGB", (160, 90), "#202020")
+    draw = ImageDraw.Draw(image)
+    if case != "no_edge":
+        draw.rectangle((138, 0, 159, 89), fill="#888888")
+    for i, height in enumerate([8, 6, 6, 4, 2]):
+        x = 129 - i if case == "back" else 125 + i
+        if case == "square":
+            height = 8
+        draw.line((x, 40 - height // 2, x, 39 + height // 2), fill="white")
+    if case == "text":
+        draw.rectangle((90, 37, 94, 44), fill="white")
+    if case == "clipped":
+        image = image.crop((0, 0, 130, 90))
+    assert visual.submenu_arrow(image, (-50, 80), (-25, 115, 12, 125)) == (
+        case == "valid"
+    )
+
+
+@pytest.mark.parametrize("case", ["aligned", "shift", "missing", "duplicate"])
+def test_menu_zoom_maps_the_label_back_to_the_original_window(monkeypatch, case):
+    image = Image.new("RGB", (640, 440))
+    # Target at window-relative (140,120), with a negative monitor origin.
+    hit = visual.Label("Shapes", (-60, 170, -40, 180), False)
+    rows = [
+        line("Shapes", 45 if case == "shift" else 40, 80),
+        line("Curve", 40, 101),
+        line("Path", 40, 122),
+    ]
+    if case == "missing":
+        rows.pop()
+    if case == "duplicate":
+        rows.append(line("Shapes", 40, 143))
+
+    def reader(view):
+        assert view.size == (960, 680)
+        return rows, (240, 170)
+
+    monkeypatch.setattr(visual, "_lines", reader)
+    if case == "duplicate":
+        with pytest.raises(ComputerError, match="More than one"):
+            visual._zoom_menu_column(image, (-200, 50), hit)
+    else:
+        assert visual._zoom_menu_column(image, (-200, 50), hit) == (case == "aligned")
