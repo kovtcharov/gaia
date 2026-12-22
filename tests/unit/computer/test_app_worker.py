@@ -13,6 +13,102 @@ from gaia.computer.providers.sim import sim_providers
 
 
 @pytest.mark.parametrize(
+    "case",
+    [
+        "selected",
+        "switch",
+        "redraw",
+        "missing",
+        "ambiguous",
+        "partial",
+        "disabled",
+        "unconfirmed",
+        "deselected",
+        "changed",
+        "wrong source",
+        "wrong app",
+        "empty",
+    ],
+)
+def test_document_tab_verifies_selection_before_and_after_read(case):
+    from unittest.mock import Mock
+
+    session = Mock()
+    session.pc.app_for.return_value = "editor"
+    selected = case == "selected"
+    captured = False
+    clicks = 0
+
+    def dispatch(request, approval, **kwargs):
+        nonlocal selected, captured, clicks
+        if request["operation"] == "click":
+            clicks += 1
+            assert not selected and request["control"] == "ref"
+            selected = True
+            if case == "redraw":
+                from gaia.computer.errors import NotConfirmed
+
+                raise NotConfirmed(
+                    "ref",
+                    "click",
+                    "done",
+                    "Click sent. Selection not verified. Do not click again.",
+                )
+            return {
+                "confirmed": case != "unconfirmed",
+                "address": "ref",
+                "now": "selected",
+            }
+        assert request["operation"] == "controls"
+        if request["query"].startswith("visual question "):
+            assert selected and not captured
+            captured = True
+            assert request["query"].endswith("Brief.txt. Who owns this?")
+            return {
+                "app": "app:else" if case == "wrong app" else "app:editor",
+                "source": "text" if case == "wrong source" else "local vision",
+                "observation": "" if case == "empty" else "Alex",
+            }
+        assert request["query"] == "Brief.txt"
+        tab = {
+            "name": "Brief.txt. Unmodified." if case == "redraw" else "Brief.txt",
+            "actions": ["click"],
+            "address": "ref",
+            "properties": {
+                "window": "Other" if captured and case == "changed" else "Editor",
+                "app": "editor",
+                "role": "tab",
+                "enabled": case != "disabled",
+                "selected": selected and not (captured and case == "deselected"),
+            },
+        }
+        rows = [{"name": "Brief.txt", "properties": {"role": "field"}}]
+        if case != "missing":
+            rows.append(tab)
+        if case == "ambiguous":
+            rows.append(tab)
+        return {
+            "app": "app:editor",
+            "results": rows,
+            "total": len(rows),
+            "more": case == "partial",
+        }
+
+    session._dispatch.side_effect = dispatch
+    args = (session, "Editor", "Brief.txt", "Who owns this?", None)
+    if case in ("switch", "selected", "redraw"):
+        answer = AppSession._read_document_tab(*args)
+        assert answer["observation"] == "Alex" and answer["confirmed"]
+        assert answer["already_selected"] == (case == "selected")
+    else:
+        with pytest.raises(ComputerError):
+            AppSession._read_document_tab(*args)
+    early = case in ("missing", "ambiguous", "partial", "disabled")
+    assert clicks == (0 if early or case == "selected" else 1)
+    assert captured == (not early and case != "unconfirmed")
+
+
+@pytest.mark.parametrize(
     "case", ["unique", "two", "partial", "incomplete", "open", "ordinary"]
 )
 def test_suite_shorthand_only_for_unique_visual_question(app, monkeypatch, case):
