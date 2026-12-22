@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -248,6 +249,29 @@ func lookupPreamble(text, app string) bool {
 	return ok && strings.Contains(intro, strings.ToLower(app)) &&
 		(strings.HasPrefix(next, "find ") || strings.HasPrefix(next, "locate ")) &&
 		!strings.ContainsAny(intro+next, ".!?;:\n0123456789") && !strings.Contains(s, " but ")
+}
+
+// Treat a generic setup promise immediately before a desktop call as
+// narration for Ctrl+O. Never drop named targets, questions or findings.
+const desktopIntent = `(?i)^(?:i['’]ll|i will|let me) (?:first )?`
+const desktopSubject = `the (?:file|sheet|workbook|spreadsheet|app|application|window|document)`
+
+var desktopSetup = regexp.MustCompile(desktopIntent +
+	`(?:open|find|locate|check|inspect) ` + desktopSubject + `(?: first| for you)?\.?$`)
+var filterPlan = regexp.MustCompile(desktopIntent +
+	`(?:open ` + desktopSubject + ` and )?(?:(?:apply|change|switch) the filter|filter the (?:rows|spreadsheet))(?: for you)?\.?$`)
+
+func compactDesktopNote(text string, filter bool) string {
+	// Keep any preceding finding or named target, including file extensions.
+	start := 0
+	if i := strings.LastIndex(text, ". "); i >= 0 {
+		start = i + 2
+	}
+	last := strings.TrimSpace(text[start:])
+	if desktopSetup.MatchString(last) || (filter && filterPlan.MatchString(last)) {
+		return strings.TrimSpace(text[:start])
+	}
+	return text
 }
 
 func clickAnnouncement(text string) bool {
@@ -529,6 +553,18 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 			}
 			out = append(out, workEntry{kind: "stage", text: text})
 		case "tool", "confirm":
+			if !expanded && it.Tool == "pc_app" && it.Call.desktopStep != "" {
+				filter := it.Call.desktopStep == "filter_rows"
+				if n := len(out); n > 0 && out[n-1].kind == "say" {
+					out[n-1].text = compactDesktopNote(out[n-1].text, filter)
+					if out[n-1].text == "" {
+						out = out[:n-1]
+					}
+				}
+				if filter && settledDesktopStep(it) && it.Success != nil && *it.Success && it.Detail == "Verified filtered rows in Calc" {
+					it.Call.Derived, it.Detail = it.Detail, ""
+				}
+			}
 			if i == live {
 				continue
 			}
@@ -939,6 +975,10 @@ func failureLine(it ActivityItem, standing bool) string {
 	// Keep diagnostic addresses and tool names in the expanded view.
 	if it.Tool == "pc_app" {
 		switch {
+		case it.Call.desktopStep == "filter_rows" && it.Detail == "failed: The previous filter view changed.":
+			return glyphFail + " Filter changed since the last check"
+		case it.Call.desktopStep == "filter_rows" && it.Detail == "failed: Clear existing filters and hidden rows first.":
+			return glyphFail + " Other rows are hidden"
 		case strings.Contains(it.Detail, "Did not click: another window is in front"):
 			return glyphFail + " Window obscured or out of focus · no click"
 		case strings.Contains(it.Detail, "The window image changed size. Find the target again."):
