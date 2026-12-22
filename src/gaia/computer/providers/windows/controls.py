@@ -5742,11 +5742,60 @@ class ControlProvider(Provider):
             hit = ui.auto.ControlViewWalker.GetParentElement(hit)
         raise ComputerError("Something covers the tab icon. Did not click.")
 
-    def _verify_tooltip(self, hwnd, ident, marker):
+    def _nearby_tooltip(self, hwnd, ident, marker, frame, origin, sidebar):
+        """Resolve an uncertain row before dispatch. Never retry a click."""
+        from . import icons, visual
+
+        buttons, selected, _, _, index = sidebar
+        x, y = origin
+        # Sweep in each direction once so the pointer does not zigzag.
+        for step in (1, 2, 3, -1, -2, -3):
+            row = index + step
+            if not 0 <= row < len(buttons) or row == selected:
+                continue
+            left, top, right, bottom = buttons[row]
+            rect = (left + x, top + y, right + x, bottom + y)
+            if icons.tooltip_heading(frame, origin, rect, ident.name):
+                continue
+            icons._reject_duplicate(frame, buttons[row])
+            candidate = replace(
+                ident, rect=rect, icon_pixels=icons.fingerprint(frame, origin, rect)
+            )
+            point = candidate.centre()
+            self.input_guard.check_since(marker)
+            _wait_for_preview(self._pointer.show(*point, marker, label="Inspect"))
+            self.input_guard.check_since(marker)
+            self._check_window(hwnd)
+            if self._table.owner(hwnd) != (
+                self.win.pid(hwnd),
+                self.win.class_name(hwnd),
+            ):
+                raise Refused("The window changed during preview. Did not click.")
+            current, offset = visual.capture(hwnd)
+            before = (*sidebar[:-1], row)
+            if (*offset, *current.size) != ident.visual_frame or icons.sidebar_column(
+                current, offset, rect, ident.name
+            ) != before:
+                raise Refused("The sidebar changed during preview. Did not click.")
+            if icons.fingerprint(
+                current, offset, rect
+            ) != candidate.icon_pixels or icons.tooltip_heading(
+                current, offset, rect, ident.name
+            ):
+                continue
+            marker = self.win.hover_button(
+                hwnd, point, lambda: self.input_guard.check_since(marker)
+            )
+            self._pointer.acknowledge_hover(marker)
+            if self._verify_tooltip(hwnd, candidate, marker, probe=True):
+                return candidate, before, point, marker
+        raise Refused("No distinct icon at the predicted location.")
+
+    def _verify_tooltip(self, hwnd, ident, marker, *, probe=False):
         from . import icons, visual
 
         previous = None
-        for delay in (0.32, 0.12, 0.16, 0.18):
+        for attempt, delay in enumerate((0.32, 0.12, 0.16, 0.18)):
             time.sleep(delay)
             self.input_guard.check_since(marker)
             if self.win.foreground() != hwnd:
@@ -5756,9 +5805,14 @@ class ControlProvider(Provider):
                 break
             heading = icons.tooltip_heading(image, origin, ident.rect, ident.name)
             self.input_guard.check_since(marker)
+            if probe and attempt == 1 and not previous and not heading:
+                return False
             if heading and heading == previous:
-                return
+                return True
             previous = heading
+        else:
+            if probe:
+                return False
         raise Refused("No distinct icon at the predicted location.")
 
     def _visual_click(self, hwnd, gen, n, ident, expected, guard, *, slide_text=None):
@@ -5828,7 +5882,9 @@ class ControlProvider(Provider):
             marker, check = guard
             point = _preview_click(
                 aim,
-                lambda x, y: self._pointer.show(x, y, marker, label="Click"),
+                lambda x, y: self._pointer.show(
+                    x, y, marker, label="Inspect" if ident.needs_tooltip else "Click"
+                ),
                 check,
                 # _locate already compared the fresh target to the original
                 # relative position. Only one corrective glide is allowed.
@@ -5855,17 +5911,26 @@ class ControlProvider(Provider):
             if ident.needs_tooltip and (
                 not sidebar
                 or not guard
-                or sidebar[1] == sidebar[-1]
                 or icons.tooltip_heading(frame, origin, ident.rect, ident.name)
             ):
                 raise Refused("No distinct icon at the predicted location.")
             if sidebar and guard:
-                marker = self.win.hover_button(hwnd, point, check)
-                self._pointer.acknowledge_hover(marker)
-                if ident.needs_tooltip:
-                    self._verify_tooltip(hwnd, ident, marker)
-                else:
-                    time.sleep(0.08)
+                # A weak prediction may point to the already selected tool.
+                # Never press it as a substitute for the requested neighbor.
+                search = ident.needs_tooltip and sidebar[1] == sidebar[-1]
+                if not search:
+                    marker = self.win.hover_button(hwnd, point, check)
+                    self._pointer.acknowledge_hover(marker)
+                    if ident.needs_tooltip:
+                        search = not self._verify_tooltip(
+                            hwnd, ident, marker, probe=True
+                        )
+                    else:
+                        time.sleep(0.08)
+                if search:
+                    ident, sidebar, point, marker = self._nearby_tooltip(
+                        hwnd, ident, marker, frame, origin, sidebar
+                    )
                 self.input_guard.check_since(marker)
                 frame, origin = visual.capture(hwnd)
                 current = icons.sidebar_column(frame, origin, ident.rect, ident.name)
@@ -5874,6 +5939,12 @@ class ControlProvider(Provider):
                     (*origin, *frame.size) != ident.visual_frame
                     or current != sidebar
                     or max(abs(a - b) for a, b in zip(pixels, ident.icon_pixels)) > 16
+                    or (
+                        ident.needs_tooltip
+                        and not icons.tooltip_heading(
+                            frame, origin, ident.rect, ident.name
+                        )
+                    )
                 ):
                     raise Refused("The sidebar changed during preview. Did not click.")
                 self.input_guard.check_since(marker)
