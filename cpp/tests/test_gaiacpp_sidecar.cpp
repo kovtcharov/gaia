@@ -9765,6 +9765,44 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetGroupFollowUpBindsConfirmedCount)
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSameRecordRequiresContinuousKey) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
+    const json call = {{"id", "lookup"}, {"type", "function"}, {"function", fn}};
+    for (const std::string mode : {"match", "chain", "wrong-key", "wrong-id", "failed", "sum", "mixed", "broken"}) {
+        const json result = {{"confirmed", mode != "failed"}, {"key", mode == "wrong-key" ? "A42" : "B42"},
+                             {"statistic", mode == "sum" ? json("sum") : json(nullptr)}};
+        const json prior = json::array({
+            {{"role", "user"}, {"content", "In Calc, find ticket B42 in Tickets.xlsx. What are the team and status?"}},
+            {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+            {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "wrong-id" ? "other" : "lookup"},
+             {"content", result.dump()}},
+            {{"role", "assistant"}, {"content", "Ticket A42 in Other.xlsx"}}
+        });
+        const auto session = "record-" + mode;
+        json chat = {{"session_id", session}, {"model", "Qwen4-35B-A3B-GGUF"},
+                     {"turns_complete", true}, {"turns", json::array({prior})}};
+        if (mode == "chain" || mode == "broken") {
+            auto next = prior;
+            next[0]["content"] = "Show me priority for this row.";
+            auto receipt = result;
+            if (mode == "broken") receipt["key"] = "C42";
+            next[2]["content"] = receipt.dump();
+            chat["turns"].push_back(next);
+        }
+        const auto before = modelRequests().size();
+        const bool bound = mode == "match" || mode == "chain";
+        mock().pushResponse(answerReply("Ready."));
+        if (bound) mock().pushResponse(answerReply("No action taken."));
+        Turn run(port_, queryBody(session, mode == "mixed" ? "Show me priority and save for that record." :
+                                  "What are the owner and age for that record?", chat));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), before);
+        EXPECT_EQ(requests[before].at("tools").dump().find("go_to_row") != std::string::npos, bound) << mode;
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFollowUpRequiresVerifiedMatchingKeyAndColumn) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};

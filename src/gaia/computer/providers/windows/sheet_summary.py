@@ -850,7 +850,12 @@ def lookup_fields(provider, info, fields, key):
     parts = []
     for col, label in columns.items():
         value = values[col]
-        if not value or not value.strip() or not value.isprintable():
+        # _table_rows verified the cell address. An empty accessible value
+        # is distinct from a failed read, which raises before we get here.
+        if value is None or (isinstance(value, str) and not value.strip()):
+            parts.append(f"{label} is blank")
+            continue
+        if not isinstance(value, str) or not value.isprintable():
             raise ComputerError("Cannot verify every requested field.")
         parts.append(f"{label} {value}")
     return f"Row {row} \u2014 " + ", ".join(parts) + "."
