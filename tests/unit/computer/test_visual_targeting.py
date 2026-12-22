@@ -13,6 +13,156 @@ from gaia.computer.providers.windows import icons, visual
 
 
 @pytest.mark.parametrize(
+    "case",
+    ["stable", "slow", "transient", "old", "far", "ambiguous", "secret", "stale"],
+)
+def test_label_click_reads_one_stable_new_group(monkeypatch, case):
+    from gaia.computer.model import Risk
+    from gaia.computer.providers.windows import controls
+
+    monkeypatch.setattr(controls.time, "sleep", Mock())
+    provider = Mock()
+    provider.win.foreground.return_value = 10
+    provider.win.class_name.return_value = "Canvas"
+    provider.win.pid.return_value = 5
+    provider._table.owner.return_value = (5, "Canvas")
+    provider._com.side_effect = lambda fn: fn(Mock())
+    provider.expected_visual_label = None
+    provider.observe_label = True
+    provider.win.top_windows.return_value = []
+    provider.win.window_frame.return_value = (-600, 50, 600, 400)
+    provider._menu_frame.side_effect = (
+        lambda *args: controls.ControlProvider._menu_frame(provider, *args)
+    )
+    item = controls.Identity(
+        name="Options",
+        visual=True,
+        rect=(-120, 100, -60, 112),
+        visual_frame=(-600, 50, 600, 400),
+    )
+    provider._fresh_or_refuse.return_value = (None, item, {})
+    frame = Image.new("RGB", (600, 400))
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (-600, 50)))
+    initial = [visual.Label("Options", item.rect, True)]
+    names = ["Page", "Password" if case == "secret" else "Spread", "Book"]
+    choices = []
+    for x in ([-160, -70] if case == "ambiguous" else [-355 if case == "far" else -90]):
+        for n, name in enumerate(names):
+            y = 130 + n * 20
+            choices.append(visual.Label(name, (x, y, x + 40, y + 12), True))
+    baseline = initial + choices if case == "old" else initial
+    samples = [choices] * 4
+    if case == "slow":
+        samples[0] = []
+    if case == "transient":
+        samples[1::2] = [[], []]
+    reader = Mock(side_effect=[[] if case == "stale" else baseline] + samples)
+    monkeypatch.setattr(visual, "overview", reader)
+
+    def click():
+        return controls.ControlProvider._visual_click(
+            provider, 10, 1, 1, item, Risk.REVERSIBLE, None
+        )
+
+    if case == "stale":
+        with pytest.raises(ComputerError, match="Did not click"):
+            click()
+        provider.win.click.assert_not_called()
+        return
+    result = click()
+    provider.win.click.assert_called_once()
+    assert result["confirmed"] == (case in {"stable", "slow"})
+    assert result.get("new_labels") == (names if result["confirmed"] else None)
+    assert reader.call_args.args[1] == (-410, 50)
+
+
+@pytest.mark.parametrize(
+    "case", ["new", "existing", "two", "owner", "moved", "far", "focus", "other-pid"]
+)
+def test_menu_frame_reads_only_new_owned_popup(monkeypatch, case):
+    from gaia.computer.providers.windows import controls
+
+    provider = Mock()
+    win = provider.win
+    win.top_windows.return_value = [2, 3] if case == "two" else [2]
+    win.foreground.return_value = 3 if case == "focus" else 1
+    win.owner.return_value = 3 if case == "owner" else 1
+    win.pid.side_effect = lambda h: 8 if h == 2 and case == "other-pid" else 7
+    win.class_name.return_value = "Canvas"
+    provider._table.owner.return_value = (7, "Canvas")
+    parent = (-600, 50, 600, 400)
+    popup = (-500 if case == "far" else -110, 110, 110, 150)
+    win.window_frame.side_effect = lambda h: parent if h == 1 else popup
+
+    def capture(hwnd):
+        x, y, w, h = parent if hwnd == 1 else popup
+        if case == "moved":
+            x += 2
+        return Image.new("RGB", (w, h)), (x, y)
+
+    read = Mock(side_effect=capture)
+    monkeypatch.setattr(visual, "capture", read)
+    monkeypatch.setattr(visual, "nearby_labels", Mock(return_value=[]))
+    existing = {2} if case == "existing" else set()
+
+    def observe():
+        return controls.ControlProvider._menu_frame(
+            provider, 1, (-90, 100), existing, parent
+        )
+
+    if case in {"new", "existing"}:
+        observe()
+        read.assert_called_once_with(1 if case == "existing" else 2)
+    else:
+        with pytest.raises(ComputerError):
+            observe()
+        if case != "moved":
+            read.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["paint", "blank", "lost", "denied"])
+def test_menu_waits_only_for_the_same_painting_popup(monkeypatch, case):
+    from gaia.computer.providers.windows import controls
+    from gaia.computer.providers.windows.windows import BlankWindowFrame
+
+    provider = Mock()
+    win = provider.win
+    win.top_windows.return_value = [2]
+    win.foreground.return_value = 1
+    win.pid.return_value = 7
+    win.owner.return_value = 1
+    win.class_name.return_value = "Editor"
+    provider._table.owner.return_value = (7, "Editor")
+    parent = (0, 0, 800, 600)
+    win.window_frame.side_effect = lambda h: parent if h == 1 else (50, 60, 180, 190)
+    first = ComputerError("denied") if case == "denied" else BlankWindowFrame("blank")
+    final = (Image.new("RGB", (180, 190)), (50, 60))
+    capture = Mock(side_effect=[first] * 3 if case == "blank" else [first, final])
+    monkeypatch.setattr(visual, "capture", capture)
+    monkeypatch.setattr(visual, "nearby_labels", Mock(return_value=[]))
+
+    def wait(_):
+        if case == "lost":
+            win.owner.return_value = 4
+
+    monkeypatch.setattr(controls.time, "sleep", wait)
+
+    def observe():
+        return controls.ControlProvider._menu_frame(
+            provider, 1, (60, 52), set(), parent
+        )
+
+    if case == "paint":
+        observe()
+        assert capture.call_count == 2
+    else:
+        with pytest.raises(ComputerError):
+            observe()
+        assert capture.call_count == (3 if case == "blank" else 1)
+    win.click.assert_not_called()
+
+
+@pytest.mark.parametrize(
     "question,screen,width,edge",
     [
         ("What font size is shown in the right sidebar?", False, 512, "right"),
@@ -1155,6 +1305,32 @@ def test_dropdown_status_only_confirms_with_matching_zoom(
     assert not visual.read(*args).standalone
     zoom.assert_not_called()
     assert bool(visual.read(*args, whole_line=True, verify=True)) == valid
+
+
+@pytest.mark.parametrize(
+    "kind", ["valid", "flat", "joined", "shifted", "ordinary", "after", "heading"]
+)
+def test_merged_menu_requires_bar_and_zoom(monkeypatch, kind):
+    image = frame()
+    if kind != "flat":
+        ImageDraw.Draw(image).rectangle((0, 34, 279, 57), fill="gray")
+    names = ["File", "Edit", "View", "Help", "Layout"]
+    if kind == "heading":
+        names[0] = "Home"
+    positions = [20, 60, 100, 140, 180]
+    if kind == "joined":
+        positions[2] = 113
+    row = [line(word, x, 40)[0] for word, x in zip(names, positions)]
+    # The independent duplicate check scans crops outside the menu row.
+    monkeypatch.setattr(
+        visual, "_lines", lambda crop: ([row] if crop is image else [], crop.size)
+    )
+    word = "Layout" if kind == "after" else "Help"
+    left = 150 + (6 if kind == "shifted" else 0)
+    zoom = visual.Label(word, (left, 60, left + 20, 72), False)
+    monkeypatch.setattr(visual, "read_small_label", Mock(return_value=zoom))
+    result = visual.read(image, (10, 20), word, menu_root=kind != "ordinary")
+    assert result.standalone == (kind == "valid")
 
 
 @pytest.mark.parametrize("kind", ["valid", "flat", "joined", "shifted"])

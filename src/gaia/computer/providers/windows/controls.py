@@ -1438,8 +1438,10 @@ class _Win32:
         )
         return hr == 0 and value.value != 0
 
-    def top_windows(self, *, process_id: Optional[int] = None) -> List[int]:
-        """Visible, titled, uncloaked, unminimised top-level windows, front to back."""
+    def top_windows(
+        self, *, process_id: Optional[int] = None, owned_by: int = 0
+    ) -> List[int]:
+        """List titled windows, or direct popups (including untitled menus)."""
         out: List[int] = []
         own_pid = os.getpid()
 
@@ -1456,7 +1458,11 @@ class _Win32:
             if (
                 self.user32.IsWindowVisible(h)
                 and not self.user32.IsIconic(h)
-                and self.user32.GetWindowTextLengthW(h) > 0
+                and (
+                    self.owner(h) == owned_by
+                    if owned_by
+                    else self.user32.GetWindowTextLengthW(h) > 0
+                )
                 and self.class_name(h) not in _SHELL_CLASSES
                 and not self.cloaked(h)
             ):
@@ -2518,6 +2524,7 @@ class ControlProvider(Provider):
         self.bags_dialog = False
         self.input_guard = None
         self.expected_visual_label = None
+        self.observe_label = False
         self.require_submenu = False
         self.menu_root_request = False
         self.step_check = None
@@ -6111,6 +6118,61 @@ class ControlProvider(Provider):
             return False
         raise Refused("No distinct icon at the predicted location.")
 
+    def _menu_frame(self, hwnd, point, existing, parent_frame):
+        """Read the original surface or one new popup anchored to this click."""
+        from gaia.computer.providers.windows import visual
+        from gaia.computer.providers.windows.windows import BlankWindowFrame
+
+        win = self.win
+        pid = win.pid(hwnd)
+        opened = set(win.top_windows(process_id=pid, owned_by=hwnd)) - existing
+        if len(opened) > 1:
+            raise ComputerError("Several popups appeared after the click.")
+        target = next(iter(opened), hwnd)
+        expected_frame = parent_frame
+        if target != hwnd:
+            expected_frame = win.window_frame(target)
+            x, y, width, height = expected_frame
+            if not (
+                48 <= width <= 900
+                and 48 <= height <= 1800
+                and x - 48 <= point[0] <= x + width + 48
+                and y - 48 <= point[1] <= y + height + 48
+            ):
+                raise ComputerError("The popup was not near the selected label.")
+
+        def verify():
+            if (
+                win.foreground() != hwnd
+                or self._table.owner(hwnd) != (win.pid(hwnd), win.class_name(hwnd))
+                or win.window_frame(hwnd) != parent_frame
+            ):
+                raise ComputerError("The selected window changed during the click.")
+            if target != hwnd and (
+                win.pid(target) != pid
+                or win.owner(target) != hwnd
+                or not win.is_visible(target)
+                or win.window_frame(target) != expected_frame
+            ):
+                raise ComputerError("The menu window changed while reading it.")
+
+        for attempt in range(3):
+            verify()
+            try:
+                image, origin = visual.capture(target)
+                break
+            except BlankWindowFrame:
+                # An owned popup can exist before its first paint. Give the
+                # same window a chance to draw without replaying any input.
+                if target == hwnd or attempt == 2:
+                    raise
+                time.sleep(0.12 * (attempt + 1))
+        if (*origin, *image.size) != expected_frame:
+            raise ComputerError("The menu moved while reading it.")
+        rows = visual.nearby_labels(image, origin, point)
+        verify()
+        return (target, expected_frame), rows
+
     def _visual_click(self, hwnd, gen, n, ident, expected, guard, *, slide_text=None):
         """Re-read after the glide, then deliver at most one foreground click."""
         from gaia.computer.providers.windows import visual
@@ -6382,6 +6444,32 @@ class ControlProvider(Provider):
             and self.win.tooltip_over(hwnd, point) is True
         ):
             _clear_hover_tip(self, hwnd, point, aim, check)
+        baseline = None
+        if self.observe_label is True and not ident.icon_pixels:
+            frame, origin = visual.capture(hwnd)
+            if (*origin, *frame.size) != ident.visual_frame:
+                raise ComputerError("The window moved before the click.")
+            baseline = visual.nearby_labels(frame, origin, point)
+            if not any(
+                row.text.casefold() == ident.name.casefold()
+                and row.rect[0] <= point[0] < row.rect[2]
+                and row.rect[1] <= point[1] < row.rect[3]
+                for row in baseline
+            ):
+                # A menu bar may be one long OCR row, excluded from overview.
+                hit = (
+                    visual.read(frame, origin, ident.name, menu_root=True)
+                    if ident.menu_root
+                    else None
+                )
+                if not hit or not hit.standalone or hit.rect != ident.rect:
+                    raise ComputerError("The target label changed. Did not click.")
+                baseline.append(hit)
+            existing = set(
+                self.win.top_windows(process_id=self.win.pid(hwnd), owned_by=hwnd)
+            )
+            if guard:
+                check()
         release = self.win.click(
             *point,
             hwnd,
@@ -6416,6 +6504,27 @@ class ControlProvider(Provider):
                     break
                 self._require_visible(hwnd)
                 self._check_window(hwnd)
+                if baseline is not None:
+                    surface, rows = self._menu_frame(
+                        hwnd, point, existing, ident.visual_frame
+                    )
+                    labels = visual.new_label_column(baseline, rows, point)
+                    if not labels or (surface, labels) != previous:
+                        previous = (surface, labels)
+                        continue
+                    if (
+                        self.win.foreground() != hwnd
+                        or self._table.owner(hwnd)
+                        != (self.win.pid(hwnd), self.win.class_name(hwnd))
+                        or any(looks_secret(text) for text, _ in labels)
+                    ):
+                        break
+                    self._require_visible(hwnd)
+                    return {
+                        "confirmed": True,
+                        "new_labels": [text for text, _ in labels],
+                        "detail": "New labels appeared near the click in two images.",
+                    }
                 if destination:
                     # The Settings receipt also promises a selected sidebar
                     # peer. Visible text alone must never satisfy that check.

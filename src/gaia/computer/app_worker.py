@@ -2229,6 +2229,20 @@ class AppSession:
                 self.pending_gesture = True
             expected_label = request.get("_expected_label")
             observe = None
+            observe_label = request.get("_observe_label") is True
+            if observe_label:
+                if (
+                    op != "click"
+                    or not previous[5]
+                    or not request.get("_image_request")
+                    or request.get("_observe_icon")
+                    or expected_label is not None
+                    or sys.platform != "win32"
+                    or simulated()
+                ):
+                    raise Refused("Choose one visible window label to inspect.")
+                provider = self.pc._providers_for("control")[0]
+                provider.observe_label = True
             if request.get("_observe_icon") is True:
                 if (
                     op != "click"
@@ -2268,6 +2282,8 @@ class AppSession:
                     ),
                 )
             finally:
+                if observe_label:
+                    provider.observe_label = False
                 if expected_label is not None:
                     provider.expected_visual_label = None
                     provider.require_submenu = False

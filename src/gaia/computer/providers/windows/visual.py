@@ -516,6 +516,54 @@ def overview(image, origin):
     yield from _short_labels(image, origin, *_lines(image))
 
 
+def nearby_labels(image, origin, point):
+    """Bound the OCR work and retain screen coordinates."""
+    x, y = point
+    ox, oy = origin
+    left, top = max(x - 320, ox), max(y - 320, oy)
+    right = min(x + 320, ox + image.width)
+    bottom = min(y + 320, oy + image.height)
+    area = image.crop((left - ox, top - oy, right - ox, bottom - oy))
+    return list(overview(area, (left, top)))
+
+
+def new_label_column(before, after, point):
+    """One newly visible group aligned near the click, never an isolated redraw."""
+    x, y = point
+    known = {label.text.casefold() for label in before}
+    groups = []
+    for row in sorted(after, key=lambda label: label.rect[1]):
+        left, top, _, bottom = row.rect
+        if row.text.casefold() in known or not re.fullmatch(
+            r"[A-Za-z][A-Za-z &'-]{1,35}", row.text
+        ):
+            continue
+        for group in groups:
+            prev = group[-1].rect
+            height = max(bottom - top, prev[3] - prev[1])
+            if (
+                abs(group[0].rect[0] - left) <= max(4, height // 2)
+                and height <= top - prev[1] <= 4 * height
+            ):
+                group.append(row)
+                break
+        else:
+            groups.append([row])
+    hits = [
+        group
+        for group in groups
+        if len(group) >= 3
+        and len({row.text.casefold() for row in group}) == len(group)
+        and any(
+            row.rect[0] - 128 <= x <= row.rect[2] + 128 and abs(row.rect[1] - y) <= 96
+            for row in group
+        )
+    ]
+    if len(hits) != 1:
+        return ()
+    return tuple((row.text, row.rect[:2]) for row in hits[0][:8])
+
+
 def _short_labels(image, origin, lines, scaled):
     sw, sh = scaled
     x, y = origin
@@ -986,6 +1034,49 @@ def _short_receipt(image, origin, query, lines, scaled):
     return None
 
 
+def _merged_menu_label(image, origin, hit, lines, scaled):
+    """Recognize a conventional English menu bar merged into one OCR row."""
+    left, top, right, bottom = hit.rect
+    _, y = origin
+    height = bottom - top
+    if not 8 <= height <= 32 or bottom - y > min(110, image.height // 4):
+        return False
+    for row in lines:
+        words = [word.casefold() for word, _ in row]
+        if words[:2] != ["file", "edit"] or "help" not in words:
+            continue
+        end = words.index("help") + 1
+        if end < 4 or hit.text.casefold() not in words[:end]:
+            continue
+        boxes = [box for _, box in row[:end]]
+        sx = image.width / scaled[0]
+        gaps = [(a.x + a.width, b.x) for a, b in zip(boxes, boxes[1:])]
+        widths = [(b - a) * sx for a, b in gaps]
+        if (
+            not 0 <= boxes[0].x * sx <= 8 * height
+            or (boxes[-1].x + boxes[-1].width) * sx > image.width
+            or min(widths) < height
+            or max(widths) > 1.5 * min(widths)
+        ):
+            continue
+        # A repeated gap alone could be a line of text. Check the lower
+        # boundary in every gutter, then independently magnify the word.
+        gray = image.convert("L")
+        columns = [int((a + b) * sx / 2) for a, b in gaps]
+        if not any(
+            all(
+                abs(gray.getpixel((c, r)) - gray.getpixel((c, r + 1))) >= 9
+                for c in columns
+            )
+            for r in range(bottom - y, bottom - y + height)
+        ):
+            continue
+        rect = (left - 3, top - 3, right + 3, bottom + 3)
+        zoom = read_small_label(image, origin, rect, hit.text)
+        return bool(zoom and all(abs(a - b) <= 2 for a, b in zip(hit.rect, zoom.rect)))
+    return False
+
+
 def _menu_root_lines(image, origin, query, lines, scaled):
     """Ignore a longer disclosure caption only for a separately verified menu bar."""
     terms = query.casefold().split()
@@ -1125,8 +1216,10 @@ def read(
                 return item
         return Label(found.text, found.rect, False)
     if found and not found.standalone:
-        if not _menu_item(image, origin, query, lines, scaled) and not _tab_strip(
-            image, origin, found, lines, scaled
+        if not (
+            _menu_item(image, origin, query, lines, scaled)
+            or _tab_strip(image, origin, found, lines, scaled)
+            or (menu_root and _merged_menu_label(image, origin, found, lines, scaled))
         ):
             return found
         found = Label(found.text, found.rect, True)
