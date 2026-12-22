@@ -606,6 +606,94 @@ def _detail_region(image, question):
     return left, top, left + width, top + height
 
 
+def _outlined_tool(image, rect):
+    """Find one hollow, chromatic button outline in a bounded toolbar crop."""
+    from PIL import ImageChops
+
+    r, g, b = image.crop(rect).convert("RGB").split()
+    hi = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    lo = ImageChops.darker(ImageChops.darker(r, g), b)
+    mask = ImageChops.subtract(hi, lo).point(lambda v: 255 if v >= 64 else 0)
+    w, h = mask.size
+    data = mask.tobytes()
+    # Smaller outlines are commonly part of a toolbar glyph itself.
+    hits = set()
+    for y in range(h - 19):
+        for run in re.finditer(b"\xff{12,72}", data[y * w : (y + 1) * w]):
+            mid = (run.start() + run.end()) // 2
+            for size in range(
+                max(20, len(run[0])), min(h - y, len(run[0]) + 16, 72) + 1
+            ):
+                for x in range(mid - size // 2 - 1, mid - size // 2 + 2):
+                    if x < 0 or x + size > w:
+                        continue
+                    # Allow rounded corners, but require four continuous sides
+                    # and an unfilled interior. Reject solid swatches and glyphs.
+                    inset = size // 4
+                    a, z = x + inset, x + size - inset
+                    top, bottom = y * w, (y + size - 1) * w
+                    if (
+                        0 in data[bottom + a : bottom + z]
+                        or 0 in data[top + a : top + z]
+                    ):
+                        continue
+                    start, stop = top + inset * w, (y + size - inset) * w
+                    if any(
+                        0 in data[start + col : stop + col : w]
+                        for col in (x, x + size - 1)
+                    ):
+                        continue
+                    if (
+                        mask.crop((a, y + inset, z, y + size - inset)).histogram()[0]
+                        < (z - a) ** 2 // 2
+                    ):
+                        continue
+                    hits.add((x, y, size))
+                    if len(hits) > 8:
+                        return None
+    if not hits:
+        return None
+    x, y, size = max(hits, key=lambda hit: hit[2])
+    if any(abs(x - i) + abs(y - j) > 4 for i, j, _ in hits):
+        return None
+    return rect[0] + x, rect[1] + y, rect[0] + x + size, rect[1] + y + size
+
+
+def _toolbar_focus(image, question, detail):
+    """Zoom only on a single outlined tool for a tool identity question."""
+    if not re.search(
+        r"\b(?:what|which) (?:tool|button|icon) is (?:currently )?(?:selected|highlighted|active)\b",
+        question,
+        re.I,
+    ):
+        return None
+    if not re.search(r"\btoolbar\b", question, re.I):
+        return None
+    rect = _outlined_tool(image, detail)
+    if not rect:
+        return None
+    x, y, right, bottom = rect
+    pad = max(4, (right - x) // 6)
+    box = (
+        max(0, x - pad),
+        max(0, y - pad),
+        min(image.width, right + pad),
+        min(image.height, bottom + pad),
+    )
+    parts = _encode_views(image, [("Toolbar", detail, 512)])
+    icon, size = _image_part(image.crop(box).resize((192, 192)), 192)
+    parts.extend(
+        [
+            {
+                "type": "text",
+                "text": f"Outlined tool at window xyxy {box} shown at {size}",
+            },
+            icon,
+        ]
+    )
+    return parts
+
+
 def _image_part(image, cap):
     output = io.BytesIO()
     frame = image.copy()
@@ -774,7 +862,16 @@ def describe(image, question, *, screen=False):
     detail = None if screen else _detail_region(image, question)
     if not screen and not detail and question.startswith("Read the visible text in "):
         detail = _document_detail(image)
-    if not screen and re.search(
+    focus = _toolbar_focus(image, question, detail) if detail else None
+    if focus:
+        text = _read_image(
+            image,
+            "Use the last image to identify the highlighted tool by its icon. "
+            + prompt,
+            box=False,
+            parts=focus,
+        )
+    elif not screen and re.search(
         r"\b(?:sku|stock|item|part|product|record)\b", question, re.I
     ):
         text = _read_image(image, prompt, box=False, detail=detail, record=question)

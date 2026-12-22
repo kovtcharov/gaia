@@ -2967,6 +2967,31 @@ def test_zoom_uses_one_window_coordinate_system(question, expected):
     assert icons._detail_region(Image.new("RGB", (512, 200)), question) is None
 
 
+@pytest.mark.parametrize("side", [20, 32, 48])
+def test_toolbar_focus_finds_only_one_hollow_button(side):
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows import icons
+
+    frame = Image.new("RGB", (1800, 960), "white")
+    draw = ImageDraw.Draw(frame)
+    rect = (1000, 0, 1800, 192)
+    query = "Inspect Studio. Which icon is selected in the upper right toolbar?"
+    box = (1130, 60, 1130 + side - 1, 60 + side - 1)
+    draw.rectangle((1230, 60, 1260, 90), fill="red")
+    draw.rectangle((1310, 60, 1327, 77), outline="blue")
+    assert icons._outlined_tool(frame, rect) is None
+    draw.rounded_rectangle(box, radius=4, outline="purple")
+    assert icons._outlined_tool(frame, rect) == (1130, 60, 1130 + side, 60 + side)
+    parts = icons._toolbar_focus(frame, query, rect)
+    assert len(parts) == 4
+    assert str(rect) in parts[0]["text"]
+    assert "(192, 192)" in parts[2]["text"]
+    assert icons._toolbar_focus(frame, "What color is the toolbar?", rect) is None
+    draw.rectangle((1400, 50, 1431, 81), outline="orange")
+    assert icons._toolbar_focus(frame, query, rect) is None
+
+
 @pytest.mark.parametrize(
     "screen, model, count",
     [(False, "Qwen4", 3), (True, "Qwen4", 1), (False, "qwen3vl", 1)],
