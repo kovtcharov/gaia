@@ -76,6 +76,26 @@ def test_enhancement_never_promotes_a_substring(monkeypatch):
     reader.assert_called_once()
 
 
+def test_icon_verification_preserves_edges_and_excludes_neighbor(monkeypatch):
+    image = Image.new("RGB", (400, 200), "red")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((40, 40, 79, 59), fill="black")
+    # Thin edge details distinguish a symbol from a plain centered line.
+    draw.line((40, 50, 79, 50), fill="white", width=3)
+    draw.line((60, 40, 60, 59), fill="white", width=3)
+    reader = Mock(side_effect=[{"bbox_2d": [100, 200, 200, 300]}, "YES"])
+    monkeypatch.setattr(icons, "_read_image", reader)
+    assert icons.locate(image, (40, -10), "plus") == (80, 30, 120, 50)
+    patch, question = reader.call_args.args
+    assert patch.size == (168, 168)
+    left, top, right, bottom = patch.getbbox()
+    assert (left, right, bottom - top) == (21, 147, 63)
+    assert abs(top - (168 - bottom)) <= 1  # odd leftover pixel
+    red, green, blue = patch.split()
+    assert red.tobytes() == green.tobytes() == blue.tobytes()
+    assert "plus" in question
+
+
 def test_repeated_glyph_vetoes_even_a_confident_prediction(monkeypatch):
     image = Image.new("RGB", (400, 200), "white")
     draw = ImageDraw.Draw(image)
