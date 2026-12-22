@@ -9615,7 +9615,8 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSwitchNeedsVerifiedFilterChain) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"filter_rows"})"}};
     const json call = {{"id", "filter"}, {"type", "function"}, {"function", fn}};
-    for (const std::string mode : {"direct", "chain", "wrong", "failed", "missing", "mixed", "broken", "extra", "quoted", "openquote"}) {
+    for (const std::string mode : {"direct", "chain", "wrong", "failed", "missing", "mixed", "broken", "extra", "quoted", "openquote",
+                                   "spoken", "compound", "otherapp", "long"}) {
         const auto turn = [&](std::string text, std::string key) {
             const json page = {{"confirmed", mode != "failed"}, {"key", key},
                 {"field", mode == "wrong" ? "Other" : "Team"}, {"statistic", "filter_rows"},
@@ -9629,6 +9630,10 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSwitchNeedsVerifiedFilterChain) {
             });
         };
         auto turns = json::array({turn("In Cases.xlsx in Calc, filter Team to West.", "West")});
+        if (mode == "spoken") {
+            turns = json::array({turn("In Cases.xlsx in Calc, filter Team to South East.", "South East")});
+            turns.push_back(turn("Change it to North East instead.", "North East"));
+        }
         if (mode == "quoted")
             turns.push_back(turn(R"(Switch it to "North East".)", "North East"));
         if (mode == "chain" || mode == "mixed")
@@ -9636,10 +9641,14 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSwitchNeedsVerifiedFilterChain) {
         json chat = {{"session_id", "switch-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
                      {"turns_complete", true}, {"turns", turns}};
         const auto before = modelRequests().size();
-        const bool valid = mode == "direct" || mode == "chain" || mode == "quoted";
+        const bool valid = mode == "direct" || mode == "chain" || mode == "quoted" || mode == "spoken";
         mock().pushResponse(answerReply("Ready."));
         if (valid) mock().pushResponse(answerReply("No action taken."));
         Turn run(port_, queryBody("switch-" + mode,
+            mode == "spoken" ? "Now, please switch to South West." :
+            mode == "compound" ? "Switch to South West and save." :
+            mode == "otherapp" ? "Switch to the other app." :
+            mode == "long" ? "Switch to a very long name which is too long." :
             mode == "quoted" ? R"(Now switch to "South West".)" :
             mode == "openquote" ? R"(Now switch to "South West.)" : mode == "extra" ?
             "Now switch to North and save." : "Now switch to North.", chat));
@@ -9649,7 +9658,7 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSwitchNeedsVerifiedFilterChain) {
         EXPECT_EQ(requests[before].at("tools").dump().find("filter_rows") != std::string::npos, valid) << mode;
         if (valid) {
             const auto prompt = requests[before].at("messages").dump();
-            const auto label = mode == "quoted" ? R"(\"South West\")" : "North";
+            const auto label = mode == "spoken" ? "South West" : mode == "quoted" ? R"(\"South West\")" : "North";
             EXPECT_NE(prompt.find(std::string("In Cases.xlsx in Calc, filter Team to ") + label + "."), std::string::npos);
             EXPECT_EQ(prompt.find("Ignore this answer."), std::string::npos);
         }
