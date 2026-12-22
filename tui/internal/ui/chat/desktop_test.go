@@ -442,6 +442,23 @@ func TestDesktopTakeoverKeepsFailureInDetailsOnly(t *testing.T) {
 	}
 }
 
+func TestRegionalIconActivityOmitsPrivateQuery(t *testing.T) {
+	for query, want := range map[string]string{
+		"visual icon top toolbar private title": "Check Paint · Top toolbar",
+		"visual icon bottom status bar zoom in": "Check Paint · Bottom status bar",
+		"visual icon right sidebar private":     "Check Paint · Right sidebar",
+		"visual icon private sidebar name":      "Check Paint and click if needed",
+	} {
+		args, err := json.Marshal(map[string]string{"operation": "click", "app": "Paint", "query": query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := desktopCall(args).Derived; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
 func TestClockActivityNamesOnlyKnownSections(t *testing.T) {
 	call := desktopCall(json.RawMessage(`{"operation":"click","app":"Clock","query":"Stopwatch"}`))
 	if call.Derived != "Check Clock · Stopwatch" {

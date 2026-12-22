@@ -805,6 +805,12 @@ export function desktopPermissionTarget(args: Record<string, unknown>): string |
         const format = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
         return route + ' · ' + dates.map(day => format.format(day)).join(' – ');
     }
+    // Show only the fixed region. The icon description may contain private text.
+    if (args.operation === 'click' && !args.control && typeof args.query === 'string') {
+        const area = /^visual icon (top toolbar|bottom toolbar|bottom status bar|left sidebar|right sidebar) [a-z0-9][a-z0-9 -]{0,39}$/.exec(args.query);
+        const app = knownApp(args.app);
+        if (area && app) return app + ' · ' + area[1][0].toUpperCase() + area[1].slice(1);
+    }
     const section = knownSection(args);
     if (args.operation === 'click' && !args.control && typeof args.query === 'string'
         && /^visual icon [a-z0-9 -]{1,48}$/i.test(args.query)) {
