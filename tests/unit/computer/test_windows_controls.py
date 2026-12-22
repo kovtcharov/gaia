@@ -2735,6 +2735,8 @@ def test_document_detail_uses_text_extent(monkeypatch, case):
         "swap",
         "two columns",
         "bad data",
+        "text cell",
+        "text crop",
         "duplicate",
         "gap",
         "divider",
@@ -2762,6 +2764,8 @@ def test_visual_ranking_reconciles_visible_rows(monkeypatch, case):
     word("31", 240, 60)
     if case != "gap":
         word("East", 80, 80)
+    if case == "text cell":
+        word("can", 190, 80)
     # OCR misses this single-digit entry.
     word("West" if case == "duplicate" else "North", 80, 100)
     word("31" if case == "tie" else "67", 240, 100)
@@ -2777,6 +2781,7 @@ def test_visual_ranking_reconciles_visible_rows(monkeypatch, case):
         "extra": baseline + "\nSouth|88",
         "swap": baseline.replace("West|31", "West|67"),
         "bad data": None,
+        "text crop": baseline.replace("East|3", "East|can"),
     }
     results = iter([baseline, altered.get(case, baseline)])
     sizes = []
@@ -2798,6 +2803,10 @@ def test_visual_ranking_reconciles_visible_rows(monkeypatch, case):
             icons.describe(frame, prompt)
             == "Visible rows (Region / Units) in order: West 31, East 3, North 67."
         )
+        return
+    if case in ("text cell", "text crop"):
+        with pytest.raises(ComputerError, match="whole number for “East”"):
+            icons.describe(frame, q)
         return
     if case == "wrong metric":
         q = "Which region has the most damaged units?"

@@ -493,8 +493,15 @@ def _compare_visible_rows(image, question, *, order_only=False):
     if order_only:
         # Local OCR only. A permutation proves a redraw, never numeric order.
         return tuple(t for _, t in header), tuple(t for _, t in rows)
+
     # Require an independent label for every row and check all legible digits.
     # OCR often omits single digits. Two different crops must agree on them.
+    def unreadable_number(label):
+        return ComputerError(
+            f"I couldn't verify a whole number for “{label}”. "
+            "Check that row before comparing the table."
+        )
+
     expected = []
     for cy, name in rows:
         items = sorted(
@@ -502,13 +509,10 @@ def _compare_visible_rows(image, question, *, order_only=False):
             for t, left, mid, w in cells
             if abs(mid - cy) < step / 2 and left < edge + h
         )
-        if (
-            not items
-            or items[0][1] != name
-            or len(items) > 2
-            or (len(items) == 2 and not items[1][1].isdigit())
-        ):
+        if not items or items[0][1] != name or len(items) > 2:
             raise ComputerError(failure)
+        if len(items) == 2 and not items[1][1].isdigit():
+            raise unreadable_number(name)
         expected.append((name, items[1][1] if len(items) == 2 else None))
     head_name = header[0][1].casefold()
     answers = []
@@ -560,13 +564,10 @@ def _compare_visible_rows(image, question, *, order_only=False):
             raise ComputerError(failure)
         values = []
         for row, (name, digits) in zip(records[1:], expected):
-            if (
-                len(row) != 2
-                or row[0].casefold() != name.casefold()
-                or not re.fullmatch(r"[0-9]{1,6}", row[1])
-                or (digits and digits != row[1])
-            ):
+            if len(row) != 2 or row[0].casefold() != name.casefold():
                 raise ComputerError(failure)
+            if not re.fullmatch(r"[0-9]{1,6}", row[1]) or (digits and digits != row[1]):
+                raise unreadable_number(name)
             values.append(int(row[1]))
         answers.append((records[0], values))
     if answers[0] != answers[1]:
