@@ -50,6 +50,47 @@ def test_bulk_status_normalizes_case_only_for_conversational_queries(monkeypatch
     assert bulk._read(*args, fold_status=True) == {"East": 2, "West": 1}
 
 
+@pytest.mark.parametrize("readonly", [False, True])
+def test_blank_count_includes_empty_blocks_and_preserves_zero(monkeypatch, readonly):
+    tab = Mock()
+    monkeypatch.setattr(bulk, "_last_row", lambda _: 65537)
+
+    def read(col, start, right, end):
+        assert col == right == 1
+        data = {0: "ID", 1: 0, 2: "0", 3: "  ", 65537: "last"}
+        return SimpleNamespace(
+            getDataArray=lambda: tuple(
+                (data.get(i, ""),) for i in range(start, end + 1)
+            )
+        )
+
+    tab.getCellRangeByPosition.side_effect = read
+    assert bulk._read(
+        tab, {"B": "ID"}, None, Mock(), metric="blank_count", readonly=readonly
+    ) == (65534, 65537)
+
+
+def test_blank_count_rejects_unreadable_cells(monkeypatch):
+    tab = Mock()
+    monkeypatch.setattr(bulk, "_last_row", lambda _: 1)
+    tab.getCellRangeByPosition.return_value.getDataArray.side_effect = [
+        (("ID",),),
+        ((None,),),
+    ]
+    with pytest.raises(ComputerError, match="Unreadable"):
+        bulk._read(tab, {"A": "ID"}, None, Mock(), metric="blank_count")
+
+
+@pytest.mark.parametrize("labels", [{"A": "Other"}, {"A": "Code", "C": "CODE"}])
+def test_blank_count_requires_unique_header(monkeypatch, labels):
+    monkeypatch.setattr(summary.sheet, "_jump", Mock())
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    provider = Mock()
+    with pytest.raises(ComputerError, match="unique"):
+        summary.blank_count(provider, Mock(), "code")
+    provider._com.assert_not_called()
+
+
 def sparse_tab(addresses, count, cells):
     tab = Mock()
     tab.getName.return_value = "Work"

@@ -962,6 +962,14 @@ SheetRow sheetAggregate(const std::string& text) {
     } else return {};
     // Reuse the same document binding regardless of where the user
     // puts the workbook. A second condition must never become filter text.
+    static const std::regex blanks(
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:how many rows (?:are missing|have (?:a )?blank) (?:a |an )?|count (?:the )?(?:missing|blank) )([a-z][a-z0-9_]{0,30})(?: cells| values)?[.?!]?(?: (?:just check the open sheet without changing it|leave the sheet alone|don't change anything)[.]?)?$)",
+        std::regex::icase);
+    if (std::regex_match(question, m, blanks)) {
+        row.fields = m.str(1);
+        row.statistic = "blank_count";
+        return row;
+    }
     // Rank the whole sheet in one pass. Only accept a complete question,
     // so an additional filter cannot quietly disappear from the result.
     static const std::regex topInvoices(

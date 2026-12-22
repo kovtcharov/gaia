@@ -134,6 +134,19 @@ def _read(
             raise Refused("The spreadsheet range or headings changed.")
 
     verify()
+    if metric == "blank_count":
+        if len(indices) != 1:
+            raise ComputerError("Expected a single column.")
+        missing = 0
+        # Sparse prefix scans omit empty cells, precisely what we need here.
+        for start, end in _blocks(last):
+            for (value,) in read(indices[0], start, end):
+                if isinstance(value, str):
+                    missing += not value.strip()
+                elif type(value) not in (int, float):
+                    raise ComputerError("Unreadable spreadsheet cell.")
+        verify()
+        return missing, last
     counts = Counter()
     country = ""
     ranked = metric in ("rank_distinct", "rank_cancellations")
