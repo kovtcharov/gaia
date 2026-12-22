@@ -167,6 +167,49 @@ def test_find_all_accepts_focus_transfer_during_enumeration(monkeypatch):
     provider.focus_window.assert_not_called()
 
 
+def test_find_ready_probes_immediately_and_waits_only_for_missing_state(monkeypatch):
+    sleep = Mock()
+    monkeypatch.setattr(sheet.time, "sleep", sleep)
+    initial = (SimpleNamespace(name="old"), Mock())
+    ready = (SimpleNamespace(name="new"), Mock())
+    assert sheet._ready_find(lambda: initial) == initial
+    sleep.assert_not_called()
+    read = Mock(side_effect=[None, initial, ready])
+    assert sheet._ready_find(read, "new") == ready
+    assert sleep.call_count == 2
+
+
+def test_find_ready_does_not_retry_interrupts_or_accept_stale_text(monkeypatch):
+    monkeypatch.setattr(sheet.time, "sleep", lambda _: None)
+    stale = (SimpleNamespace(name="old"), Mock())
+    with pytest.raises(Refused, match="search text"):
+        sheet._ready_find(lambda: stale, "new")
+    read = Mock(side_effect=[None, Refused("lost focus"), stale])
+    with pytest.raises(Refused, match="lost focus"):
+        sheet._ready_find(read)
+    assert read.call_count == 2
+
+
+def test_repeated_find_rechecks_after_pointer_moves(monkeypatch):
+    provider = Mock()
+    info = SimpleNamespace(hwnd=10, app="calc")
+    provider.input_guard.checkpoint.return_value = (1, Mock())
+    provider.input_guard.sample.return_value = (2, None)
+    provider.win.foreground.return_value = info.hwnd
+    provider._target_now.return_value = info
+    monkeypatch.setattr(sheet, "_dialogs", Mock(return_value=[]))
+    monkeypatch.setattr(sheet, "_open_find", Mock())
+    button = Mock(control_type=50000)
+    button.centre.return_value = (50, 80)
+    provider._com.side_effect = [(SimpleNamespace(name="match"), button), None]
+    with pytest.raises(Refused, match="search changed"):
+        sheet._find_rows(provider, info, "match")
+    provider._pointer.show.assert_called_once()
+    provider.win.type_query.assert_not_called()
+    provider.win.click.assert_not_called()
+    assert provider._com.call_count == 2
+
+
 def test_find_all_never_reuses_a_preexisting_dialog(monkeypatch):
     provider = Mock()
     provider.input_guard.checkpoint.return_value = (1, Mock())
