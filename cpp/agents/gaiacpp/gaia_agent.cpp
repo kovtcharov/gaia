@@ -1523,11 +1523,11 @@ std::string screenshotIcon(const std::string& request) {
 }
 
 struct DocumentTab {
-    std::string app, title, question;
+    std::string app, title, question, second{};
 };
 
-// Selecting a named tab and reading its visible content is one operation.
-// The user binds all three operands. Never interpret an editor as a path.
+// Each tab name and the shared question come directly from the user.
+// Never interpret an editor as a path or a second tab as a new instruction.
 DocumentTab documentTab(const std::string& request) {
     if (request.size() > 250 || request.find('.') == std::string::npos ||
         detail::lowerAscii(request).find(" tab") == std::string::npos) return {};
@@ -1536,12 +1536,17 @@ DocumentTab documentTab(const std::string& request) {
     // Bind a document, application and question independently of their order.
     // Speech transcription can put a comma before "and" or end with a period.
     static const std::string app = R"(([a-z0-9-]{2,24}(?: [a-z0-9-]{2,24}){0,2}))";
-    static const std::string tab = R"((?:the )?([a-z0-9][a-z0-9 _-]{0,54}\.[a-z0-9]{1,8}) tab)";
+    static const std::string file = R"(([a-z0-9][a-z0-9 _-]{0,54}\.[a-z0-9]{1,8}))";
+    static const std::string tab = "(?:the )?" + file + " tab";
+    static const std::string pair = "(?:the )?" + file + " and " + file + " tabs";
     static const std::string question = R"(((?:who|what|which|when|where|how many|is|are) [a-z0-9 ,'_-]{1,96}))";
     static const std::string lead = R"(^(?:(?:can|could|would) you )?(?:please )?)";
     static const std::string action = R"((?:switch to|select|click|check|look at|read) )";
     static const std::string ask = R"((?:[.,] |,? and (?:tell me |show me )?))";
     static const std::regex appFirst(lead + "in " + app + ", " + action + tab + ask + question + "[?.]?$", std::regex::icase);
+    static const std::regex pairFirst(lead + "in " + app + ", " + action + pair + ask + question + "[?.]?$", std::regex::icase);
+    static const std::regex pairLast(lead + action + pair + " in " + app + ask + question + "[?.]?$", std::regex::icase);
+    static const std::regex askPair(lead + "(?:tell me )?" + question + " (?:in|from|on) " + pair + " in " + app + "[?.]?$", std::regex::icase);
     static const std::regex tabFirst(lead + action + tab + " in " + app + ask + question + "[?.]?$", std::regex::icase);
     static const std::regex askFirst(lead + "(?:tell me )?" + question + " (?:in|from|on) " + tab + " in " + app + "[?.]?$", std::regex::icase);
     static const std::regex mixed(
@@ -1552,15 +1557,23 @@ DocumentTab documentTab(const std::string& request) {
     if (std::regex_match(text, m, appFirst)) doc = {m.str(1), m.str(2), m.str(3)};
     else if (std::regex_match(text, m, tabFirst)) doc = {m.str(2), m.str(1), m.str(3)};
     else if (std::regex_match(text, m, askFirst)) doc = {m.str(3), m.str(2), m.str(1)};
+    else if (std::regex_match(text, m, pairFirst)) doc = {m.str(1), m.str(2), m.str(4), m.str(3)};
+    else if (std::regex_match(text, m, pairLast)) doc = {m.str(3), m.str(1), m.str(4), m.str(2)};
+    else if (std::regex_match(text, m, askPair)) doc = {m.str(4), m.str(2), m.str(1), m.str(3)};
     else return {};
     if (std::regex_search(doc.question, mixed) || std::regex_search(doc.app, mixed)) return {};
+    if (!doc.second.empty()) {
+        if (detail::lowerAscii(doc.title) == detail::lowerAscii(doc.second)) return {};
+        static const std::regex each(R"( (?:in|for|on) each(?: tab)?$)", std::regex::icase);
+        doc.question = std::regex_replace(doc.question, each, "");
+    }
     if (detail::lowerAscii(doc.app) == "vs code") doc.app = "Visual Studio Code";
     doc.question += "?";
     return doc;
 }
 
 std::string visualQueryPrefix(const std::string& request) {
-    if (!documentTab(request).title.empty()) return "document tab ";
+    if (const auto doc = documentTab(request); !doc.title.empty()) return doc.second.empty() ? "document tab " : "document tabs ";
     return screenshotIcon(request).empty() ? "visual label " : "visual icon ";
 }
 
@@ -1582,7 +1595,8 @@ VisualOutcome checkboxRequest(const std::string& request) {
 }
 
 std::string screenshotClickLabel(const std::string& request) {
-    if (const auto doc = documentTab(request); !doc.title.empty()) return doc.title;
+    if (const auto doc = documentTab(request); !doc.title.empty())
+        return doc.second.empty() ? doc.title : doc.title + " and " + doc.second;
     if (const auto box = checkboxRequest(request); !box.target.empty()) return box.target;
     if (auto icon = screenshotIcon(request); !icon.empty()) return icon;
     if (auto check = visualOutcome(request); !check.target.empty()) return check.target;
@@ -2787,6 +2801,7 @@ void GaiaAgent::registerTools() {
                     if (const auto doc = documentTab(turnRequest()); !doc.title.empty()) {
                         params["query"] = doc.title;
                         params["_document_question"] = doc.question;
+                        if (!doc.second.empty()) params["_document_next"] = doc.second;
                         return dispatchApp(params);
                     }
                 }
@@ -5199,7 +5214,7 @@ json GaiaAgent::nativeToolSchemas() const {
             params["required"] = {"operation", "app"};
             if (const auto target = screenshotClickApp(turnRequest()); !target.empty()) {
                 if (!documentTab(turnRequest()).title.empty())
-                    fn["description"] = "Select the named tab if necessary and read its visible content.";
+                    fn["description"] = "Read the visible content of each named tab in order, selecting it if necessary.";
                 else
                     fn["description"] = screenshotIcon(turnRequest()).empty()
                         ? "Find the label in the window image, click once and check the result."
@@ -5640,9 +5655,15 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         if (error == "Tab selection was not verified.")
             return "I couldn't confirm the mode in Claude. I didn't repeat the click.";
     }
-    if (!documentTab(turnRequest()).title.empty() && error.is_string() && !desktopInputError(error) &&
-        error != kWindowsPromptBlocked && !result.contains("hint"))
+    if (const auto doc = documentTab(turnRequest()); !doc.title.empty() && error.is_string() &&
+        !desktopInputError(error) && error != kWindowsPromptBlocked && !result.contains("hint")) {
+        if (!doc.second.empty()) {
+            if (error == "The other tab is not in the same window.")
+                return "Please put both tabs in the same window so I can compare them.";
+            return "I couldn't verify both documents. Check that each tab is open exactly once in the same window.";
+        }
         return "I couldn't verify the selected document and its visible text. Check that just one matching tab is open.";
+    }
     if (!navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty()) {
         // Clock can open the navigation pane before the requested tab is blocked.
         const bool clock = !clockNavigationLabel(turnRequest()).empty();
@@ -6007,10 +6028,22 @@ std::string GaiaAgent::completedToolAnswer() const {
         if (!page.is_object() || page.contains("error") || page["confirmed"] != true ||
             page["tab"] != doc.title || page["source"] != "local vision" ||
             !page["observation"].is_string()) return missing;
-        const auto text = detail::trim(page["observation"].get<std::string>());
-        if (text.empty() || text.size() > 600 || text.find_first_of("\r\n<>[]\x60") != std::string::npos ||
-            text.find("://") != std::string::npos) return missing;
-        return text;
+        auto read = [](const json& part) -> std::string {
+            if (!part.is_object() || part.contains("error") || !part.contains("observation") ||
+                !part.at("observation").is_string()) return {};
+            const auto text = detail::trim(part.at("observation").get<std::string>());
+            if (text.size() > 600 || text.find_first_of("\r\n<>[]\x60") != std::string::npos ||
+                text.find("://") != std::string::npos) return {};
+            return text;
+        };
+        const auto first = read(page);
+        if (first.empty()) return missing;
+        if (doc.second.empty()) return first;
+        auto& next = page["second"];
+        const auto other = read(next);
+        if (other.empty() || next["confirmed"] != true || next["source"] != "local vision" ||
+            next["tab"] != doc.second) return missing;
+        return "**" + doc.title + "** — " + first + "\n\n**" + doc.second + "** — " + other;
     }
     if (last.args.value("operation", "") == "navigate")
         return tabRouteAnswer(activeTabRoute(turnRequest(), *this), json::parse(last.output, nullptr, false));

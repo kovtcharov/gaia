@@ -57,10 +57,17 @@ def test_managed_flights_disabled_by_default(monkeypatch, flag):
     ],
 )
 def test_document_tab_verifies_selection_before_and_after_read(case):
+    from types import SimpleNamespace
     from unittest.mock import Mock
 
     session = Mock()
     session.pc.app_for.return_value = "editor"
+    session._tab_frame.side_effect = lambda tab: SimpleNamespace(
+        hwnd=9, pid=11, app="editor", title=tab["properties"]["window"]
+    )
+    provider = Mock()
+    provider.window_targets = {}
+    session.pc._providers_for.return_value = [provider]
     selected = case == "selected"
     captured = False
     clicks = 0
@@ -132,6 +139,83 @@ def test_document_tab_verifies_selection_before_and_after_read(case):
     early = case in ("missing", "ambiguous", "partial", "disabled")
     assert clicks == (0 if early or case == "selected" else 1)
     assert captured == (not early and case != "unconfirmed")
+    assert provider.window_targets == {}
+
+
+@pytest.mark.parametrize(
+    "case", ["both", "duplicate", "path", "changed", "moved", "interrupted", "failure"]
+)
+def test_document_pair_checks_same_window_before_second_click(case):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from gaia.computer.errors import Refused, UserInterrupted
+
+    session = Mock()
+    session.pc.app_for.return_value = "editor"
+    session._read_document_tab.side_effect = (
+        lambda *a, **kw: AppSession._read_document_tab(session, *a, **kw)
+    )
+    provider = Mock()
+    provider.window_targets = {}
+    session.pc._providers_for.return_value = [provider]
+    if case == "interrupted":
+        provider.input_guard.watch.return_value.side_effect = UserInterrupted("user")
+    selected = "Old.txt"
+    events = []
+
+    def frame(tab):
+        moved = (case == "changed" or (case == "moved" and events)) and (
+            tab["name"] == "New.txt"
+        )
+        return SimpleNamespace(
+            hwnd=2 if moved else 1, pid=3, app="editor", title=selected
+        )
+
+    session._tab_frame.side_effect = frame
+
+    def dispatch(request, approval, **kwargs):
+        nonlocal selected
+        if request["operation"] == "click":
+            selected = request["control"]
+            events.append("click " + selected)
+            return {"confirmed": True, "now": "selected", "address": selected}
+        query = request["query"]
+        if query.startswith("visual question "):
+            assert provider.window_targets["editor"].title == selected
+            events.append("read " + selected)
+            if case == "failure":
+                raise Refused("lost focus")
+            return {"source": "local vision", "observation": selected}
+        tab = {
+            "name": query,
+            "properties": {
+                "role": "tab",
+                "window": selected,
+                "enabled": True,
+                "selected": query == selected,
+                "app": "editor",
+            },
+            "actions": ["click"],
+            "address": query,
+        }
+        return {"results": [tab], "total": 1, "app": "app:editor"}
+
+    session._dispatch.side_effect = dispatch
+    second = {"duplicate": "OLD.txt", "path": "../New.txt"}.get(case, "New.txt")
+    args = ("Editor", "Old.txt", "Who owns this?", None)
+    if case == "both":
+        page = session._read_document_tab(*args, second=second)
+        assert page["observation"] == "Old.txt"
+        assert page["second"]["observation"] == "New.txt"
+        assert events == ["read Old.txt", "click New.txt", "read New.txt"]
+    else:
+        with pytest.raises(ComputerError):
+            session._read_document_tab(*args, second=second)
+        assert events == (
+            [] if case in ("duplicate", "path", "changed") else ["read Old.txt"]
+        )
+    assert provider.window_targets == {}
 
 
 @pytest.mark.parametrize(

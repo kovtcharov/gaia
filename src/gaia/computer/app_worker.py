@@ -728,13 +728,38 @@ class AppSession:
         ):
             raise Refused("The active slide changed. Check Impress before continuing.")
 
-    def _read_document_tab(self, address, title, question, approval):
-        """Select one exact tab and check it on both sides of a live visual read."""
+    def _tab_frame(self, tab):
+        """Bind to the actual control handle, never a truncated window caption."""
+        from gaia.computer.providers.windows.controls import parse_control_address
+
+        entry = self.listed.get(tab["address"])
+        if not entry or entry[1] != tab["properties"]["app"]:
+            raise Refused("The document tab reference changed.")
+        hwnd, _, _ = parse_control_address(entry[3])
+        provider = self.pc._providers_for("control")[0]
+        provider._check_window(hwnd)
+        frame = provider._window_info(hwnd)
+        if frame.app != entry[1]:
+            raise Refused("The document window changed.")
+        return frame
+
+    def _read_document_tab(
+        self, address, title, question, approval, *, second=None, expected=None
+    ):
+        """Check each exact tab on both sides of its live visual read."""
+        name = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9 _-]{0,54}\.[a-zA-Z0-9]{1,8}")
         if (
             not isinstance(address, str)
             or not isinstance(question, str)
-            or not re.fullmatch(
-                r"[a-zA-Z0-9][a-zA-Z0-9 _-]{0,54}\.[a-zA-Z0-9]{1,8}", title
+            or not isinstance(title, str)
+            or not name.fullmatch(title)
+            or (
+                second is not None
+                and (
+                    not isinstance(second, str)
+                    or not name.fullmatch(second)
+                    or title.casefold() == second.casefold()
+                )
             )
             or not re.fullmatch(
                 r"(?:who|what|which|when|where|how many|is|are) [a-z0-9 ,'_-]{1,96}\?",
@@ -742,7 +767,7 @@ class AppSession:
                 re.I,
             )
         ):
-            raise Refused("Specify a single named document tab and question.")
+            raise Refused("Specify distinct document tabs and one question.")
 
         def dispatch(op, app, **fields):
             return self._dispatch(
@@ -752,14 +777,14 @@ class AppSession:
                 fresh_window=False,
             )
 
-        def inspect(app):
-            page = dispatch("controls", app, query=title)
+        def inspect(app, target=title):
+            page = dispatch("controls", app, query=target)
             rows = page.get("results", [])
             owner = self.pc.app_for(page.get("app", ""))
             # Some tab controls append a spoken document state to the filename.
             # Dictation often loses filename case. Keep a collision ambiguous
             # even when one of the two spellings exactly matches the transcript.
-            base = title.lower()
+            base = target.lower()
             names = (base, base + ". unmodified.", base + ". modified.")
             tabs = [
                 item
@@ -788,7 +813,15 @@ class AppSession:
                 raise Refused("Cannot verify the document tab.")
             return page["app"], tab
 
+        # Check the second tab before changing the selection. List the first
+        # one last because a fresh listing can invalidate older control IDs.
+        if second is not None:
+            address, other = inspect(address, second)
+            expected = self._tab_frame(other)
         app, tab = inspect(address)
+        original = self._tab_frame(tab)
+        if expected is not None and original != expected:
+            raise Refused("The other tab is not in the same window.")
         selected = tab["properties"]["selected"]
         if not selected:
             if "click" not in tab.get("actions", []):
@@ -812,14 +845,28 @@ class AppSession:
             current, item = inspect(app)
             if current != app or not item["properties"]["selected"]:
                 raise Refused("The requested tab is no longer selected.")
-            return item["properties"]["window"]
+            frame = self._tab_frame(item)
+            if (frame.hwnd, frame.pid) != (original.hwnd, original.pid):
+                raise Refused("The selected document moved to another window.")
+            return frame
 
-        window = tab["properties"]["window"] if selected else selected_window()
-        page = dispatch(
-            "controls",
-            app,
-            query=f"visual question Read the visible text in {title}. {question}",
-        )
+        window = original if selected else selected_window()
+        # A human can take over while the local model reads the first tab.
+        # Preserve that marker until the next selection instead of resetting it.
+        provider = self.pc._providers_for("control")[0]
+        if second is not None:
+            check = provider.input_guard.watch()
+        if window.app in provider.window_targets:
+            raise Refused("Another document is already selected.")
+        provider.window_targets[window.app] = window
+        try:
+            page = dispatch(
+                "controls",
+                app,
+                query=f"visual question Read the visible text in {title}. {question}",
+            )
+        finally:
+            provider.window_targets.pop(window.app, None)
         if (
             selected_window() != window
             or page.get("source") != "local vision"
@@ -829,7 +876,7 @@ class AppSession:
             or not page["observation"].strip()
         ):
             raise Refused("The visible document could not be verified.")
-        return {
+        result = {
             "confirmed": True,
             "source": "local vision",
             "tab": title,
@@ -838,6 +885,12 @@ class AppSession:
             "observation": page["observation"],
             "action": "controls" if selected else "click",
         }
+        if second is not None:
+            check()
+            result["second"] = self._read_document_tab(
+                app, second, question, approval, expected=window
+            )
+        return result
 
     def _dispatch(self, request, approval, *, grid_click, fresh_window):
         if "_turn" in request and self.turn != request["_turn"]:
@@ -883,7 +936,11 @@ class AppSession:
             ):
                 raise Refused("Choose one live Windows document tab.")
             return self._read_document_tab(
-                address, query, request["_document_question"], approval
+                address,
+                query,
+                request["_document_question"],
+                approval,
+                second=request.get("_document_next"),
             )
         if isinstance(address, str) and address.casefold() == "primary display":
             if (
