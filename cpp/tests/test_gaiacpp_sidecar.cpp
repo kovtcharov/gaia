@@ -7784,6 +7784,7 @@ TEST_F(GaiacppSidecar, DesktopLookupImageUnconfirmedIconStopsAfterOneAttempt) {
 
 TEST_F(GaiacppSidecar, DesktopLookupImageIconReportsAlignment) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_MCP_IDLE_SECONDS", "2"},
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
         {"FAKE_GAIA_DESKTOP_REPLY", R"({
             "app":"app:swriter","resolved_app":{"name":"LibreOffice Writer","address":"app:swriter"},
@@ -7805,6 +7806,10 @@ TEST_F(GaiacppSidecar, DesktopLookupImageIconReportsAlignment) {
     ASSERT_TRUE(final);
     EXPECT_EQ(final->value("answer", ""), "I selected left alignment in LibreOffice Writer.") << run.describe();
     EXPECT_EQ(modelRequests().size(), 1u);
+    ASSERT_TRUE(waitUntil([&] {
+        return readFile(root_ / "sidecar.stderr").find("chat reader: released idle desktop worker") !=
+               std::string::npos;
+    }, seconds(20)));
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupImageIconReportsVerifiedState) {
