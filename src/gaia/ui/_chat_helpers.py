@@ -5408,7 +5408,9 @@ def _preflight_load(
         ) from exc
 
 
-def _load_for_sidecar_turn(model_id: Optional[str], sse_handler, cancel_event) -> None:
+def _load_for_sidecar_turn(
+    model_id: Optional[str], sse_handler, cancel_event, loads: Optional[list] = None
+) -> None:
     """Load a local model the sidecar turn needs, showing the load in the chat.
 
     The sidecar would load it silently; loading here first says what the wait
@@ -5424,7 +5426,9 @@ def _load_for_sidecar_turn(model_id: Optional[str], sse_handler, cancel_event) -
     # pylint: disable=protected-access
     if status.running and client._find_loaded_entry(status, model_id):
         return
-    _maybe_load_expected_model(model_id, sse_handler, cancel_event)
+    # The sidecar reports inference only. Attribute the earlier load to the
+    # model in the same turn ledger used by in-process agents.
+    _maybe_load_expected_model(model_id, sse_handler, cancel_event, loads=loads)
 
 
 def _maybe_load_expected_model(
@@ -6128,7 +6132,12 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         agent_type,
                         session_id[:8],
                     )
-                    _load_for_sidecar_turn(model_id, sse_handler, cancel_event)
+                    _load_for_sidecar_turn(
+                        model_id,
+                        sse_handler,
+                        cancel_event,
+                        result_holder["model_loads"],
+                    )
                     if sse_handler.cancelled.is_set() or cancel_event.is_set():
                         return
                     relayed_env = load_environment(db, session_id)
