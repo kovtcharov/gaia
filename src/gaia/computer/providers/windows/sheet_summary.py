@@ -329,6 +329,105 @@ def _read_group(provider, info, selection, rows, columns):
     return result
 
 
+def _calc_table(info, selection, first, sheet_name):
+    """Bind Calc's IAccessible2 sheet to the visible first cell in this window."""
+    import ctypes
+    from ctypes import POINTER, c_long, wintypes
+
+    import comtypes.client
+    from comtypes import COMMETHOD, GUID, HRESULT, IServiceProvider, IUnknown
+    from comtypes.automation import VARIANT
+
+    # Only the first method of the interface is used. Its row and column
+    # indices are independent, unlike a flattened 32-bit MSAA child number.
+    # https://github.com/LinuxA11y/IAccessible2/blob/master/api/AccessibleTable2.idl
+    class Table(IUnknown):
+        _iid_ = GUID("{6167f295-06f0-4cdd-a1fa-02e25153d869}")
+        _methods_ = [
+            COMMETHOD(
+                [],
+                HRESULT,
+                "cellAt",
+                (["in"], c_long, "row"),
+                (["in"], c_long, "column"),
+                (["out", "retval"], POINTER(POINTER(IUnknown)), "cell"),
+            )
+        ]
+
+    _, (x, y), _, (top, bottom, left, _) = selection
+    point = wintypes.POINT(x + left + 5, y + (top + bottom) // 2)
+    interface = comtypes.client.GetModule("oleacc.dll").IAccessible
+    ole = ctypes.windll.oleacc
+    anchor = POINTER(interface)()
+    window = wintypes.HWND()
+    child = VARIANT()
+    if (
+        ole.AccessibleObjectFromPoint(point, ctypes.byref(anchor), ctypes.byref(child))
+        or not anchor
+        or ole.WindowFromAccessibleObject(anchor, ctypes.byref(window))
+        or not window.value
+        or ctypes.windll.user32.GetAncestor(window, 2) != info.hwnd
+        or anchor.accRole[0] != 29
+        or anchor.accName[0] != "A" + first
+    ):
+        raise Refused("The selected spreadsheet cell changed.")
+    parent = anchor.accParent
+    if not parent:
+        raise Refused("The selected cell has no spreadsheet parent.")
+    parent = parent.QueryInterface(interface)
+    if parent.accRole[0] != 24 or parent.accName[0] != "Sheet " + sheet_name:
+        raise Refused("The spreadsheet tab changed.")
+    table = parent.QueryInterface(IServiceProvider).QueryService(interface._iid_, Table)
+
+    def read(col, row):
+        index = 0
+        for letter in col:
+            index = index * 26 + ord(letter) - 64
+        item = table.cellAt(int(row) - 1, index - 1)
+        if not item:
+            raise ComputerError("Cannot read a matching spreadsheet cell.")
+        cell = item.QueryInterface(interface)
+        if cell.accName[0] != col + row or cell.accRole[0] != 29:
+            raise Refused("The spreadsheet address changed.")
+        return cell.accValue[0]
+
+    return read
+
+
+def _table_rows(provider, info, selection, rows, columns, sheet_name):
+    check = provider.input_guard.watch()
+
+    def current():
+        check()
+        if (
+            provider.win.foreground() != info.hwnd
+            or provider._target_now(info.app) != info
+        ):
+            raise Refused("The spreadsheet lost focus.")
+
+    def read(ui):
+        current()
+        cell = _calc_table(info, selection, rows[0], sheet_name)
+
+        def verify_headings():
+            if any(cell(col, "1") != label for col, label in columns.items()):
+                raise Refused("The spreadsheet headings changed.")
+
+        verify_headings()
+        values = []
+        for n, row in enumerate(rows):
+            if n % 16 == 0:
+                ui.cancel.check()
+                current()
+            values.append({col: cell(col, row) for col in columns})
+        verify_headings()
+        return values
+
+    result = provider._com(read)
+    current()
+    return result
+
+
 def reconcile(provider, info, fields, key):
     """Sum a named integer field for all exact matches of a literal key."""
     field, term = fields.lower().split(",")
@@ -339,20 +438,33 @@ def reconcile(provider, info, fields, key):
     if len(measures) != 1 or len(identifiers) != 1 or measures == identifiers:
         raise ComputerError("Cannot identify distinct column headings.")
     measure, identifier = measures[0], identifiers[0]
-    _, rows = sheet._find_rows(provider, info, key, target_column=identifier)
+    _, rows, sheet_name = sheet._find_rows(
+        provider, info, key, target_column=identifier, include_sheet=True
+    )
     remaining = sorted(rows, key=int)
     quantities = []
     # Avoid hundreds of address jumps for sparse matches. Never report a partial sum.
-    if sum(int(b) != int(a) + 1 for a, b in zip(remaining, remaining[1:])) >= 12:
-        raise ComputerError("Too many separated matches.")
+    scattered = sum(int(b) != int(a) + 1 for a, b in zip(remaining, remaining[1:])) >= 3
     max_pages = 12
     while remaining:
         if not max_pages:
             raise ComputerError("Too many separated matches.")
         max_pages -= 1
         selected = sheet._jump(provider, info, "A" + remaining[0], reselect=True)
-        group = _read_group(provider, info, selected, remaining, {measure, identifier})
-        if not group:
+        if scattered or len(remaining) > 128 or not max_pages:
+            group = _table_rows(
+                provider,
+                info,
+                selected,
+                remaining,
+                {measure: labels[measure], identifier: labels[identifier]},
+                sheet_name,
+            )
+        else:
+            group = _read_group(
+                provider, info, selected, remaining, {measure, identifier}
+            )
+        if not group or len(group) > len(remaining):
             raise ComputerError("Could not verify all matching cells.")
         for values in group:
             raw = values[measure]

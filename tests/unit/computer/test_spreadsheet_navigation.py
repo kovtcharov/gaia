@@ -84,7 +84,7 @@ def test_exact_results_only(case):
         cells[-3] = "Orders"
     elif case == "footer":
         footer = "3 results found"
-    lines = [[(word, None) for word in footer.split()]]
+    lines = [footer]
     if case in ("one", "two"):
         assert sheet._matches(cells, lines, "EX12") == (
             "A",
@@ -98,7 +98,7 @@ def test_exact_results_only(case):
 @pytest.mark.parametrize("column", ["B", "C", "Z", "AA", "XFD"])
 def test_search_uses_the_column_in_the_result(column):
     cells = ["Returns", f"${column}$47242", "EX12"]
-    assert sheet._matches(cells, [[("One result found", None)]], "EX12") == (
+    assert sheet._matches(cells, ["One result found"], "EX12") == (
         column,
         ["47242"],
     )
@@ -109,9 +109,7 @@ def test_search_uses_the_column_in_the_result(column):
 )
 def test_invalid_or_header_result_is_not_a_record(address):
     with pytest.raises(ComputerError):
-        sheet._matches(
-            ["Returns", address, "EX12"], [[("One result found", None)]], "EX12"
-        )
+        sheet._matches(["Returns", address, "EX12"], ["One result found"], "EX12")
 
 
 @pytest.mark.parametrize("label", ["InvoiceDate", "CustomerID", "InvoiceTotal", None])
@@ -287,7 +285,7 @@ def test_summary_requires_exact_sign_and_requested_column():
         "$D$19",
         "80995",
     ]
-    lines = [[("3 results found", None)]]
+    lines = ["3 results found"]
     for key, row in [("80995", "19"), ("-80995", "20")]:
         assert sheet._matches(cells, lines, key, target_column="D") == ("D", [row])
     with pytest.raises(ComputerError):
@@ -378,7 +376,7 @@ def test_reconcile_never_sums_partial_or_ambiguous_rows(monkeypatch, case):
     jump = Mock()
     monkeypatch.setattr(sheet, "_jump", jump)
     monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
-    monkeypatch.setattr(sheet, "_find_rows", Mock(return_value=("C", rows)))
+    monkeypatch.setattr(sheet, "_find_rows", Mock(return_value=("C", rows, "Sales")))
     value = {"decimal": "4.2", "blank": "", "missing": None}.get(case, "-1234")
     last = {"C": "Y2" if case == "wrong key" else "X2", "A": value}
     group = Mock(
@@ -388,6 +386,7 @@ def test_reconcile_never_sums_partial_or_ambiguous_rows(monkeypatch, case):
         ]
     )
     monkeypatch.setattr(summary, "_read_group", group)
+    monkeypatch.setattr(summary, "_table_rows", Mock(return_value=[]))
     if case == "ok":
         assert summary.reconcile(Mock(), Mock(), "units,order", "X2") == (
             "OrderNo X2 — net Units 0. Positive 1,234, negative -1,234 across 3 matching rows."
@@ -440,3 +439,104 @@ def test_group_stops_at_unverified_cell(changed):
         assert summary._read_group(*args) == [{"A": "X2", "B": "6"}] * (
             2 if changed == "none" else 1
         )
+
+
+@pytest.mark.parametrize("case", ["ready", "changed", "limit"])
+def test_verified_search_dialog_can_span_multiple_pages(case):
+    ui = Mock()
+    found = ui.auto.ElementFromHandle.return_value.FindAllBuildCache.return_value
+    cells = [value for row in range(2, 477) for value in ("Sales", f"$B${row}", "X1")]
+    found.Length = 3 * 3073 if case == "limit" else len(cells)
+
+    def item(i):
+        def get(prop):
+            if (
+                i == 1300
+                and case == "changed"
+                and prop == ui.U.UIA_ValueValuePropertyId
+            ):
+                return "mismatch"
+            return cells[i]
+
+        return SimpleNamespace(GetCachedPropertyValue=get)
+
+    found.GetElement.side_effect = item
+    assert sheet._result_cells(ui, 23) == (cells if case == "ready" else [])
+    if case == "limit":
+        found.GetElement.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["ready", "lost focus", "changed heading", "wrong identifier", "decimal", "cancel"],
+)
+def test_scattered_matching_rows_require_complete_verified_table(monkeypatch, case):
+    provider = Mock()
+    info = SimpleNamespace(hwnd=12, app="scalc")
+    ui = Mock()
+    provider._target_now.return_value = info
+    provider.win.foreground.return_value = 12
+    provider._com = lambda read: read(ui)
+    rows = [str(2 + i * 1000) for i in range(475)]
+    monkeypatch.setattr(
+        sheet, "_find_rows", Mock(return_value=("B", rows[::-1], "Sales"))
+    )
+    jump = Mock()
+    monkeypatch.setattr(sheet, "_jump", jump)
+    labels = {"B": "StockCode", "AA": "Quantity"}
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+
+    def cell(col, row):
+        if row == "1":
+            return "other" if case == "changed heading" else labels[col]
+        if row == rows[-1]:
+            if case == "lost focus":
+                provider.win.foreground.return_value = 15
+            if case == "wrong identifier" and col == "B":
+                return "X3"
+            if case == "decimal" and col == "AA":
+                return "6.7"
+        return "X2" if col == "B" else ("-2" if row == rows[0] else "1")
+
+    bind = Mock(return_value=cell)
+    monkeypatch.setattr(summary, "_calc_table", bind)
+    if case == "cancel":
+        ui.cancel.check.side_effect = [None, Refused("interrupted")]
+    if case == "ready":
+        assert summary.reconcile(provider, info, "quantity,stock", "X2") == (
+            "StockCode X2 — net Quantity 472. Positive 474, negative -2 across 475 matching rows."
+        )
+        bind.assert_called_once_with(info, jump.return_value, "2", "Sales")
+        assert [a.args[2] for a in jump.call_args_list] == ["A1", "A2"]
+    else:
+        with pytest.raises(ComputerError):
+            summary.reconcile(provider, info, "quantity,stock", "X2")
+
+
+def test_calc_truncated_search_cannot_be_reported_as_complete():
+    cells = [v for n in range(2, 1002) for v in ("Retail", f"$B${n}", "85123A")]
+    lines = ["2381 results found (only 1000 are listed)"]
+    with pytest.raises(ComputerError, match="every search result"):
+        sheet._matches(cells, lines, "85123A", target_column="B")
+
+
+@pytest.mark.parametrize("case", ["ok", "hidden", "duplicate", "truncated"])
+def test_visible_search_count_matches_all_rows(case):
+    ui = Mock()
+    labels = ui.auto.ElementFromHandle.return_value.FindAll.return_value
+    labels.Length = 2 if case == "duplicate" else 1
+    labels.GetElement.return_value = SimpleNamespace(
+        CurrentIsOffscreen=case == "hidden",
+        CurrentName=(
+            "289 results found (only 20 are listed)"
+            if case == "truncated"
+            else "289 results found"
+        ),
+    )
+    footer = sheet._result_labels(ui, 10)
+    cells = [v for n in range(2, 291) for v in ("Data", f"$B${n}", "AA")]
+    if case == "ok":
+        assert len(sheet._matches(cells, footer, "AA")[1]) == 289
+    else:
+        with pytest.raises(ComputerError):
+            sheet._matches(cells, footer, "AA")
