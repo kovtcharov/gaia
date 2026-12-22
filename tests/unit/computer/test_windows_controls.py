@@ -2975,6 +2975,36 @@ def test_zoom_requires_one_visible_record_and_header(monkeypatch, case):
     assert icons._record_views(frame, "What item is visible?") is None
 
 
+@pytest.mark.parametrize("recipe", ["cloud", None, "absent", "llamacpp"])
+def test_local_only_verifies_reader_before_sending_pixels(
+    monkeypatch, local_icon_server, recipe
+):
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    config, get, post = local_icon_server
+    name = "Qwen3-VL-4B-Instruct-GGUF"
+    config.vision_model = name
+    monkeypatch.setattr("gaia.llm.local_only.cloud_blocked", lambda: True)
+    get.return_value.json.return_value = {
+        "data": [] if recipe == "absent" else [{"id": name, "recipe": recipe}]
+    }
+    post.return_value.json.return_value = {
+        "choices": [{"message": {"content": "Blue."}}]
+    }
+    image = Image.new("RGB", (20, 20))
+    if recipe == "llamacpp":
+        assert icons.describe(image, "What color?") == "Blue."
+        post.assert_called_once()
+    else:
+        with pytest.raises(ComputerError, match="Local only"):
+            icons.describe(image, "What color?")
+        post.assert_not_called()
+    assert get.call_args.args[0] == "http://127.0.0.1:9000/api/v1/models"
+    assert not get.call_args.kwargs["allow_redirects"]
+
+
 def test_local_visual_question_has_no_tools_or_coordinate_schema(local_icon_server):
     from PIL import Image
 
