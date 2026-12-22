@@ -1216,6 +1216,8 @@ export const enMessages = {
     'activity.menuChosen': 'Verified {count} menu steps in {app}',
     'activity.checkedSheet': 'Checked spreadsheet rows in Calc',
     'activity.sheetUnconfirmed': 'Couldn’t verify the spreadsheet row',
+    'activity.sheetColumnNeeded': 'Couldn’t match the column heading',
+    'activity.sheetGroupNeeded': 'Couldn’t match the grouping column',
     'activity.composeSlide': 'Add a slide with title and body text in Impress',
     'activity.composingSlide': 'Creating and checking the slide in Impress',
     'activity.composedSlide': 'Created and verified the slide in Impress',

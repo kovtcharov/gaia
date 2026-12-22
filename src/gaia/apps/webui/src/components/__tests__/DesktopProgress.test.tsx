@@ -1243,6 +1243,11 @@ it('summarizes Calc lookups without exposing the workbook or claiming an unverif
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking spreadsheet rows in Calc');
     expect(stepsSummary([row])).toBe('Checked spreadsheet rows in Calc');
     expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the spreadsheet row');
+    const missing = { ...row, success: false, result: 'error: Cannot identify a unique column heading.' };
+    expect(stepsSummary([missing])).toBe('Couldn’t match the column heading');
+    const group = { ...missing, result: 'Cannot identify a unique grouping column heading.' };
+    expect(desktopProgress([group], false)?.label).toBe('Couldn’t match the grouping column');
+    expect(stepsSummary([{ ...group, success: true }])).toBe('Checked spreadsheet rows in Calc');
 });
 
 it('folds the Slide menu into one verified edit and preserves uncertainty', () => {

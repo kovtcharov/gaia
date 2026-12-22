@@ -1179,6 +1179,8 @@ const messages: Messages = {
     'activity.menuChosen': 'Se verificaron {count} pasos en los menús de {app}',
     'activity.checkedSheet': 'Filas de la hoja verificadas en Calc',
     'activity.sheetUnconfirmed': 'No se pudo confirmar la fila de la hoja',
+    'activity.sheetColumnNeeded': 'No se pudo identificar el encabezado de la columna',
+    'activity.sheetGroupNeeded': 'No se pudo identificar la columna de agrupación',
     'activity.composeSlide': 'Agregar una diapositiva con título y texto en Impress',
     'activity.composingSlide': 'Creando y verificando la diapositiva en Impress',
     'activity.composedSlide': 'Diapositiva creada y verificada en Impress',

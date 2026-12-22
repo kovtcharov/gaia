@@ -1020,6 +1020,8 @@ const messages: Messages = {
     'activity.menuChosen': '{count} Menüschritte in {app} überprüft',
     'activity.checkedSheet': 'Zeilen in Calc geprüft',
     'activity.sheetUnconfirmed': 'Tabellenzeile konnte nicht bestätigt werden',
+    'activity.sheetColumnNeeded': 'Spaltenüberschrift nicht eindeutig',
+    'activity.sheetGroupNeeded': 'Gruppierungsspalte nicht eindeutig',
     'activity.composeSlide': 'Folie mit Titel und Text in Impress einfügen',
     'activity.composingSlide': 'Erstelle und prüfe die Folie in Impress',
     'activity.composedSlide': 'Folie in Impress erstellt und geprüft',

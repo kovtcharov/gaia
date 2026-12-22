@@ -943,8 +943,13 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
                 ? (documentTabPair(desktopArgs(step.detail)) ? 'activity.readTabs' : 'activity.readTab')
                 : 'activity.desktopStepsUnconfirmed');
         if (desktopArgs(step.detail).operation === 'go_to_row' && !step.active && !step.skipped
-            && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
-            return t(step.success ? 'activity.checkedSheet' : 'activity.sheetUnconfirmed');
+            && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut) {
+            if (step.success) return t('activity.checkedSheet');
+            const reason = step.result?.trim().replace(/^error: /, '');
+            if (reason === 'Cannot identify a unique column heading.') return t('activity.sheetColumnNeeded');
+            if (reason === 'Cannot identify a unique grouping column heading.') return t('activity.sheetGroupNeeded');
+            return t('activity.sheetUnconfirmed');
+        }
         if (desktopArgs(step.detail).operation === 'compose_slide' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success ? 'activity.composedSlide' : 'activity.desktopStepsUnconfirmed');
