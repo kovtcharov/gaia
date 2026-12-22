@@ -1021,6 +1021,8 @@ const messages: Messages = {
     'activity.composedSlide': 'Folie in Impress erstellt und geprüft',
     'activity.addingSlide': 'Füge eine Folie in Impress ein',
     'activity.addedSlide': 'Folie in Impress eingefügt',
+    'activity.selectingFont': 'Schriftart in {app} auswählen',
+    'activity.selectedFont': 'Schriftart in {app} festgelegt',
     'activity.closingWelcome': 'Schließe das Willkommensfenster',
     'activity.closedWelcome': 'Willkommensfenster geschlossen',
     'activity.closingTemplatePicker': 'Schließe die Vorlagenauswahl in Impress',

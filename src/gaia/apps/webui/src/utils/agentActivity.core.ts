@@ -443,6 +443,14 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     if (control === 'OK' && (search || previous === 'activity.flightPreview')) return 'activity.flightApply';
 }
 
+// Keep option values and arbitrary control names out of the transcript.
+function fontSelectionApp(row: ActivityRow) {
+    const args = desktopArgs(row.detail);
+    if (args.operation !== 'select' || typeof args.value !== 'string' || !args.value
+        || typeof args.control !== 'string' || !/^Font(?: Name)?(?: :)? \[[0-9a-f]{12}\]$/i.test(args.control)) return;
+    return knownApp(args.app);
+}
+
 export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Translate = tEn) {
     const calls = rows.filter(r => r.type === 'tool' && r.tool === 'pc_app');
     const last = calls[calls.length - 1];
@@ -453,6 +461,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (urgent) return { label: toolRowText(last, t), urgent };
     if (!last.active && last.success && last.desktopObservation === 'unchanged_toggle')
         return { label: t('activity.desktopNoChange'), urgent };
+    const fontApp = last.active && fontSelectionApp(last);
+    if (fontApp) return { label: t('activity.selectingFont', { app: fontApp }), urgent };
     if (last.active && documentTabRead(desktopArgs(last.detail))) {
         const app = knownApp(desktopArgs(last.detail).app);
         return { label: t(documentTabPair(desktopArgs(last.detail)) ? 'activity.readingTabs' : 'activity.readingTab') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
@@ -1283,6 +1293,22 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
 
 /** Summarize desktop actions and their follow-up reads without exposing window text. */
 function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undefined {
+    const calls = rows.filter(row => row.type !== 'thinking' && !desktopSetup(row));
+    const selection = calls[calls.length - 1];
+    const fontApp = selection && fontSelectionApp(selection);
+    if (fontApp && calls.every((row, index) => {
+        if (row.tool !== 'pc_app' || row.active || !row.success || row.skipped || row.refused
+            || desktopUnconfirmed(row)) return false;
+        if (row === selection) return (row.count ?? 1) === 1;
+        const args = desktopArgs(row.detail);
+        if (index === 0 && args.operation === 'open') return knownApp(args.query) === fontApp;
+        if (args.operation !== 'controls' || typeof args.query !== 'string' || !/^font(?: name)?$/i.test(args.query)) return false;
+        // A lookup may name the suite. Only the final selection supplies
+        // the component name, and only a known app can be displayed.
+        return knownApp(args.app) === fontApp || (typeof args.app === 'string'
+            && fontApp.includes(' ') && args.app.toLowerCase() === fontApp.split(' ')[0].toLowerCase());
+    })) return t('activity.selectedFont', { app: fontApp });
+
     // Opening Slide and inspecting its commands are part of the same edit.
     if (rows.some(row => slideInsertion(row.detail))) {
         let added = false;

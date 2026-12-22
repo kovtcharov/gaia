@@ -1180,6 +1180,8 @@ const messages: Messages = {
     'activity.composedSlide': 'Slide criado e verificado no Impress',
     'activity.addingSlide': 'Adicionando um slide no Impress',
     'activity.addedSlide': 'Slide adicionado no Impress',
+    'activity.selectingFont': 'Selecionando uma fonte em {app}',
+    'activity.selectedFont': 'Fonte definida em {app}',
     'activity.closingWelcome': 'Fechando a janela de boas-vindas',
     'activity.closedWelcome': 'Janela de boas-vindas fechada',
     'activity.closingTemplatePicker': 'Fechando o seletor de modelos do Impress',
