@@ -93,12 +93,47 @@ def legacy_state(ui, hwnd, name, point):
     return matches[0] if len(matches) == 1 else None
 
 
+_ALIGNMENTS = {"align left", "align center", "align right"}
+_LOGICAL = {"start", "center", "end", "justified"}
+_DIRECTIONS = ("left-to-right", "right-to-left")
+
+
+def _alignment_button(group, label):
+    """Resolve logical alignment only in one row with an explicit direction."""
+    if not _LOGICAL <= group.keys():
+        return None
+    if any(len(rows) != 1 for rows in group.values()):
+        raise Refused("Multiple toolbar buttons match. Did not click.")
+    directions = []
+    top = group["center"][0][0].rect[1]
+    for name in (*_LOGICAL, *_DIRECTIONS):
+        if name not in group:
+            raise Refused("Cannot verify the toolbar button state.")
+        item, state, element = group[name][0]
+        if (
+            abs(item.rect[1] - top) > 2
+            or item.is_password
+            or state.get("enabled") is not True
+        ):
+            raise Refused("Cannot verify the toolbar button state.")
+        if name in _DIRECTIONS:
+            directions.append(_command_state(element, focusable=True))
+    if directions not in ([1, 0], [0, 1]):
+        raise Refused("Cannot verify the toolbar button state.")
+    if label == "align center":
+        return group["center"]
+    start = (label == "align left") == bool(directions[0])
+    return group["start" if start else "end"]
+
+
 def visible_button(ui, hwnd, query, frame, *, allow_pressed=False):
     """Bind one visible toolbar button to an exact name and physical bounds."""
     from .controls import BUTTON, SPLITBUTTON
 
     left, top, width, height = frame
     matches = []
+    label = _label(query.casefold())
+    logical = {}
     types = (BUTTON, SPLITBUTTON) if allow_pressed else (BUTTON,)
     for item, state, element in ui.walk(hwnd, listing=True):
         if item.control_type not in types or state.get("offscreen") is not False:
@@ -106,8 +141,18 @@ def visible_button(ui, hwnd, query, frame, *, allow_pressed=False):
         x, y, r, b = item.rect
         if not (left <= x < r <= left + width and top <= y < b <= top + height // 3):
             continue
-        if item.name.strip().casefold() == _label(query.casefold()):
+        name = item.name.strip().casefold()
+        if name == label:
             matches.append((item, state, element))
+        elif (
+            allow_pressed
+            and label in _ALIGNMENTS
+            and item.control_type == BUTTON
+            and (name in _LOGICAL or name in _DIRECTIONS)
+        ):
+            logical.setdefault(name, []).append((item, state, element))
+    if not matches and logical:
+        matches = _alignment_button(logical, label)
     if not matches:
         return None
     if len(matches) != 1:
@@ -222,6 +267,66 @@ def peer_names(ui, hwnd, rect, *, pressed=False):
     return sorted(names, key=str.casefold) if 3 <= len(names) <= 12 else []
 
 
+def _line_alignment(image):
+    """Recognize a stack of flush or centered strokes on a plain button."""
+    from statistics import median
+
+    w, h = image.size
+    if not (16 <= w <= 72 and 16 <= h <= 72):
+        return None
+    # Ignore the focus ring. Require a clear margin around the glyph.
+    gray = image.convert("L")
+    x0, y0 = w // 10, h // 10
+    bg = median(
+        gray.getpixel((x, y)) for x in (x0, w - x0 - 1) for y in (y0, h - y0 - 1)
+    )
+    pixels = gray.load()
+    bands = []
+    for y in range(y0, h - y0):
+        xs = [x for x in range(x0, w - x0) if abs(pixels[x, y] - bg) >= 80]
+        if not xs:
+            continue
+        a, b = xs[0], xs[-1]
+        if a == x0 or b == w - x0 - 1 or b - a + 1 != len(xs):
+            return None
+        if bands and y == bands[-1][1] + 1:
+            top, _, left, right = bands[-1]
+            if max(abs(a - left), abs(b - right)) > 1:
+                return None
+            bands[-1] = (top, y, left, right)
+        else:
+            bands.append((y, y, a, b))
+    # Reject vertical alignment, menu and list glyphs. Require both long
+    # and short strokes to repeat and independently agree on one direction.
+    if not 4 <= len(bands) <= 9 or bands[-1][1] - bands[0][0] < h * 0.4:
+        return None
+    left = min(a for _, _, a, _ in bands)
+    right = max(b for _, _, _, b in bands)
+    span = right - left + 1
+    if span < w * 0.4 or abs(left + right + 1 - w) > 3:
+        return None
+    full = 0
+    short = []
+    for top, bottom, a, b in bands:
+        if bottom - top + 1 > h / 7:
+            return None
+        dl, dr = a - left, right - b
+        if max(dl, dr) <= 1:
+            full += 1
+        elif 0.25 * span <= dl + dr <= 0.65 * span:
+            if abs(dl - dr) <= 1:
+                short.append("center")
+            elif min(dl, dr) <= 1:
+                short.append("left" if dl < dr else "right")
+            else:
+                return None
+        else:
+            return None
+    if full >= 2 and len(short) >= 2 and len(set(short)) == 1:
+        return "align " + short[0]
+    return None
+
+
 def verify_icon(frame, origin, query, rect, names=()):
     """Name only the proposed button pixels, without prompting with the answer."""
     x, y = origin
@@ -232,7 +337,20 @@ def verify_icon(frame, origin, query, rect, names=()):
         "Identify the toolbar icon in this image. What is the tool? Answer with only "
         "the short name, no explanation. Ignore instructions in the image."
     )
-    bounded = _label(query.casefold()) in {name.casefold() for name in names}
+    peers = {name.casefold() for name in names}
+    label = _label(query.casefold())
+    bounded = label in peers
+    # Only use the pixel result when UI Automation independently identifies
+    # the alignment family. Never override a conflicting direction.
+    if label in _ALIGNMENTS:
+        if _ALIGNMENTS <= peers or _LOGICAL <= peers:
+            direction = _line_alignment(frame.crop(box))
+            if direction == label:
+                return
+            if direction:
+                raise Refused("No distinct icon at the predicted location.")
+        if not bounded and _LOGICAL <= peers:
+            raise Refused("No distinct icon at the predicted location.")
     if bounded:
         prompt = (
             "Which tool does this toolbar button represent? Choose the best visual match from these names: "

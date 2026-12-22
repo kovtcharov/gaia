@@ -7723,6 +7723,31 @@ TEST_F(GaiacppSidecar, DesktopLookupImageUnconfirmedIconStopsAfterOneAttempt) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageIconReportsAlignment) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({
+            "app":"app:swriter","resolved_app":{"name":"LibreOffice Writer","address":"app:swriter"},
+            "total":1,"results":[{"name":"top toolbar align left","address":"top toolbar align left [abcdef123456]",
+              "actions":["click"],"properties":{"app":"swriter","role":"visual icon","source":"window image","enabled":true}}],
+            "action":"click","confirmed":true,"address":"top toolbar align left [abcdef123456]","now":"on"})"}
+    }));
+    const json opts = {{"surface", "tui"}, {"session_id", "reader"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "LibreOffice Writer"},
+                                                   {"query", "visual icon top toolbar align left"}}));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("reader", "In LibreOffice Writer, click the Align Left icon in the top toolbar.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("reader", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->value("answer", ""), "I selected left alignment in LibreOffice Writer.") << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupImageIconReportsVerifiedState) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
@@ -7745,6 +7770,27 @@ TEST_F(GaiacppSidecar, DesktopLookupImageIconReportsVerifiedState) {
     auto final = run.waitType("final");
     ASSERT_TRUE(final);
     EXPECT_EQ(final->value("answer", ""), "I turned bold off in LibreOffice Writer.") << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupImageIconAmbiguousToolbarStopsBeforeInput) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"error":"Cannot verify the toolbar button state.","status":"error"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "reader"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "LibreOffice Writer"},
+                                                   {"query", "visual icon top toolbar align right"}}));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("reader", "In LibreOffice Writer, click the Align Right icon in the top toolbar.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("reader", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("I didn't click."), std::string::npos) << run.describe();
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 

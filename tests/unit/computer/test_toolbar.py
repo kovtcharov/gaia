@@ -413,6 +413,104 @@ def test_msaa_command_state_ignores_focus_and_rejects_mixed(flags, expected):
     element.GetCurrentPropertyValue.assert_called_once_with(30096)
 
 
+@pytest.mark.parametrize("direction", ["left", "center", "right"])
+@pytest.mark.parametrize("scale", [1, 2])
+@pytest.mark.parametrize("dark", [True, False])
+def test_alignment_requires_agreement_between_pixels_and_peers(
+    monkeypatch, direction, scale, dark
+):
+    frame = Image.new("RGB", (400, 300), "black" if dark else "white")
+    color = "white" if dark else "black"
+    for i in range(6):
+        x = {"left": 6, "center": 10, "right": 14}[direction] if i % 2 else 6
+        y = 5 + i * 4
+        width = 12 if i % 2 else 20
+        frame.paste(color, tuple(v * scale for v in (x, y, x + width, y + 1)))
+    peers = ["Align Left", "Align Center", "Align Right"]
+    rect = (-40, 10, -40 + 32 * scale, 10 + 32 * scale)
+    read = Mock(return_value="unknown")
+    monkeypatch.setattr(toolbar.icons, "_read_image", read)
+    for peer in peers:
+        args = frame, (-40, 10), "top toolbar " + peer, rect
+        if peer.endswith(direction.title()):
+            toolbar.verify_icon(*args, peers)
+        else:
+            with pytest.raises(Refused, match="No distinct icon"):
+                toolbar.verify_icon(*args, peers)
+    read.assert_not_called()
+    with pytest.raises(Refused):
+        toolbar.verify_icon(*args, peers[:2])
+    read.assert_called_once()
+
+
+@pytest.mark.parametrize("case", ["solid", "gap", "only three", "mixed", "equal"])
+def test_ambiguous_strokes_require_visual_identification(monkeypatch, case):
+    frame = Image.new("RGB", (400, 300), "white")
+    for i in range(3 if case == "only three" else 6):
+        if case == "solid":
+            break
+        y = 5 + i * 4
+        short = i % 2 and case != "equal"
+        x = 14 if case == "mixed" and i == 1 else 6
+        frame.paste("black", (x, y, x + (12 if short else 20), y + 1))
+    if case == "gap":
+        frame.putpixel((13, 5), (255, 255, 255))
+    read = Mock(return_value="Align Right")
+    monkeypatch.setattr(toolbar.icons, "_read_image", read)
+    with pytest.raises(Refused, match="No distinct icon"):
+        toolbar.verify_icon(
+            frame,
+            (0, 0),
+            "top toolbar align left",
+            (0, 0, 32, 32),
+            ["Align Left", "Align Center", "Align Right"],
+        )
+    read.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "case", ["ltr", "rtl", "both", "neither", "missing", "moved", "disabled", "duplicate"]
+)
+def test_logical_alignment_tracks_live_direction(case):
+    ui = Mock()
+    rows = []
+    names = ["Start", "Center", "End", "Justified", "Left-To-Right", "Right-To-Left"]
+    for i, name in enumerate(names):
+        x, y = i * 34, 60 if case == "moved" and i == 5 else 15
+        item = controls.Identity(
+            name=name, rect=(x, y, x + 32, y + 32), control_type=controls.BUTTON
+        )
+        state = {"enabled": not (case == "disabled" and i == 4), "offscreen": False}
+        pressed = (i == 4 and case not in ("rtl", "neither")) or (
+            i == 5 and case in ("rtl", "both")
+        )
+        element = Mock()
+        element.GetCurrentPropertyValue.return_value = 0x100008 if pressed else 0x100000
+        rows.append((item, state, element))
+    if case == "missing":
+        rows.pop()
+    if case == "duplicate":
+        rows.append(rows[2])
+    ui.walk.return_value = rows
+
+    def button(direction):
+        return toolbar.visible_button(
+            ui,
+            1,
+            "top toolbar align " + direction,
+            (0, 0, 400, 300),
+            allow_pressed=True,
+        )
+
+    if case in ("ltr", "rtl"):
+        assert button("right")[2] == rows[2 if case == "ltr" else 0][0].rect
+        assert button("left")[2] == rows[0 if case == "ltr" else 2][0].rect
+        assert button("center")[2] == rows[1][0].rect
+    else:
+        with pytest.raises(Refused):
+            button("right")
+
+
 def test_peer_names_are_local_and_independent_of_target(monkeypatch):
     ui = Mock()
     rows = []

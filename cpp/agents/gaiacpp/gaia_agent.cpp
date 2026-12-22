@@ -7421,6 +7421,9 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             reason.find("Local vision returned HTTP ") == 0 ||
             reason.find("The local image reader ") == 0)
             return "I couldn't verify the target with local vision. I stopped without retrying.";
+        if (reason == "Multiple toolbar buttons match. Did not click." ||
+            reason == "Cannot verify the toolbar button state.")
+            return "I couldn't verify a single toolbar button. I didn't click.";
         if (reason == "The closer view did not confirm the icon. Did not click." ||
             reason == "No distinct icon at the predicted location." ||
             reason == "The icon location is too imprecise to click." ||
@@ -8016,6 +8019,11 @@ std::string GaiaAgent::completedToolAnswer() const {
                     label.find("top toolbar ") == 0 && label.size() > 12)
                     return "I opened the collapsed toolbar in " + target + " and selected the " +
                            label.substr(12) + " tool.";
+                if (result["now"] == "on" &&
+                    (label == "top toolbar align left" || label == "top toolbar align right" ||
+                     label == "top toolbar align center"))
+                    return "I selected " + std::string(label == "top toolbar align center" ? "center" :
+                        label == "top toolbar align left" ? "left" : "right") + " alignment in " + target + ".";
                 if (label.find("top toolbar ") == 0 && label.size() > 12 &&
                     (result["now"] == "on" || result["now"] == "off"))
                     return "I turned " + label.substr(12) + " " + result["now"].get<std::string>() +
