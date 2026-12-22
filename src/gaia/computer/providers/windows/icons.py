@@ -724,6 +724,172 @@ def tab_highlight_moved(before, after):
     return None
 
 
+def _tab_buttons(image):
+    """Find one narrow vertical panel with evenly spaced, isolated glyphs."""
+    from collections import Counter
+    from itertools import groupby
+
+    width, height = image.size
+    if width > 2048 or height > 4096:
+        return None
+    rgb = image.convert("RGB")
+    pixels = rgb.load()
+    gaps = Counter()
+    # Sample every third row to find repeated full-width gaps between tabs.
+    for y in range(0, height, 3):
+        left = 0
+        for color, group in groupby(pixels[x, y] for x in range(width)):
+            right = left + sum(1 for _ in group)
+            if 18 <= right - left <= 56:
+                gaps[left, right, color] += 1
+            left = right
+
+    candidates = []
+    for (left, right, base), count in gaps.most_common(12):
+        size = right - left
+        if count < size:
+            continue
+        runs = []
+        for y in range(height):
+            color = pixels[left + 3, y]
+            if pixels[right - 3, y] != color:
+                continue
+            ink = [
+                x
+                for x in range(left + 4, right - 3)
+                if max(abs(a - b) for a, b in zip(pixels[x, y], color)) >= 28
+            ]
+            if not ink:
+                continue
+            if not runs or y - runs[-1][-1][0] > 3:
+                runs.append([])
+            runs[-1].append((y, ink[0], ink[-1], color))
+        buttons = []
+        for run in runs:
+            t, b = run[0][0], run[-1][0] + 1
+            l = min(row[1] for row in run)
+            r = max(row[2] for row in run) + 1
+            if not (
+                size * 0.26 <= b - t <= size * 0.8
+                and size * 0.26 <= r - l <= size * 0.8
+            ):
+                continue
+            if abs(l + r - left - right) > size * 0.22:
+                continue
+            x, y = (l + r) // 2, (t + b) // 2
+            half = size // 2
+            if min(x, y, width - x, height - y) < half:
+                continue
+            buttons.append(
+                ((x - half, y - half, x + half, y + half), run[len(run) // 2][3])
+            )
+        if not 5 <= len(buttons) <= 20:
+            continue
+        if sum(color == base for _, color in buttons) < len(buttons) - 2:
+            continue
+        boxes = [rect for rect, _ in buttons]
+        if not all(
+            0.91 * size <= v[1] - u[1] <= 1.55 * size for u, v in zip(boxes, boxes[1:])
+        ):
+            continue
+        if boxes not in candidates:
+            candidates.append(boxes)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _tab_grid(image, buttons):
+    from inspect import signature
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    out = Image.new("RGB", (400, ((len(buttons) + 4) // 5) * 104), "#fff")
+    pen = ImageDraw.Draw(out)
+
+    scalable = "size" in signature(ImageFont.load_default).parameters
+    font = ImageFont.load_default(size=22) if scalable else ImageFont.load_default()
+    for i, rect in enumerate(buttons):
+        x, y = i % 5 * 80, i // 5 * 104
+        out.paste(image.crop(rect).resize((72, 72)), (x + 4, y + 4))
+        letter = chr(ord("A") + i)
+        if scalable:
+            pen.text((x + 40, y + 89), letter, font=font, fill="black", anchor="mm")
+        else:
+            label = Image.new("RGB", (8, 12), "white")
+            ImageDraw.Draw(label).text((1, 0), letter, font=font, fill="black")
+            out.paste(label.resize((16, 24)), (x + 32, y + 77))
+    return out
+
+
+def _tab_color(tile, color):
+    """Check a basic color against the glyph rather than its neutral background."""
+    from colorsys import rgb_to_hsv
+
+    hues = {
+        "red": 0,
+        "orange": 30,
+        "yellow": 60,
+        "green": 120,
+        "blue": 220,
+        "purple": 275,
+    }
+    if color not in hues:
+        return None
+    rgb = tile.convert("RGB")
+    matches = total = 0
+    for count, (r, g, b) in rgb.getcolors(rgb.width * rgb.height):
+        if max(r, g, b) - min(r, g, b) < 40:
+            continue
+        total += count
+        hue = rgb_to_hsv(r, g, b)[0] * 360
+        delta = abs((hue - hues[color] + 180) % 360 - 180)
+        if delta <= (40 if color == "green" else 13):
+            matches += count
+    return matches >= max(12, total * 0.85)
+
+
+def _tab_target(image, buttons, description):
+    gallery = _tab_grid(image, buttons)
+    reply = _read_image(
+        gallery,
+        f"Which single icon shows a {description}? Return the letter printed directly below it. Reply X if absent or ambiguous. One letter only.",
+        box=False,
+    )
+    if not isinstance(reply, str) or not re.fullmatch("[A-T]", reply.strip()):
+        return None
+    index = ord(reply.strip()) - ord("A")
+    if index >= len(buttons):
+        return None
+    button = buttons[index]
+    _reject_duplicate(image, button)
+    tile = image.crop(button)
+    name = _read_image(
+        tile.resize((224, 224)),
+        "Describe the symbol in this toolbar button. Give only its color and shape in 2 to 5 words.",
+        box=False,
+    )
+    # The second prompt does not reveal the requested symbol. Do not
+    # turn a gallery guess into a click when the crop disagrees.
+    if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z -]{1,64}", name.strip()):
+        return None
+    words = name.casefold().split()
+    target = description.casefold().split()
+    if (
+        not target
+        or len(words) > 6
+        or any(w in words for w in ("no", "not", "or", "without"))
+    ):
+        return None
+    if len(target) > 1:
+        matches = _tab_color(tile, target[0])
+        if matches is False:
+            return None
+        if matches:
+            target = target[1:]
+    if not any(words[i : i + len(target)] == target for i in (0, 1)):
+        return None
+    return button
+
+
 def locate(image, origin, description):
     sidebar = description.casefold().startswith(("left sidebar ", "right sidebar "))
     right = description.casefold().startswith("right sidebar ")
@@ -742,6 +908,13 @@ def locate(image, origin, description):
                 raise NeedsTooltip(
                     (l + origin[0], t + origin[1], r + origin[0], b + origin[1])
                 ) from pending
+            if button is None:
+                return None
+            l, t, r, b = button
+            return l + origin[0], t + origin[1], r + origin[0], b + origin[1]
+        buttons = _tab_buttons(region)
+        if buttons:
+            button = _tab_target(region, buttons, description)
             if button is None:
                 return None
             l, t, r, b = button
