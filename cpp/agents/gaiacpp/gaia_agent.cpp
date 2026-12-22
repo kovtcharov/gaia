@@ -1167,7 +1167,13 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
     std::smatch next;
     const bool switching = request.size() <= 100 && std::regex_match(request, next, switchFilter) &&
                            !filterText(next.str(1)).empty();
-    if (!switching && !tied && !replaceKey && !replaceGroup && !total && !changeBlank) return {};
+    static const std::regex recordFields(
+        R"(^(?:and |now )?(?:what are|what is|what's|show me|tell me) (?:the )?([a-z][a-z0-9_]*(?:(?:, |,? and )[a-z][a-z0-9_]*){0,3}) (?:for|on|in) (?:that|this|the same) (?:record|row|entry)[.?!]?$)",
+        std::regex::icase);
+    std::smatch columns;
+    const bool sameRecord = std::regex_match(request, columns, recordFields);
+    if (!switching && !tied && !replaceKey && !replaceGroup && !total && !changeBlank && !sameRecord) return {};
+    std::string recordKey;
     std::string filterState, filterField;
     static const std::regex nextTie(R"(\bnext tied\b)", std::regex::icase);
     std::string latestTie, expectedTie;
@@ -1189,6 +1195,28 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
             // before the verified call. Still require the original request.
             if (it->content == "[Check before finishing] Call pc_app go_to_row once.") continue;
             const auto text = priorSheetRequest(it->content);
+            if (sameRecord) {
+                // Re-find the identifier in the live workbook even if the
+                // row moved. Never derive it from the assistant's prose.
+                if (!page.at("statistic").is_null() || !page.at("key").is_string() ||
+                    page.at("key") == "" || page.at("key").get_ref<const std::string&>().size() > 32 ||
+                    (!recordKey.empty() && page.at("key") != recordKey)) return {};
+                recordKey = page.at("key").get<std::string>();
+                if (text.size() <= 100 && std::regex_match(text, recordFields)) {
+                    paired = false;
+                    result = nullptr;
+                    continue;
+                }
+                const auto prior = sheetRow(text);
+                if (!prior.statistic.empty() || prior.key != recordKey || !prior.number.empty()) return {};
+                const auto heading = prior.fields.substr(0, prior.fields.find(','));
+                const auto query = "In " + prior.app + ", find " + heading + " " + prior.key +
+                                   " in " + prior.title + ". Show me " + columns.str(1);
+                const auto bound = sheetRow(query);
+                if (bound.title != prior.title || bound.app != prior.app || bound.key != recordKey ||
+                    bound.fields != heading + ", " + columns.str(1) || !bound.statistic.empty()) return {};
+                return query;
+            }
             if (switching) {
                 // Walk only consecutive verified filters back to a literal workbook.
                 // The worker also checks the latest view against the live sheet.

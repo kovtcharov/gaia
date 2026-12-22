@@ -222,7 +222,17 @@ def test_substring_match_never_moves_focus():
 
 
 @pytest.mark.parametrize(
-    "case", ["ok", "duplicate", "ambiguous", "changed", "blank", "multiline", "missing"]
+    "case",
+    [
+        "ok",
+        "duplicate",
+        "ambiguous",
+        "changed",
+        "blank",
+        "empty",
+        "multiline",
+        "missing",
+    ],
 )
 def test_named_fields_follow_verified_key(monkeypatch, case):
     labels = {"A": "Status", "B": "Case_ID", "C": "Team"}
@@ -235,6 +245,8 @@ def test_named_fields_follow_verified_key(monkeypatch, case):
         values["B"] = "12"
     if case == "blank":
         values["C"] = None
+    if case == "empty":
+        values["C"] = ""
     if case == "multiline":
         values["C"] = "East\nWest"
     rows = ["59", "60"] if case == "duplicate" else ["59"]
@@ -245,6 +257,11 @@ def test_named_fields_follow_verified_key(monkeypatch, case):
     monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
     monkeypatch.setattr(summary, "_table_rows", read)
     args = (None, None, "case_id, team and status", "0012")
+    if case in {"blank", "empty"}:
+        assert summary.lookup_fields(*args) == (
+            "Row 59 \u2014 Case_ID 0012, Team is blank, Status Open."
+        )
+        return
     if case != "ok":
         with pytest.raises(ComputerError):
             summary.lookup_fields(*args)
