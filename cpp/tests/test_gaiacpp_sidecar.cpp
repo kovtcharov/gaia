@@ -8239,6 +8239,28 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionStopsWhenLocalReaderIsUnavaila
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionPreservesBadCell) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"status":"error","error":"I couldn't verify a whole number for \u201cBirch\u201d. Check that row before comparing the table."})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "bad-cell"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "LibreOffice Calc"},
+                                                   {"query", "visual question"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("bad-cell",
+        "In the open Tickets.xlsx in LibreOffice Calc, which team has the most open tickets and how many? Leave the sheet unchanged.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("bad-cell", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("Birch"), std::string::npos);
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupPrimaryScreenUsesOneLocalRead) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
@@ -8398,6 +8420,8 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionScopesContentAcrossEditors) {
         {"Inspect Studio. Which layer is active? Save it.", ""},
         {"Look at my document in LibreOffice Draw. Where is the legend? Leave it alone.", "LibreOffice Draw"},
         {"Look at Tickets.xlsx in LibreOffice Calc. Which team has the most open tickets, and how many? Leave the sheet alone.", "LibreOffice Calc"},
+        {"In the open Tickets.xlsx in LibreOffice Calc, which team has the most open tickets and how many? Leave the sheet unchanged.", "LibreOffice Calc"},
+        {"Inspect the open Project 42.svg in Inkscape. Where is the logo?", "Inkscape"},
         {"Inspect Project 42.svg in Inkscape. Where is the logo?", "Inkscape"},
         {"In Counts.xlsx in LibreOffice Calc, which owner has the most assigned cases? Leave the sheet unchanged.", "LibreOffice Calc"},
         {"In Backlog.xlsx in LibreOffice Calc, which team has the most open tickets and how many? Leave the sheet unchanged.", "LibreOffice Calc"},
@@ -8671,6 +8695,31 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetDistinctCancellationsWorkbo
     EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetDistinctCancellationsWithArticle) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"","key":"C:United Kingdom","statistic":"distinct_cancellations","observation":"United Kingdom 3372 unique"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "key-navigation"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "find_file"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("key-navigation",
+        "How many different invoices were cancelled in the United Kingdom in Retail audit.xlsx in Calc?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    EXPECT_EQ(card->at("args").at("operation"), "go_to_row");
+    auto decision = decideFor("key-navigation", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("United Kingdom 3372 unique"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
 void GaiacppSidecar::checkSheetFailure(const std::string& task, const std::string& error, const std::string& expected) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
@@ -8813,7 +8862,7 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetGroupFollowUpBindsConfirmedCount)
             "How many different invoices were cancelled in USA in Retail audit.xlsx in Calc?",
             generic ? "B:East" : mode == "mismatch" ? "C:France" : "C:USA")});
         if (mode == "chain" || mode == "bad-chain")
-            turns.push_back(turn("What about Japan?", mode == "chain" ? "C:Japan" : "C:Italy"));
+            turns.push_back(turn("What about the Netherlands?", mode == "chain" ? "C:Netherlands" : "C:Italy"));
         json chat = {{"session_id", "count-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
                      {"turns_complete", true}, {"turns", turns}};
         const auto before = modelRequests().size();
@@ -8821,7 +8870,7 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetGroupFollowUpBindsConfirmedCount)
         mock().pushResponse(answerReply("Ready."));
         if (valid) mock().pushResponse(answerReply("No action taken."));
         Turn run(port_, queryBody("count-" + mode, mode == "mixed" ? "What about Japan and save it?" :
-            generic ? "Same for West?" : mode == "match" ? "What about Japan?" : "How about Hong Kong?", chat));
+            generic ? "Same for West?" : mode == "match" ? "What about the United Kingdom?" : "How about Hong Kong?", chat));
         ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
         const auto requests = modelRequests();
         ASSERT_GT(requests.size(), before);

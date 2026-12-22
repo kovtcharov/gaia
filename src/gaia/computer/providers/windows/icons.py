@@ -402,6 +402,50 @@ def _column(image, right=False):
     return candidates[0] if len(candidates) == 1 else None
 
 
+class NeedsTooltip(ComputerError):
+    """A proposed sidebar row, usable only after an independent hover check."""
+
+    def __init__(self, rect):
+        super().__init__("No distinct icon at the predicted location.")
+        self.rect = rect
+
+
+def tooltip_heading(image, origin, rect, name):
+    """Read a short first line beside the proposed button, never the body."""
+    from .visual import _lines
+
+    right = name.startswith("right sidebar ")
+    word = name.split()[-1].casefold()
+    l, t, r, b = rect
+    edge = (l if right else r) - origin[0]
+    x = max(0, edge - 340) if right else edge
+    y = max(0, t - origin[1] - 16)
+    crop = image.crop(
+        (
+            x,
+            y,
+            edge if right else min(image.width, edge + 340),
+            min(image.height, b - origin[1] + 26),
+        )
+    )
+    if min(crop.size) < 12:
+        return None
+    lines, (width, height) = _lines(crop)
+    rows = [row for row in lines if row]
+    if not rows:
+        return None
+    first = min(rows, key=lambda row: min(box.y for _, box in row))
+    if len(first) != 1 or first[0][0].casefold() != word:
+        return None
+    box = first[0][1]
+    px = round(box.x * crop.width / width)
+    py = round(box.y * crop.height / height)
+    gap = crop.width - round((box.x + box.width) * crop.width / width) if right else px
+    if not (0 <= gap <= 48 and 0 <= py <= b - t + 16):
+        return None
+    return px, py
+
+
 def _column_target(image, column, description):
     buttons = column[0]
     width = max(r - l for l, t, r, b in buttons)
@@ -444,7 +488,8 @@ def _column_target(image, column, description):
         not isinstance(answer, str)
         or answer.strip().casefold() != description.casefold()
     ):
-        raise ComputerError("No distinct icon at the predicted location.")
+        _reject_duplicate(image, button)
+        raise NeedsTooltip(button)
     _reject_duplicate(image, button)
     return button
 
@@ -491,7 +536,13 @@ def locate(image, origin, description):
     if sidebar and description.isalpha() and region.width >= 112:
         column = _column(region, right)
         if column:
-            button = _column_target(region, column, description)
+            try:
+                button = _column_target(region, column, description)
+            except NeedsTooltip as pending:
+                l, t, r, b = pending.rect
+                raise NeedsTooltip(
+                    (l + origin[0], t + origin[1], r + origin[0], b + origin[1])
+                ) from pending
             if button is None:
                 return None
             l, t, r, b = button

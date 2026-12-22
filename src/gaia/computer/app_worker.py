@@ -1558,7 +1558,13 @@ class AppSession:
                         request.get("_toolbar") is True
                         and not managed
                         and not offset
-                        and query.startswith("visual icon top toolbar ")
+                        and query.startswith(
+                            (
+                                "visual icon top toolbar ",
+                                "visual icon left sidebar ",
+                                "visual icon right sidebar ",
+                            )
+                        )
                     )
                     menu_root = (
                         request.get("_menu_root") is True
