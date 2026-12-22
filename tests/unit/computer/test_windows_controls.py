@@ -4239,6 +4239,8 @@ def test_visual_menu_disambiguates_only_owned_winui_popup(monkeypatch, case):
     provider, _, _ = _window_ocr(monkeypatch)
     win = provider._win
     win.pids[12] = 6 if case == "foreign" else 5
+    # This fixture represents an actual menu, not a passive tooltip.
+    monkeypatch.setattr(provider, "_tooltip_only", lambda hwnd: False)
     popup = "Microsoft.UI.Content.PopupWindowSiteBridge"
     win.classes[12] = "Dialog" if case == "dialog" else popup
     win.owner = lambda hwnd: 0 if case == "orphan" else 10
@@ -4304,6 +4306,54 @@ def test_winui_menu_items_need_matching_runtime_identity_and_state(monkeypatch, 
     rows = provider.find("control", "app Replace")
     handles = [c.parse_control_address(r.address)[0] for r in rows]
     assert handles == ([10] if case == "same" else [12, 10])
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "tooltip",
+        "menu",
+        "dialog",
+        "picker",
+        "oversize",
+        "orphan",
+        "foreign",
+        "background",
+    ],
+)
+def test_visual_winui_tooltip_needs_a_single_foreground_owner(monkeypatch, case):
+    from unittest.mock import Mock
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    win = provider._win
+    win.pids[12] = 6 if case == "foreign" else 5
+    win.classes[12] = c.WINUI_POPUP
+    win.top_windows = lambda: [12, 10]
+    win.owner = lambda hwnd: 0 if case == "orphan" else 10
+    win.foreground = lambda: 12 if case == "background" else 10
+    monkeypatch.setattr(provider, "_window_app", lambda hwnd: "app")
+
+    ui = Mock()
+    ui.walk.return_value = []
+    provider._com = lambda fn: fn(ui)
+    types = [50033, 50032, 50022, 50020]
+    if case == "menu":
+        types.append(50011)
+    if case == "dialog":
+        types.remove(50022)
+    if case == "picker":
+        types.append(50000)
+    if case == "oversize":
+        types.extend([50020] * 12)
+    items = ui.auto.ElementFromHandle.return_value.FindAll.return_value
+    items.Length = len(types)
+    items.GetElement.side_effect = lambda i: Mock(CurrentControlType=types[i])
+    if case == "tooltip":
+        assert provider.find("control", "app visual label timer")[0].name == "Timer"
+        ui.auto.ElementFromHandle.assert_called_once_with(12)
+    else:
+        with pytest.raises(ComputerError, match="single window"):
+            provider.find("control", "app visual label timer")
 
 
 def test_visual_lookup_ignores_only_xaml_popup_beside_foreground_frame(monkeypatch):
