@@ -119,6 +119,7 @@ func notepadMenuName(label string) string {
 }
 
 var desktopVisual = regexp.MustCompile(`(?i)^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview|question)(?:\s|$)`)
+var desktopIconRegion = regexp.MustCompile(`^visual icon (top toolbar|bottom toolbar|bottom status bar|left sidebar|right sidebar) [a-z0-9][a-z0-9 -]{0,39}$`)
 var desktopRef = regexp.MustCompile(` \[[0-9a-f]{12}\]$`)
 var desktopRoute = regexp.MustCompile(`^(Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))( > (Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))){1,3}$`)
 var desktopFare = regexp.MustCompile(`^[$€£][0-9,]+, (?:[a-z]+ price, )?[A-Z][a-z]{2} [0-9]{1,2} to [A-Z][a-z]{2} [0-9]{1,2}$`)
@@ -336,6 +337,10 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Derived = "Check the target and click if needed"
 			if app != "" {
 				info.Derived = "Check " + app + " and click if needed"
+				// Never echo the free-form icon description in the activity line.
+				if m := desktopIconRegion.FindStringSubmatch(argValue(args, "query")); m != nil {
+					info.Derived = "Check " + app + " · " + strings.ToUpper(m[1][:1]) + m[1][1:]
+				}
 				// Only fixed navigation labels can appear in the summary.
 				if app == "Clock" {
 					switch tab := argValue(args, "query"); tab {
