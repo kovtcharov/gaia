@@ -15,16 +15,31 @@ def _handle(frame):
     )
 
 
-def _frame(desktop, hwnd):
+def _frame(desktop, hwnd, *, probe=False):
     frames = desktop.getFrames()
     matches = []
     for i in range(frames.getCount()):
         frame = frames.getByIndex(i)
         if _handle(frame) == hwnd:
             matches.append(frame)
+    if probe and not matches:
+        return None
     if len(matches) != 1:
         raise Refused("Calc automation cannot identify this workbook window.")
     return matches[0]
+
+
+def exposes_window(provider, hwnd):
+    """Separate Calc profiles may be absent from the registered UNO desktop."""
+    from comtypes.client import CreateObject
+
+    def probe(ui):
+        ui.cancel.check()
+        manager = CreateObject("com.sun.star.ServiceManager", dynamic=True)
+        desktop = manager.createInstance("com.sun.star.frame.Desktop")
+        return _frame(desktop, hwnd, probe=True) is not None
+
+    return provider._com(probe)
 
 
 def _last_row(tab):

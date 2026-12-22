@@ -12,6 +12,26 @@ from gaia.computer.providers.windows import calc_bulk as bulk
 from gaia.computer.providers.windows import sheet_summary as summary
 
 
+@pytest.mark.parametrize("exposed", [False, True])
+def test_grouped_query_uses_direct_scan_only_for_bound_window(monkeypatch, exposed):
+    provider = Mock()
+    provider._com.side_effect = lambda fn: fn(None)
+    info = SimpleNamespace(hwnd=42)
+    monkeypatch.setattr(summary.sheet, "_jump", Mock(return_value="header"))
+    monkeypatch.setattr(summary, "_row", Mock(return_value={"C": "State", "D": "Team"}))
+    monkeypatch.setattr(summary, "_calc_table", Mock(return_value="Sheet1"))
+    probe = Mock(return_value=exposed)
+    monkeypatch.setattr(bulk, "exposes_window", probe)
+    find = Mock(return_value=("C", ["7"], "Sheet1"))
+    monkeypatch.setattr(summary.sheet, "_find_rows", find)
+    result = summary._matching_fields(
+        provider, info, ["state", "team"], "Active", bulk=True
+    )
+    probe.assert_called_once_with(provider, 42)
+    assert result[2:] == (None if exposed else ["7"], "Sheet1")
+    assert find.call_count == int(not exposed)
+
+
 def frame(handle):
     window = Mock()
     window.getWindowHandle.return_value = handle
@@ -29,6 +49,11 @@ def test_frame_requires_exact_unique_handle(handles):
     frames.getCount.return_value = len(handles)
     items = [frame(Decimal(h)) for h in handles]
     frames.getByIndex.side_effect = items.__getitem__
+    if handles == [5]:
+        assert bulk._frame(desktop, 6, probe=True) is None
+    if handles == [6, 6]:
+        with pytest.raises(Refused):
+            bulk._frame(desktop, 6, probe=True)
     if handles == [-1]:
         assert bulk._frame(desktop, 0xFFFFFFFF) is items[0]
     elif handles == [5, 6]:
