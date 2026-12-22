@@ -883,7 +883,9 @@ std::string exactDropdown(const json& page, const std::string& field) {
             row.at("properties").value("role", "") != "combo box") continue;
         auto label = detail::trim(row.value("name", ""));
         if (!label.empty() && label.back() == ':') label.pop_back();
-        if (detail::lowerAscii(detail::trim(label)) != detail::lowerAscii(field)) continue;
+        const auto actual = detail::lowerAscii(detail::trim(label));
+        const auto expected = detail::lowerAscii(field);
+        if (actual != expected && !(actual == "font name" && expected == "font")) continue;
         if (!found.empty() || !row.contains("actions") || !row.at("actions").is_array() ||
             std::find(row.at("actions").begin(), row.at("actions").end(), "select") == row.at("actions").end() ||
             row.value("address", "").empty()) return {};
@@ -6824,6 +6826,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     const auto& error = result.at("error");
     if (error == "Argument validation failed: No unique matching dropdown." && namedDropdownRequest(turnRequest()))
         return "I couldn't identify a single matching dropdown. I left the selection unchanged.";
+    if (error == "No unique visible option in this dropdown." && namedDropdownRequest(turnRequest()))
+        return "I couldn't see one exact match in the dropdown. I left the selection unchanged.";
     if (error == "No unique exact option in this dropdown." && namedDropdownRequest(turnRequest()))
         return "I couldn't find one exact match for that option. I left the selection unchanged.";
     // Preserve the worker's diagnosis before a retry hits the one-read limit.

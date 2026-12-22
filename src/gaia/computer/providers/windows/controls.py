@@ -390,8 +390,10 @@ class Identity:
             actions.insert(len(actions) - int(self.focusable), "click")
         if (
             self.control_type == COMBOBOX
-            and self.class_name == "ComboBox"
-            and {VALUE, EXPAND} <= self.patterns
+            and (
+                (self.class_name == "ComboBox" and {VALUE, EXPAND} <= self.patterns)
+                or (not self.class_name and self.patterns == {VALUE, INVOKE})
+            )
             and not self.read_only
             and not self.is_password
             and not looks_secret(self.name, self.automation_id)
@@ -1705,6 +1707,7 @@ class _Win32:
         activate_edit: Optional[Tuple[int, int]] = None,
         activate_toggle: Optional[Tuple[int, int]] = None,
         context_menu: bool = False,
+        owned_list: Optional[int] = None,
     ) -> Optional[int]:
         """Click the foreground target or activate a verified exposed control.
 
@@ -1775,16 +1778,25 @@ class _Win32:
                 for key in (2, 4, 16, 17, 18, 91, 92)
             ):
                 raise Refused("A button or modifier is held. Did not click.")
+        elif owned_list:
+            if (
+                under_root != owned_list
+                or front_root != hwnd
+                or not under_root
+                or self.owner(under_root) != hwnd
+                or self.pid(under_root) != self.pid(hwnd)
+            ):
+                raise Refused("The dropdown list is covered or lost focus.")
         elif not click_target_ok(hwnd, under_root, front_root):
             raise ComputerError(
                 "Did not click: another window is in front of the control or has "
                 "taken the focus. Call pc_find again once it is gone."
             )
-        if context_menu and any(
+        if (context_menu or owned_list) and any(
             user32.GetAsyncKeyState(k) & 0x8000 for k in (2, 4, 16, 17, 18, 91, 92)
         ):
             raise Refused(
-                "Release the mouse buttons and modifiers before opening a menu."
+                "Release the mouse buttons and modifiers before using the menu."
             )
         if user32.GetAsyncKeyState(1) & 0x8000:
             raise Refused("The left mouse button is held. Did not click.")
@@ -5028,6 +5040,10 @@ class ControlProvider(Provider):
                     )
         if guard and self.win.foreground() == hwnd:
             self._outline.mark(hwnd, acting=True)
+        if action == "select" and text and not ident.class_name:
+            from . import dropdown
+
+            return dropdown.select(self, hwnd, gen, n, ident, text, expected, guard)
         if action == "scroll":
             from . import scroll
 
