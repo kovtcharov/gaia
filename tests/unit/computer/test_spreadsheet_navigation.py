@@ -23,6 +23,102 @@ def test_no_untrusted_keys(row):
     provider.focus_window.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "case", ["behind", "front", "foreign", "duplicate", "changed", "input", "denied"]
+)
+def test_find_all_activates_only_new_owned_results(monkeypatch, case):
+    monkeypatch.setattr(sheet.time, "sleep", lambda _: None)
+    provider = Mock()
+    info = SimpleNamespace(hwnd=10, pid=3, app="calc")
+    provider._target_now.return_value = None if case == "changed" else info
+    win = provider.win
+    win.top_windows.return_value = [20, 21] if case == "duplicate" else [20]
+    win.user32.GetWindow.return_value = 10
+    win.class_name.return_value = "SALSUBFRAME"
+    provider._window_info.return_value.title = "Search Results"
+    win.foreground.return_value = {"front": 20, "foreign": 30}.get(case, 10)
+    if case == "input":
+        provider.input_guard.check_since.side_effect = Refused("input")
+
+    def focus(hwnd, check, *, native_only):
+        assert hwnd == 20 and native_only
+        check()
+        if case == "denied":
+            return False
+        win.foreground.return_value = hwnd
+        return True
+
+    provider.focus_window.side_effect = focus
+    if case in ("behind", "front"):
+        assert sheet._await_results(provider, info, 123) == 20
+    else:
+        with pytest.raises(Refused):
+            sheet._await_results(provider, info, 123)
+    assert provider.focus_window.call_count == int(case in ("behind", "denied"))
+    provider.input_guard.check_since.assert_called_with(123)
+
+
+def test_find_all_waits_for_focused_dialog_to_become_visible(monkeypatch):
+    monkeypatch.setattr(sheet.time, "sleep", lambda _: None)
+    provider = Mock()
+    info = SimpleNamespace(hwnd=10, pid=3, app="calc")
+    provider._target_now.return_value = info
+    win = provider.win
+    win.foreground.return_value = 20
+    win.user32.GetWindow.return_value = 10
+    win.pid.return_value = 3
+    win.class_name.return_value = "SALSUBFRAME"
+    win.top_windows.side_effect = [[], [20]]
+    provider._window_info.return_value.title = "Search Results"
+    assert sheet._await_results(provider, info, 123) == 20
+    provider.focus_window.assert_not_called()
+    assert win.top_windows.call_count == 2
+
+
+def test_find_all_accepts_focus_transfer_during_enumeration(monkeypatch):
+    monkeypatch.setattr(sheet.time, "sleep", lambda _: None)
+    monkeypatch.setattr(sheet, "_dialogs", Mock(return_value=[20]))
+    provider = Mock()
+    info = SimpleNamespace(hwnd=10, pid=3, app="calc")
+    provider._target_now.return_value = info
+    provider.win.foreground.side_effect = [10, 20, 20]
+    assert sheet._await_results(provider, info, 123) == 20
+    provider.focus_window.assert_not_called()
+
+
+def test_find_all_never_reuses_a_preexisting_dialog(monkeypatch):
+    provider = Mock()
+    provider.input_guard.checkpoint.return_value = (1, Mock())
+    monkeypatch.setattr(sheet, "_dialogs", Mock(return_value=[20]))
+    with pytest.raises(Refused, match="Close existing"):
+        sheet._find_rows(provider, SimpleNamespace(hwnd=10), "test")
+    provider.focus_window.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "key", ["In Progress", "Leading ", " two", "x" * 33, "=1+2", "A\nB", "A|B"]
+)
+def test_grouped_filter_accepts_only_bounded_literal_text(monkeypatch, key):
+    provider = Mock()
+    provider._target_now.return_value = SimpleNamespace(
+        hwnd=10, class_name="SALFRAME", title="Data.xlsx - LibreOffice Calc"
+    )
+    count = Mock(return_value="verified")
+    monkeypatch.setattr(summary, "most_rows", count)
+    args = (provider, "scalc", "", "team,state", "Data.xlsx", key)
+    if key == "In Progress":
+        assert sheet.navigate(*args, "most_rows") == "verified"
+        count.assert_called_once_with(
+            provider, provider._target_now.return_value, "team,state", key
+        )
+        with pytest.raises(Refused):
+            sheet.navigate(*args, "sum")
+    else:
+        with pytest.raises(Refused):
+            sheet.navigate(*args, "most_rows")
+        provider.focus_window.assert_not_called()
+
+
 def test_substring_match_never_moves_focus():
     provider = Mock()
     provider._target_now.return_value = SimpleNamespace(
