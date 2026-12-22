@@ -124,6 +124,14 @@ it('shows the Settings search without copying private search terms into activity
     expect(transcriptSummary([{ ...row, success: false }])).not.toContain('Checked');
 });
 
+it('describes a menu sequence without displaying raw user or model captions', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'navigate', query: 'Blender Add > Private > Torus' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Blender · 3 menu steps');
+    expect(transcriptSummary([row])).toBe('Verified 3 menu steps in Blender');
+    expect(transcriptSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
+    expect(transcriptSummary([{ ...row, detail: row.detail.replace('Blender', 'Secret') }])).not.toContain('Secret');
+});
+
 it('shows only recognized navigation steps and keeps unverified routes out of the success label', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'navigate', query: 'Slack Files > Claude Chats' }) };
     const route = 'Slack · Files → Claude · Chats';

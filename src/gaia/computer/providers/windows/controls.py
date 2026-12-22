@@ -288,6 +288,8 @@ class Identity:
     visual_selected: bool = False
     label_evidence: tuple = field(default=(), repr=False, compare=False)
     visual_toggle: Optional[int] = None
+    # A negative checkbox probe is reusable only on this exact label gutter.
+    visual_gutter: Optional[int] = field(default=None, repr=False, compare=False)
     pixel_checkbox: tuple[int, ...] = ()
     radio_group: tuple = ()
     # OCR supplies the point. The menu peer supplies a checkable state.
@@ -3557,7 +3559,15 @@ class ControlProvider(Provider):
         return (), None
 
     def _visual_match(
-        self, info, query, *, icon=False, menu=False, ui=None, hit_test=False
+        self,
+        info,
+        query,
+        *,
+        icon=False,
+        menu=False,
+        ui=None,
+        hit_test=False,
+        prior_gutter=None,
     ):
         from gaia.computer.providers.windows import visual
 
@@ -3773,6 +3783,7 @@ class ControlProvider(Provider):
                 peer = corroborate(ui) if ui is not None else self._com(corroborate)
             check_owner()
         toggle = None
+        gutter = None
         if found.radio_group:
             already_selected = bool(dict(found.radio_group)[found.text][-1])
         if not (settings or chromium or bullet or peer or found.radio_group):
@@ -3785,20 +3796,30 @@ class ControlProvider(Provider):
                 strip = frame.crop((max(0, x - 2 * height), y, x, y + height))
                 low, high = strip.convert("L").getextrema()
                 if high - low >= 40:
+                    # A native tree walk can take hundreds of milliseconds in
+                    # a custom canvas. Reuse only a negative discovery result
+                    # for preliminary reads and while re-aiming a click
+                    # with an explicit visual outcome. Toggle actions still
+                    # recheck the live native state before sending input.
+                    gutter = hash((strip.size, strip.tobytes()))
 
                     def checkbox(reader):
                         return self._visual_checkbox(
                             reader, info.hwnd, found.text, found.rect
                         )
 
-                    peer, toggle = (
-                        checkbox(ui) if ui is not None else self._com(checkbox)
-                    )
-                    check_owner()
+                    if prior_gutter != gutter:
+                        peer, toggle = (
+                            checkbox(ui) if ui is not None else self._com(checkbox)
+                        )
+                        if peer:
+                            gutter = None
+                        check_owner()
         return Identity(
             name=found.text,
             visual_peer=peer,
             visual_toggle=toggle,
+            visual_gutter=gutter,
             radio_group=found.radio_group,
             pixel_checkbox=(
                 visual.checkbox_pixels(frame, origin, found) or ()
@@ -4470,6 +4491,11 @@ class ControlProvider(Provider):
                     menu=ident.menu_open is not None,
                     ui=ui,
                     hit_test=hit_test,
+                    prior_gutter=(
+                        ident.visual_gutter
+                        if not hit_test or self.expected_visual_label
+                        else None
+                    ),
                 )
                 check_owner()
                 after = self.win.window_frame(hwnd)

@@ -1158,6 +1158,8 @@ const messages: Messages = {
     'activity.readingTab': 'Lendo a aba selecionada',
     'activity.readTab': 'Aba selecionada lida',
     'activity.checkingSheet': 'Verificando linhas da planilha no Calc',
+    'activity.menuChoosing': 'Navegando pelos menus do {app} · {count} etapas',
+    'activity.menuChosen': '{count} etapas verificadas nos menus do {app}',
     'activity.checkedSheet': 'Linhas da planilha verificadas no Calc',
     'activity.sheetUnconfirmed': 'Não foi possível confirmar a linha da planilha',
     'activity.composeSlide': 'Adicionar slide com título e texto no Impress',

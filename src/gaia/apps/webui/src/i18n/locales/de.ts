@@ -999,6 +999,8 @@ const messages: Messages = {
     'activity.readingTab': 'Ausgewählter Tab wird gelesen',
     'activity.readTab': 'Ausgewählter Tab gelesen',
     'activity.checkingSheet': 'Zeilen in Calc werden geprüft',
+    'activity.menuChoosing': 'Menüauswahl in {app} · {count} Schritte',
+    'activity.menuChosen': '{count} Menüschritte in {app} überprüft',
     'activity.checkedSheet': 'Zeilen in Calc geprüft',
     'activity.sheetUnconfirmed': 'Tabellenzeile konnte nicht bestätigt werden',
     'activity.composeSlide': 'Folie mit Titel und Text in Impress einfügen',

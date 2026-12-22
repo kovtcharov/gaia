@@ -406,3 +406,58 @@ def test_menu_zoom_maps_the_label_back_to_the_original_window(monkeypatch, case)
             visual._zoom_menu_column(image, (-200, 50), hit)
     else:
         assert visual._zoom_menu_column(image, (-200, 50), hit) == (case == "aligned")
+
+
+def test_only_reuse_negative_checkbox_result_on_identical_pixels(monkeypatch):
+    from gaia.computer.providers.windows.controls import ControlProvider, WindowInfo
+
+    provider = ControlProvider()
+    image = frame(0)
+    image.putpixel((26, 20), (0, 0, 0))
+    monkeypatch.setattr(
+        provider, "_capture_window", lambda _: (image, (0, 0), lambda: None)
+    )
+    monkeypatch.setattr(
+        visual, "read", lambda *args: visual.Label("Item", (40, 20, 70, 32), True)
+    )
+    probe = Mock(return_value=((), None))
+    monkeypatch.setattr(provider, "_visual_checkbox", probe)
+    info = WindowInfo(10, 20, "editor", class_name="Custom")
+
+    def look(prior=None):
+        return provider._visual_match(info, "Item", ui=Mock(), prior_gutter=prior)
+
+    initial = look()
+    assert initial.visual_gutter is not None
+    assert look(initial.visual_gutter) == initial
+    probe.assert_called_once()
+    image.putpixel((27, 20), (0, 0, 0))
+    probe.return_value = ((2, 3), 1)
+    changed = look(initial.visual_gutter)
+    assert changed.visual_gutter is None
+    assert changed.visual_toggle == 1
+    assert probe.call_count == 2
+
+
+@pytest.mark.parametrize("variant", ["valid", "shifted", "partial", "missing_zoom"])
+def test_short_status_needs_three_aligned_observations(monkeypatch, variant):
+    image = frame(0)
+    first = line("AU")
+    if variant == "partial":
+        first += line("items", 70)
+    reader = Mock(
+        side_effect=[
+            ([first], image.size),
+            ([line("All", 45 if variant == "shifted" else 40)], image.size),
+        ]
+    )
+    monkeypatch.setattr(visual, "_lines", reader)
+    zoom = (
+        None
+        if variant == "missing_zoom"
+        else visual.Label("All", (40, 20, 60, 32), False)
+    )
+    monkeypatch.setattr(visual, "read_small_label", lambda *args: zoom)
+    assert bool(visual.read(image, (0, 0), "All", whole_line=True, verify=True)) == (
+        variant == "valid"
+    )

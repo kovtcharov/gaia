@@ -1195,6 +1195,8 @@ export const enMessages = {
     'activity.readingTab': 'Reading the selected tab',
     'activity.readTab': 'Read the selected tab',
     'activity.checkingSheet': 'Checking spreadsheet rows in Calc',
+    'activity.menuChoosing': '{app} · {count} menu steps',
+    'activity.menuChosen': 'Verified {count} menu steps in {app}',
     'activity.checkedSheet': 'Checked spreadsheet rows in Calc',
     'activity.sheetUnconfirmed': 'Couldn’t verify the spreadsheet row',
     'activity.composeSlide': 'Add a slide with title and body text in Impress',
