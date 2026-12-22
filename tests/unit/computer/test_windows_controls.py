@@ -3804,13 +3804,14 @@ def test_external_image_reader_keeps_user_options(local_icon_server, monkeypatch
     get.assert_not_called()
 
 
-def test_pinned_setup_reader_needs_no_port_or_health_scan(local_icon_server):
+@pytest.mark.parametrize("model", ["Qwen3-VL-4B-Instruct-GGUF", "Qwen4-35B-A3B-GGUF"])
+def test_pinned_setup_reader_needs_no_port_or_health_scan(local_icon_server, model):
     from PIL import Image
 
     from gaia.computer.providers.windows import icons
 
     config, get, post = local_icon_server
-    config.vision_model = "Qwen3-VL-4B-Instruct-GGUF"
+    config.vision_model = model
     assert icons.locate(Image.new("RGB", (120, 120)), (0, 0), "menu") is None
     get.assert_not_called()
     assert post.call_args.kwargs["json"]["model"] == config.vision_model

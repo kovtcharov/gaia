@@ -1270,9 +1270,13 @@ def _read_image(image, prompt, *, box, detail=None, record=None, parts=None):
 
         # Qwen4 otherwise spends the small bounding-box budget on reasoning.
         payload.update(no_thinking_kwargs(model))
-    # Both the dedicated server and Lemonade’s Qwen3-VL GGUF use llama.cpp.
-    # An optional box keeps {} valid when the target is missing.
-    if box and (dedicated or model == "Qwen3-VL-4B-Instruct-GGUF"):
+    # Qwen4 can otherwise wrap a labelled list in Markdown. Constrain only
+    # box requests on llama.cpp and leave {} valid for missing targets.
+    if box and (
+        dedicated
+        or model == "Qwen3-VL-4B-Instruct-GGUF"
+        or (model.casefold().startswith("qwen4") and model.casefold().endswith("-gguf"))
+    ):
         payload["response_format"] = {
             "type": "json_schema",
             "json_schema": {

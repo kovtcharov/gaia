@@ -6207,6 +6207,27 @@ class ControlProvider(Provider):
                 raise ComputerError("Could not verify a submenu arrow. Did not click.")
             if guard:
                 check()
+
+        def legacy_state():
+            from . import toolbar
+
+            return self._com(
+                lambda ui: toolbar.legacy_state(ui, hwnd, ident.name, point)
+            )
+
+        legacy = None
+        if (
+            ident.icon_pixels
+            and ident.name.startswith("top toolbar ")
+            and not ident.toolbar_button
+            and not ident.toolbar_group
+            and not aimed
+        ):
+            legacy = legacy_state()
+            if legacy and aim() != point:
+                raise Refused("The control moved during the preview. Did not click.")
+            if guard:
+                check()
         # The overlay glides independently of the system cursor. A tooltip
         # from the previous physical hover can still cover an adjacent icon.
         if (
@@ -6398,6 +6419,17 @@ class ControlProvider(Provider):
                     effect = match[1] if match[2] else None
                 elif slider:
                     effect = _slider_change(slider, slider_state(), adjustment[1])
+                elif legacy and legacy_state() == (*legacy[:2], legacy[2] ^ 8):
+                    # Ignore hover/focus changes. Only the original named
+                    # button showing the new state twice confirms a change.
+                    if previous == "pressed-state" and self.win.foreground() == hwnd:
+                        return {
+                            "confirmed": True,
+                            "now": "off" if legacy[2] else "on",
+                            "detail": "Verified the toolbar button's new pressed state twice.",
+                        }
+                    previous = "pressed-state"
+                    continue
                 elif ident.icon_pixels:
                     after = icon_state()
                     effect = after if before and after and before != after else None

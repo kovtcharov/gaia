@@ -7723,6 +7723,52 @@ TEST_F(GaiacppSidecar, DesktopLookupImageUnconfirmedIconStopsAfterOneAttempt) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageIconReportsVerifiedState) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({
+            "app":"app:swriter","resolved_app":{"name":"LibreOffice Writer","address":"app:swriter"},
+            "total":1,"results":[{"name":"top toolbar bold","address":"top toolbar bold [abcdef123456]",
+              "actions":["click"],"properties":{"app":"swriter","role":"visual icon","source":"window image","enabled":true}}],
+            "action":"click","confirmed":true,"address":"top toolbar bold [abcdef123456]","now":"off"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "reader"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "LibreOffice Writer"},
+                                                   {"query", "visual icon top toolbar bold"}}));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("reader", "In LibreOffice Writer, click the Bold icon in the top toolbar.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("reader", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->value("answer", ""), "I turned bold off in LibreOffice Writer.") << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupImageIconReaderFailureDoesNotReplan) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"error":"Local vision could not read the window image.","status":"error"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "reader"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "LibreOffice Writer"},
+                                                   {"query", "visual icon top toolbar bold"}}));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("reader", "In LibreOffice Writer, click the Bold icon in the top toolbar.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("reader", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("without retrying"), std::string::npos) << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupImageIconMovingWindowStopsAfterOneAttempt) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
@@ -8989,6 +9035,31 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetDistinctIdentifiersNormaliz
     auto final = run.waitType("final");
     ASSERT_TRUE(final);
     EXPECT_NE(final->value("answer", "").find("West 37 unique"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetDistinctCancellationsWorkbookOnly) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"","key":"C:Germany","statistic":"distinct_cancellations","observation":"Germany 146 unique"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "key-navigation"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "find_file"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("key-navigation",
+        "In Online Retail.xlsx, how many distinct cancelled invoices were there for Germany?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    EXPECT_EQ(card->at("args").at("operation"), "go_to_row");
+    auto decision = decideFor("key-navigation", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("Germany 146 unique"), std::string::npos) << run.describe();
     const auto calls = modelRequests();
     ASSERT_EQ(calls.size(), 1u);
     EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);

@@ -55,6 +55,34 @@ def _label(query):
     )
 
 
+def legacy_state(ui, hwnd, name, point):
+    """Sample a named physical toolbar button without invoking its UIA peer."""
+    from .controls import BUTTON, SPLITBUTTON
+
+    x, y = point
+    matches = []
+    for item, state, element in ui.walk(hwnd, listing=True):
+        if item.control_type not in (BUTTON, SPLITBUTTON) or not item.rect:
+            continue
+        left, top, right, bottom = item.rect
+        if not (left <= x < right and top <= y < bottom):
+            continue
+        if (
+            item.is_password
+            or item.name.strip().casefold() != _label(name.casefold())
+            or state.get("offscreen") is not False
+            or state.get("enabled") is not True
+        ):
+            return None
+        # UIA_LegacyIAccessibleStatePropertyId. Some toolbars expose only
+        # Invoke, but still report MSAA PRESSED after a real click.
+        flags = element.GetCurrentPropertyValue(30096)
+        if type(flags) is not int or flags & 0x31:  # unavailable, checked, mixed
+            return None
+        matches.append((item.control_type, item.rect, flags & 0x08))
+    return matches[0] if len(matches) == 1 else None
+
+
 def visible_button(ui, hwnd, query, frame):
     """Bind one visible toolbar toggle to an exact name and physical bounds."""
     from .controls import BUTTON
