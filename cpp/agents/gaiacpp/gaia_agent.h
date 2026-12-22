@@ -658,10 +658,14 @@ private:
     const std::string& imageRequest() const {
         return paletteFollowUp_.empty() ? turnRequest() : paletteFollowUp_;
     }
+    std::string selectionFollowUp_;
+    const std::string& inspectionRequest() const {
+        return selectionFollowUp_.empty() ? turnRequest() : selectionFollowUp_;
+    }
     std::string sheetFollowUp_;
     std::string sheetReceipt_;
     const std::string& sheetRequest() const {
-        return sheetFollowUp_.empty() ? turnRequest() : sheetFollowUp_;
+        return sheetFollowUp_.empty() ? inspectionRequest() : sheetFollowUp_;
     }
     std::string wheelQuery() const {
         return wheelPane_.empty() ? "scroll area" : "scroll area " + wheelPane_;
