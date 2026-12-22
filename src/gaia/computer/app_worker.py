@@ -2129,6 +2129,8 @@ class AppSession:
             if self.pc.app_for(raw) != owner:
                 raise Refused("The control belongs to a different app. Find it again.")
             args = {}
+            if op == "select" and request.get("value"):
+                args["value"] = request["value"]
             if op == "reorder":
                 value = request.get("value")
                 side, _, anchor = (

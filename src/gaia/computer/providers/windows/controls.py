@@ -388,6 +388,16 @@ class Identity:
             if self.control_type == CHECKBOX and "press" in actions:
                 actions.remove("press")
             actions.insert(len(actions) - int(self.focusable), "click")
+        if (
+            self.control_type == COMBOBOX
+            and self.class_name == "ComboBox"
+            and {VALUE, EXPAND} <= self.patterns
+            and not self.read_only
+            and not self.is_password
+            and not looks_secret(self.name, self.automation_id)
+            and "select" not in actions
+        ):
+            actions.append("select")
         if self.dismissible and self.control_type == COMBOBOX and not self.is_password:
             actions.append("dismiss")
         # Keep native actions first. Electron sidebar buttons may expose only
@@ -1134,6 +1144,12 @@ def _judge(
     action: str, text: str, before: Dict[str, Any], now: Dict[str, Any]
 ) -> Optional[Dict[str, Any]]:
     """The confirmed result once *now* shows *action* took effect, else ``None``."""
+    if action == "select" and text:
+        # A closed window, lost control or collapsed list proves nothing.
+        value = (now.get("state") or {}).get("value")
+        if isinstance(value, str) and value.casefold() == text.casefold():
+            return {"confirmed": True, "now": _shorten(value)}
+        return None
     if action == "type" and "minimum" in (before.get("state") or {}):
         current = (now.get("state") or {}).get("range")
         if current is not None and math.isclose(
@@ -1251,6 +1267,16 @@ class _Win32:
         signatures = (
             (u, "EnumWindows", B, [self.enum_proc, wintypes.LPARAM]),
             (u, "EnumChildWindows", B, [H, self.enum_proc, wintypes.LPARAM]),
+            (u, "GetParent", H, [H]),
+            (u, "GetDlgCtrlID", INT, [H]),
+            (u, "IsChild", B, [H, H]),
+            (u, "GetWindowLongW", wintypes.LONG, [H, INT]),
+            (
+                u,
+                "SendMessageTimeoutW",
+                ctypes.c_ssize_t,
+                [H, D, wintypes.WPARAM, VOIDP, D, D, ctypes.POINTER(ctypes.c_size_t)],
+            ),
             (u, "IsWindow", B, [H]),
             (u, "IsWindowVisible", B, [H]),
             (u, "IsIconic", B, [H]),
@@ -1316,6 +1342,77 @@ class _Win32:
         buf = self.ctypes.create_unicode_buffer(n + 1)
         self.user32.GetWindowTextW(hwnd, buf, n + 1)
         return buf.value
+
+    def option_index(self, parent, child, text):
+        # Owner-drawn controls must store actual strings. Never insert
+        # arbitrary text in an editable combo box.
+        u = self.user32
+        if (
+            not child
+            or not u.IsChild(parent, child)
+            or self.pid(child) != self.pid(parent)
+            or self.class_name(child) != "ComboBox"
+        ):
+            raise Refused("The dropdown no longer belongs to this window.")
+        style = u.GetWindowLongW(child, -16)  # GWL_STYLE
+        if style & 3 != 3 or (style & 0x30 and not style & 0x200):
+            raise Refused("Select requires a fixed list of named options.")
+
+        def find(start):
+            result = self.ctypes.c_size_t()
+            # CB_FINDSTRINGEXACT wraps after the last entry. Bound both
+            # queries so an unresponsive owner cannot stall the worker.
+            if not u.SendMessageTimeoutW(
+                child,
+                0x158,
+                start,
+                self.ctypes.c_wchar_p(text),
+                2,
+                250,
+                self.ctypes.byref(result),
+            ):
+                raise ComputerError("The dropdown did not respond.")
+            return self.ctypes.c_int(result.value).value
+
+        index = find(-1)
+        if index < 0 or find(index) != index:
+            raise Refused("No unique exact option in this dropdown.")
+        return index
+
+    def select_option(self, hwnd, child, text, check):
+        # UIA ValuePattern.SetValue can focus the child HWND of a background
+        # window and synthesize keyboard input. Keep the takeover marker intact.
+        u = self.user32
+        parent = u.GetParent(child)
+        control_id = u.GetDlgCtrlID(child)
+        index = self.option_index(hwnd, child, text)
+        if not parent or not 0 <= control_id <= 0xFFFF:
+            raise Refused("Cannot identify the dropdown owner.")
+
+        def send(target, message, wparam, lparam):
+            result = self.ctypes.c_size_t()
+            check()
+            if (
+                u.GetParent(child) != parent
+                or u.GetDlgCtrlID(child) != control_id
+                or self.pid(parent) != self.pid(hwnd)
+                or not u.IsChild(hwnd, child)
+                or self.class_name(child) != "ComboBox"
+            ):
+                raise Refused("Dropdown changed. Check the current selection.")
+            if not u.SendMessageTimeoutW(
+                target, message, wparam, lparam, 2, 500, self.ctypes.byref(result)
+            ):
+                raise ComputerError("Dropdown did not respond. Check the selection.")
+            return self.ctypes.c_int(result.value).value
+
+        # CB_SETCURSEL does not notify the application. Deliver CBN_SELCHANGE
+        # to the verified immediate parent only after the exact index sticks.
+        if send(child, 0x14E, index, None) != index:
+            raise ComputerError("Cannot confirm dropdown selection.")
+        if send(child, 0x147, 0, None) != index:
+            raise ComputerError("Dropdown changed. Check the selection.")
+        send(parent, 0x111, (1 << 16) | control_id, child)
 
     def class_name(self, hwnd: int) -> str:
         buf = self.ctypes.create_unicode_buffer(256)
@@ -4879,6 +4976,20 @@ class ControlProvider(Provider):
         if action == "type" and "value" not in args:
             raise NotSupported("'type' needs the text to enter in value.")
         text = str(args["value"]) if action == "type" else ""
+        if action == "select" and ident.control_type == COMBOBOX:
+            text = args.get("value")
+            if (
+                not isinstance(text, str)
+                or not text.strip()
+                or len(text) > 160
+                or not text.isprintable()
+                or looks_irreversible(text)
+                or ident.is_password
+                or looks_secret(ident.name, ident.automation_id)
+            ):
+                raise Refused("Choose a single non-sensitive dropdown option.")
+        elif action == "select" and args.get("value"):
+            raise Refused("Only dropdowns accept a named selection.")
         # What the engine just approved; the control must not have become worse.
         expected = action_risk(ident, action)
         self._require_visible(hwnd)
@@ -5199,6 +5310,21 @@ class ControlProvider(Provider):
                 ui.pattern(el, INVOKE).Invoke()
             elif action == "toggle":
                 ui.pattern(el, TOGGLE).Toggle()
+            elif action == "select" and text:
+                field = ui.pattern(el, VALUE)
+                if field.CurrentIsReadOnly or state.get("expanded"):
+                    raise Refused("Use a closed, writable dropdown.")
+                child = el.CurrentNativeWindowHandle
+                if str(field.CurrentValue).casefold() == text.casefold():
+                    self.win.option_index(hwnd, child, text)
+                else:
+
+                    def check_selection():
+                        ui.cancel.check()
+                        if guard:
+                            check()
+
+                    self.win.select_option(hwnd, child, text, check_selection)
             elif action == "select":
                 ui.pattern(el, SELECT).Select()
             elif action == "expand":

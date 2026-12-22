@@ -7250,6 +7250,28 @@ TEST_F(GaiacppSidecar, DesktopLookupLoadsOnlyTheBundledGuideAndResetsOnMixedWork
     EXPECT_NE(next.dump().find("==== SKILLS ===="), std::string::npos);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupDropdownLoadsOnlySelectionGuidance) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int index = 0;
+    for (const auto* prompt : {"Open Character Map and set the font to Georgia. Leave it open.",
+                               "In Open Studio, set the quality dropdown to High."}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        const auto id = "dropdown-" + std::to_string(++index);
+        Turn t(port_, queryBody(id, prompt, {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto request = modelRequests().back();
+        EXPECT_NE(request.at("messages").front().dump().find("Never type or expand"), std::string::npos);
+        EXPECT_NE(request.at("tools").dump().find("pc_app"), std::string::npos);
+        EXPECT_EQ(request.at("tools").dump().find("load_skill"), std::string::npos);
+        const auto& ops = request.at("tools").front().at("function").at("parameters")
+                              .at("properties").at("operation").at("enum");
+        EXPECT_EQ(ops, index == 1 ? json::array({"open"}) : json::array({"controls", "select"}));
+        if (index == 2)
+            EXPECT_EQ(request.at("tools").front().at("function").at("parameters").at("properties")
+                          .at("value").at("enum"), json::array({"High"}));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupLanguageHintsDoNotRestrictAppOperations) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     int index = 0;

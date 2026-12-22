@@ -67,6 +67,113 @@ def ident(name="OK", ctype=c.BUTTON, patterns=(c.INVOKE,), **kw):
     return Identity(name=name, control_type=ctype, patterns=frozenset(patterns), **kw)
 
 
+def test_named_select_needs_writable_native_dropdown_and_exact_readback():
+    def combo(cls="ComboBox", **kw):
+        return ident("Font", c.COMBOBOX, (c.VALUE, c.EXPAND), class_name=cls, **kw)
+
+    assert "select" in combo().actions
+    assert "select" not in combo("Custom").actions
+    assert "select" not in combo(is_password=True).actions
+    assert "select" not in combo(read_only=True).actions
+    for now in (
+        {"closed": True},
+        {"gone": True},
+        {"state": {"selected": True, "value": "Arial Black"}},
+        {"state": {"expanded": False}},
+    ):
+        assert c._judge("select", "Arial", {}, now) is None
+    result = c._judge("select", "arial", {}, {"state": {"value": "Arial"}})
+    assert result == {"confirmed": True, "now": "Arial"}
+    assert c._judge("select", "", {}, {"state": {"selected": True}})["confirmed"]
+
+
+@pytest.mark.parametrize(
+    "style,indices,expected",
+    [
+        (3, [58, 58], 58),
+        (0x213, [0, 0], 0),
+        (3, [-1], None),
+        (3, [0, 5], None),
+        (0x13, [], None),
+        (2, [], None),
+    ],
+)
+def test_named_select_requires_unique_exact_fixed_option(style, indices, expected):
+    import ctypes
+    from unittest.mock import Mock
+
+    win = Mock(ctypes=ctypes)
+    win.pid.return_value = 42
+    win.class_name.return_value = "ComboBox"
+    win.user32.GetWindowLongW.return_value = style
+    starts = []
+
+    def find(hwnd, msg, start, label, flags, timeout, output):
+        assert (hwnd, msg, label.value) == (20, 0x158, "Georgia")
+        assert flags == 2 and timeout <= 250
+        starts.append(start)
+        output._obj.value = indices.pop(0)
+        return 1
+
+    win.user32.SendMessageTimeoutW.side_effect = find
+    if expected is None:
+        with pytest.raises(Refused):
+            c._Win32.option_index(win, 10, 20, "Georgia")
+    else:
+        assert c._Win32.option_index(win, 10, 20, "Georgia") == expected
+        assert starts == [-1, expected]
+    assert not indices
+    win.user32.IsChild.return_value = False
+    with pytest.raises(Refused, match="window"):
+        c._Win32.option_index(win, 10, 20, "Georgia")
+
+
+@pytest.mark.parametrize(
+    "failure", ["none", "moved", "interrupted", "changed", "timeout"]
+)
+def test_dropdown_notifies_only_verified_parent_after_exact_selection(failure):
+    import ctypes
+    from unittest.mock import Mock
+
+    win = Mock(ctypes=ctypes)
+    win.option_index.return_value = 7
+    win.pid.return_value = 42
+    win.class_name.return_value = "ComboBox"
+    u = win.user32
+    u.GetParent.return_value = 10
+    u.GetDlgCtrlID.return_value = 105
+    calls = []
+
+    def send(hwnd, message, param, payload, flags, timeout, result):
+        calls.append((hwnd, message, param, payload))
+        result._obj.value = 7
+        if failure == "moved":
+            u.GetParent.return_value = 11
+        if failure == "changed" and message == 0x147:
+            result._obj.value = 8
+        return failure != "timeout"
+
+    def check():
+        if failure == "interrupted":
+            raise c.UserInterrupted("User took over")
+
+    u.SendMessageTimeoutW.side_effect = send
+    if failure == "none":
+        c._Win32.select_option(win, 10, 20, "Georgia", check)
+        assert calls == [
+            (20, 0x14E, 7, None),
+            (20, 0x147, 0, None),
+            (10, 0x111, 0x10000 | 105, 20),
+        ]
+    else:
+        with pytest.raises(ComputerError):
+            c._Win32.select_option(win, 10, 20, "Georgia", check)
+        assert (
+            len(calls)
+            == {"moved": 1, "interrupted": 0, "changed": 2, "timeout": 1}[failure]
+        )
+
+
 class FakeWin:
     """Just enough of the Win32 wrapper for the provider's bookkeeping."""
 
