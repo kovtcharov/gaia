@@ -2198,7 +2198,7 @@ constexpr const char* kEditingTools =
 // stay on the ordinary discovery path.
 // Keep an explicit location bound to a single icon. A similarly named
 // control elsewhere in the same window is not an interchangeable target.
-std::string iconReadbackBase(const std::string& request) {
+std::string clickReadbackBase(const std::string& request) {
     if (request.size() > 160) return {};
     static const std::regex suffix(
         R"(,? (?:and (?:then )?|then )(?:tell me|describe) what (?:appears|opens|you see)[.?!]?$)",
@@ -2206,6 +2206,26 @@ std::string iconReadbackBase(const std::string& request) {
     std::smatch match;
     if (!std::regex_search(request, match, suffix)) return {};
     return match.prefix().str();
+}
+
+std::pair<std::string, std::string> labelReadback(const std::string& request) {
+    const auto command = clickReadbackBase(detail::trim(request));
+    if (command.empty()) return {};
+    static const std::string app = R"(([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: window| app)?)";
+    static const std::string click = R"(click (?:on )?(?:the )?([a-z0-9][a-z0-9 &-]{0,39}?)(?: button)?)";
+    static const std::string lead = R"(^(?:(?:can|could|would) you )?(?:please )?)";
+    static const std::regex first(lead + "in " + app + ",? (?:please )?" + click + "$", std::regex::icase);
+    static const std::regex last(lead + click + " in " + app + "$", std::regex::icase);
+    static const std::regex mixed(
+        R"(\b(and|or|not|never|only|before|after|when|then|except|instead|unless|if|twice|again|once|with|using|click|press|type|drag|this|that|it|here|there|in|on|icon|sidebar|toolbar|screenshot|image|window|double|right|left|without)\b)",
+        std::regex::icase);
+    std::smatch m;
+    const bool reversed = !std::regex_match(command, m, first);
+    if (reversed && !std::regex_match(command, m, last)) return {};
+    const auto name = m.str(reversed ? 2 : 1);
+    const auto label = detail::trim(m.str(reversed ? 1 : 2));
+    if (std::regex_search(name, mixed) || std::regex_search(label, mixed)) return {};
+    return {name, label};
 }
 
 std::pair<std::string, std::string> regionalIcon(const std::string& request) {
@@ -2279,7 +2299,7 @@ std::pair<std::string, std::string> regionalIcon(const std::string& request) {
         if (detail::lowerAscii(program) == "vs code") program = "Visual Studio Code";
         return {program, "tool palette " + label};
     }
-    auto command = iconReadbackBase(text);
+    auto command = clickReadbackBase(text);
     const bool observe = !command.empty();
     if (!observe) command = text;
     if (observe) {
@@ -2520,6 +2540,7 @@ std::string screenshotClickLabel(const std::string& request) {
         return doc.second.empty() ? doc.title : doc.title + " and " + doc.second;
     if (const auto box = checkboxRequest(request); !box.target.empty()) return box.target;
     if (auto icon = screenshotIcon(request); !icon.empty()) return icon;
+    if (auto read = labelReadback(request); !read.second.empty()) return read.second;
     if (auto check = visualOutcome(request); !check.target.empty()) return check.target;
     if (auto label = settingsNavigationLabel(request); !label.empty()) return label;
     if (request.size() > 180) return {};
@@ -2540,6 +2561,7 @@ std::string screenshotClickLabel(const std::string& request) {
 // Bind the screenshot and the physical input to the same named application.
 // Window titles are not app identifiers. Keep complex titles on the lookup path.
 std::string screenshotClickApp(const std::string& request) {
+    if (auto read = labelReadback(request); !read.first.empty()) return read.first;
     if (const auto doc = documentTab(request); !doc.title.empty()) return doc.app;
     if (const auto region = regionalIcon(request); !region.first.empty()) return region.first;
     if (const auto box = checkboxRequest(request); !box.app.empty()) return box.app;
@@ -4299,9 +4321,16 @@ void GaiaAgent::registerTools() {
                             if (!check.expected.empty() && step.value("_image_request", false))
                                 step["_expected_label"] = check.expected;
                             else if (namedIcon && step.value("_image_request", false) &&
-                                     !iconReadbackBase(turnRequest()).empty())
+                                     !clickReadbackBase(turnRequest()).empty())
                                 step["_observe_icon"] = true;
+                            else if (!namedIcon && step.value("_image_request", false) &&
+                                     !labelReadback(turnRequest()).first.empty())
+                                step["_observe_label"] = true;
                         }
+                        if (step.at("operation") == "controls" && args.at("operation") == "click" &&
+                            !labelReadback(turnRequest()).first.empty() &&
+                            step.value("query", "").find("visual label ") == 0)
+                            step["_menu_root"] = true;
                         if (step.at("operation") == "controls" && args.at("operation") == "click" &&
                             step.value("query", "").find("visual icon ") == 0) {
                             const auto region = regionalIcon(imageRequest());
@@ -6860,6 +6889,7 @@ DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<
     if (pointerInspection(request) || !calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
         !overviewApp(request).empty() ||
         !checkboxRequest(request).expected.empty() || !regionalIcon(request).first.empty() ||
+        !labelReadback(request).first.empty() ||
         !settingsSearch(request).empty() || !tabRoute(request).steps.empty() || !navigationLabel(request).empty() || !visualOutcome(request).expected.empty() ||
         slideDraft(request) || blankSlideEdit(request) || insertImpressSlide(request) || dismissImpressPicker(request) || !standaloneLaunch(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
         !wheelDirection(request).empty()) return DesktopRoute::Native;
@@ -8515,8 +8545,24 @@ std::string GaiaAgent::completedToolAnswer() const {
                     return "I couldn't confirm that " + check.expected + " was visible in " + target + ".";
                 return "I clicked " + check.target + " in " + target + " and saw " + check.expected + ".";
             }
+            if (!labelReadback(turnRequest()).first.empty()) {
+                auto answer = "I clicked " + label + " in " + target + " once.";
+                const auto& labels = result["new_labels"];
+                if (labels.is_array() && labels.size() >= 3 && labels.size() <= 8) {
+                    std::string list;
+                    for (const auto& entry : labels) {
+                        if (!entry.is_string()) return answer + " I couldn't verify what appeared.";
+                        const auto text = entry.get<std::string>();
+                        if (text.empty() || text.size() > 80 || text.find_first_of("\r\n<>[]{}") != std::string::npos)
+                            return answer + " I couldn't verify what appeared.";
+                        list += (list.empty() ? "" : ", ") + text;
+                    }
+                    return answer + " New labels nearby include " + list + ".";
+                }
+                return answer + " I couldn't verify what appeared.";
+            }
             if (!screenshotIcon(imageRequest()).empty()) {
-                if (!iconReadbackBase(turnRequest()).empty()) {
+                if (!clickReadbackBase(turnRequest()).empty()) {
                     const auto clicked = "I clicked the " + label + " icon in " + target + " once.";
                     if (result["source"] == "local vision" && result["observation"].is_string()) {
                         const auto seen = detail::trim(result["observation"].get<std::string>());

@@ -8551,6 +8551,35 @@ TEST_F(GaiacppSidecar, DesktopLookupNamedMouseOutcomeRequiresMatchingEvidence) {
     EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupLabelReadbackUsesOnlyObservedChoices) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:studio","resolved_app":{"name":"Studio","address":"app:studio"},"total":1,
+            "results":[{"name":"Preview","address":"Preview [abcdef123456]","actions":["click"],
+            "properties":{"app":"studio","role":"visible text","enabled":true,"source":"window image"}}],
+            "address":"Preview [abcdef123456]","confirmed":true,"action":"click","new_labels":["Page","Spread","Book"]})"}
+    }));
+    int i = 0;
+    for (const auto& prompt : {"In Studio, click Preview and tell me what appears.",
+                               "Please click the Preview button in Studio and describe what opens."}) {
+        const auto id = "panel-" + std::to_string(++i);
+        const json opts = {{"surface","agent_ui"}, {"session_id",id}, {"model","Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","click"}, {"app","Studio"},
+                                                       {"query","visual label Preview"}}));
+        Turn run(port_, queryBody(id, prompt, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto result = run.waitType("final");
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result->value("answer", ""), "I clicked Preview in Studio once. New labels nearby include Page, Spread, Book.");
+        EXPECT_EQ(modelRequests().size(), i);
+        EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupStopsWhenExactScreenshotLabelIsMissing) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
