@@ -844,5 +844,7 @@ def test_sidecar_turn_loads_an_unloaded_model_with_the_turn_watching():
         patch(_LEMONADE_CLIENT, return_value=_sidecar_status(None)),
         patch("gaia.ui._chat_helpers._maybe_load_expected_model") as load,
     ):
-        _load_for_sidecar_turn("gemma4-it-e4b-FLM", sse, cancel)
-    load.assert_called_once_with("gemma4-it-e4b-FLM", sse, cancel)
+        loads = []
+        _load_for_sidecar_turn("gemma4-it-e4b-FLM", sse, cancel, loads)
+    load.assert_called_once_with("gemma4-it-e4b-FLM", sse, cancel, loads=loads)
+    assert load.call_args.kwargs["loads"] is loads
