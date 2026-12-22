@@ -1006,6 +1006,34 @@ const GAIACPP_MISSING_TURN = [
 ];
 
 for (const locale of ['en', 'ar']) {
+    for (const collapsed of [false, true]) {
+        const width = collapsed ? 56 : 380;
+        test(`sidebar stays in bounds when restoring from the compact desktop window (${locale}, ${width}px)`, async ({ page }) => {
+            await open(page, '', locale, async p => {
+                await p.addInitScript(collapse => {
+                    localStorage.setItem('gaia-chat-sidebar-collapsed', String(collapse));
+                    localStorage.setItem('gaia-chat-sidebar-width', '380');
+                }, collapsed);
+            });
+            const sidebar = page.locator('aside.sb');
+            await expect(sidebar).toHaveCSS('width', `${width}px`);
+            await page.setViewportSize({ width: 360, height: 128 });
+            await expect(sidebar).not.toHaveClass(/is-open/);
+            await nextFrames(page);
+            await page.emulateMedia({ reducedMotion: 'no-preference' });
+            // The settled layout masks a clipped sidebar and a sideways jump in the chat.
+            await sidebar.evaluate(el => {
+                matchMedia('(min-width: 769px)').addEventListener('change', () => {
+                    const { left, right, width } = el.getBoundingClientRect();
+                    el.setAttribute('data-restored-size', `${width}:${Math.max(0, -left, right - innerWidth)}`);
+                }, { once: true });
+            });
+            await page.setViewportSize({ width: 1400, height: 900 });
+            await expect(sidebar).toHaveClass(/is-open/);
+            await expect(sidebar).toHaveAttribute('data-restored-size', `${width}:0`, { timeout: 1500 });
+        });
+    }
+
     test(`chat titles in the sidebar use the whole row (${locale})`, async ({ page }) => {
         await open(page, '', locale);
         const row = page.locator('.sb-row').filter({ hasText: 'Compare two lease PDFs' });
