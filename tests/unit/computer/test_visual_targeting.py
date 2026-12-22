@@ -149,6 +149,7 @@ def test_palette_binds_inferred_side_to_approved_tool(monkeypatch, side, approve
     info = SimpleNamespace(hwnd=10, class_name="Editor")
     provider = Mock()
     provider.toolbar_request = "tool palette move" if approved else "tool palette zoom"
+    provider.win.foreground.return_value = 10
     image = _sidebar_fixture([1], 13 if side == "left" else 675)
     provider._capture_window.return_value = (image, (-800, 10), Mock())
     reader = Mock(side_effect=["3", "Move"])
@@ -163,6 +164,7 @@ def test_palette_binds_inferred_side_to_approved_tool(monkeypatch, side, approve
     else:
         assert found is None
         reader.assert_not_called()
+        provider.focus_window.assert_not_called()
 
 
 @pytest.mark.parametrize("auto", [True, False])
@@ -174,12 +176,51 @@ def test_palette_select_is_idempotent_but_explicit_click_stays_actionable(
     query = "tool palette move" if auto else "left sidebar move"
     provider = Mock()
     provider.toolbar_request = query
+    provider.win.foreground.return_value = 10
     info = SimpleNamespace(hwnd=10, class_name="Editor")
     provider._capture_window.return_value = (_sidebar_fixture([2]), (0, 0), Mock())
     monkeypatch.setattr(icons, "_read_image", Mock(side_effect=["3", "Move"]))
     found = controls.ControlProvider._visual_match(provider, info, query, icon=True)
     assert found.visual_selected is auto
     assert found.actions == ([] if auto else ["click"])
+
+
+@pytest.mark.parametrize("case", ["active", "denied", "lost", "takeover"])
+def test_background_palette_rechecks_after_activation(monkeypatch, case):
+    from gaia.computer.errors import Refused
+    from gaia.computer.providers.windows import controls
+
+    provider = Mock()
+    query = provider.toolbar_request = "tool palette move"
+    info = SimpleNamespace(hwnd=10, class_name="Editor")
+    provider.win.foreground.side_effect = [11, 12 if case == "lost" else 10]
+    provider.focus_window.return_value = case != "denied"
+    if case == "takeover":
+        provider.input_guard.watch.return_value.side_effect = Refused("Interrupted")
+    before = (_sidebar_fixture([1]), (0, 0), Mock())
+    after = (_sidebar_fixture([2]), (0, 0), Mock())
+    provider._capture_window.side_effect = [before, after, after]
+    reader = Mock(side_effect=["3", "Move"])
+    monkeypatch.setattr(icons, "_read_image", reader)
+    match = controls.ControlProvider._visual_match
+    if case == "active":
+        result = match(provider, info, query, icon=True)
+        assert result.visual_selected and not result.actions
+        assert provider._capture_window.call_count == 3
+    else:
+        with pytest.raises(
+            Refused,
+            match={"denied": "front", "lost": "lost focus", "takeover": "Interrupted"}[
+                case
+            ],
+        ):
+            match(provider, info, query, icon=True)
+        if case != "lost":
+            reader.assert_not_called()
+    provider.focus_window.assert_called_once_with(
+        10, provider.input_guard.watch.return_value, activation_only=True
+    )
+    provider.win.click.assert_not_called()
 
 
 def test_sidebar_keeps_short_final_face_when_active_row_changes():
