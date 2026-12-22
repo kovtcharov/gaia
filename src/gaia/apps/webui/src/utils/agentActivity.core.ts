@@ -38,6 +38,10 @@ export function isWeekendComparison(detail = ''): boolean {
     return desktopArgs(detail).operation === 'weekend_fares';
 }
 
+export function isRowFilter(detail = ''): boolean {
+    return desktopArgs(detail).operation === 'filter_rows';
+}
+
 export function desktopOperation(detail = ''): string {
     return operationKey(desktopArgs(detail));
 }

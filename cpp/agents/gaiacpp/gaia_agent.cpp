@@ -1083,11 +1083,21 @@ std::string priorSheetRequest(const std::string& content) {
 
 SheetRow sheetRow(const std::string& request);
 
-// Keep quotes around multi-word labels in reconstructed prompts, never in Calc.
-const std::string filterLabel = R"label(("[a-z0-9][a-z0-9_-]*(?: [a-z0-9][a-z0-9_-]*)*"|[a-z0-9][a-z0-9_-]{0,30}))label";
+// A spoken label can span words. Match the entire value or leave the
+// request to the normal agent. Never truncate it to the first word.
+const std::string filterLabel = R"label(("[a-z0-9][a-z0-9_-]*(?: [a-z0-9][a-z0-9_-]*)*"|[a-z0-9][a-z0-9_-]*(?: [a-z0-9][a-z0-9_-]*)*?))label";
 
 std::string filterText(const std::string& label) {
-    return label.front() == '"' ? label.substr(1, label.size() - 2) : label;
+    if (label.empty()) return {};
+    const bool quoted = label.front() == '"';
+    const auto value = quoted ? label.substr(1, label.size() - 2) : label;
+    if (value.size() > 31) return {};
+    // Unquoted speech may append another instruction or name an app.
+    static const std::regex clause(
+        R"(\b(?:and|or|then|also|instead|please|but|except|without|save|open|close|leave|send|delete|app|window|tab|sheet|tool)\b)",
+        std::regex::icase);
+    if (!quoted && value.find(' ') != std::string::npos && std::regex_search(value, clause)) return {};
+    return value;
 }
 
 // Only retry a fresh column read after a known Calc lookup error. Names
@@ -1151,12 +1161,12 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
     const bool changeBlank = std::regex_match(request, blank, blankFollow) || !pending.empty();
     std::string grouping = blank.str(1), field = blank.str(2);
     static const std::regex switchFilter(
-        R"(^(?:now |please )?(?:switch(?: it| the filter)?|change (?:it|the filter)|filter(?: it)?) to )" +
+        R"(^(?:now,? )?(?:please )?(?:switch(?: it| the filter)?|change (?:it|the filter)|filter(?: it)?) to )" +
         filterLabel + R"((?: instead)?[.!]?$)",
         std::regex::icase);
     std::smatch next;
     const bool switching = request.size() <= 100 && std::regex_match(request, next, switchFilter) &&
-                           filterText(next.str(1)).size() <= 31;
+                           !filterText(next.str(1)).empty();
     if (!switching && !tied && !replaceKey && !replaceGroup && !total && !changeBlank) return {};
     std::string filterState, filterField;
     static const std::regex nextTie(R"(\bnext tied\b)", std::regex::icase);
@@ -1195,7 +1205,7 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
                 std::smatch intermediate;
                 if (text.size() <= 100 && std::regex_match(text, intermediate, switchFilter)) {
                     const auto value = filterText(intermediate.str(1));
-                    if (value.size() > 31 || page.at("key") != value) return {};
+                    if (value.empty() || page.at("key") != value) return {};
                     result = nullptr;
                     paired = false;
                     continue;
@@ -1392,7 +1402,7 @@ SheetRow sheetRow(const std::string& request) {
     std::smatch filterMatch;
     if (std::regex_match(request, filterMatch, filter)) {
         const auto value = filterText(filterMatch.str(4));
-        if (value.size() > 31) return {};
+        if (value.empty()) return {};
         return {filterMatch[2], filterMatch[1], "", filterMatch[3], value, "filter_rows"};
     }
     static const std::regex route(

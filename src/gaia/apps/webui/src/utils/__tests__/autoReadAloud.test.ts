@@ -24,6 +24,18 @@ describe('automaticSpeech', () => {
         id: 1, type: 'tool', label: 'Tool', active: false, timestamp: 0, tool: 'pc_app',
         success: true, detail: JSON.stringify({ operation: 'controls', app: 'Paint' }),
     };
+    it('speaks the selected filter and count while preserving warnings and requests for detail', () => {
+        const step = { ...controls, detail: 'operation: filter_rows' };
+        const request = 'Now switch to Saudi Arabia.';
+        const text = 'Country filtered to Saudi Arabia. 10 of 541,909 rows are visible. I left the workbook open without saving.';
+        expect(automaticSpeech(text, [step], request)).toBe('Country filtered to Saudi Arabia. 10 rows visible.');
+        expect(automaticSpeech(text.replace('10 of', '1 of'), [{ ...step, detail: '{"operation":"filter_rows"}' }], request))
+            .toBe('Country filtered to Saudi Arabia. 1 row visible.');
+        for (const other of [controls, { ...step, success: false }, { ...step, skipped: true }])
+            expect(automaticSpeech(text, [other], request)).toBe(text);
+        expect(automaticSpeech(text, [step], 'Read the total')).toBe(text);
+        expect(automaticSpeech(text + ' Check the sheet.', [step], request)).toBe(text + ' Check the sheet.');
+    });
     it('speaks verified listing prose without reciting the table unless requested', () => {
         const step = { ...controls, detail: '{"operation":"open","query":"Google Flights"}' };
         const text = '**SEA to LAS · Feb 25 to Feb 28, 2027**\n\n'

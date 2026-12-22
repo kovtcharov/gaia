@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { AgentStep } from '../types';
-import { desktopOperation, isWeekendComparison } from './agentActivity.core';
+import { desktopOperation, isRowFilter, isWeekendComparison } from './agentActivity.core';
 
 export { readsAloudWhenDone } from './autoReadAloud.core';
 
@@ -50,6 +50,12 @@ export function automaticSpeech(content: string, steps: AgentStep[], request: st
     if (!request || /\b(all|each|every|everything|entire|full|verbatim|exactly|complete|enumerate|list|individually|one by one|read aloud)\b/i.test(request)
         || content.includes('~~~') || content.includes('```')) return content;
     const desktop = steps.filter(step => step.type === 'tool' && step.tool === 'pc_app');
+    if (desktop.length === 1 && desktop[0].success && !desktop[0].active && !desktop[0].skipped
+        && isRowFilter(desktop[0].detail) && !/\b(read|total|save|saving|details|breakdown)\b/i.test(request)) {
+        // Only shorten the exact native success receipt. Keep any extra warning intact.
+        const receipt = /^([a-zA-Z][a-zA-Z0-9_]* filtered to [a-zA-Z0-9_ -]+)\. ([1-9][\d,]*) of [1-9][\d,]* rows are visible\. I left the workbook open without saving\.$/.exec(content);
+        if (receipt) return receipt[1] + '. ' + receipt[2] + (receipt[2] === '1' ? ' row visible.' : ' rows visible.');
+    }
     if (desktop.length === 1 && desktop[0].success && desktopOperation(desktop[0].detail) === '_open'
         && !/\b(read|recite|details|detailed|breakdown|times|airlines|table)\b/i.test(request)) {
         // The native listing answer already names the low fare and nonstop
