@@ -1157,7 +1157,7 @@ SheetRow sheetRow(const std::string& request) {
 std::pair<std::string, std::string> documentObservation(const std::string& request) {
     if (request.size() > 180) return {};
     static const std::regex scope(
-        R"(^(?:please )?(?:look at|inspect|in) (?:the open )?([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +((?:what|which|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?(?: +leave (?:it|the [a-z0-9-]{2,24}) (?:alone|unchanged)[.!]?)?$)",
+        R"(^(?:please )?(?:look at|inspect|in) (?:the open )?([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +((?:what|which|who|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?(?: +leave (?:it|the [a-z0-9-]{2,24}) (?:alone|unchanged)[.!]?)?$)",
         std::regex::icase);
     std::smatch m;
     const auto text = detail::trim(request);
@@ -1168,6 +1168,9 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     static const std::regex action(R"(\b(?:and|or|then) +open\b|[,]+ +open\b)", std::regex::icase);
     if (std::regex_search(m.str(2), mixed) || std::regex_search(m.str(3), mixed) ||
         std::regex_search(m.str(3), action)) return {};
+    static const std::regex workbook(R"(\.(?:xlsx?|ods|csv)$)", std::regex::icase);
+    if (detail::lowerAscii(m.str(2)) == "calc" && std::regex_search(m.str(1), workbook))
+        return {"LibreOffice Calc", m.str(1)};
     return {m.str(2), m.str(1)};
 }
 

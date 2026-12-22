@@ -674,8 +674,9 @@ def _compare_visible_rows(image, question, *, order_only=False):
         question,
         re.I,
     )
+    who = re.search(r"\bwho (?:has|had|have) the\b", question, re.I)
     if not pairs and (
-        not direction or not re.search(r"\b(which|what)\b", question, re.I)
+        not direction or not (who or re.search(r"\b(which|what)\b", question, re.I))
     ):
         return None
     from . import visual
@@ -690,10 +691,17 @@ def _compare_visible_rows(image, question, *, order_only=False):
     ]
     # Identify the label column by its header, then group words by baseline.
     terms = set(re.findall(r"[a-z]+", question.lower()))
+    # "Who" leaves the label column implicit. Require a person or group
+    # heading and still match the requested metric separately below.
+    labels_allowed = terms
+    if who:
+        labels_allowed = {"name", "team", "owner", "agent", "assignee", "employee"}
     candidates = []
     table_seen = False
     for head, x, y, _, h in words:
-        if (not pairs and head.lower() not in terms) or not head.isalpha() or h < 5:
+        if not head.isalpha() or h < 5:
+            continue
+        if not pairs and head.lower() not in labels_allowed:
             continue
         if pairs and not any(
             left > x + h and abs(mid - y) < h / 2 and t.isalpha()
