@@ -137,6 +137,10 @@ it('distinguishes a stopped pointer from an unverified click', () => {
     const moved = { ...row, result: 'error: The visual label changed or moved. Find it again.' };
     const covered = { ...row, result: 'error: Did not click: another window is in front of the control or has taken the focus.' };
     expect(transcriptSummary([moved])).toBe('Target changed or moved · No click');
+    const shifted = { ...moved, detail: 'app: Blender, operation: click, query: visual icon tool palette measure',
+        result: 'error: The window moved. Inspect it again.' };
+    expect(transcriptSummary([shifted])).toBe('Target changed or moved · No click');
+    expect(desktopProgress([shifted], false)?.label).toBe('Target changed or moved · No click');
     expect(transcriptSummary([{ ...row, result: 'error: No unique enabled tab.' }])).toBe('No clear match · No click');
     expect(transcriptSummary([{ ...row, result: 'error: Something covers that control, so a click would land elsewhere.' }]))
         .toBe('Target covered or out of focus · No click');

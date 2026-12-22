@@ -199,7 +199,12 @@ function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined
             || text?.startsWith('Something covers that control, so a click would land elsewhere.')
             || text?.startsWith('Did not click: another window is in front of the control or has taken the focus.'))
             return t('activity.desktopClickCovered');
-        if (text?.endsWith('The visual label changed or moved. Find it again.'))
+        if (text?.endsWith('The visual label changed or moved. Find it again.')
+            || text === 'The window moved. Inspect it again.'
+            || text === 'The window moved during capture. Did not click.'
+            || text === 'The window moved after the preview. Did not click.'
+            || text === 'The control moved during the preview. Did not click.'
+            || text === 'The captured window position is stale. Did not click.')
             return t('activity.desktopClickMoved');
         const menu = notepadMenu(desktopArgs(step.detail));
         if (menu) return t('activity.notepadMenuFailed', { menu });
