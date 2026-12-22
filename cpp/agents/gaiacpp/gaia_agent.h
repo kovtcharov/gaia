@@ -283,6 +283,8 @@ public:
     void finishComputerUse();
     /// Release the chat's desktop worker and its window and control references.
     void resetDesktopSession() { if (resetDesktopWorker_) resetDesktopWorker_(); }
+    /// Reclaim only workers whose requests can be resumed from the chat alone.
+    bool pauseIdleDesktopWorker() { return pauseDesktopWorker_ && pauseDesktopWorker_(); }
     /// Why computer use was asked for and has no tools ("" while it has, or was not asked for).
     const std::string& computerUseNotice() const;
 
@@ -774,6 +776,7 @@ private:
     void applyComputerUseTier();
     bool computerUseOffered() const;
     std::function<void()> resetDesktopWorker_;
+    std::function<bool()> pauseDesktopWorker_;
     std::function<void()> releaseDesktopPointer_;
     bool computerUseStarted_ = false;
     std::string computerUseTierNotice_;  // set while the model is too small for computer use

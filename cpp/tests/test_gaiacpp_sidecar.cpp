@@ -12820,6 +12820,81 @@ TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
     EXPECT_EQ(ij["model"]["ctx_size"], 65536) << ij.dump();
 }
 
+TEST_F(GaiacppSidecar, IdleDesktopWorkerReleasesNamedWindowReadsAndKeepsAppReferences) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_MCP_IDLE_SECONDS", "2"}, {"GAIA_COMPUTER_BACKEND", "sim"},
+        {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_operation":{
+            "find":{"total":1,"results":[{"name":"Notepad","properties":{"running":true,"windows":1}}]},
+            "controls":{"source":"local vision","observation":"Belgium"}}})"}
+    }));
+    const auto ask = [&](const std::string& id, const std::string& question, const json& args,
+                         const std::string& answer) {
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", args));
+        Turn run(port_, queryBody(id, question, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_EQ(final->value("answer", ""), answer);
+    };
+    ASSERT_NO_FATAL_FAILURE(ask("keep-app", "Is Notepad running?",
+        {{"operation", "find"}, {"query", "Notepad"}}, "Yes, Notepad is running."));
+    ASSERT_NO_FATAL_FAILURE(ask("release-doc", "In Sales Review.xlsx in Calc, which country is shown in the visible rows?",
+        {{"operation", "controls"}, {"app", "LibreOffice Calc"}, {"query", "visual question"}}, "Belgium"));
+    const auto stopped = [&](const std::string& id) {
+        return readFile(root_ / "sidecar.stderr").find("chat " + id + ": released idle desktop worker") !=
+               std::string::npos;
+    };
+    ASSERT_TRUE(waitUntil([&] { return stopped("release-doc"); }, seconds(20)));
+    EXPECT_FALSE(stopped("keep-app"));
+}
+
+TEST_F(GaiacppSidecar, IdleDesktopWorkerRestartsOnlyWhenTheNextDesktopCallNeedsIt) {
+    const auto log = root_ / "desktop.log";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_MCP_IDLE_SECONDS", "2"}, {"GAIA_COMPUTER_BACKEND", "sim"},
+        {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN}, {"FAKE_GAIA_LOG", log.string()},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"statistic":"filter_rows","field":"Team","key":"West","visible":5,"total":20})"}
+    }));
+    const auto starts = [&] {
+        std::istringstream in(readFile(log));
+        int count = 0;
+        for (std::string line; std::getline(in, line);)
+            if (line.rfind("--desktop-app-worker", 0) == 0) ++count;
+        return count;
+    };
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "idle-sheet"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    const auto filter = [&](const std::string& id) {
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "filter_rows"}}));
+        Turn run(port_, queryBody(id, "In Cases.xlsx in Calc, filter Team to West.", opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_NE(final->value("answer", "").find("5 of 20"), std::string::npos);
+    };
+    ASSERT_NO_FATAL_FAILURE(filter("first-filter"));
+    ASSERT_EQ(starts(), 1);
+    ASSERT_TRUE(waitUntil([&] {
+        return readFile(root_ / "sidecar.stderr").find("chat idle-sheet: released idle desktop worker") !=
+               std::string::npos;
+    }, seconds(20)));
+    mock().pushResponse(answerReply("hello"));
+    Turn plain(port_, queryBody("plain", "hi", opts));
+    ASSERT_TRUE(plain.waitDone()) << plain.describe();
+    EXPECT_EQ(starts(), 1);
+    ASSERT_NO_FATAL_FAILURE(filter("second-filter"));
+    EXPECT_EQ(starts(), 2);
+}
+
 // Every chat starts its own copy of each MCP server, so a chat left alone gives its copy back.
 TEST_F(GaiacppSidecar, AnUnusedChatStopsItsMcpServersAndStartsThemOnTheNextCall) {
     const fs::path log = root_ / "mcp.log";
