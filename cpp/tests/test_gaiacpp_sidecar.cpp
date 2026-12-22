@@ -8389,6 +8389,13 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionScopesContentAcrossEditors) {
     const std::vector<std::pair<std::string, std::string>> cases{
         {"Look at my slide in Impress. Which of the two red dots is closer to the bottom edge? Just tell me, leave the slide alone.", "Impress"},
         {"Inspect the timeline in Video Studio, how many tracks are visible?", "Video Studio"},
+        {"Look at Blender. Which object is selected in the Outliner?", "Blender"},
+        {"Inspect the Video Studio window, how many tracks are visible?", "Video Studio"},
+        {"Look at Paint. What is selected? Do not click anything.", "Paint"},
+        {"Look at the current window. What is selected?", ""},
+        {"Look at the screenshot. What is selected?", ""},
+        {"Look at Studio. What is selected and export it?", ""},
+        {"Inspect Studio. Which layer is active? Save it.", ""},
         {"Look at my document in LibreOffice Draw. Where is the legend? Leave it alone.", "LibreOffice Draw"},
         {"Look at Tickets.xlsx in LibreOffice Calc. Which team has the most open tickets, and how many? Leave the sheet alone.", "LibreOffice Calc"},
         {"Inspect Project 42.svg in Inkscape. Where is the logo?", "Inkscape"},

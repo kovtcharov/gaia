@@ -1230,14 +1230,28 @@ std::string visualQuestionApp(const std::string& request) {
     static const std::regex scoped(
         R"(^(?:please )?(?:look at|inspect) (?:my|the) [a-z0-9-]{2,24}(?: [a-z0-9-]{2,24})? in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +((?:what|which|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?(?: +(?:just tell me, )?leave (?:it|the [a-z0-9-]{2,24}) alone[.!]?)?$)",
         std::regex::icase);
+    // "Look at <app>. Which ...?" is already scoped. Do not force
+    // discovery of controls or a separate screenshot tool for this form.
+    static const std::regex direct(
+        R"(^(?:please )?(?:look at|inspect) (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: window| app)?[.,] +((?:what|which|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?$)",
+        std::regex::icase);
     std::smatch first;
-    if (std::regex_match(question, first, scoped)) {
+    const bool namedContent = std::regex_match(question, first, scoped);
+    if (namedContent || std::regex_match(question, first, direct)) {
         static const std::regex unspecified(
             R"(\b(app|window|this|that|it|browser|here|there|screen|desktop|and|or|my|the)\b)",
             std::regex::icase);
         if (std::regex_search(first.str(1), unspecified) || std::regex_search(first.str(2), mixed))
             return {};
-        return first.str(1);
+        if (!namedContent) {
+            static const std::regex ambiguous(
+                R"(\b(and|your|current|active|foreground|image|photo|picture|screenshot|document|file|folder|previous|earlier|attached|selected|it|them|me|us)\b)",
+                std::regex::icase);
+            static const std::regex compound(R"(\b(and|plus|next|afterwards)\b)", std::regex::icase);
+            if (std::regex_search(first.str(1), ambiguous) || std::regex_search(first.str(2), compound))
+                return {};
+        }
+        return detail::lowerAscii(first.str(1)) == "windows settings" ? "Settings" : first.str(1);
     }
     if (!std::regex_search(text, visual)) return {};
     if (std::regex_match(question, first, appFirst)) {
