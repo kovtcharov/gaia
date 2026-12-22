@@ -653,6 +653,10 @@ private:
     // Recomputed from this chat at each turn. No prior control reference is reused.
     std::string wheelDirection_, wheelPane_, wheelApp_, wheelTitle_;
     std::string optionEditApp_;
+    std::string sheetFollowUp_;
+    const std::string& sheetRequest() const {
+        return sheetFollowUp_.empty() ? turnRequest() : sheetFollowUp_;
+    }
     std::string wheelQuery() const {
         return wheelPane_.empty() ? "scroll area" : "scroll area " + wheelPane_;
     }
