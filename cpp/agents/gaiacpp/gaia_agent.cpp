@@ -2906,6 +2906,13 @@ std::string slideCommand(const json& page, bool insert) {
             !row.contains("actions") || !row.at("actions").is_array()) continue;
         const auto ref = row.at("address").get<std::string>();
         if (!std::regex_match(ref, insert ? item : menu)) continue;
+        // Impress can expose a toolbar button named New Slide alongside
+        // the menu item. Only the menu item verifies the insertion count.
+        if (row.contains("properties")) {
+            const auto& props = row.at("properties");
+            if (!props.is_object() || (props.contains("role") && props.at("role") != "menu item") ||
+                (props.contains("enabled") && props.at("enabled") != true)) continue;
+        }
         const auto& actions = row.at("actions");
         // A sidebar toggle has the same Slide name but cannot expand.
         if (std::find(actions.begin(), actions.end(), insert ? "press" : "expand") == actions.end()) continue;
