@@ -5679,11 +5679,13 @@ class ControlProvider(Provider):
                 hwnd, point, lambda: self.input_guard.check_since(marker)
             )
             self._pointer.acknowledge_hover(marker)
-            if self._verify_tooltip(hwnd, candidate, marker, probe=True):
+            if self._verify_tooltip(
+                hwnd, candidate, marker, probe=True, baseline=frame
+            ):
                 return candidate, before, point, marker
         raise Refused("No distinct icon at the predicted location.")
 
-    def _verify_tooltip(self, hwnd, ident, marker, *, probe=False):
+    def _verify_tooltip(self, hwnd, ident, marker, *, probe=False, baseline=None):
         from . import icons, visual
 
         previous = None
@@ -5695,7 +5697,9 @@ class ControlProvider(Provider):
             image, origin = visual.capture(hwnd)
             if (*origin, *image.size) != ident.visual_frame:
                 break
-            heading = icons.tooltip_heading(image, origin, ident.rect, ident.name)
+            heading = icons.tooltip_heading(
+                image, origin, ident.rect, ident.name, baseline=baseline
+            )
             self.input_guard.check_since(marker)
             if probe and attempt == 1 and not previous and not heading:
                 return False
@@ -5809,13 +5813,14 @@ class ControlProvider(Provider):
             if sidebar and guard:
                 # A weak prediction may point to the already selected tool.
                 # Never press it as a substitute for the requested neighbor.
+                baseline = frame if ident.needs_tooltip else None
                 search = ident.needs_tooltip and sidebar[1] == sidebar[-1]
                 if not search:
                     marker = self.win.hover_button(hwnd, point, check)
                     self._pointer.acknowledge_hover(marker)
                     if ident.needs_tooltip:
                         search = not self._verify_tooltip(
-                            hwnd, ident, marker, probe=True
+                            hwnd, ident, marker, probe=True, baseline=baseline
                         )
                     else:
                         time.sleep(0.08)
@@ -5834,11 +5839,12 @@ class ControlProvider(Provider):
                     or (
                         ident.needs_tooltip
                         and not icons.tooltip_heading(
-                            frame, origin, ident.rect, ident.name
+                            frame, origin, ident.rect, ident.name, baseline=baseline
                         )
                     )
                 ):
                     raise Refused("The sidebar changed during preview. Did not click.")
+                del baseline
                 self.input_guard.check_since(marker)
             elif guard:
                 check()

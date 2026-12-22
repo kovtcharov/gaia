@@ -1332,6 +1332,7 @@ export const enMessages = {
     'activity.desktopClickMoved': 'Target changed or moved · No click',
     'activity.desktopTargetMissing': 'No clear match · No click',
     'activity.desktopClickUnconfirmed': 'Click not verified',
+    'activity.iconUnverified': 'Icon unverified · No click',
     'activity.menuUnclear': 'Couldn’t identify the menu',
     'activity.paneUnclear': 'Couldn’t identify one scroll area',
     'activity.windowUnclear': 'Couldn’t identify the window',

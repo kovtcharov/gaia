@@ -1136,6 +1136,7 @@ const messages: Messages = {
     'activity.desktopClickMoved': 'Ziel geändert oder verschoben · Kein Klick',
     'activity.desktopTargetMissing': 'Kein eindeutiger Treffer · Kein Klick',
     'activity.desktopClickUnconfirmed': 'Klick nicht bestätigt',
+    'activity.iconUnverified': 'Symbol nicht bestätigt · Kein Klick',
     'activity.menuUnclear': 'Menü nicht eindeutig erkannt',
     'activity.paneUnclear': 'Scrollbereich nicht eindeutig erkannt',
     'activity.windowUnclear': 'Fenster nicht eindeutig erkannt',
