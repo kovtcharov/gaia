@@ -81,6 +81,7 @@ type callInfo struct {
 	desktopTarget string
 	desktopStep   string
 	desktopTab    string
+	desktopTool   string
 
 	Category    string
 	Description string
@@ -116,6 +117,15 @@ func notepadMenuName(label string) string {
 		return "View"
 	}
 	return ""
+}
+
+// Mirror the Agent UI's fixed palette labels. Never echo an arbitrary query.
+var paletteLabels = map[string]string{
+	"measure": "Measure", "annotate": "Annotate", "move": "Move", "rotate": "Rotate",
+	"scale": "Scale", "transform": "Transform", "select box": "Select Box", "select": "Select",
+	"brush": "Brush", "pencil": "Pencil", "eraser": "Eraser", "fill": "Fill", "color picker": "Color Picker",
+	"text": "Text", "crop": "Crop", "zoom": "Zoom", "pan": "Pan", "hand": "Hand", "pen": "Pen",
+	"line": "Line", "rectangle": "Rectangle", "ellipse": "Ellipse",
 }
 
 var desktopVisual = regexp.MustCompile(`(?i)^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview|question)(?:\s|$)`)
@@ -344,6 +354,12 @@ func desktopCall(args json.RawMessage) callInfo {
 				// Never echo the free-form icon description in the activity line.
 				if m := desktopIconRegion.FindStringSubmatch(argValue(args, "query")); m != nil {
 					info.Derived = "Check " + app + " · " + strings.ToUpper(m[1][:1]) + m[1][1:]
+				}
+				if name, ok := strings.CutPrefix(argValue(args, "query"), "visual icon tool palette "); ok {
+					if label := paletteLabels[name]; label != "" {
+						info.desktopTool = label
+						info.Derived = "Check " + app + " · " + label
+					}
 				}
 				// Only fixed navigation labels can appear in the summary.
 				if app == "Clock" {

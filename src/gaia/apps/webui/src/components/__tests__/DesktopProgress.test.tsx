@@ -371,6 +371,19 @@ it('shows where a verified icon click landed without echoing its description', (
     expect(transcriptSummary([{ ...row, desktopObservation: 'unconfirmed' }])).not.toContain('Clicked in Clock');
 });
 
+it('names familiar palette targets while preserving click evidence and private labels', () => {
+    const row = { ...reads[0], windowRegion: 3,
+        detail: 'app: Blender, operation: click, query: visual icon tool palette measure' };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking Blender · Measure');
+    expect(transcriptSummary([row])).toBe('Clicked Measure in Blender · Middle left');
+    expect(stepsSummary([row])).toBe('Clicked Measure in Blender · Middle left');
+    expect(transcriptSummary([{ ...row, desktopObservation: 'unconfirmed' }])).not.toContain('Clicked Measure');
+    expect(transcriptSummary([{ ...row, windowRegion: undefined }])).not.toContain('Clicked Measure');
+    const privateRow = { ...row, detail: row.detail + ' private' };
+    expect(transcriptSummary([privateRow])).toBe('Clicked in Blender · Middle left');
+    expect(desktopProgress([{ ...privateRow, active: true }], false)?.label).not.toContain('private');
+});
+
 it('keeps the measured region for screenshot clicks outside Settings', () => {
     const row = { ...reads[0], windowRegion: 3, detail: JSON.stringify({
         operation: 'click', app: 'Slack', query: 'visual label Files',
