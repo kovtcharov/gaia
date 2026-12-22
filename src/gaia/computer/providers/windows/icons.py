@@ -1482,6 +1482,33 @@ def _document_detail(image):
     return (0, 0, max(640, right), min(h, max(512, bottom)))
 
 
+def sidebar_view(image, side):
+    """Keep small print legible even when the window spans an ultrawide screen."""
+    width, height = image.size
+    # A third of a narrow window can cut through the panel heading. On a
+    # wide window it can include more canvas than the panel itself.
+    span = min(width, max(416, min((width + 2) // 3, max(512, height // 3))))
+    start = width - span if side == "right" else 0
+    return image.crop((start, 0, start + span, height))
+
+
+def _sidebar_scope(question):
+    match = re.search(
+        r"\b(?:in|on|of) (?:the )?(left|right) (?:sidebar|side panel)"
+        r"(?: (?:of|in) [a-z0-9-]+(?: [a-z0-9-]+)?)?[?.!]?$",
+        question.strip(),
+        re.I,
+    )
+    if not match or re.search(
+        r"\b(?:left|right|sidebar|side panel|compare|between|both|outside|canvas|"
+        r"toolbar|status bar|menu bar|title bar)\b",
+        question[: match.start()],
+        re.I,
+    ):
+        return None
+    return match.group(1).lower()
+
+
 def describe(image, question, *, screen=False):
     """Ask the local reader for one observation, never a target or an action."""
     if not screen:
@@ -1513,6 +1540,10 @@ def describe(image, question, *, screen=False):
             "Do not quote text, messages, filenames, people or account details."
         )
     detail = None if screen else _detail_region(image, question)
+    if not screen and not document and not detail:
+        side = _sidebar_scope(question)
+        if side and image.width > 896:
+            image = sidebar_view(image, side)
     if document and not detail:
         detail = _document_detail(image)
     focus = _toolbar_focus(image, question, detail) if detail else None

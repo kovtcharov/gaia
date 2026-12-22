@@ -3635,11 +3635,8 @@ class ControlProvider(Provider):
             check()
             image, _, _ = self._capture_window(info)
             check()
-            width, height = image.size
-            if area == "right sidebar":
-                image = image.crop((width * 2 // 3, 0, width, height))
-            elif area == "left sidebar":
-                image = image.crop((0, 0, width // 3, height))
+            if area.endswith(" sidebar"):
+                image = icons.sidebar_view(image, area.split()[0])
             answer = icons.describe(
                 image,
                 f"What is visible in the {area}? Name the panel heading and "

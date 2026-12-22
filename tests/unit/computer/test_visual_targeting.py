@@ -12,6 +12,41 @@ from gaia.computer.errors import ComputerError
 from gaia.computer.providers.windows import icons, visual
 
 
+@pytest.mark.parametrize(
+    "question,screen,width,edge",
+    [
+        ("What font size is shown in the right sidebar?", False, 512, "right"),
+        ("What is in the left side panel of LibreOffice Writer?", False, 512, "left"),
+        ("Compare the left and right sidebars.", False, 3456, "both"),
+        ("Compare the canvas to the one in the right sidebar.", False, 3456, "both"),
+        ("What is in the right sidebar?", True, 3456, "both"),
+        ("What is in the sidebar?", False, 3456, "both"),
+    ],
+)
+def test_sidebar_scope_preserves_pixels(monkeypatch, question, screen, width, edge):
+    frame = Image.new("RGB", (3456, 1408))
+    frame.putpixel((0, 0), (1, 2, 3))
+    frame.putpixel((3455, 1407), (4, 5, 6))
+    reader = Mock(return_value="Visible.")
+    monkeypatch.setattr(icons, "_read_image", reader)
+    assert icons.describe(frame, question, screen=screen) == "Visible."
+    reader.assert_called_once()
+    image = reader.call_args.args[0]
+    assert image.size == (width, 1408)
+    if edge != "right":
+        assert image.getpixel((0, 0)) == (1, 2, 3)
+    if edge != "left":
+        assert image.getpixel((width - 1, 1407)) == (4, 5, 6)
+
+
+@pytest.mark.parametrize("width,span", [(310, 310), (900, 416), (1446, 482)])
+def test_sidebar_view_keeps_heading_in_narrow_windows(width, span):
+    assert icons.sidebar_view(Image.new("RGB", (width, 850)), "right").size == (
+        span,
+        850,
+    )
+
+
 @pytest.mark.parametrize("change", ["none", "focus", "owner"])
 def test_icon_observer_uses_fresh_same_window_pixels(monkeypatch, change):
     from gaia.computer.providers.windows import controls
@@ -25,7 +60,7 @@ def test_icon_observer_uses_fresh_same_window_pixels(monkeypatch, change):
     monkeypatch.setattr(controls.time, "sleep", Mock())
 
     def describe(image, question):
-        assert image.size == (300, 600)
+        assert image.size == (416, 600)
         assert "wrench" not in question
         if change == "owner":
             provider._window_guard.return_value.side_effect = ComputerError("changed")
