@@ -106,7 +106,7 @@ def test_broad_search_counts_the_whole_column(monkeypatch):
         summary, "_matching_fields", Mock(return_value=(columns, "C", None, "Calls"))
     )
     read = Mock(return_value={"West": 32000, "East": 9001})
-    monkeypatch.setattr(bulk, "count_groups", read)
+    monkeypatch.setattr(bulk, "scan_columns", read)
     result = summary.most_rows(None, None, "team,status", "Closed")
     read.assert_called_once_with(None, None, "Calls", columns, "Closed")
     assert result == "West leads with 32,000 of 41,001 rows with Status Closed."
@@ -140,9 +140,83 @@ def test_scan_rechecks_desktop_and_editable_counts(case, monkeypatch):
     args = (provider, info, "Records", {"C": "State", "A": "Area"}, "Active")
     if case != "valid":
         with pytest.raises(Refused):
-            bulk.count_groups(*args)
+            bulk.scan_columns(*args)
         if case in ("wrong_tab", "lost_focus"):
             scan.assert_not_called()
     else:
-        assert bulk.count_groups(*args) == {"A": 10}
+        assert bulk.scan_columns(*args) == {"A": 10}
         assert scan.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "metric,expected",
+    [
+        ("cancellation", (-14, 4, "C49", 2)),
+        ("prefix_min", (-14, 4, "C49", 2)),
+        ("prefix_max", (-1, 3, "C41", 1)),
+    ],
+)
+def test_prefix_scan_filters_before_ranking(metric, expected, monkeypatch):
+    data = [
+        ["Number", 352.0, "C41", "C49", "C30", "XC", "c49"],
+        ["Score", -880, -1, -14, -14, 99, -100],
+    ]
+    tab = Mock()
+
+    def block(col, start, right, end):
+        assert col == right
+        return Mock(getDataArray=lambda: [(x,) for x in data[col][start : end + 1]])
+
+    tab.getCellRangeByPosition.side_effect = block
+    monkeypatch.setattr(bulk, "_last_row", lambda tab: 6)
+    args = (tab, {"A": "Number", "B": "Score"}, "C", Mock())
+    assert bulk._read(*args, metric=metric) == expected
+    for invalid in ("", None, True, 1.5, 2**53, float("nan"), float("inf")):
+        data[1][2] = invalid
+        with pytest.raises(ComputerError):
+            bulk._read(*args, metric=metric)
+    data[1][2] = -1
+    data[0][2] = "Customer"
+    with pytest.raises(ComputerError):
+        bulk._read(*args, metric="cancellation")
+    assert bulk._read(tab, args[1], "ZZ", Mock(), metric=metric) is None
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "stale", "renamed", "duplicate", "nonnegative", "empty"]
+)
+def test_prefix_rechecks_selected_row(monkeypatch, case):
+    provider = Mock()
+    provider._com.side_effect = lambda f: f(Mock())
+    labels = {"A": "Quantity", "B": "Description", "C": "InvoiceNo"}
+    if case == "duplicate":
+        labels["D"] = "quantity"
+    monkeypatch.setattr(summary.sheet, "_jump", Mock())
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    monkeypatch.setattr(summary, "_calc_table", Mock(return_value="Active"))
+    value = 1 if case == "nonnegative" else -45
+    scan = Mock(return_value=(value, 89, "C20", 2))
+    monkeypatch.setattr(bulk, "scan_columns", scan)
+    record = {
+        "A": str(value) if case != "stale" else "-9",
+        "B": "Item",
+        "C": "C20" if case != "renamed" else "C21",
+    }
+    monkeypatch.setattr(summary, "_table_rows", Mock(return_value=[record]))
+    args = (provider, Mock(), "cancellation", "Quantity,InvoiceNo", "C")
+    if case == "empty":
+        scan.return_value = None
+        assert (
+            summary.prefix_extreme(*args)
+            == "No rows in the active sheet have InvoiceNo starting with “C”."
+        )
+        summary._table_rows.assert_not_called()
+    elif case in ("valid", "nonnegative"):
+        result = summary.prefix_extreme(*args)
+        if case == "valid":
+            assert "45 units" in result and "C20" in result and "2 tied rows" in result
+        else:
+            assert "couldn't verify" in result
+    else:
+        with pytest.raises((ComputerError, Refused)):
+            summary.prefix_extreme(*args)
