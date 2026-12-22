@@ -8225,6 +8225,33 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualOptionsInUnfamiliarWindows) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionBindsOnlyOneNamedToolbar) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int n = 0;
+    for (const auto& [task, app] : std::vector<std::pair<std::string, std::string>>{
+             {"In Blender, which tool is currently selected in the left toolbar? Just look, don't click anything.", "Blender"},
+             {"Which button is highlighted on the main toolbar in LibreOffice Draw?", "LibreOffice Draw"},
+             {"What tool is active in Paint?", "Paint"},
+             {"Which icon is selected on the left toolbar?", ""},
+             {"In Studio, which tool is selected in Paint?", ""},
+             {"Which tool is active in this window?", ""},
+             {"In Blender, which tool is active? Then click Rotate.", ""}}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("toolbar-state-" + std::to_string(++n), task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto tools = modelRequests().back().at("tools");
+        if (app.empty()) {
+            EXPECT_EQ(tools.dump().find("\"enum\":[\"visual question\"]"), std::string::npos) << task;
+            continue;
+        }
+        ASSERT_EQ(tools.size(), 1u) << task;
+        const auto& props = tools.front().at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"})) << task;
+        EXPECT_EQ(props.at("app").at("enum"), json::array({app})) << task;
+        EXPECT_EQ(props.at("query").at("enum"), json::array({"visual question"})) << task;
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionRecognizesWindowFirstAndPreservesMixedActions) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     int n = 0;
