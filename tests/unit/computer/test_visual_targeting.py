@@ -226,6 +226,30 @@ def test_hover_requires_adjacent_heading(monkeypatch, right):
         assert icons.tooltip_heading(*args) is None
 
 
+@pytest.mark.parametrize("right", [False, True])
+def test_overlapping_tooltips_retry_only_blank_crop_and_restore_offsets(
+    monkeypatch, right
+):
+    baseline = Image.new("RGB", (580, 200), "gray")
+    current = baseline.copy()
+    x = 410 if right else 100
+    ImageDraw.Draw(current).rectangle((x, 80, x + 99, 109), fill="black")
+    rect = (520, 80, 552, 112) if right else (58, 80, 90, 112)
+    name = "right sidebar scale" if right else "left sidebar scale"
+    args = current, (0, 0), rect, name
+    heading = line("Scale", x=82 if right else 22, y=18)
+    reader = Mock(side_effect=[([], (100, 30)), ([heading], (124, 54))])
+    monkeypatch.setattr(visual, "_lines", reader)
+    assert icons.tooltip_heading(*args, baseline=baseline) == (300 if right else 20, 22)
+    assert [c.args[0].size for c in reader.call_args_list] == [(100, 30), (124, 54)]
+    reader.reset_mock()
+    reader.side_effect = [([line("Rotate")], (100, 30))]
+    assert icons.tooltip_heading(*args, baseline=baseline) is None
+    reader.assert_called_once()
+    assert icons.tooltip_heading(*args, baseline=current) is None
+    reader.assert_called_once()
+
+
 @pytest.mark.parametrize(
     "case", ["stable", "late", "moving", "lost", "interrupt", "shift"]
 )
