@@ -50,6 +50,7 @@ std::string desktopWindowTitle(const std::string& request) {
     // Quoted window titles or a single filename directly before "window".
     // Other mentions (e.g. a file to save) are not window selectors.
     static const std::regex named(
+        R"win(\b(?:in|on|from) +the +([a-z0-9_][a-z0-9_ .-]{0,144}?\.[a-z0-9]{1,12}) +window\b|)win"
         R"win((?:"([^"\r\n|]{1,160})"|(?:^|[\s(])([a-z0-9_][a-z0-9_.-]{0,144}\.[a-z0-9]{1,12}))\s+window\b|\bwindow\s+(?:named|titled|called)\s+"([^"\r\n|]{1,160})")win",
         std::regex::icase);
     auto it = std::sregex_iterator(request.begin(), request.end(), named);
@@ -57,7 +58,11 @@ std::string desktopWindowTitle(const std::string& request) {
     if (it == end) return {};
     const auto first = *it;
     if (++it != end) return {};
-    return detail::trim(first.str(1) + first.str(2) + first.str(3));
+    // An explicit determiner bounds a filename containing spaces. Never
+    // swallow two selectors or a list of files as a single document name.
+    static const std::regex ambiguous(R"(\bwindow\b|\.[a-z0-9]+ +(?:and|or) +)", std::regex::icase);
+    if (first[1].matched && std::regex_search(first.str(1), ambiguous)) return {};
+    return detail::trim(first.str(1) + first.str(2) + first.str(3) + first.str(4));
 }
 
 std::string calculatorExpression(const std::string& request) {

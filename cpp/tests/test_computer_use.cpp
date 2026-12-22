@@ -1762,6 +1762,10 @@ TEST(ComputerUseAgentTest, TargetsOnlyAnExplicitSingleDocumentWindow) {
     EXPECT_EQ(desktopWindowTitle("In the \"Budget draft\" window, check View."), "Budget draft");
     EXPECT_EQ(desktopWindowTitle("Use the window titled \"Design 2\"."), "Design 2");
     EXPECT_EQ(desktopWindowTitle("Summary.md WINDOW has a menu?"), "Summary.md");
+    EXPECT_EQ(desktopWindowTitle("In the Online Retail.xlsx window, open Data."), "Online Retail.xlsx");
+    EXPECT_EQ(desktopWindowTitle("Click View in the Notes v1.2 draft.txt window."), "Notes v1.2 draft.txt");
+    EXPECT_TRUE(desktopWindowTitle("In the first.txt window and second.txt window, check View.").empty());
+    EXPECT_TRUE(desktopWindowTitle("In the first.txt or second.txt window, check View.").empty());
     for (const auto* text : {"Save Budget.txt in a new window", "Open the View menu in Notepad",
             "Move one.txt window before two.txt window", "Check \"Budget | Edit\" window",
             "Check the current window", "Select Budget.txt in Notepad"})

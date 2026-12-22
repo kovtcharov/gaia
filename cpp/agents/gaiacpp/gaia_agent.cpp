@@ -769,7 +769,9 @@ bool resolvePaneReply(const std::string& request, const std::vector<Message>& hi
 std::string pointerMenuLabel(const std::string& text) {
     if (text.size() > 512) return {};
     static const std::regex menu(
-        R"(^(?:please +)?in +[^,]{1,50}, +(?:use +(?:the +)?(?:mouse|window image|window screenshot) +to +)?click +(?:the +)?([a-z0-9][a-z0-9 -]{0,32}?) +menu( +in +(?:the +)?.+ +window)?[.!]?$)",
+        R"(^(?:please +)?in +[^,]{1,160}, +(?:(?:use +(?:the +)?(?:mouse|window image|window screenshot) +to +(?:click|open))|click) +)"
+        R"((?:the +)?([a-z0-9][a-z0-9 -]{0,32}?) +menu( +in +(?:the +)?.+ +window)?)"
+        R"((?: +so +i +can +see +(?:the +)?[a-z0-9-]+ +options)?[.!]?(?: +leave +(?:the +menu|it) +open[.!]?)?$)",
         std::regex::icase);
     std::smatch match;
     if (!std::regex_match(text, match, menu) || (match[2].matched && desktopWindowTitle(text).empty()))
@@ -820,6 +822,10 @@ std::string bareMenuLookup(const std::string& request, const json& args) {
     if (!args.is_object() || args.size() != 3 || !args.contains("app") ||
         !args.contains("query") || !args.at("query").is_string()) return {};
     const auto op = args.value("operation", "");
+    // Some models search for the document before reading the menu. The
+    // window selector already scopes controls to that exact document.
+    if (op == "find" && !desktopWindowTitle(request).empty() && args.at("app").is_string() &&
+        !args.at("app").get_ref<const std::string&>().empty()) return pointerMenuLabel(request);
     if (op != "expand" && op != "collapse") return {};
     const auto text = detail::lowerAscii(request);
     static const std::regex label(R"(^([a-z0-9-]+(?: +[a-z0-9-]+){0,2}?)(?: +menu)?$)", std::regex::icase);
@@ -3565,6 +3571,13 @@ void GaiaAgent::registerTools() {
                     auto label = args.value("query", "");
                     if (detail::lowerAscii(label).rfind("window ", 0) == 0 && label.find('|') != std::string::npos)
                         label = detail::trim(label.substr(label.find('|') + 1));
+                    // When the user names only a document, resolve the live
+                    // owner instead of guessing an application from its suffix.
+                    const auto prefix = detail::lowerAscii(turnRequest().substr(0, turnRequest().find(',')));
+                    const auto window = "in the " + detail::lowerAscii(title) + " window";
+                    if (label.rfind("visual menu ", 0) == 0 &&
+                        (prefix == window || prefix == "please " + window))
+                        args["app"] = "Document window";
                     args["query"] = "window " + title + " | " + label;
                 }
             }
@@ -8275,7 +8288,14 @@ std::optional<bool> GaiaAgent::turnThinking(const std::string& model) const {
 
 void GaiaAgent::selectChatTools() {
     const auto wanted = selectTurnTools(tools(), turnRequest(), !chatTools_.empty());
-    chatTools_.insert(wanted.begin(), wanted.end());
+    // The built-in PC server is registered via MCP, but unlike user
+    // connectors its controls are exposed only for a settings request or
+    // after pc_find. Don't retain the whole server across ordinary turns.
+    for (const auto& name : wanted) {
+        if (computerUseOwn_ && name.rfind("mcp_gaia-computer_", 0) == 0 &&
+            name != "mcp_gaia-computer_pc_find") continue;
+        chatTools_.insert(name);
+    }
     selectedTools_ = chatTools_;
 }
 

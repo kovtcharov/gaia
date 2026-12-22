@@ -1219,6 +1219,20 @@ it('describes a document read without leaking the filename or claiming a click',
     expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
 });
 
+it('distinguishes verified menu clicks from expanding a section without printing control data', () => {
+    const row = { ...reads[0], detail: JSON.stringify({
+        operation: 'click', app: 'app:scalc', control: 'Private [abcdef123456]',
+    }), desktopObservation: 'expanded' as const };
+    expect(stepsSummary([row])).toBe('Opened a menu in LibreOffice Calc');
+    const lookup = { ...reads[1], detail: 'operation: controls, app: Excel', windowRegion: 0 };
+    expect(stepsSummary([lookup, row])).toBe('Opened a menu in LibreOffice Calc');
+    const guess = { ...row, detail: 'operation: click, app: Excel' };
+    expect(stepsSummary([lookup, guess])).toBe('Opened the menu');
+    expect(stepsSummary([{ ...lookup, success: false }, guess])).not.toBe('Opened the menu');
+    expect(stepsSummary([{ ...row, desktopObservation: 'collapsed' }])).toBe('Closed a menu in LibreOffice Calc');
+    expect(stepsSummary([{ ...row, desktopObservation: undefined }])).not.toContain('Opened a menu');
+});
+
 it('summarizes Calc lookups without exposing the workbook or claiming an unverified match', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'go_to_row', query: 'private.xlsx' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking spreadsheet rows in Calc');

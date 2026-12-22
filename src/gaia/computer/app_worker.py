@@ -1149,6 +1149,21 @@ class AppSession:
             }
         ):
             address = "app:managedchrome"
+        document = None
+        if op == "controls" and address == "Document window":
+            if (
+                sys.platform != "win32"
+                or simulated()
+                or not query.startswith("window ")
+                or " | visual menu " not in query
+            ):
+                raise Refused("Choose a visible document menu on Windows.")
+            title = query[7:].partition("|")[0].strip()
+            document = self.pc._enter("control")[0].document_window(title)
+            address = "app:" + document.app
+            if self.pc.app_for(address) != document.app:
+                raise Refused("The document owner could not be verified.")
+            self.apps.add(address)
         visual_identity = None
         if op == "open" or (
             op == "controls"
@@ -1402,6 +1417,11 @@ class AppSession:
                         self.window_provider = self.pc._providers_for("control")[0]
                         self.window_provider.target_window(owner, title)
                         self.window_titles[owner] = key
+                    if (
+                        document is not None
+                        and self.window_provider.window_targets.get(owner) != document
+                    ):
+                        raise Refused("The selected window or document changed.")
                 if "_sheet_row" in request:
                     from gaia.computer.journal import Entry
                     from gaia.computer.providers.windows.spreadsheet import navigate

@@ -61,7 +61,7 @@ from gaia.computer.errors import (
     Refused,
     UserInterrupted,
 )
-from gaia.computer.gate import app_key
+from gaia.computer.gate import TIER_NEVER, app_key, tier_of
 from gaia.computer.labels import looks_irreversible
 from gaia.computer.model import (
     ActionSpec,
@@ -3001,6 +3001,35 @@ class ControlProvider(Provider):
         )
         return out
 
+    @staticmethod
+    def _document_caption(title):
+        if re.fullmatch(r"[\w][\w .-]*\.[a-z0-9]{1,8}", title):
+            return re.compile(
+                r"^[*•]?\s*" + re.escape(title) + r"(?: \(read-only\))?(?:$| [—–-] )"
+            )
+        return None
+
+    def document_window(self, title: str) -> WindowInfo:
+        """Resolve a literal filename across apps before granting its owner."""
+        document = self._document_caption(title.strip().casefold())
+        if not document:
+            raise Refused("Choose a complete document filename.")
+        matches = []
+        for hwnd in self.win.top_windows():
+            app = self._window_app(hwnd)
+            if not app or tier_of(app) == TIER_NEVER:
+                continue
+            if document.match(self.win.text(hwnd).casefold()):
+                info = self._window_info(hwnd)
+                if info.app == app and document.match(info.title.casefold()):
+                    matches.append(info)
+        if len(matches) != 1:
+            raise Refused(
+                "No unique visible window matches that title. "
+                "Check the title or bring the document into view."
+            )
+        return matches[0]
+
     def target_window(self, app: str, title: str) -> None:
         """Bind an app's subsequent control lookups to one visible document."""
         # A failed selection must not fall back to a previous window on retry.
@@ -3012,11 +3041,7 @@ class ControlProvider(Provider):
             raise AppNotGranted(app)
         # A literal document name must not bind to a longer filename, even
         # when that is the only window open. Keep fragment searches for titles.
-        document = None
-        if re.fullmatch(r"[\w][\w .-]*\.[a-z0-9]{1,8}", title):
-            document = re.compile(
-                r"^[*•]?\s*" + re.escape(title) + r"(?: \(read-only\))?(?:$| [—–-] )"
-            )
+        document = self._document_caption(title)
         matches = []
         for h in self.win.top_windows():
             if self._window_app(h) != app:
@@ -3202,8 +3227,11 @@ class ControlProvider(Provider):
             raise Refused("No unique visible menu matches that label.")
         item, state, el = matches[0]
         if (
-            not item.runtime_id
-            or item.is_password
+            item.is_password
+            or (
+                not item.runtime_id
+                and (item.rect[2] <= item.rect[0] or item.rect[3] <= item.rect[1])
+            )
             or EXPAND not in item.patterns
             or state.get("enabled") is not True
             or state.get("expanded") not in (0, 1)
@@ -6336,6 +6364,9 @@ class ControlProvider(Provider):
                         item, expanded, _ = self._menu_peer(ui, hwnd, ident.name)
                         return (
                             item.runtime_id == ident.runtime_id
+                            # Some legacy providers omit runtime IDs. The unique,
+                            # pixel-checked menu must stay at the same location.
+                            and (bool(item.runtime_id) or item.rect == ident.rect)
                             and expanded != ident.menu_open
                         )
 
