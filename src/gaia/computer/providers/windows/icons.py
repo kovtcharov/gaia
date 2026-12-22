@@ -691,7 +691,7 @@ def describe(image, question, *, screen=False):
     return answer
 
 
-def _read_image(image, prompt, *, box, detail=None, record=None):
+def _read_image(image, prompt, *, box, detail=None, record=None, parts=None):
     import requests
 
     from gaia.llm.local_only import CloudDisabledError, assert_model_permitted
@@ -726,7 +726,9 @@ def _read_image(image, prompt, *, box, detail=None, record=None):
         crops = _record_views(image, record)
     else:
         crops = None
-    if crops:
+    if parts is not None:
+        content = list(parts)
+    elif crops:
         content = _encode_views(image, [("Overview", (0, 0, *image.size), 384)] + crops)
         prompt = (
             "Read the requested identifier in the last image using the second image for column headers. "
