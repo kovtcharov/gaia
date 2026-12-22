@@ -125,6 +125,17 @@ TEST(MemoryStoreTest, DesktopWorkflowUpgradesExistingDatabaseAndRejectsCorruptLa
     fs::remove(db);
 }
 
+TEST(MemoryStoreCalls, AMemoryCallIsKnownByNameOrThroughCallTool) {
+    for (const char* name : {"remember", "Recall", "update_memory", "forget", "forget_everything",
+                             "search_past_conversations"}) {
+        EXPECT_TRUE(MemoryStore::isMemoryCall(name, json::object())) << name;
+        EXPECT_TRUE(MemoryStore::isMemoryCall("call_tool", {{"name", name}, {"arguments", "{}"}})) << name;
+    }
+    EXPECT_FALSE(MemoryStore::isMemoryCall("file_read", {{"path", "remember"}}));
+    EXPECT_FALSE(MemoryStore::isMemoryCall("call_tool", {{"name", "web_search"}, {"arguments", json::object()}}));
+    EXPECT_FALSE(MemoryStore::isMemoryCall("call_tool", json()));
+}
+
 TEST(MemoryStoreTest, RememberRecallUpdateForget) {
     MemoryStore m(":memory:");
     const std::string id = m.remember("The staging gateway runs on port 8080 with basic HTTP auth");
