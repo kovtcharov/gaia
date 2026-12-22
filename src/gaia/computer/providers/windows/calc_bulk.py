@@ -6,6 +6,7 @@ from array import array
 from collections import Counter
 
 from gaia.computer.errors import ComputerError, Refused
+from gaia.computer.providers.windows.spreadsheet import matches_filter
 
 
 def _handle(frame):
@@ -48,7 +49,7 @@ def _last_row(tab):
     return cursor.getRangeAddress().EndRow
 
 
-def _read(tab, columns, key, check, *, metric=None):
+def _read(tab, columns, key, check, *, metric=None, fold_status=False):
     last = _last_row(tab)
     if not 1 <= last < 1048576:
         raise ComputerError("Cannot verify the used spreadsheet range.")
@@ -123,7 +124,7 @@ def _read(tab, columns, key, check, *, metric=None):
             # Mixing them could silently omit matches such as zero-padded IDs.
             if not isinstance(value, str):
                 raise ComputerError("The filter column must contain text values.")
-            if value != key:
+            if not matches_filter(value, key, fold_status):
                 continue
             if (
                 not isinstance(group, str)
@@ -145,7 +146,7 @@ def _read(tab, columns, key, check, *, metric=None):
     return counts
 
 
-def scan_columns(provider, info, name, columns, key, *, metric=None):
+def scan_columns(provider, info, name, columns, key, *, metric=None, fold_status=False):
     """Read just the two bound columns. Never open a file or switch documents."""
     from comtypes.client import CreateObject
 
@@ -178,9 +179,9 @@ def scan_columns(provider, info, name, columns, key, *, metric=None):
                 raise Refused("The spreadsheet window or tab changed.")
 
         check()
-        result = _read(tab, columns, key, check, metric=metric)
+        result = _read(tab, columns, key, check, metric=metric, fold_status=fold_status)
         if not controller.getModel().isReadonly() and result != _read(
-            tab, columns, key, check, metric=metric
+            tab, columns, key, check, metric=metric, fold_status=fold_status
         ):
             raise Refused("The spreadsheet results changed.")
         check()

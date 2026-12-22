@@ -855,10 +855,10 @@ struct SheetRow {
 
 // Scope and question are independent so the user can name the workbook
 // before or after asking about it. Bind every operand to literal user text.
-SheetRow sheetTotal(const std::string& text) {
+SheetRow sheetAggregate(const std::string& text) {
     if (text.size() > 260) return {};
     static const std::regex scopeFirst(
-        R"(^(?:(?:can|could|would) you )?(?:please )?(?:check|look at|in|using) (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)? in (LibreOffice Calc|Calc),?(?: and)? (.+)$)", std::regex::icase);
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:check|look at|in|using) (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)? in (LibreOffice Calc|Calc)[.,]?(?: and)? (.+)$)", std::regex::icase);
     static const std::regex scopeLast(
         R"(^(.+) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)? in (LibreOffice Calc|Calc)[.?!]?$)", std::regex::icase);
     static const std::regex splitScope(
@@ -879,6 +879,24 @@ SheetRow sheetTotal(const std::string& text) {
         row.title = m.str(2);
         row.app = m.str(3);
     } else return {};
+    // Whole-sheet rankings must not be answered from the visible crop.
+    // Reuse the same document scopes as sums. An adjective ("open cases")
+    // requires a real Status column and a whole-cell match in that column.
+    static const std::regex ranking(
+        R"rank(^(?:(?:can|could|would) you )?(?:please )?(?:tell me )?(?:which|what) ([a-z][a-z0-9_]{0,30}) (?:has|had|have) the most (?:([a-z][a-z0-9_-]{1,20}(?: [a-z][a-z0-9_-]{0,14})?) )?(?:rows|records|requests|tickets|orders|entries|cases)(?: (?:with|where) ([a-z][a-z0-9_]{0,30}) (?:is |equals )?(?:([a-z0-9][a-z0-9_-]{1,31})|"([a-z0-9][a-z0-9_ -]{0,30}[a-z0-9_-])"))?( (?:across|in) the (?:entire|whole) sheet)?(?:,? and how many)?[?.]?( leave the sheet (?:alone|unchanged)[.!]?)?$)rank",
+        std::regex::icase);
+    if (std::regex_match(question, m, ranking)) {
+        if (m[2].matched == m[3].matched) return {};
+        const bool status = m[2].matched;
+        // "Open tickets" can also be a numeric heading in a visible table.
+        // Keep hands-off observations visual unless the whole sheet was requested.
+        if (status && m[7].matched && !m[6].matched) return {};
+        row.key = status ? m.str(2) : m[4].matched ? m.str(4) : m.str(5);
+        if (row.key.size() > 32) return {};
+        row.fields = m.str(1) + "," + (status ? "status" : m.str(3));
+        row.statistic = status ? "most_status" : "most_rows";
+        return row;
+    }
     static const std::regex total(
         R"(^(?:(?:can|could|would) you )?(?:please )?(?:(?:what is|what's|show me|tell me|calculate|find) (?:the )?)?(?:(?:net|total|sum|reconcile) (?:of )?(?:the )?([a-z][a-z0-9_]{0,30})|how many (units|pieces)(?: in total)?(?: are| were)?) (?:for|on|in|where) (?:the )?(stock code|invoice number|order number|[a-z][a-z0-9_]{0,30}) (?:is |equals )?([a-z0-9][a-z0-9_-]{1,31})[.?!]?$)", std::regex::icase);
     if (!std::regex_match(question, m, total)) return {};
@@ -953,8 +971,8 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
                 paired = false;
                 continue;
             }
-            const auto prior = sheetTotal(text);
-            if (prior.app.empty() || prior.fields.substr(prior.fields.find(',') + 1) != term ||
+            const auto prior = sheetAggregate(text);
+            if (prior.statistic != "sum" || prior.fields.substr(prior.fields.find(',') + 1) != term ||
                 page.at("key") != prior.key) return {};
             return "In Calc, sum " + prior.fields.substr(0, prior.fields.find(',')) +
                    " for " + term + " " + m.str(2) + " in " + prior.title;
@@ -990,14 +1008,7 @@ SheetRow sheetRow(const std::string& request) {
         std::regex::icase);
     // Calc computes over the selected column. Only accept a literal heading
     // from the request, never a model-supplied range or spreadsheet formula.
-    if (const auto total = sheetTotal(text); !total.app.empty()) return total;
-    // A whole-sheet comparison cannot be answered from a visible crop.
-    static const std::regex grouped(
-        R"group(^(?:please )?(?:look at|check|in) (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc)[.,] +which ([a-z][a-z0-9_]{0,30}) has the most (?:rows|records|requests|tickets|orders|entries|cases) (?:with|where) ([a-z][a-z0-9_]{0,30}) (?:is |equals )?(?:([a-z0-9][a-z0-9_-]{1,31})|"([a-z0-9][a-z0-9_ -]{0,30}[a-z0-9_-])")(?: (?:across|in) the (?:entire|whole) sheet)?(?:,? and how many)?[?.]?(?: leave the sheet (?:alone|unchanged)[.!]?)?$)group",
-        std::regex::icase);
-    if (std::regex_match(text, m, grouped))
-        return {m.str(2), m.str(1), "", m.str(3) + "," + m.str(4),
-                m[5].matched ? m.str(5) : m.str(6), "most_rows"};
+    if (const auto aggregate = sheetAggregate(text); !aggregate.app.empty()) return aggregate;
     static const std::regex prefixExtreme(
         R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:find|show me|what is|what's) (?:the )?(lowest|minimum|highest|maximum) ([a-z][a-z0-9_]{0,30}) where ([a-z][a-z0-9_]{0,30}) (?:starts|begins) with ([a-z][a-z0-9_-]{0,30}) in ([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))[.?!]?$)",
         std::regex::icase);
@@ -6379,7 +6390,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "I couldn't verify Calc's search results. Close any Search Results dialog and try again.";
     if (!sheetTie_.empty() && error == "The tied rows changed.")
         return "The sheet or tied rows changed. Please repeat the original comparison.";
-    if (sheetRow(sheetRequest()).statistic == "most_rows" && !desktopInputError(error) &&
+    if ((sheetRow(sheetRequest()).statistic == "most_rows" ||
+         sheetRow(sheetRequest()).statistic == "most_status") && !desktopInputError(error) &&
         error != kWindowsPromptBlocked && !result.contains("hint"))
         return "I couldn't verify every matching row in Calc. Check the column names and exact filter value.";
     if (sheetRow(sheetRequest()).statistic == "sum" && !desktopInputError(error) &&

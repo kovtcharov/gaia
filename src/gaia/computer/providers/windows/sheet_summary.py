@@ -435,7 +435,7 @@ def _table_rows(provider, info, selection, rows, columns, sheet_name):
     return result
 
 
-def _matching_fields(provider, info, names, key, *, bulk=False):
+def _matching_fields(provider, info, names, key, *, bulk=False, fold_status=False):
     """Bind visible headings to a verified search on the same Calc tab."""
     if not 2 <= len(names) <= 5 or len(set(names)) != len(names):
         raise Refused("Specify distinct spreadsheet headings.")
@@ -459,7 +459,13 @@ def _matching_fields(provider, info, names, key, *, bulk=False):
             tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
             return columns, identifier, None, tab
     _, rows, tab = sheet._find_rows(
-        provider, info, key, target_column=identifier, include_sheet=True, bulk=bulk
+        provider,
+        info,
+        key,
+        target_column=identifier,
+        include_sheet=True,
+        bulk=bulk,
+        fold_status=fold_status,
     )
     return columns, identifier, rows, tab
 
@@ -529,19 +535,21 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
     return result
 
 
-def most_rows(provider, info, fields, key):
+def most_rows(provider, info, fields, key, *, fold_status=False):
     """Rank categories by exact filtered row count, retaining ties."""
     from collections import Counter
 
     group, term = fields.lower().split(",")
     columns, identifier, rows, tab = _matching_fields(
-        provider, info, [term, group], key, bulk=True
+        provider, info, [term, group], key, bulk=True, fold_status=fold_status
     )
     category = list(columns)[1]
     if rows is None:
         from .calc_bulk import scan_columns
 
-        counts = scan_columns(provider, info, tab, columns, key)
+        counts = scan_columns(
+            provider, info, tab, columns, key, fold_status=fold_status
+        )
         return _leaders(columns, counts, key)
     selected = sheet._jump(provider, info, "A" + rows[0], reselect=True)
     records = _table_rows(provider, info, selected, rows, columns, tab)
@@ -549,7 +557,7 @@ def most_rows(provider, info, fields, key):
     for record in records:
         value = record[category]
         if (
-            record[identifier] != key
+            not sheet.matches_filter(record[identifier], key, fold_status)
             or not value
             or value.strip() != value
             or not value.isprintable()
