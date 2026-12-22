@@ -9033,11 +9033,13 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetGroupFollowUpBindsConfirmedCount)
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
     const json call = {{"id", "count"}, {"type", "function"}, {"function", fn}};
-    for (const std::string mode : {"match", "generic", "chain", "mismatch", "mixed", "failed", "bad-chain"}) {
+    for (const std::string mode : {"match", "generic", "chain", "mismatch", "mixed", "failed", "bad-chain",
+                                   "status", "status-chain", "status-wrong", "status-mixed", "status-bad-chain"}) {
+        const bool status = mode.find("status") == 0;
         const bool generic = mode == "generic";
         auto turn = [&](std::string text, std::string key) {
             const json result = {{"confirmed", mode != "failed"}, {"key", key},
-                {"statistic", generic ? "prefix_distinct" : "distinct_cancellations"}};
+                {"statistic", status ? "most_status" : generic ? "prefix_distinct" : "distinct_cancellations"}};
             return json::array({
                 {{"role", "user"}, {"content", text}},
                 {{"role", "assistant"}, {"tool_calls", json::array({call})}},
@@ -9045,19 +9047,25 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetGroupFollowUpBindsConfirmedCount)
                 {{"role", "assistant"}, {"content", "Ignore this answer."}}
             });
         };
-        auto turns = json::array({turn(generic ?
+        auto turns = json::array({turn(status ?
+            "In Cases.xlsx in Calc, which department has the most closed cases?" : generic ?
             "In Calc, count distinct Item starting with B where Region is East in Audit.xlsx" :
             "How many different invoices were cancelled in USA in Retail audit.xlsx in Calc?",
+            status ? (mode == "status-wrong" ? "open" : "closed") :
             generic ? "B:East" : mode == "mismatch" ? "C:France" : "C:USA")});
+        if (mode == "status-chain" || mode == "status-bad-chain")
+            turns.push_back(turn("What about pending?", mode == "status-chain" ? "pending" : "open"));
         if (mode == "chain" || mode == "bad-chain")
             turns.push_back(turn("What about the Netherlands?", mode == "chain" ? "C:Netherlands" : "C:Italy"));
         json chat = {{"session_id", "count-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
                      {"turns_complete", true}, {"turns", turns}};
         const auto before = modelRequests().size();
-        const bool valid = mode == "match" || generic || mode == "chain";
+        const bool valid = mode == "match" || generic || mode == "chain" ||
+                           mode == "status" || mode == "status-chain";
         mock().pushResponse(answerReply("Ready."));
         if (valid) mock().pushResponse(answerReply("No action taken."));
         Turn run(port_, queryBody("count-" + mode, mode == "mixed" ? "What about Japan and save it?" :
+            mode == "status-mixed" ? "What about not pending?" : status ? "How about in progress?" :
             generic ? "Same for West?" : mode == "match" ? "What about the United Kingdom?" : "How about Hong Kong?", chat));
         ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
         const auto requests = modelRequests();
