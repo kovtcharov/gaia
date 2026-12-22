@@ -1166,6 +1166,8 @@ const messages: Messages = {
     'activity.menuChosen': '{count} etapas verificadas nos menus do {app}',
     'activity.checkedSheet': 'Linhas da planilha verificadas no Calc',
     'activity.sheetUnconfirmed': 'Não foi possível confirmar a linha da planilha',
+    'activity.sheetColumnNeeded': 'Cabeçalho da coluna não identificado',
+    'activity.sheetGroupNeeded': 'Coluna de agrupamento não identificada',
     'activity.composeSlide': 'Adicionar slide com título e texto no Impress',
     'activity.composingSlide': 'Criando e verificando o slide no Impress',
     'activity.composedSlide': 'Slide criado e verificado no Impress',
