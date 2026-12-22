@@ -1376,35 +1376,34 @@ std::string selectionQuestionApp(const std::string& text, std::string* replaceme
     return {};
 }
 
-// Reuse only the wording of a verified selection question. Each follow-up
-// supplies its own app and requires a fresh observation in that window.
-std::string selectionContinuation(const std::string& request, const std::vector<Message>& history) {
+std::string selectionFollowUpApp(const std::string& text) {
     static const std::regex follow(
         R"(^(?:and (?:in|on)|(?:what|how) about(?: in)?|same (?:in|for)) (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: app| window)?[?.!]?$)",
         std::regex::icase);
-    const auto nextApp = [](const std::string& text) {
-        std::smatch m;
-        if (text.size() > 90 || !std::regex_match(text, m, follow)) return std::string{};
-        const auto app = m.str(1);
-        return selectionQuestionApp("What tool is active in " + app + "?") == app ? app : std::string{};
-    };
-    const auto target = nextApp(detail::trim(request));
-    if (target.empty()) return {};
+    std::smatch m;
+    if (text.size() > 90 || !std::regex_match(text, m, follow)) return std::string{};
+    const auto app = m.str(1);
+    return selectionQuestionApp("What tool is active in " + app + "?") == app ? app : std::string{};
+}
+
+// Walk paired reads back to their original question, retaining the most
+// recent window name only. Never reuse a control or screen coordinate.
+std::pair<std::string, std::string> verifiedSelection(
+    std::vector<Message>::const_reverse_iterator begin,
+    std::vector<Message>::const_reverse_iterator end) {
     const Message* receipt = nullptr;
-    std::string app;
-    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+    std::string app, latest;
+    for (auto it = begin; it != end; ++it) {
         if (it->role == MessageRole::USER) {
             if (app.empty()) return {};
             const auto text = priorSheetRequest(it->content);
-            if (nextApp(text) == app) {
+            if (selectionFollowUpApp(text) == app) {
                 receipt = nullptr;
                 app.clear();
                 continue;
             }
-            std::string resolved = target;
-            if (text.size() > 180 || selectionQuestionApp(text, &resolved) != app ||
-                selectionQuestionApp(resolved) != target) return {};
-            return resolved;
+            if (text.size() > 180 || selectionQuestionApp(text) != app) return {};
+            return {text, latest};
         }
         if (it->role == MessageRole::TOOL) {
             if (receipt || it->name != "pc_app") return {};
@@ -1425,8 +1424,20 @@ std::string selectionContinuation(const std::string& request, const std::vector<
             !page.contains("observation") || !page.at("observation").is_string() ||
             page.at("observation").get_ref<const std::string&>().empty()) return {};
         app = args.at("app").get<std::string>();
+        if (app.empty() || app.size() > 108) return {};
+        if (latest.empty()) latest = app;
     }
     return {};
+}
+
+std::string selectionContinuation(const std::string& request, const std::vector<Message>& history) {
+    const auto target = selectionFollowUpApp(detail::trim(request));
+    if (target.empty()) return {};
+    const auto prior = verifiedSelection(history.rbegin(), history.rend());
+    std::string resolved = target;
+    if (prior.first.empty() || selectionQuestionApp(prior.first, &resolved).empty() ||
+        selectionQuestionApp(resolved) != target) return {};
+    return resolved;
 }
 
 // Bind a visual question to one live window. The harness passes the user's
@@ -2148,6 +2159,14 @@ std::string paletteContinuation(const std::string& request, const std::vector<Me
         const auto& call = it->toolCalls.front();
         if (call.name != "pc_app" || call.id.empty() || receipt->toolCallId != call.id) return {};
         args = json::parse(call.arguments, nullptr, false);
+        if (args.is_object() && args["operation"] == "controls") {
+            if (it == history.rbegin() || &*(it - 1) != receipt || !resumedQuery.empty() ||
+                (resume && pausedSelection.empty())) return {};
+            const auto prior = verifiedSelection(it - 1, history.rend());
+            static const std::regex toolQuestion(R"(\b(?:which|what) (?:toolbar )?tool is\b)", std::regex::icase);
+            if (!std::regex_search(prior.first, toolQuestion) || (!app.empty() && prior.second != app)) return {};
+            return resume ? pausedSelection : bind(current, prior.second);
+        }
         if (!args.is_object() || args["operation"] != "click" || !args["query"].is_string() ||
             !args["app"].is_string() || args.contains("control")) return {};
         if (app.empty()) app = args.at("app").get<std::string>();
