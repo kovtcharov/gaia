@@ -6889,6 +6889,14 @@ json GaiaAgent::currentListingTrips() const {
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
+    // Some native replies repeat the same lookup in one batch. The validator
+    // blocked the second call. Recheck the first receipt against this turn.
+    const auto& batch = turnToolCalls();
+    if (error == "Argument validation failed: Use go_to_row once for the requested workbook." &&
+        desktopLookup_ && !options_.scheduledDesktop && batch.size() == 2 &&
+        batch.front().name == "pc_app" && batch.front().succeeded &&
+        sheetOperation(batch.front().args) && batch.front().args == batch.back().args)
+        return verifiedSheetAnswer(batch.front().output);
     if (error == "No unique matching dropdown." && namedDropdownRequest(turnRequest()))
         return "I couldn't identify a single matching dropdown. I left the selection unchanged.";
     if (error == "No unique visible option in this dropdown." && namedDropdownRequest(turnRequest()))
@@ -7297,6 +7305,22 @@ bool desktopMemoryReceipt(const std::string& answer, const std::vector<GaiaAgent
 }
 }  // namespace
 
+std::string GaiaAgent::verifiedSheetAnswer(const std::string& output) const {
+    const auto page = json::parse(output, nullptr, false);
+    const auto row = sheetRow(sheetRequest());
+    if (row.app.empty() || !page.is_object() || page.contains("error") ||
+        page["confirmed"] != true || page["row"] != row.number ||
+        (!row.key.empty() && page["key"] != row.key) ||
+        (!row.statistic.empty() && page["statistic"] != row.statistic) ||
+        (!sheetTie_.empty() && page["selected_tie"] != sheetTie_) ||
+        !page["observation"].is_string()) return "I couldn't verify the requested row.";
+    const auto text = detail::trim(page["observation"].get<std::string>());
+    if (text.empty() || text.size() > 400 || text.find_first_of("\r\n<>[]") != std::string::npos ||
+        text.find("://") != std::string::npos) return "I couldn't verify the row contents.";
+    if (!row.key.empty() || !row.statistic.empty()) return text;
+    return "Row " + row.number + " — " + text;
+}
+
 std::string GaiaAgent::completedToolAnswer() const {
     if (turnToolCalls().empty() || options_.scheduledDesktop) return {};
     const auto& last = turnToolCalls().back();
@@ -7570,21 +7594,7 @@ std::string GaiaAgent::completedToolAnswer() const {
     }
     if (last.args.value("operation", "") == "navigate")
         return tabRouteAnswer(activeTabRoute(turnRequest(), *this), json::parse(last.output, nullptr, false));
-    if (sheetOperation(last.args)) {
-        const auto page = json::parse(last.output, nullptr, false);
-        const auto row = sheetRow(sheetRequest());
-        if (row.app.empty() || !page.is_object() || page.contains("error") ||
-            page["confirmed"] != true || page["row"] != row.number ||
-            (!row.key.empty() && page["key"] != row.key) ||
-            (!row.statistic.empty() && page["statistic"] != row.statistic) ||
-            (!sheetTie_.empty() && page["selected_tie"] != sheetTie_) ||
-            !page["observation"].is_string()) return "I couldn't verify the requested row.";
-        const auto text = detail::trim(page["observation"].get<std::string>());
-        if (text.empty() || text.size() > 400 || text.find_first_of("\r\n<>[]") != std::string::npos ||
-            text.find("://") != std::string::npos) return "I couldn't verify the row contents.";
-        if (!row.key.empty() || !row.statistic.empty()) return text;
-        return "Row " + row.number + " — " + text;
-    }
+    if (sheetOperation(last.args)) return verifiedSheetAnswer(last.output);
     if (last.args.value("operation", "") == "controls") {
         if (!visualQuestionApp(turnRequest()).empty()) {
             auto page = json::parse(last.output, nullptr, false);
