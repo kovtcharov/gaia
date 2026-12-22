@@ -1839,8 +1839,20 @@ std::pair<std::string, std::string> regionalIcon(const std::string& request) {
         R"((?:switch to|select|choose|pick|activate) (?:the )?([a-z0-9][a-z0-9-]{0,19}(?: [a-z0-9][a-z0-9-]{0,19}){0,3}) tool)";
     static const std::regex toolFirst(lead + choose + " in " + app + "[.?!]?$", std::regex::icase);
     static const std::regex toolLast(lead + "in " + app + ",? (?:please )?" + choose + "[.?!]?$", std::regex::icase);
-    const bool scoped = std::regex_match(text, m, toolLast);
-    if (scoped || std::regex_match(text, m, toolFirst)) {
+    // A first-person purpose describes what the user plans to do after
+    // selection. Bind only the tool, never turn that purpose into an action.
+    static const std::regex purpose(
+        R"(^(.{1,100}) so I can ([a-z0-9-]+(?: [a-z0-9-]+){0,8})[.?!]?$)", std::regex::icase);
+    static const std::regex shorthand(
+        lead + "in " + app + R"(,? (?:please )?switch to (?:the )?([a-z][a-z0-9-]{1,19})$)",
+        std::regex::icase);
+    std::smatch reason;
+    const bool hasPurpose = std::regex_match(text, reason, purpose) &&
+                            !std::regex_search(reason[2].first, reason[2].second, mixed);
+    const auto selection = hasPurpose ? reason.str(1) : text;
+    const bool scoped = std::regex_match(selection, m, toolLast) ||
+                        (hasPurpose && std::regex_match(selection, m, shorthand));
+    if (scoped || std::regex_match(selection, m, toolFirst)) {
         auto program = m.str(scoped ? 1 : 2);
         auto label = detail::lowerAscii(m.str(scoped ? 2 : 1));
         std::replace(label.begin(), label.end(), '-', ' ');
@@ -1963,7 +1975,8 @@ std::string paletteContinuation(const std::string& request, const std::vector<Me
 std::string screenshotIcon(const std::string& request) {
     if (request.size() > 160) return {};
     const auto text = detail::lowerAscii(detail::trim(request));
-    if (text.find(" icon") == std::string::npos && text.find(" tool") == std::string::npos) return {};
+    if (text.find(" icon") == std::string::npos && text.find(" tool") == std::string::npos &&
+        text.find("switch to ") == std::string::npos) return {};
     if (const auto region = regionalIcon(request); !region.first.empty()) return region.second;
     static const std::regex single(
         R"(^(?:please )?use (?:the )?(clock|calculator|slack|paint|notepad|claude|chrome|[a-z0-9-]+(?: [a-z0-9-]+)? window)(?: window)? (?:image|screenshot) to find (?:the )?([a-z0-9 -]{1,48}) icon and click it once[.!]?$)");

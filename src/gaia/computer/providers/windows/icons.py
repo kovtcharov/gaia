@@ -463,6 +463,17 @@ def tooltip_heading(image, origin, rect, name, *, baseline=None):
         return None
     lines, (width, height) = _lines(crop)
     rows = [row for row in lines if row]
+    if not rows and baseline is not None:
+        # Overlapping popups can leave a wide, shallow change region. Give
+        # OCR a margin without including any extra text from the canvas.
+        from PIL import ImageOps
+
+        pad = 12
+        crop = ImageOps.expand(crop, pad, fill=crop.getpixel((1, 1)))
+        inset -= pad
+        top -= pad
+        lines, (width, height) = _lines(crop)
+        rows = [row for row in lines if row]
     if not rows:
         return None
     first = min(rows, key=lambda row: min(box.y for _, box in row))
