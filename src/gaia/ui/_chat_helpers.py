@@ -4164,7 +4164,22 @@ def _desktop_observation(event: dict) -> Optional[str]:
         if (
             data.get("action") == "controls"
             and data.get("already_selected") is True
-            and data.get("now") in ("on", "off")
+            and (
+                data.get("now") in ("on", "off")
+                or (
+                    "now" not in data
+                    and isinstance(data.get("address"), str)
+                    and _re.fullmatch(
+                        r"(red|orange|yellow|green|blue|purple|black|white) swatch \[[a-f0-9]{12}\]",
+                        data["address"],
+                    )
+                )
+                or (
+                    isinstance(data.get("palette_tool"), str)
+                    and data["palette_tool"]
+                    and ("now" not in data or data["now"] == "selected")
+                )
+            )
         ):
             return "unchanged_toggle"
         if (
