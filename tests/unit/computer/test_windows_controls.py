@@ -3202,6 +3202,41 @@ def test_local_only_verifies_reader_before_sending_pixels(
     assert not get.call_args.kwargs["allow_redirects"]
 
 
+@pytest.mark.parametrize(
+    "question,screen,zoom",
+    [
+        ("Who owns Q-42?", False, True),
+        ("Read the notes in Editor. When did abc-123 close?", False, True),
+        ("Who owns Q-42?", True, False),
+        ("Which tab is active?", False, False),
+        ("What is shown for Q-42 in the top right?", False, False),
+    ],
+)
+def test_visual_identifier_uses_document_detail(monkeypatch, question, screen, zoom):
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    crop = (0, 0, 640, 512)
+    detail = Mock(return_value=crop)
+    read = Mock(return_value="A visible observation.")
+    monkeypatch.setattr(icons, "_document_detail", detail)
+    monkeypatch.setattr(icons, "_read_image", read)
+    image = Image.new("RGB", (1920, 760))
+    icons.describe(image, question, screen=screen)
+    assert detail.call_count == int(zoom)
+    if zoom:
+        assert read.call_args.kwargs["detail"] == crop
+        assert "exact identifier" in read.call_args.args[1]
+    elif screen:
+        assert "detail" not in read.call_args.kwargs
+    elif "top right" in question:
+        assert read.call_args.kwargs["detail"] == (1056, 0, 1920, 380)
+    read.assert_called_once()
+
+
 def test_document_question_requests_plain_text_without_relaxing_validation(monkeypatch):
     from unittest.mock import Mock
 

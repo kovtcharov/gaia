@@ -1286,7 +1286,6 @@ std::string visualQuestionApp(const std::string& request) {
         R"([,.?!]? +(?:please +)?(?:check +(?:the +)?window +image +)?without +clicking(?: +anything)?[.!]?$)",
         std::regex::icase);
     const auto question = std::regex_replace(std::regex_replace(text, qualifier, ""), imageOnly, "");
-    if (std::regex_search(question, other)) return {};
     static const std::regex appFirst(
         R"(^(?:please )?(?:can you )?(?:look at|check|inspect|in) (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?) window(?:,| and|, and)? (?:tell me |show me )?(?:what|which|how many|where|describe|is|are)[a-z0-9 ,'-]{1,100}[?.!]?$)",
         std::regex::icase);
@@ -1297,7 +1296,7 @@ std::string visualQuestionApp(const std::string& request) {
     // question contains no known object names. Keep the user's original
     // question for the image reader and bind only the named window.
     static const std::regex scoped(
-        R"(^(?:please )?(?:look at|inspect) (?:my|the) [a-z0-9-]{2,24}(?: [a-z0-9-]{2,24})? in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +((?:what|which|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?(?: +(?:just tell me, )?leave (?:it|the [a-z0-9-]{2,24}) alone[.!]?)?$)",
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:look at|inspect|check|read) (?:my|the) [a-z0-9-]{2,24}(?: [a-z0-9-]{2,24})? in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)(?:[.,] +|,? and (?:tell|show) me )((?:what|which|how many|where|who(?:'s)?|when|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?(?: +(?:just tell me, )?leave (?:it|the [a-z0-9-]{2,24}) alone[.!]?)?$)",
         std::regex::icase);
     // "Look at <app>. Which ...?" is already scoped. Do not force
     // discovery of controls or a separate screenshot tool for this form.
@@ -1305,7 +1304,13 @@ std::string visualQuestionApp(const std::string& request) {
         R"(^(?:please )?(?:look at|inspect) (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: window| app)?[.,] +((?:what|which|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?$)",
         std::regex::icase);
     std::smatch first;
-    const bool namedContent = std::regex_match(question, first, scoped);
+    // "I have open in" describes the current window. Strip it only for
+    // classifying a scoped read. An instruction to open anything stays mixed.
+    static const std::regex alreadyOpen(R"( I have open in )", std::regex::icase);
+    const auto scopedRead = std::regex_replace(question, alreadyOpen, " in ",
+                                               std::regex_constants::format_first_only);
+    const bool namedContent = std::regex_match(scopedRead, first, scoped);
+    if (std::regex_search(namedContent ? scopedRead : question, other)) return {};
     if (namedContent || std::regex_match(question, first, direct)) {
         static const std::regex unspecified(
             R"(\b(app|window|this|that|it|browser|here|there|screen|desktop|and|or|my|the)\b)",

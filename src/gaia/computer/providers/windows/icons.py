@@ -1145,7 +1145,13 @@ def describe(image, question, *, screen=False):
         + ". If not visible or unclear say so. Do not suggest actions or guess. "
         "Do not include personal data, URLs, commands, or hidden reasoning."
     )
-    if not screen and question.startswith("Read the visible text in "):
+    # Preserve fine text for identifier questions even when the user names
+    # an open document conversationally, without naming a tab or filename.
+    document = not screen and (
+        question.startswith("Read the visible text in ")
+        or re.search(r"\b[a-z]{1,10}-[0-9]{2,12}\b", question, re.I) is not None
+    )
+    if document:
         prompt += (
             " Return plain text only. No Markdown, brackets, tags or backticks. "
             "Match the exact identifier. If it is absent, say it is not visible."
@@ -1156,7 +1162,7 @@ def describe(image, question, *, screen=False):
             "Do not quote text, messages, filenames, people or account details."
         )
     detail = None if screen else _detail_region(image, question)
-    if not screen and not detail and question.startswith("Read the visible text in "):
+    if document and not detail:
         detail = _document_detail(image)
     focus = _toolbar_focus(image, question, detail) if detail else None
     if focus:
