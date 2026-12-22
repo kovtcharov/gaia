@@ -320,8 +320,182 @@ def _refine_icon(image, rect, prompt):
     return zoom
 
 
+def _column(image, right=False):
+    """Find a single vertical strip of matching button faces near a window edge."""
+    from itertools import groupby
+
+    width, height = image.size
+    w, h = min(112, width), min(1024, height)
+    offset = width - w if right else 0
+    strip = image.crop((offset, 0, offset + w, h)).convert("RGB")
+    pixels = strip.load()
+    spans = {}
+    for x in range(w):
+        y = 0
+        for color, run in groupby(pixels[x, i] for i in range(h)):
+            end = y + sum(1 for _ in run)
+            if 20 <= end - y <= 64:
+                spans.setdefault((y, end, color), []).append(x)
+            y = end
+
+    faces = []
+    for (t, b, color), xs in spans.items():
+        l, r = xs[0], xs[-1] + 1
+        if len(xs) < 2 or not 0.75 * (b - t) <= r - l <= 1.35 * (b - t):
+            continue
+        if (
+            sum(pixels[x, y] == color for x in range(l, r) for y in range(t, b))
+            < (r - l) * (b - t) * 0.55
+        ):
+            continue
+        # A margin above the first button can have exactly its dimensions.
+        # Discard apparent faces that continue horizontally into the canvas.
+        if any(
+            0 <= x < w and all(pixels[x, y] == color for y in range(t, b))
+            for x in (l - 4, r + 3)
+        ):
+            continue
+        faces.append((l, t, r, b, color))
+    unique = []
+    for face in sorted(faces, key=lambda f: f[0] - f[2]):
+        if not any(
+            abs(face[1] - old[1]) <= 3
+            and abs(face[0] - old[0]) <= 3
+            and face[4] == old[4]
+            for old in unique
+        ):
+            unique.append(face)
+    faces = unique
+    candidates = []
+    for l, t, r, b, accent in faces:
+        if max(accent) - min(accent) < 60:
+            continue
+        aligned = [
+            f
+            for f in faces
+            if abs(f[0] - l) <= 3 and abs(f[2] - r) <= 3
+            # Rounded corners shorten some solid runs as the active tint changes.
+            and abs((f[3] - f[1]) - (b - t)) <= max(3, (b - t + 5) // 6)
+        ]
+        if not 4 <= len(aligned) <= 14:
+            continue
+        aligned.sort(key=lambda f: f[1])
+        if any(
+            not 0 <= v[1] - u[3] <= (b - t) // 2 for u, v in zip(aligned, aligned[1:])
+        ):
+            continue
+        other = [f[4] for f in aligned if f[4] != accent]
+        if len(other) != len(aligned) - 1:
+            continue
+        # One unselected button may have the pointer's neutral hover tint.
+        normal = max(set(other), key=other.count)
+        if (
+            max(normal) - min(normal) > 25
+            or other.count(normal) < len(other) - 1
+            or any(abs(a - b) > 12 for color in other for a, b in zip(color, normal))
+        ):
+            continue
+        buttons = tuple((a + offset, y, c + offset, z) for a, y, c, z, _ in aligned)
+        candidates.append(
+            (buttons, buttons.index((l + offset, t, r + offset, b)), accent, normal)
+        )
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _column_target(image, column, description):
+    buttons = column[0]
+    width = max(r - l for l, t, r, b in buttons)
+    pad = width // 5
+    x = max(0, min(rect[0] for rect in buttons) - pad)
+    y = max(0, buttons[0][1] - width // 4)
+    strip = image.crop(
+        (
+            x,
+            y,
+            min(image.width, max(rect[2] for rect in buttons) + pad),
+            min(image.height, buttons[-1][3] + width // 4),
+        )
+    )
+    zoom = min(3, 1056 / strip.height)
+    # The pixel segmentation already supplies button bounds. A normalized
+    # model box on a narrow column can span several rows or miss horizontally.
+    prompt = (
+        f"This toolbar has {len(buttons)} buttons from top to bottom. "
+        f"Which button shows the {description} tool? Count from 1 at the top. "
+        "Reply with the number only, or 0 if absent."
+    )
+    reply = _read_image(
+        strip.resize((round(strip.width * zoom), round(strip.height * zoom))),
+        prompt,
+        box=False,
+    )
+    if not isinstance(reply, str) or not re.fullmatch(r"[1-9][0-9]?", reply.strip()):
+        return None
+    index = int(reply.strip()) - 1
+    if index >= len(buttons):
+        return None
+    button = buttons[index]
+    answer = _read_image(
+        image.crop(button).resize((224, 192)),
+        "What is the name of this toolbar icon? Give only its most common one-word name.",
+        box=False,
+    )
+    if (
+        not isinstance(answer, str)
+        or answer.strip().casefold() != description.casefold()
+    ):
+        raise ComputerError("No distinct icon at the predicted location.")
+    _reject_duplicate(image, button)
+    return button
+
+
+def sidebar_column(image, origin, rect, name):
+    """Collect a small selection receipt, never retain the screenshot."""
+    if not name.startswith(("left sidebar ", "right sidebar ")):
+        return None
+    column = _column(image, name.startswith("right sidebar "))
+    if not column:
+        return None
+    buttons, active, accent, normal = column
+    l, t, r, b = rect
+    x, y = (l + r) // 2 - origin[0], (t + b) // 2 - origin[1]
+    for index, (a, u, c, v) in enumerate(buttons):
+        if a < x < c and u < y < v:
+            return buttons, active, accent, normal, index
+    return None
+
+
+def selection_moved(before, after):
+    """Only a stable transfer between two peers confirms a selection."""
+    if not before or not after:
+        return False
+    boxes, old, accent, normal, target = before
+    current, new, color, base, hit = after
+    return (
+        target != old
+        and new == target == hit
+        and (accent, normal) == (color, base)
+        and len(boxes) == len(current)
+        and all(
+            abs(a - b) <= 3
+            for first, second in zip(boxes, current)
+            for a, b in zip(first, second)
+        )
+    )
+
+
 def locate(image, origin, description):
+    sidebar = description.casefold().startswith(("left sidebar ", "right sidebar "))
+    right = description.casefold().startswith("right sidebar ")
     region, origin, description = _icon_region(image, origin, description)
+    if sidebar and description.isalpha() and region.width >= 112:
+        column = _column(region, right)
+        if column:
+            button = _column_target(region, column, description)
+            if button is None:
+                return None
+            l, t, r, b = button
+            return l + origin[0], t + origin[1], r + origin[0], b + origin[1]
     regional = region is not image
     image = region
     prompt = (

@@ -12,6 +12,80 @@ from gaia.computer.errors import ComputerError
 from gaia.computer.providers.windows import icons, visual
 
 
+def _sidebar_fixture(selected, x=13):
+    image = Image.new("RGB", (720, 410), "white")
+    draw = ImageDraw.Draw(image)
+    for row in range(8):
+        y = 30 + row * 38
+        color = "royalblue" if row in selected else "gray"
+        draw.rectangle((x, y, x + 31, y + 31), fill=color)
+        draw.line((x + 7, y + 6, x + 16 + row, y + 24), fill="black", width=2)
+    return image
+
+
+@pytest.mark.parametrize("right", [False, True])
+def test_sidebar_selection_requires_transfer_and_same_geometry(right):
+    x = 675 if right else 13
+    name = "right sidebar move" if right else "left sidebar move"
+
+    def read(active, offset=0):
+        rect = (x - 800, 116, x - 768, 148)
+        return icons.sidebar_column(
+            _sidebar_fixture(active, x + offset), (-800, 10), rect, name
+        )
+
+    before = read([0])
+    assert icons.selection_moved(before, read([2]))
+    assert not icons.selection_moved(before, read([2], 6))
+    for state in ([], [0], [0, 2], [3]):
+        assert not icons.selection_moved(before, read(state))
+
+
+@pytest.mark.parametrize("reply", ["Move", "Transform", "UNKNOWN"])
+def test_sidebar_grounds_one_button_and_checks_its_name(monkeypatch, reply):
+    reader = Mock(side_effect=["3", reply])
+    monkeypatch.setattr(icons, "_read_image", reader)
+    args = _sidebar_fixture([0]), (-800, 10), "left sidebar move"
+    if reply == "Move":
+        assert icons.locate(*args) == (-787, 116, -755, 148)
+    else:
+        with pytest.raises(ComputerError, match="No distinct icon"):
+            icons.locate(*args)
+    assert reader.call_count == 2
+    assert "move" not in reader.call_args.args[1].lower()
+
+
+@pytest.mark.parametrize("index", ["0", "9", "3 or 4", "03", "-1", None])
+def test_sidebar_rejects_missing_or_ambiguous_rows(monkeypatch, index):
+    reader = Mock(return_value=index)
+    monkeypatch.setattr(icons, "_read_image", reader)
+    assert icons.locate(_sidebar_fixture([0]), (0, 0), "left sidebar move") is None
+    reader.assert_called_once()
+
+
+def test_sidebar_keeps_short_final_face_when_active_row_changes():
+    receipts = []
+    for selected in (1, 2):
+        image = _sidebar_fixture([selected])
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((13, 30 + 7 * 38, 44, 34 + 7 * 38), fill="white")
+        if selected == 1:
+            draw.rectangle((13, 68, 44, 69), fill="white")
+        receipts.append(
+            icons.sidebar_column(image, (0, 0), (13, 106, 45, 138), "left sidebar move")
+        )
+    assert all(len(r[0]) == 8 for r in receipts)
+    assert icons.selection_moved(*receipts)
+
+
+def test_sidebar_neutral_hover_is_not_a_selection():
+    image = _sidebar_fixture([1])
+    ImageDraw.Draw(image).rectangle((13, 106, 44, 137), fill=(136, 136, 136))
+    assert icons._column(image)[1] == 1
+    ImageDraw.Draw(image).rectangle((13, 106, 44, 137), fill="red")
+    assert icons._column(image) is None
+
+
 def line(text, x=40, y=20):
     return [(text, SimpleNamespace(x=x, y=y, width=20, height=12))]
 
