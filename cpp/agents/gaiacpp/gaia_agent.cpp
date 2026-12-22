@@ -2126,13 +2126,23 @@ std::string tabRouteAnswer(const TabRoute& route, const json& result) {
             const auto& step = bound.steps[i];
             if (i >= done.size() || !done[i].is_object() || done[i].value("app","") != step.app ||
                 done[i].value("tab","") != step.tab || done[i].value("visible_label","") != step.expected)
+            {
+                if (!result.value("menu_click_attempted", true))
+                    return "I couldn't identify a single " + step.tab + " menu item in " + step.app +
+                           ". I stopped before clicking it.";
                 return "I stopped at " + step.tab + " in " + step.app + ". I couldn't verify " +
                        step.expected + ". I didn't repeat the click.";
+            }
         }
         if (done.size() != bound.steps.size() || result.contains("error") || !result.value("confirmed",false))
             return "I couldn't verify the menu outcome.";
-        return "I chose " + bound.query.substr(bound.steps.front().app.size()+1) + " in " +
-               bound.steps.front().app + " and saw " + bound.steps.back().expected + ".";
+        std::string choices;
+        for (const auto& step : bound.steps) {
+            if (!choices.empty()) choices += ", then ";
+            choices += step.tab;
+        }
+        return "In " + bound.steps.front().app + ", I chose " + choices +
+               ". I saw " + bound.steps.back().expected + ".";
     }
     std::string answer;
     size_t i = 0;

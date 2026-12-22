@@ -2536,8 +2536,11 @@ json navigateMenu(const std::vector<NavigationStep>& steps, const std::function<
     json done = json::array();
     for (size_t i = 0; i < steps.size(); ++i) {
         const auto& step = steps[i];
+        bool attempted = false;
         auto result = clickWindowLabel(step.app, step.tab, [&](json action) {
+            if (i == 0 && action.at("operation") == "controls") action["_menu_root"] = true;
             if (action.at("operation") == "click") {
+                attempted = true;
                 action["_expected_label"] = step.expected;
                 if (inferCategory && i == 1 && steps.size() == 3) action["_menu_category"] = true;
             }
@@ -2547,6 +2550,7 @@ json navigateMenu(const std::vector<NavigationStep>& steps, const std::function<
             detail::lowerAscii(result.value("visible_label","")) != detail::lowerAscii(step.expected)) {
             if (!result.contains("error"))
                 result = {{"status","error"}, {"error","Menu transition not confirmed."}};
+            result["menu_click_attempted"] = attempted;
             result["menu_query"] = path;
             result["verified_steps"] = done;
             return result;

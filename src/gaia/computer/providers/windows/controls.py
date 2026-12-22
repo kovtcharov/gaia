@@ -288,6 +288,7 @@ class Identity:
     visual_selected: bool = False
     label_evidence: tuple = field(default=(), repr=False, compare=False)
     visual_toggle: Optional[int] = None
+    menu_root: bool = False
     # A negative checkbox probe is reusable only on this exact label gutter.
     visual_gutter: Optional[int] = field(default=None, repr=False, compare=False)
     pixel_checkbox: tuple[int, ...] = ()
@@ -906,6 +907,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.settings_navigation,
             ident.visual_selected,
             ident.visual_toggle,
+            ident.menu_root,
             ident.pixel_checkbox,
             ident.radio_group,
             ident.slide_placeholder,
@@ -2331,6 +2333,7 @@ class ControlProvider(Provider):
         self.input_guard = None
         self.expected_visual_label = None
         self.require_submenu = False
+        self.menu_root_request = False
         self.step_check = None
         self.managed_site = None
         self.invoke_date_grid = False
@@ -3568,6 +3571,7 @@ class ControlProvider(Provider):
         ui=None,
         hit_test=False,
         prior_gutter=None,
+        menu_root=False,
     ):
         from gaia.computer.providers.windows import visual
 
@@ -3718,7 +3722,11 @@ class ControlProvider(Provider):
             if region and not found:
                 found = visual.read_small_label(frame, origin, region, query)
         if not found and (not chromium or not region):
-            found = visual.read(frame, origin, query)
+            found = (
+                visual.read(frame, origin, query, menu_root=True)
+                if menu_root
+                else visual.read(frame, origin, query)
+            )
         if not found:
             return None
         bullet = False
@@ -3820,6 +3828,7 @@ class ControlProvider(Provider):
             visual_peer=peer,
             visual_toggle=toggle,
             visual_gutter=gutter,
+            menu_root=menu_root,
             radio_group=found.radio_group,
             pixel_checkbox=(
                 visual.checkbox_pixels(frame, origin, found) or ()
@@ -3924,7 +3933,9 @@ class ControlProvider(Provider):
         query = " ".join(words)
         recover = icon and getattr(self, "toolbar_request", None) == query
         try:
-            ident = self._visual_match(info, query, icon=icon, menu=menu)
+            ident = self._visual_match(
+                info, query, icon=icon, menu=menu, menu_root=self.menu_root_request
+            )
         except ComputerError as exc:
             if (
                 not recover
@@ -4489,6 +4500,7 @@ class ControlProvider(Provider):
                     info,
                     ident.name,
                     menu=ident.menu_open is not None,
+                    menu_root=ident.menu_root,
                     ui=ui,
                     hit_test=hit_test,
                     prior_gutter=(
