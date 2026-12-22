@@ -5582,6 +5582,17 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "I couldn't read any labels in that window.";
     if (!screenshotClickLabel(turnRequest()).empty() && error.is_string()) {
         const auto& reason = error.get_ref<const std::string&>();
+        // A failed visual confirmation is terminal for an explicit single click.
+        // Re-planning here can repeat the click or switch to an unrelated menu.
+        if (reason == "The closer view did not confirm the icon. Did not click." ||
+            reason == "No distinct icon at the predicted location." ||
+            reason == "The icon location is too imprecise to click." ||
+            reason == "Invalid visual target from the local model." ||
+            reason == "The icon kept changing during the visual check. Did not click.")
+            return "I couldn't verify the icon in the window. I didn't click.";
+        if (reason == "Repeated icon in the window. Specify a unique visible label." ||
+            reason == "Too many similar icon candidates to distinguish.")
+            return "I found similar icons. I didn't click. Which one did you mean?";
         if (reason == "No unique clickable icon in the window image.")
             return "I couldn't identify a single clickable icon. I didn't click.";
         if (reason.find("The window image changed size. Find the target again.") != std::string::npos)
