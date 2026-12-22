@@ -8103,6 +8103,42 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualDocumentPointerUsesOnlyScopedControls)
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetRowUsesOneBoundOperation) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"712","observation":"18 units"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "row-navigation"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("row-navigation",
+        "What is the quantity in row 712 of Inventory.xlsx in LibreOffice Calc?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("row-navigation", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("18 units"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualRejectsAmbiguousSpreadsheetRowInput) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int n = 0;
+    for (const std::string text : {"In Calc, go to row 9.", "In Data.xlsx in Calc, go to row 1048577.",
+                                   "In Data.xlsx in Calc, go to row 9 and delete the record.",
+                                   "In Data.xlsx in Calc, go to row 9 and read row 17."}) {
+        mock().pushResponse(answerReply("No selection."));
+        Turn run(port_, queryBody("no-row-" + std::to_string(++n), text, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        EXPECT_EQ(modelRequests().back().at("tools").dump().find("go_to_row"), std::string::npos);
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualStopsRepeatedEmptyControlSearch) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

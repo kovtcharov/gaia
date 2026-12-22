@@ -1,0 +1,130 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Spreadsheet navigation must verify the field, not just a typed value."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from PIL import Image, ImageDraw
+
+from gaia.computer.errors import ComputerError, Refused
+from gaia.computer.providers.windows import spreadsheet as sheet
+
+
+@pytest.mark.parametrize(
+    "row", ["0", "-2", "001", "1048577", "1:2", "B2", "=1+1", 2, "9\n"]
+)
+def test_no_untrusted_keys(row):
+    provider = Mock()
+    with pytest.raises(Refused):
+        sheet.navigate(provider, "scalc", row, "", "Data.xlsx")
+    provider.focus_window.assert_not_called()
+
+
+def test_substring_match_never_moves_focus():
+    provider = Mock()
+    provider._target_now.return_value = SimpleNamespace(
+        class_name="SALFRAME", title="Old Data.xlsx - LibreOffice Calc"
+    )
+    with pytest.raises(Refused):
+        sheet.navigate(provider, "scalc", "2", "", "Data.xlsx")
+    provider.focus_window.assert_not_called()
+
+
+def test_identifier_requires_agreement(monkeypatch):
+    from gaia.computer.providers.windows import visual
+
+    image = Image.new("RGB", (900, 140))
+    read = Mock(side_effect=[([[("C123", None)]], None), ([[("4123", None)]], None)])
+    monkeypatch.setattr(visual, "_lines", read)
+    assert sheet._formula_token(image, (4, 89, 129, 111), (0, 0)) is None
+
+
+def test_blank_cell_and_conflicting_quantity(monkeypatch):
+    from gaia.computer.providers.windows import icons
+
+    strip = Image.new("RGB", (132, 21), "black")
+    assert sheet._uniform(strip)
+    strip.putpixel((10, 10), (255, 255, 255))
+    assert not sheet._uniform(strip)
+    read = Mock(side_effect=["-12", "12"])
+    monkeypatch.setattr(icons, "_read_image", read)
+    with pytest.raises(ComputerError, match="verify the quantity"):
+        sheet._integer(strip)
+
+
+def _control(name, role, x, width):
+    return SimpleNamespace(
+        name=name,
+        control_type=role,
+        rect=(x, 50, x + width, 74),
+        focusable=True,
+        read_only=False,
+        is_password=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["ready", "password", "duplicate", "wrong row", "disabled", "stale"]
+)
+def test_unique_address_field(case):
+    field = _control("Z98", 50004, 12, 90)
+    field.is_password = case == "password"
+    props = {
+        "enabled": case != "disabled",
+        "offscreen": False,
+        "value": "Y7" if case == "stale" else "Z98",
+    }
+    rows = [
+        (field, props, None),
+        (_control("Z98", 50003, 10, 110), props, None),
+        (_control("Formula", 50000, 160, 20), props, None),
+        (_control("Function Wizard", 50000, 123, 20), props, None),
+    ]
+    if case == "duplicate":
+        rows.append(rows[0])
+    if case == "wrong row":
+        rows[-1][0].rect = (122, 155, 146, 179)
+    ui = Mock()
+    ui.walk.return_value = rows
+    if case == "ready":
+        assert sheet._address(ui, 20)[0] is field
+    else:
+        with pytest.raises(Refused):
+            sheet._address(ui, 20)
+
+
+def test_lost_focus_never_types_or_submits(monkeypatch):
+    provider = Mock()
+    info = SimpleNamespace(hwnd=17, app="scalc")
+    provider._target_now.return_value = info
+    provider.input_guard.checkpoint.return_value = (10, lambda: None)
+    provider.win.foreground.return_value = 17
+    provider.win.click.return_value = 20
+    ui = Mock()
+    ui.auto.CompareElements.return_value = False
+    provider._com = lambda fn: fn(ui)
+    field = Mock()
+    field.name = "B12"
+    field.centre.return_value = (90, 70)
+    monkeypatch.setattr(sheet, "_address", lambda *args: (field, Mock()))
+    with pytest.raises(Refused, match="lost focus"):
+        sheet._jump(provider, info, "A10")
+    provider.win.type_query.assert_not_called()
+    provider.win._send_pair.assert_not_called()
+
+
+def test_selected_row_requires_a_joined_outline():
+    image = Image.new("RGB", (500, 300), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((8, 120, 42, 139), fill="blue")
+    with pytest.raises(ComputerError):
+        sheet._selected(image, 100)
+    draw.rectangle((80, 119, 220, 140), outline="blue", width=2)
+    top, bottom, left, right = sheet._selected(image, 100)
+    assert top == 120 and bottom == 140 and left == 80 and right == 221
+    draw.rectangle((8, 180, 42, 199), fill="blue")
+    draw.rectangle((80, 179, 220, 200), outline="blue", width=2)
+    with pytest.raises(ComputerError):
+        sheet._selected(image, 100)

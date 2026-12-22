@@ -848,6 +848,33 @@ std::pair<std::string, std::string> documentPointerScope(const std::string& requ
     return {match.str(1), {}};
 }
 
+struct SheetRow {
+    std::string app, title, number, fields;
+};
+
+// Only a user-specified workbook and an absolute decimal row. Never pass
+// an arbitrary cell formula, shortcut or model-selected location to the worker.
+SheetRow sheetRow(const std::string& request) {
+    if (request.size() > 260) return {};
+    static const std::regex route(
+        R"(^(?:please )?in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: window)? in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?), +(?:please )?(?:go to|navigate to|jump to) row ([1-9][0-9]{0,6})(?: and (?:read|tell me|show me|report) ([a-z0-9 ,'-]{1,110}))?[.?!]?(?: +(?:don't|do not) (?:change|edit) (?:any |the )?data[.!]?)?$)",
+        std::regex::icase);
+    static const std::regex mixed(
+        R"(\b(then|open|type|enter|send|write|edit|delete|save|paste|close|password|token|secret|upload|run|click|press|change|select|row|rows|export|copy|switch|move|sort|go|navigate)\b)", std::regex::icase);
+    std::smatch m;
+    const auto text = detail::trim(request);
+    static const std::regex question(
+        R"(^(?:what are|what is|what's|show me|tell me) ([a-z0-9 ,'-]{1,110}) (?:in|on|for) row ([1-9][0-9]{0,6}) (?:of|in) ([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc)[.?!]?$)",
+        std::regex::icase);
+    if (std::regex_match(text, m, question)) {
+        if (std::stoi(m.str(2)) > 1048576 || std::regex_search(m.str(1), mixed)) return {};
+        return {m.str(4), m.str(3), m.str(2), m.str(1)};
+    }
+    if (!std::regex_match(text, m, route) || std::stoi(m.str(3)) > 1048576 ||
+        std::regex_search(m.str(4), mixed)) return {};
+    return {m.str(2), m.str(1), m.str(3), m.str(4)};
+}
+
 // Treat a basename in an explicit observation request as a window title.
 // Never send a path, a guessed title or a model-generated selector.
 std::pair<std::string, std::string> documentObservation(const std::string& request) {
@@ -870,6 +897,7 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
 // Bind a visual question to one live window. The harness passes the user's
 // words through to the local reader so the planner cannot rewrite the task.
 std::string visualQuestionApp(const std::string& request) {
+    if (const auto row = sheetRow(request); !row.app.empty()) return row.app;
     if (primaryScreenRequest(request)) return "Primary display";
     if (request.empty() || request.size() > 180) return {};
     const auto text = detail::trim(request);
@@ -2239,6 +2267,15 @@ void GaiaAgent::registerTools() {
                 throw std::invalid_argument("Screen capture scope is set by the desktop harness.");
             if (primaryScreenRequest(turnRequest()) && (!desktopLookup_ || options_.scheduledDesktop))
                 throw std::invalid_argument("Screen images require an interactive desktop request.");
+            if (op == "go_to_row" || !sheetRow(turnRequest()).app.empty()) {
+                const auto row = sheetRow(turnRequest());
+                if (!desktopLookup_ || options_.scheduledDesktop || row.app.empty() ||
+                    op != "go_to_row" || args.size() != 1 || !turnToolCalls().empty())
+                    throw std::invalid_argument("Use go_to_row once for the requested workbook.");
+                return args;
+            }
+            if (args.contains("_sheet_row") || args.contains("_sheet_fields"))
+                throw std::invalid_argument("Only the user can choose a spreadsheet row.");
             if (const auto appName = overviewApp(turnRequest()); !appName.empty()) {
                 // Local models sometimes paraphrase a window question despite the
                 // single-value schema. Discard their wording before approval.
@@ -2912,6 +2949,16 @@ void GaiaAgent::registerTools() {
                         params["_compare_nights"] = lengths;
                     else if (const int nights = requestedStayNights(turnRequest()))
                         params["_stay_nights"] = nights;
+                }
+                if (args.at("operation") == "go_to_row") {
+                    const auto row = sheetRow(turnRequest());
+                    if (row.app.empty() || options_.scheduledDesktop)
+                        throw std::invalid_argument("No interactive row request.");
+                    params["operation"] = "controls";
+                    params["app"] = row.app;
+                    params["query"] = "window " + row.title + " | ";
+                    params["_sheet_row"] = row.number;
+                    params["_sheet_fields"] = row.fields;
                 }
                 if (args.at("operation") == "controls" && !visualQuestionApp(turnRequest()).empty()) {
                     const auto title = documentObservation(turnRequest()).second;
@@ -4459,6 +4506,9 @@ std::string GaiaAgent::getSystemPrompt() const {
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app find once for the requested app. Report only verified running status. "
                    "A missing or ambiguous match is inconclusive.";
+        if (!sheetRow(turnRequest()).app.empty())
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
+                   safety + "\nCall pc_app once with operation go_to_row. The harness uses the requested workbook and row.";
         if (const auto app = visualQuestionApp(turnRequest()); !app.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app controls once with app " + app + " and query 'visual question'. "
@@ -5835,6 +5885,14 @@ json GaiaAgent::nativeToolSchemas() const {
                 fn["parameters"]["additionalProperties"] = false;
                 continue;
             }
+            if (!sheetRow(turnRequest()).app.empty()) {
+                fn["description"] = "Select the requested row using the spreadsheet address field and verify it.";
+                auto& params = fn["parameters"];
+                params["properties"] = {{"operation", {{"type","string"}, {"enum", {"go_to_row"}}}}};
+                params["required"] = {"operation"};
+                params["additionalProperties"] = false;
+                continue;
+            }
             if (const auto app = overviewApp(turnRequest()); !app.empty()) {
                 fn["description"] = primaryScreenRequest(turnRequest())
                     ? "Describe the current primary display locally."
@@ -6107,6 +6165,9 @@ json GaiaAgent::currentListingTrips() const {
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
+    if (!sheetRow(turnRequest()).app.empty() && !desktopInputError(error) &&
+        error != kWindowsPromptBlocked && !result.contains("hint"))
+        return "I couldn't verify the requested spreadsheet row. Check the workbook and its address field.";
     if (error == "Repeated empty desktop lookup.")
         return "I couldn't find the control in this window. I stopped the repeated search.";
     // A looser image question must not turn an incomplete table into a
@@ -6685,6 +6746,17 @@ std::string GaiaAgent::completedToolAnswer() const {
     }
     if (last.args.value("operation", "") == "navigate")
         return tabRouteAnswer(activeTabRoute(turnRequest(), *this), json::parse(last.output, nullptr, false));
+    if (last.args.value("operation", "") == "go_to_row") {
+        const auto page = json::parse(last.output, nullptr, false);
+        const auto row = sheetRow(turnRequest());
+        if (row.app.empty() || !page.is_object() || page.contains("error") ||
+            page["confirmed"] != true || page["row"] != row.number ||
+            !page["observation"].is_string()) return "I couldn't verify the requested row.";
+        const auto text = detail::trim(page["observation"].get<std::string>());
+        if (text.empty() || text.size() > 400 || text.find_first_of("\r\n<>[]") != std::string::npos ||
+            text.find("://") != std::string::npos) return "I couldn't verify the row contents.";
+        return "Row " + row.number + " — " + text;
+    }
     if (last.args.value("operation", "") == "controls") {
         if (!visualQuestionApp(turnRequest()).empty()) {
             auto page = json::parse(last.output, nullptr, false);
@@ -12127,7 +12199,8 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         return "No click occurred. Use controls with the requested visual label, then click the returned target once.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         !overviewApp(turnRequest()).empty())
-        return "No live image checked. Call pc_app controls once with " + imageQuery(turnRequest()) + ".";
+        return !sheetRow(turnRequest()).app.empty() ? "Call pc_app go_to_row once." :
+               "No live image checked. Call pc_app controls once with " + imageQuery(turnRequest()) + ".";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         (!optionEditApp_.empty() || (inspectDesktopOnly(turnRequest()) &&
                                     windowOptionInventory(detail::lowerAscii(turnRequest())))))
