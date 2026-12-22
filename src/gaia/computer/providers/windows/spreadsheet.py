@@ -848,6 +848,7 @@ def navigate(
         "prefix_max",
         "cancellation",
         "prefix_distinct",
+        "distinct_cancellations",
     )
     if (
         not provider.input_guard
@@ -862,10 +863,20 @@ def navigate(
         )
         or (
             prefix
-            and statistic not in ("cancellation", "prefix_distinct")
+            and statistic
+            not in ("cancellation", "prefix_distinct", "distinct_cancellations")
             and (
                 not isinstance(key, str)
                 or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,30}", key)
+            )
+        )
+        or (
+            statistic == "distinct_cancellations"
+            and (
+                tie_id is not None
+                or not isinstance(key, str)
+                or not re.fullmatch(r"C:[A-Za-z][A-Za-z -]{0,29}[A-Za-z]", key)
+                or fields != "Country,InvoiceNo"
             )
         )
         or (

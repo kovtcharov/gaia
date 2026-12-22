@@ -879,6 +879,33 @@ SheetRow sheetAggregate(const std::string& text) {
         row.title = m.str(2);
         row.app = m.str(3);
     } else return {};
+    // Reuse the same document binding regardless of where the user
+    // puts the workbook. A second condition must never become filter text.
+    static const std::regex distinctFiltered(
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:count|how many) (?:distinct|unique|different) ([a-z][a-z0-9_]{0,30}) (?:starting|beginning) with ([a-z][a-z0-9_-]{0,30}) where ([a-z][a-z0-9_]{0,30}) (?:is|equals) ([a-z][a-z -]{0,29}[a-z])[.?]?$)",
+        std::regex::icase);
+    static const std::regex compoundFilter(
+        R"(\b(and|or|except|excluding|only|since|during|last|then|with|where|before|after|without|from|for|in|by|not)\b)",
+        std::regex::icase);
+    if (std::regex_match(question, m, distinctFiltered)) {
+        if (std::regex_search(m.str(4), compoundFilter)) return {};
+        row.fields = m.str(3) + "," + m.str(1);
+        row.key = m.str(2) + ":" + m.str(4);
+        row.statistic = "prefix_distinct";
+        return row;
+    }
+    // Cancellation is a convention, not a fact about every workbook.
+    // Validate it at the worker and disclose the assumption in the answer.
+    static const std::regex distinctInvoices(
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:count|how many) (?:distinct|unique|different) (?:cancell?ed invoices(?: are there)?|invoices (?:were|are) cancell?ed) (?:for|in|from) ([a-z][a-z -]{0,29}[a-z])[.?]?(?: count each invoice starting with (C) once(?:, even if it has several lines)?[.])?(?: leave the sheet unchanged[.]?)?$)",
+        std::regex::icase);
+    if (std::regex_match(question, m, distinctInvoices)) {
+        if (std::regex_search(m.str(1), compoundFilter) || (m[2].matched && m.str(2) != "C")) return {};
+        row.fields = "Country,InvoiceNo";
+        row.key = "C:" + m.str(1);
+        row.statistic = m[2].matched ? "prefix_distinct" : "distinct_cancellations";
+        return row;
+    }
     // Whole-sheet rankings must not be answered from the visible crop.
     // Reuse the same document scopes as sums. An adjective ("open cases")
     // requires a real Status column and a whole-cell match in that column.
@@ -1026,18 +1053,6 @@ SheetRow sheetRow(const std::string& request) {
     }
     // Bind both predicates before ranking. A country qualifier must never
     // be dropped and silently produce the global winner.
-    // A distinct identifier count does not require a numeric measure.
-    // Bind the literal prefix and filter to the named Calc window.
-    static const std::regex distinctFiltered(
-        R"(^in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc), (?:count|how many) (?:distinct|unique) ([a-z][a-z0-9_]{0,30}) (?:starting|beginning) with ([a-z][a-z0-9_-]{0,30}) where ([a-z][a-z0-9_]{0,30}) (?:is|equals) ([a-z][a-z -]{0,29}[a-z])[.?]?$)",
-        std::regex::icase);
-    if (std::regex_match(text, m, distinctFiltered))
-        return {m.str(2), m.str(1), "", m.str(5) + "," + m.str(3), m.str(4) + ":" + m.str(6), "prefix_distinct"};
-    static const std::regex distinctInvoices(
-        R"(^in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv)) in (LibreOffice Calc|Calc), how many (?:distinct|unique) cance[l]{1,2}ed invoices (?:are there )?for ([a-z][a-z -]{0,29}[a-z])\? count each invoice starting with C once(?:, even if it has several lines)?[.](?: leave the sheet unchanged[.]?)?$)",
-        std::regex::icase);
-    if (std::regex_match(text, m, distinctInvoices) && text.find("with C once") != std::string::npos)
-        return {m.str(2), m.str(1), "", "Country,InvoiceNo", "C:" + m.str(3), "prefix_distinct"};
     static const std::regex countryCancellation(
         R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|show me|what is|what's) (?:the )?(?:largest|biggest) (?:single )?cancellation by (?:quantity|units) for ([a-z][a-z -]{0,29}[a-z]) in (?:the )?(?:open )?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.?!]?$)",
         std::regex::icase);

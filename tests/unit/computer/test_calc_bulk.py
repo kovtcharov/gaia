@@ -455,11 +455,31 @@ def test_distinct_prefix_counts_ids_separately_from_matching_lines(monkeypatch):
     tab.getCellRangeByPosition.side_effect = block
     monkeypatch.setattr(bulk, "_last_row", lambda tab: 7)
     cols = {"A": "TicketID", "B": "Region"}
-    assert bulk._read(tab, cols, "R:West", Mock(), metric="prefix_distinct") == {
-        "R1": 2,
-        "R2": 1,
-    }
-    assert not bulk._read(tab, cols, "R:North", Mock(), metric="prefix_distinct")
+    assert bulk._read(tab, cols, "R:West", Mock(), metric="prefix_distinct") == (
+        {"R1": 2, "R2": 1},
+        True,
+    )
+    assert bulk._read(tab, cols, "R:North", Mock(), metric="prefix_distinct") == (
+        {},
+        False,
+    )
+    data[1][6] = "North"
+    monkeypatch.setattr(bulk, "_prefix_blocks", lambda *args: [(1, 5)])
+    monkeypatch.setattr(bulk, "_last_row", lambda tab: 65536)
+    # The filter can occur exclusively on rows omitted by a sparse ID scan.
+    monkeypatch.setattr(bulk, "_blocks", lambda last: [(1, 7)])
+    assert bulk._read(
+        tab, cols, "R:North", Mock(), metric="prefix_distinct", readonly=True
+    ) == ({}, True)
+    data[0][1:4] = ["C1", "C2", "C2"]
+    assert bulk._read(tab, cols, "C:West", Mock(), metric="distinct_cancellations") == (
+        {"C1": 1, "C2": 2},
+        True,
+    )
+    data[0][2] = "Cancelled"
+    with pytest.raises(ComputerError, match="numbering"):
+        bulk._read(tab, cols, "C:West", Mock(), metric="distinct_cancellations")
+    data[0][3] = "R2"
     data[1][3] = 2
     with pytest.raises(ComputerError, match="text filter"):
         bulk._read(tab, cols, "R:West", Mock(), metric="prefix_distinct")

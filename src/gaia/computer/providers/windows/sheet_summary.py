@@ -490,10 +490,20 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
     identifier, amount, *region = columns
     tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
     result = scan_columns(provider, info, tab, columns, key, metric=metric)
-    if metric == "prefix_distinct":
+    if metric in ("prefix_distinct", "distinct_cancellations"):
         prefix, target = key.split(":")
+        counts, present = result
+        if not present:
+            return f"No rows in the active sheet have “{target}” in {field}."
+        if metric == "distinct_cancellations":
+            return (
+                f"Assuming C-prefixed invoices are cancellations, I found {len(counts)} "
+                f"distinct cancelled invoices for {target} across {sum(counts.values())} matching rows."
+            )
+        if not counts:
+            return f"I found “{target}” in {field}, but no {term} starting with “{prefix}” for that group."
         return (
-            f"{len(result)} distinct {term} values across {sum(result.values())} matching rows "
+            f"{len(counts)} distinct {term} values across {sum(counts.values())} matching rows "
             f"in the active sheet ({term} starts with “{prefix}”, {field} is “{target}”)."
         )
     if result is None:
