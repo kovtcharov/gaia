@@ -1313,12 +1313,14 @@ class AppSession:
                             row,
                             request.get("_sheet_fields", ""),
                             self.window_titles[owner],
+                            request.get("_sheet_key"),
                         )
                         entry.confirmed = True
                         return {
                             "app": address,
                             "confirmed": True,
                             "row": row,
+                            "key": request.get("_sheet_key"),
                             "observation": observation,
                         }
                     finally:
