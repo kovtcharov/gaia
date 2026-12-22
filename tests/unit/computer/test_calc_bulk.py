@@ -91,6 +91,46 @@ def test_blank_count_requires_unique_header(monkeypatch, labels):
     provider._com.assert_not_called()
 
 
+@pytest.mark.parametrize("bad", [None, "", " ", "a\nb", 123])
+def test_grouped_blanks_require_readable_category_only_on_matching_rows(
+    monkeypatch, bad
+):
+    tab = Mock()
+    monkeypatch.setattr(bulk, "_last_row", lambda _: 5)
+    data = [["Team", bad, "West", "East", "West", bad], ["ID", 0, "", "  ", "", "id"]]
+
+    def read(col, start, right, end):
+        return SimpleNamespace(
+            getDataArray=lambda: tuple((x,) for x in data[col][start : end + 1])
+        )
+
+    tab.getCellRangeByPosition.side_effect = read
+    args = (tab, {"B": "ID", "A": "Team"}, None, Mock())
+    assert bulk._read(*args, metric="blank_count") == (3, 5, {"West": 2, "East": 1})
+    data[1][1] = ""
+    with pytest.raises(ComputerError, match="group label"):
+        bulk._read(*args, metric="blank_count")
+
+
+def test_grouped_blank_count_verifies_headings_and_reports_truncation(monkeypatch):
+    provider = Mock()
+    info = Mock()
+    monkeypatch.setattr(summary.sheet, "_jump", Mock())
+    monkeypatch.setattr(summary, "_row", Mock(return_value={"B": "ID", "A": "Team"}))
+    scan = Mock(return_value=(3, 8, {"West": 2, "East": 1}))
+    monkeypatch.setattr(bulk, "scan_columns", scan)
+    result = summary.blank_count(provider, info, "id,team")
+    assert "Blank ID by Team (3 of 8 rows). West (2), East (1)." in result
+    assert list(scan.call_args.args[3]) == ["B", "A"]
+    scan.return_value = (0, 8, {})
+    assert "No blanks found" in summary.blank_count(provider, info, "ID,Team")
+    scan.return_value = (100, 100, {f"Team{i}": 1 for i in range(100)})
+    result = summary.blank_count(provider, info, "ID,Team")
+    assert len(result) <= 400 and "more groups with blanks" in result
+    with pytest.raises(ComputerError, match="unique"):
+        summary.blank_count(provider, info, "ID,id")
+
+
 def sparse_tab(addresses, count, cells):
     tab = Mock()
     tab.getName.return_value = "Work"

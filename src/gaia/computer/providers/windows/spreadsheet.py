@@ -983,7 +983,14 @@ def navigate(
                 row
                 or key is not None
                 or statistic not in ("min", "max", "return", "blank_count")
-                or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,30}", fields)
+                or not re.fullmatch(
+                    (
+                        r"[a-zA-Z][a-zA-Z0-9_]{0,30}(?:,[a-zA-Z][a-zA-Z0-9_]{0,30})?"
+                        if statistic == "blank_count"
+                        else r"[a-zA-Z][a-zA-Z0-9_]{0,30}"
+                    ),
+                    fields,
+                )
                 or (statistic == "return" and fields.lower() != "quantity")
             )
         )
