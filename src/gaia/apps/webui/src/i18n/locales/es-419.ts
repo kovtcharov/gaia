@@ -1166,6 +1166,8 @@ const messages: Messages = {
     'activity.comparingWeekends': 'Consultando fines de semana de tres noches en Google Flights',
     'activity.weekendsIncomplete': 'Comparación de precios de fin de semana incompleta',
     'activity.checkedWeekends': 'Precios de fin de semana consultados en Google Flights',
+    'activity.readingTabs': 'Leyendo ambas pestañas',
+    'activity.readTabs': 'Se leyeron ambas pestañas',
     'activity.readingTab': 'Leyendo la pestaña seleccionada',
     'activity.readTab': 'Se leyó la pestaña seleccionada',
     'activity.checkingSheet': 'Verificando filas de la hoja en Calc',

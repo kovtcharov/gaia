@@ -1203,6 +1203,8 @@ export const enMessages = {
     'activity.comparingWeekends': 'Checking three-night weekends on Google Flights',
     'activity.weekendsIncomplete': 'Weekend fare comparison incomplete',
     'activity.checkedWeekends': 'Checked weekend fares on Google Flights',
+    'activity.readingTabs': 'Reading both tabs',
+    'activity.readTabs': 'Read both tabs',
     'activity.readingTab': 'Reading the selected tab',
     'activity.readTab': 'Read the selected tab',
     'activity.checkingSheet': 'Checking spreadsheet rows in Calc',

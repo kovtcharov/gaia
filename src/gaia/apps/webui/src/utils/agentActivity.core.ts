@@ -87,7 +87,13 @@ function templateDismissal(detail = ''): boolean {
         && typeof args.control === 'string' && /^Select a Template \[[0-9a-f]{12}\]$/.test(args.control);
 }
 
+function documentTabPair(args: Record<string, unknown>) {
+    return args.operation === 'click' && !args.control && typeof args.query === 'string'
+        && /^document tabs [a-z0-9][a-z0-9 _-]{0,54}\.[a-z0-9]{1,8} and [a-z0-9][a-z0-9 _-]{0,54}\.[a-z0-9]{1,8}$/i.test(args.query);
+}
+
 function documentTabRead(args: Record<string, unknown>) {
+    if (documentTabPair(args)) return true;
     return args.operation === 'click' && !args.control && typeof args.query === 'string'
         && /^document tab [a-z0-9][a-z0-9 _-]{0,54}\.[a-z0-9]{1,8}$/i.test(args.query);
 }
@@ -430,7 +436,7 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: t('activity.desktopNoChange'), urgent };
     if (last.active && documentTabRead(desktopArgs(last.detail))) {
         const app = knownApp(desktopArgs(last.detail).app);
-        return { label: t('activity.readingTab') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
+        return { label: t(documentTabPair(desktopArgs(last.detail)) ? 'activity.readingTabs' : 'activity.readingTab') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
     }
     if (last.active && desktopVisualRead(last.detail)) {
         if (primaryScreen(desktopArgs(last.detail)))
@@ -575,6 +581,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         };
         if (args.operation === 'weekend_fares') return {
             label: ref('activity.checkedWeekends'), activeLabel: ref('activity.comparingWeekends'),
+        };
+        if (documentTabPair(args)) return {
+            label: ref('activity.readTabs'), activeLabel: ref('activity.readingTabs'),
         };
         if (documentTabRead(args)) return {
             label: ref('activity.readTab'), activeLabel: ref('activity.readingTab'),
@@ -866,7 +875,9 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             return t(step.success ? 'activity.checkedWeekends' : 'activity.weekendsIncomplete');
         if (documentTabRead(desktopArgs(step.detail)) && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
-            return t(step.success ? 'activity.readTab' : 'activity.desktopStepsUnconfirmed');
+            return t(step.success
+                ? (documentTabPair(desktopArgs(step.detail)) ? 'activity.readTabs' : 'activity.readTab')
+                : 'activity.desktopStepsUnconfirmed');
         if (desktopArgs(step.detail).operation === 'go_to_row' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success ? 'activity.checkedSheet' : 'activity.sheetUnconfirmed');

@@ -7410,6 +7410,54 @@ TEST_F(GaiacppSidecar, DesktopLookupImageDocumentTabReadsOnce) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageDocumentTabPair) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"tab":"Brief.txt","source":"local vision","observation":"Due Tuesday.","second":{"confirmed":true,"tab":"Plan.txt","source":"local vision","observation":"Due Friday."}})"}
+    }));
+    size_t count = 0;
+    for (const char* question : {
+            "In VS Code, check the Brief.txt and Plan.txt tabs and tell me when the report is due in each.",
+            "Can you check the Brief.txt and Plan.txt tabs in VS Code, and tell me\r\n when the report is due?",
+            "When is the report due in the Brief.txt and Plan.txt tabs in VS Code?"}) {
+        SCOPED_TRACE(question);
+        const auto session = "doc-tab-" + std::to_string(++count);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", session}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Visual Studio Code"},
+                                                       {"query", "document tabs Brief.txt and Plan.txt"}}));
+        Turn run(port_, queryBody(session, question, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(session, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_EQ(final->value("answer", ""), "**Brief.txt** — Due Tuesday.\n\n**Plan.txt** — Due Friday.") << run.describe();
+        ASSERT_EQ(modelRequests().size(), count);
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupImageDocumentPairRejectsDifferentWindows) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"status":"error","error":"The other tab is not in the same window."})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "split-tabs"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Editor"},
+                                                   {"query", "document tabs A.txt and B.txt"}}));
+    Turn run(port_, queryBody("split-tabs", "In Editor, check the A.txt and B.txt tabs. Who owns this?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("split-tabs", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("both tabs in the same window"), std::string::npos) << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupImageUnconfirmedIconStopsAfterOneAttempt) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
