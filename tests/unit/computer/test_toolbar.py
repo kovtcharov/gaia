@@ -36,7 +36,7 @@ def test_legacy_pressed_state_requires_the_exact_visible_button(case):
     point = (40, 30) if case == "outside" else (25, 30)
     result = toolbar.legacy_state(ui, 10, "top toolbar bold", point)
     if case in {"pressed", "clear", "focus"}:
-        assert result == (controls.BUTTON, item.rect, 8 if case == "pressed" else 0)
+        assert result == (controls.BUTTON, item.rect, 1 if case == "pressed" else 0)
     else:
         assert result is None
 
@@ -348,6 +348,69 @@ def test_toolbar_click_requires_same_button_twice_without_reclick(monkeypatch, c
     if case == "stable":
         assert receipt["now"] == "on"
         assert sample.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "button",
+        "split",
+        "wide",
+        "disabled",
+        "hidden",
+        "mixed",
+        "unavailable",
+        "duplicate",
+    ],
+)
+def test_pressed_button_crop_requires_one_visible_command(case):
+    ui = Mock()
+    rows = []
+    for i, name in enumerate(("Bold", "Underline", "Italic", "Next row")):
+        x, y = i * 48, 50 if i == 3 else 16
+        split = i == 1 and case != "button"
+        width = 60 if split and case == "wide" else 44 if split else 32
+        item = controls.Identity(
+            name=name,
+            rect=(x, y, x + width, y + 32),
+            control_type=controls.SPLITBUTTON if split else controls.BUTTON,
+        )
+        state = {"offscreen": case == "hidden", "enabled": case != "disabled"}
+        element = Mock()
+        element.GetCurrentPropertyValue.return_value = {
+            "split": 0x100014,  # CHECKED plus focus on a real split button
+            "mixed": 0x100020,
+            "unavailable": None,
+        }.get(case, 0x100008)
+        rows.append((item, state, element))
+    ui.walk.return_value = rows + ([rows[1]] if case == "duplicate" else [])
+    args = ui, 12, "top toolbar underline", (0, 0, 300, 300)
+    assert toolbar.visible_button(*args) is None
+    if case in ("disabled", "duplicate"):
+        with pytest.raises(Refused):
+            toolbar.visible_button(*args, allow_pressed=True)
+        return
+    button = toolbar.visible_button(*args, allow_pressed=True)
+    if case not in ("button", "split"):
+        assert button is None
+        return
+    assert button == (("pressed", rows[1][0].control_type, ()), 1, rows[1][0].rect)
+    assert toolbar.peer_names(ui, 12, button[2], pressed=True) == [
+        "Bold",
+        "Italic",
+        "Underline",
+    ]
+
+
+@pytest.mark.parametrize(
+    "flags, expected",
+    [(0, 0), (4, 0), (8, 1), (16, 1), (20, 1), (24, 1), (32, None), (17, None)],
+)
+def test_msaa_command_state_ignores_focus_and_rejects_mixed(flags, expected):
+    element = Mock()
+    element.GetCurrentPropertyValue.return_value = 0x100000 | flags
+    assert toolbar._command_state(element, focusable=True) == expected
+    element.GetCurrentPropertyValue.assert_called_once_with(30096)
 
 
 def test_peer_names_are_local_and_independent_of_target(monkeypatch):

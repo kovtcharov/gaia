@@ -55,6 +55,18 @@ def _label(query):
     )
 
 
+def _command_state(element, *, focusable=False):
+    # UIA_LegacyIAccessibleStatePropertyId. Some Invoke-only toolbars expose
+    # MSAA PRESSED on plain buttons and CHECKED on split buttons. Focus and
+    # hover must never count as a change, and a mixed state is ambiguous.
+    flags = element.GetCurrentPropertyValue(30096)
+    if type(flags) is not int or flags < 0 or flags & 0x21:  # unavailable, mixed
+        return None
+    if focusable and not flags & 0x100000:
+        return None
+    return int(bool(flags & 0x18))
+
+
 def legacy_state(ui, hwnd, name, point):
     """Sample a named physical toolbar button without invoking its UIA peer."""
     from .controls import BUTTON, SPLITBUTTON
@@ -74,37 +86,53 @@ def legacy_state(ui, hwnd, name, point):
             or state.get("enabled") is not True
         ):
             return None
-        # UIA_LegacyIAccessibleStatePropertyId. Some toolbars expose only
-        # Invoke, but still report MSAA PRESSED after a real click.
-        flags = element.GetCurrentPropertyValue(30096)
-        if type(flags) is not int or flags & 0x31:  # unavailable, checked, mixed
+        value = _command_state(element)
+        if value is None:
             return None
-        matches.append((item.control_type, item.rect, flags & 0x08))
+        matches.append((item.control_type, item.rect, value))
     return matches[0] if len(matches) == 1 else None
 
 
-def visible_button(ui, hwnd, query, frame):
-    """Bind one visible toolbar toggle to an exact name and physical bounds."""
-    from .controls import BUTTON
+def visible_button(ui, hwnd, query, frame, *, allow_pressed=False):
+    """Bind one visible toolbar button to an exact name and physical bounds."""
+    from .controls import BUTTON, SPLITBUTTON
 
     left, top, width, height = frame
     matches = []
-    for item, state, _ in ui.walk(hwnd, listing=True):
-        if item.control_type != BUTTON or state.get("offscreen") is not False:
+    types = (BUTTON, SPLITBUTTON) if allow_pressed else (BUTTON,)
+    for item, state, element in ui.walk(hwnd, listing=True):
+        if item.control_type not in types or state.get("offscreen") is not False:
             continue
         x, y, r, b = item.rect
         if not (left <= x < r <= left + width and top <= y < b <= top + height // 3):
             continue
         if item.name.strip().casefold() == _label(query.casefold()):
-            matches.append((item, state))
+            matches.append((item, state, element))
     if not matches:
         return None
     if len(matches) != 1:
         raise Refused("Multiple toolbar buttons match. Did not click.")
-    item, state = matches[0]
-    if "toggle" not in state:
-        return None
+    item, state, element = matches[0]
     x, y, r, b = item.rect
+    if "toggle" not in state:
+        if not allow_pressed or element is None:
+            return None
+        # Some focusable MSAA command buttons have no runtime ID or Toggle
+        # pattern. Use the visual crop to corroborate the name. A split
+        # button's centre must still be in the main glyph, away from its arrow.
+        width, height = r - x, b - y
+        extra = height // 2 if item.control_type == SPLITBUTTON else 4
+        if not (16 <= height <= 72 and height - 4 <= width <= height + extra):
+            return None
+        if item.is_password or state.get("enabled") is not True:
+            raise Refused("Cannot verify the toolbar button state.")
+        value = _command_state(element, focusable=True)
+        if value is None:
+            return None
+        key = ("pressed", item.control_type, item.runtime_id)
+        return key, value, item.rect
+    if item.control_type != BUTTON:
+        return None
     if not (16 <= r - x <= 72 and 16 <= b - y <= 72 and abs((r - x) - (b - y)) <= 4):
         return None
     if (
@@ -165,26 +193,28 @@ def uncovered_button(provider, windows, query):
     return provider._com(resolve)
 
 
-def peer_names(ui, hwnd, rect):
+def peer_names(ui, hwnd, rect, *, pressed=False):
     """Offer the same local vocabulary regardless of which button was requested."""
-    from .controls import BUTTON
+    from .controls import BUTTON, SPLITBUTTON
 
     x, y, r, b = rect
     w, h = r - x, b - y
     names = set()
     for item, state, _ in ui.walk(hwnd, listing=True):
         if (
-            item.control_type != BUTTON
+            item.control_type not in (BUTTON, SPLITBUTTON)
             or state.get("offscreen") is not False
-            or "toggle" not in state
+            or (not pressed and ("toggle" not in state or item.control_type != BUTTON))
             or item.is_password
         ):
             continue
         l, t, right, bottom = item.rect
         if (
-            (right - l, bottom - t) != (w, h)
-            or abs(l - x) > 6 * w
-            or abs(t - y) > 3 * h
+            bottom - t != h
+            or (not pressed and right - l != w)
+            or (pressed and not h - 4 <= right - l <= h + h // 2)
+            or abs(l - x) > 6 * h
+            or abs(t - y) > (2 if pressed else 3 * h)
         ):
             continue
         if re.fullmatch("[A-Za-z][A-Za-z -]{0,29}", item.name):
