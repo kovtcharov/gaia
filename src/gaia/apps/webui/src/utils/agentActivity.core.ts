@@ -870,6 +870,9 @@ const paletteLabels = new Map([
     'Select', 'Brush', 'Pencil', 'Eraser', 'Fill', 'Color Picker', 'Text',
     'Crop', 'Zoom', 'Pan', 'Hand', 'Pen', 'Line', 'Rectangle', 'Ellipse',
 ].map(label => ['visual icon tool palette ' + label.toLowerCase(), label] as const));
+for (const color of ['Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Purple', 'Black', 'White']) {
+    paletteLabels.set('visual icon ' + color.toLowerCase() + ' swatch', color + ' swatch');
+}
 
 function paletteTarget(args: Record<string, unknown>) {
     if (args.operation !== 'click' || args.control || typeof args.query !== 'string') return;

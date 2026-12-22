@@ -148,6 +148,17 @@ it('distinguishes a stopped pointer from an unverified click', () => {
     expect(transcriptSummary([{ ...moved, desktopObservation: 'unconfirmed' }])).toBe('Click not verified');
 });
 
+it('names the color swatch and distinguishes a verified no-op from a click', () => {
+    const row = { ...reads[0], windowRegion: 2,
+        detail: 'app: Paint, operation: click, query: visual icon red swatch' };
+    expect(transcriptSummary([row])).toBe('Clicked Red swatch in Paint · Top right');
+    expect(stepsSummary([row])).toBe('Clicked Red swatch in Paint · Top right');
+    const data = { action: 'controls', confirmed: true, already_selected: true, address: 'red swatch [0123456789ab]' };
+    const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', data } as StreamEvent);
+    expect(transcriptSummary([{ ...row, ...updates }])).toBe('Already set · No click needed');
+    expect(transcriptSummary([{ ...row, detail: row.detail + ' private' }])).not.toContain('private');
+});
+
 it('shows the Settings search without copying private search terms into activity', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'settings_search', query: 'private' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading Windows Settings · Search');

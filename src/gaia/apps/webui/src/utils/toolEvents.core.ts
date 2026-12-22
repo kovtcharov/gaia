@@ -163,6 +163,9 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
             updates.desktopObservation = 'clicked_tab';
         else if (observation.confirmed === true && observation.action === 'controls' && observation.already_selected === true
             && (observation.now === 'on' || observation.now === 'off'
+                || (typeof observation.address === 'string'
+                    && /^(red|orange|yellow|green|blue|purple|black|white) swatch \[[a-f0-9]{12}\]$/.test(observation.address)
+                    && observation.now === undefined)
                 || (typeof observation.palette_tool === 'string' && observation.palette_tool.length > 0
                     && (observation.now === 'selected' || observation.now === undefined))))
             updates.desktopObservation = 'unchanged_toggle';

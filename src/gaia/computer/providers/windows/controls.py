@@ -3766,9 +3766,10 @@ class ControlProvider(Provider):
                 self.input_guard and getattr(self, "toolbar_request", None) == query
             )
             auto = query.startswith("tool palette ")
-            if auto and not approved:
+            swatch = query.endswith(" swatch")
+            if (auto or swatch) and not approved:
                 return None
-            if auto:
+            if auto or swatch:
                 # A requested selection also needs to surface its window when
                 # the tool is already active and no physical click is needed.
                 check_input = self.input_guard.watch()
@@ -3783,6 +3784,26 @@ class ControlProvider(Provider):
                     check_input()
                     check_owner()
                     frame, origin, check_owner = self._capture_window(info)
+            if swatch:
+                from . import swatches
+
+                match = swatches.locate(frame, origin, query)
+                check_input()
+                check_owner()
+                if not match or self.win.foreground() != info.hwnd:
+                    return None
+                rect, evidence, selected = match
+                return Identity(
+                    name=query,
+                    rect=rect,
+                    automation_id="visual icon",
+                    visual=True,
+                    visual_selected=selected,
+                    standalone=not selected,
+                    icon_pixels=swatches.fingerprint(evidence),
+                    visual_frame=(*origin, *frame.size),
+                    window_region=self._window_region(rect, origin, frame.size),
+                )
             requested = query
             # A cold vision read can outlast an entire window transition.
             # Recheck ownership and the predicted crop before offering a
@@ -4732,6 +4753,18 @@ class ControlProvider(Provider):
             self._check_window(hwnd)
             frame, origin = visual.capture(hwnd)
             live = self._translated_visual(hwnd, ident, (*origin, *frame.size))
+            if ident.name.endswith(" swatch"):
+                from . import swatches
+
+                match = swatches.locate(frame, origin, ident.name)
+                if (
+                    not match
+                    or match[0] != live.rect
+                    or match[2]
+                    or swatches.fingerprint(match[1]) != ident.icon_pixels
+                ):
+                    raise Refused("The colour palette changed. Did not click.")
+                return None, live, {"enabled": True}
             if ident.toolbar_button:
                 from . import toolbar
 
@@ -6040,7 +6073,8 @@ class ControlProvider(Provider):
             )
 
         slider = slider_state() if adjustment else None
-        before = icon_state() if ident.icon_pixels else None
+        swatch = bool(ident.icon_pixels and ident.name.endswith(" swatch"))
+        before = icon_state() if ident.icon_pixels and not swatch else None
 
         check_tab = (
             bool(ident.icon_pixels and ident.visual_peer)
@@ -6403,6 +6437,20 @@ class ControlProvider(Provider):
                     effect = (
                         current if icons.selection_moved(sidebar, current) else None
                     )
+                elif swatch:
+                    from . import swatches
+
+                    frame, origin = visual.capture(hwnd)
+                    if (*origin, *frame.size) != ident.visual_frame:
+                        break
+                    match = swatches.locate(frame, origin, ident.name)
+                    if (
+                        not match
+                        or match[0] != ident.rect
+                        or swatches.fingerprint(match[1]) != ident.icon_pixels
+                    ):
+                        break
+                    effect = match[1] if match[2] else None
                 elif slider:
                     effect = _slider_change(slider, slider_state(), adjustment[1])
                 elif ident.icon_pixels:
@@ -6447,6 +6495,15 @@ class ControlProvider(Provider):
                 if effect is None or previous != effect:
                     previous = effect
                     continue
+                if swatch:
+                    if self.win.foreground() != hwnd:
+                        break
+                    return {
+                        "confirmed": True,
+                        "now": "selected",
+                        "swatch_selected": True,
+                        "detail": "The primary color matched the swatch in two window images.",
+                    }
                 if ident.menu_open is not None:
                     return {
                         "confirmed": True,
