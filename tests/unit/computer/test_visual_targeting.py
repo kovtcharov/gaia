@@ -12,6 +12,39 @@ from gaia.computer.errors import ComputerError
 from gaia.computer.providers.windows import icons, visual
 
 
+@pytest.mark.parametrize("change", ["none", "focus", "owner"])
+def test_icon_observer_uses_fresh_same_window_pixels(monkeypatch, change):
+    from gaia.computer.providers.windows import controls
+
+    provider = Mock()
+    icon = controls.Identity(name="right sidebar blue wrench", visual=True)
+    provider._entry.return_value = (42, 3, 1, icon)
+    provider.win.foreground.return_value = 42
+    frame = Image.new("RGB", (900, 600))
+    provider._capture_window.return_value = (frame, (110, 20), Mock())
+    monkeypatch.setattr(controls.time, "sleep", Mock())
+
+    def describe(image, question):
+        assert image.size == (300, 600)
+        assert "wrench" not in question
+        if change == "owner":
+            provider._window_guard.return_value.side_effect = ComputerError("changed")
+        return "Add Modifier"
+
+    monkeypatch.setattr(icons, "describe", describe)
+    observe = controls.ControlProvider.icon_observer(provider, "address")
+    provider._capture_window.assert_not_called()
+    if change == "focus":
+        provider.win.foreground.return_value = 24
+    if change == "none":
+        assert observe() == "Add Modifier"
+    else:
+        with pytest.raises(ComputerError, match="changed"):
+            observe()
+    assert provider._capture_window.call_count == int(change != "focus")
+    provider._entry.assert_called_once_with("address")
+
+
 def _inset_panel(size=26, *, duplicate=False, second=False):
     image = Image.new("RGB", (900, 750), "#434343")
     pen = ImageDraw.Draw(image)

@@ -435,7 +435,9 @@ def _table_rows(provider, info, selection, rows, columns, sheet_name):
     return result
 
 
-def _matching_fields(provider, info, names, key, *, bulk=False, fold_status=False):
+def _matching_fields(
+    provider, info, names, key, *, bulk=False, fold_status=False, allow_type=False
+):
     """Bind visible headings to a verified search on the same Calc tab."""
     if not 2 <= len(names) <= 5 or len(set(names)) != len(names):
         raise Refused("Specify distinct spreadsheet headings.")
@@ -446,7 +448,20 @@ def _matching_fields(provider, info, names, key, *, bulk=False, fold_status=Fals
         matches = [
             c for c, label in labels.items() if label and label.casefold() == name
         ]
-        if len(matches) != 1:
+        # Only shorten a uniquely named category for a displayed value.
+        # Keep identifiers and aggregate inputs exact.
+        if allow_type and columns and not matches:
+            related = [
+                c
+                for c, label in labels.items()
+                if label and label.casefold().startswith((name + "_", name + " "))
+            ]
+            if len(related) == 1 and labels[related[0]].casefold() in {
+                name + "_type",
+                name + " type",
+            }:
+                matches = related
+        if len(matches) != 1 or matches[0] in columns:
             raise ComputerError("Cannot identify distinct column headings.")
         columns[matches[0]] = labels[matches[0]]
     identifier = next(iter(columns))
@@ -839,7 +854,9 @@ def _leaders(columns, counts, key):
 def lookup_fields(provider, info, fields, key):
     """Verify an exact match and read the requested cells from the same Calc tab."""
     names = re.split(r",? and |, ", fields.lower())
-    columns, identifier, rows, tab = _matching_fields(provider, info, names, key)
+    columns, identifier, rows, tab = _matching_fields(
+        provider, info, names, key, allow_type=True
+    )
     if len(rows) != 1:
         raise ComputerError("Several rows share this identifier.")
     row = rows[0]
