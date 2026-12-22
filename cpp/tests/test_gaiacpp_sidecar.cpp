@@ -7473,6 +7473,10 @@ TEST_F(GaiacppSidecar, DesktopLookupImageIconToolSelectionLeavesLocationToWorker
         {"In Studio Editor, select the Select Box tool.", "select box"},
         {"Can you choose the rotate tool in Studio Editor?", "rotate"},
         {"In Studio Editor pick the brush tool.", "brush"},
+        {"In Studio Editor, set the drawing color to red. Leave the canvas blank.", "red swatch"},
+        {"Choose the blue swatch in Studio Editor.", "blue swatch"},
+        {"In Studio Editor, set the drawing color to red and draw a line.", ""},
+        {"In Studio Editor, do not click the red swatch.", ""},
         {"Switch to Studio Editor and select the eraser.", "eraser"},
         {"Switch back to Studio Editor, then choose the magic wand tool.", "magic wand"},
         {"Switch to Studio Editor and select the eraser and draw.", ""},
@@ -7498,13 +7502,15 @@ TEST_F(GaiacppSidecar, DesktopLookupImageIconToolSelectionLeavesLocationToWorker
         const auto tools = modelRequests().back().at("tools");
         if (label.empty()) {
             EXPECT_EQ(tools.dump().find("visual icon tool palette "), std::string::npos) << prompt;
+            EXPECT_EQ(tools.dump().find("visual icon red swatch"), std::string::npos) << prompt;
             continue;
         }
         ASSERT_EQ(tools.size(), 1u) << prompt;
         const auto& props = tools.front().at("function").at("parameters").at("properties");
         EXPECT_EQ(props.at("app").at("enum"), json::array({i == 1 ? "Blender" : "Studio Editor"}));
         EXPECT_EQ(props.at("operation").at("enum"), json::array({"click"}));
-        EXPECT_EQ(props.at("query").at("enum"), json::array({"visual icon tool palette " + label}));
+        const auto prefix = label.find(" swatch") == std::string::npos ? "visual icon tool palette " : "visual icon ";
+        EXPECT_EQ(props.at("query").at("enum"), json::array({prefix + label}));
     }
 }
 

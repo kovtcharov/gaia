@@ -1876,6 +1876,23 @@ std::pair<std::string, std::string> regionalIcon(const std::string& request) {
         R"(\b(and|or|then|not|except|never|instead|click|press|type|only|without|if|unless|this|that|window|screenshot|image)\b)", std::regex::icase);
     const auto text = detail::trim(request);
     std::smatch m;
+    // Only bind explicit colour choices. Editing the canvas or a selection
+    // is a separate request and must stay on the ordinary planning path.
+    static const std::string hue = "(red|orange|yellow|green|blue|purple|black|white)";
+    static const std::string swatch =
+        "(?:(?:select|choose|click|pick) (?:the )?" + hue +
+        " (?:colou?r )?swatch|set (?:the )?(?:drawing|primary|foreground) colou?r to " + hue + ")";
+    static const std::regex colourLast(
+        lead + "in " + app + ",? (?:please )?" + swatch + "[.?!]?(?: leave the canvas blank[.]?)?$",
+        std::regex::icase);
+    static const std::regex colourFirst(lead + swatch + " in " + app + "[.?!]?$", std::regex::icase);
+    const bool appLeads = std::regex_match(text, m, colourLast);
+    if (appLeads || std::regex_match(text, m, colourFirst)) {
+        const auto program = m.str(appLeads ? 1 : 3);
+        if (std::regex_search(program, mixed)) return {};
+        const int index = appLeads ? 2 : 1;
+        return {program, detail::lowerAscii(m.str(index) + m.str(index + 1)) + " swatch"};
+    }
     // A request to choose a tool does not specify where its palette lives.
     // Keep the app and name fixed. The worker resolves the layout from pixels.
     static const std::string choose =
@@ -2040,6 +2057,8 @@ std::string screenshotIcon(const std::string& request) {
     if (request.size() > 160) return {};
     const auto text = detail::lowerAscii(detail::trim(request));
     if (text.find(" icon") == std::string::npos && text.find(" tool") == std::string::npos &&
+        text.find(" swatch") == std::string::npos && text.find(" color") == std::string::npos &&
+        text.find(" colour") == std::string::npos &&
         text.find("switch to ") == std::string::npos && text.find("switch back to ") == std::string::npos) return {};
     if (const auto region = regionalIcon(request); !region.first.empty()) return region.second;
     static const std::regex single(
@@ -7878,6 +7897,9 @@ std::string GaiaAgent::completedToolAnswer() const {
                 return "I clicked " + check.target + " in " + target + " and saw " + check.expected + ".";
             }
             if (!screenshotIcon(imageRequest()).empty()) {
+                if (result["swatch_selected"] == true && result["now"] == "selected" &&
+                    label.size() > 7 && label.substr(label.size() - 7) == " swatch")
+                    return "I set the drawing color to " + label.substr(0, label.size() - 7) + " in " + target + ".";
                 if (result["toolbar_selected"] == true && result["now"] == "selected" &&
                     label.find("top toolbar ") == 0 && label.size() > 12)
                     return "I opened the collapsed toolbar in " + target + " and selected the " +
