@@ -18,7 +18,7 @@ from gaia.computer.errors import (
     Refused,
     UserInterrupted,
 )
-from gaia.computer.gate import TIER_CLICK, TIER_VIEW, Gate, PersonApproval
+from gaia.computer.gate import TIER_CLICK, TIER_FULL, TIER_VIEW, Gate, PersonApproval
 from gaia.computer.model import Level
 from gaia.computer.providers import simulated
 
@@ -1221,6 +1221,43 @@ class AppSession:
                         self.window_provider = self.pc._providers_for("control")[0]
                         self.window_provider.target_window(owner, title)
                         self.window_titles[owner] = key
+                if "_sheet_row" in request:
+                    from gaia.computer.journal import Entry
+                    from gaia.computer.providers.windows.spreadsheet import navigate
+
+                    if (
+                        simulated()
+                        or sys.platform != "win32"
+                        or owner != "scalc"
+                        or gate.tier(owner) != TIER_FULL
+                        or offset
+                        or query
+                        or owner not in self.window_titles
+                        or "_turn" not in request
+                    ):
+                        raise Refused("Choose a single editable desktop app window.")
+                    row = request["_sheet_row"]
+                    entry = Entry(
+                        "act", address, "go_to_row", None, None, False, restorable=False
+                    )
+                    self.listed.clear()
+                    try:
+                        observation = navigate(
+                            self.window_provider,
+                            owner,
+                            row,
+                            request.get("_sheet_fields", ""),
+                            self.window_titles[owner],
+                        )
+                        entry.confirmed = True
+                        return {
+                            "app": address,
+                            "confirmed": True,
+                            "row": row,
+                            "observation": observation,
+                        }
+                    finally:
+                        self.pc.journal.record(entry)
                 question = query.strip().casefold().startswith("visual question ")
                 if question and (
                     sys.platform != "win32"
