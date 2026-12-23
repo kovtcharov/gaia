@@ -782,8 +782,8 @@ func TestDesktopRouteLabels(t *testing.T) {
 	for query, want := range map[string]string{
 		"Slack Files > Claude Chats":               "Check Slack Files → Claude Chats",
 		"Slack Files > private":                    "Check app tabs",
-		"Blender Add Modifier > Generate > Mirror": "Follow 3 menu steps",
-		"Editor File > Private":                    "Follow 2 menu steps",
+		"Blender Add Modifier > Generate > Mirror": "Choose a menu item",
+		"Editor File > Private":                    "Choose a menu item",
 	} {
 		args, err := json.Marshal(map[string]string{"operation": "navigate", "query": query})
 		if err != nil {
