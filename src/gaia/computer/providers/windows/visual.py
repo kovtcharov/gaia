@@ -293,6 +293,47 @@ def _lines(image):
     return lines, scaled
 
 
+def menu_selection(before, after, origin, rect, name):
+    """Verify a new heading or breadcrumb, never the still-open menu item."""
+    from PIL import ImageChops
+
+    if before.size != after.size:
+        return None
+    lines, scaled = _lines(after)
+    # A property caption may repeat the name inside a longer phrase.
+    # Only headings and breadcrumb endings count. Keep duplicate evidence
+    # ambiguous, and never use this filtered search to target a click.
+    count = len(name.split())
+    candidates = []
+    for line in lines:
+        if len(line) == count:
+            candidates.append(line)
+        elif len(line) > count + 1 and line[-count - 1][0] in {">", "›", "»"}:
+            candidates.append(line[-count:])
+    hit = match(candidates, name, origin, after.size, scaled)
+    if not hit or not hit.standalone:
+        return None
+    left, top, right, bottom = rect
+    x, y, r, b = hit.rect
+    margin = max(4, (bottom - top) // 2)
+    if not (
+        r + margin <= left
+        or x >= right + margin
+        or b + margin <= top
+        or y >= bottom + margin
+    ):
+        return None
+    ox, oy = origin
+    for x, y, r, b in (rect, hit.rect):
+        box = (x - ox, y - oy, r - ox, b - oy)
+        change = ImageChops.difference(
+            before.crop(box).convert("L"), after.crop(box).convert("L")
+        )
+        if sum(change.histogram()[32:]) < max(4, change.width * change.height // 20):
+            return None
+    return hit
+
+
 def radio_transition(before, after, name):
     """Require the same choices and exactly one selection moving to the target."""
     return (

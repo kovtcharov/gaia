@@ -2762,6 +2762,8 @@ TabRoute menuRoute(const std::string& request) {
         R"(^(?:please )?use the menus? to (add|insert) (?:an? )?([a-z][a-z0-9 -]{0,30})[.!]?$)", std::regex::icase);
     static const std::regex path(
         R"(^(?:please )?(?:click|choose|select) (.+) and (?:check if|verify that) ([a-z0-9][a-z0-9 &-]{0,47}) (?:appears|is visible)[.?!]?$)", std::regex::icase);
+    static const std::regex barePath(
+        R"(^(?:please )?(?:click|choose|select) ([a-z0-9][a-z0-9 &>-]*>[a-z0-9 &>-]+?)[.!]?$)", std::regex::icase);
     static const std::regex compound(R"(\b(and|then|or|before|after|instead|without|except|not|don't|never|followed|with|using|via)\b)", std::regex::icase);
     std::smatch m;
     if (!std::regex_match(request, m, scope)) return {};
@@ -2773,15 +2775,18 @@ TabRoute menuRoute(const std::string& request) {
         for (auto& s : labels) s.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(s.front())));
         receipt = labels.front() + " " + labels.back();
         route.inferCategory = true;
-    } else if (std::regex_match(words, m, path)) {
-        receipt = detail::trim(m.str(2));
+    } else if (std::regex_match(words, m, path) || std::regex_match(words, m, barePath)) {
+        if (m.size() > 2) receipt = detail::trim(m.str(2));
         std::istringstream input(m.str(1));
         for (std::string item; std::getline(input, item, '>');) labels.push_back(detail::trim(item));
         if (labels.size() < 2 || labels.size() > 4 || m.str(1).back() == '>') return {};
     } else return {};
     static const std::regex literal(R"([A-Za-z0-9][A-Za-z0-9 &-]{0,47})");
     std::set<std::string> seen{detail::lowerAscii(receipt)};
-    if (std::regex_search(receipt, compound)) return {};
+    if (std::regex_search(receipt, compound) || std::regex_search(app, compound)) return {};
+    // Without an explicit outcome, require the clicked label to appear
+    // at a different location after the menu item disappears.
+    if (receipt.empty()) receipt = labels.back();
     route.menu = true;
     route.query = app + " ";
     for (size_t i = 0; i < labels.size(); ++i) {
@@ -2950,6 +2955,9 @@ std::string tabRouteAnswer(const TabRoute& route, const json& result) {
             if (!choices.empty()) choices += ", then ";
             choices += step.tab;
         }
+        if (bound.steps.back().expected == bound.steps.back().tab)
+            return "In " + bound.steps.front().app + ", I chose " + choices +
+                   ". I saw " + bound.steps.back().tab + " outside the menu.";
         return "In " + bound.steps.front().app + ", I chose " + choices +
                ". I saw " + bound.steps.back().expected + ".";
     }

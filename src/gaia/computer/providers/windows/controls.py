@@ -2548,6 +2548,7 @@ class ControlProvider(Provider):
         self.observe_label = False
         self.hover_submenu = None
         self.require_submenu = False
+        self.menu_selection = False
         self.menu_root_request = False
         self.step_check = None
         self.managed_site = None
@@ -6634,6 +6635,16 @@ class ControlProvider(Provider):
                 self.input_guard.check_since(marker)
             elif guard:
                 check()
+        selection_before = None
+        if self.menu_selection is True:
+            selection_before, origin = visual.capture(hwnd)
+            if (
+                *origin,
+                *selection_before.size,
+            ) != ident.visual_frame or ident.name.casefold() != self.expected_visual_label.casefold():
+                raise ComputerError("The menu selection changed. Did not click.")
+            if guard:
+                check()
         if self.require_submenu is True:
             frame, origin = visual.capture(hwnd)
             if (*origin, *frame.size) != ident.visual_frame or not visual.submenu_arrow(
@@ -6815,9 +6826,16 @@ class ControlProvider(Provider):
                             previous = None
                             continue
                     frame, origin = visual.capture(hwnd)
-                    found = visual.read(
-                        frame, origin, destination, verify=True, whole_line=True
-                    )
+                    if selection_before is not None:
+                        if (*origin, *frame.size) != ident.visual_frame:
+                            break
+                        found = visual.menu_selection(
+                            selection_before, frame, origin, ident.rect, destination
+                        )
+                    else:
+                        found = visual.read(
+                            frame, origin, destination, verify=True, whole_line=True
+                        )
                     if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
                         self.win.pid(hwnd),
                         self.win.class_name(hwnd),
@@ -6825,7 +6843,7 @@ class ControlProvider(Provider):
                         break
                     if (
                         not found
-                        or not found.standalone
+                        or (selection_before is None and not found.standalone)
                         or found.text.casefold() != destination.casefold()
                     ):
                         previous = None
@@ -6836,6 +6854,8 @@ class ControlProvider(Provider):
                             "visible_label": destination,
                             "detail": "Clicked once and verified the requested text in two window images.",
                         }
+                        if selection_before is not None:
+                            receipt["selection_relocated"] = True
                         if ident.settings_navigation:
                             receipt["navigation_selected"] = True
                         return receipt

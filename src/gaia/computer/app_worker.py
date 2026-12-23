@@ -2344,6 +2344,7 @@ class AppSession:
                 provider = self.pc._providers_for("control")[0]
                 provider.expected_visual_label = expected_label
                 provider.require_submenu = request.get("_menu_category") is True
+                provider.menu_selection = request.get("_menu_selection") is True
             try:
                 result = self.pc.act(
                     raw,
@@ -2360,6 +2361,7 @@ class AppSession:
                 if expected_label is not None:
                     provider.expected_visual_label = None
                     provider.require_submenu = False
+                    provider.menu_selection = False
             if op in {"drag", "reorder", "scroll"}:
                 if result.get("confirmed") is not True:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")

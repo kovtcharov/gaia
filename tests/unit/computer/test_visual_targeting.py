@@ -12,6 +12,59 @@ from gaia.computer.errors import ComputerError
 from gaia.computer.providers.windows import icons, visual
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "heading",
+        "trail",
+        "unchanged",
+        "old",
+        "overlap",
+        "sentence",
+        "duplicate",
+        "resize",
+    ],
+)
+def test_menu_selection_needs_new_evidence(monkeypatch, case):
+    origin = (-400, 80)
+    before = Image.new("RGB", (320, 160))
+    after = before.copy()
+    x = 24 if case == "overlap" else 190
+    if case != "old":
+        after.paste("white", (20, 40, 70, 52))
+    if case != "unchanged":
+        after.paste("white", (x, 40, x + 50, 52))
+    if case == "resize":
+        after = after.resize((360, 170))
+
+    def token(text, left):
+        return text, SimpleNamespace(x=left, y=40, width=50, height=12)
+
+    line = [token("Preview", x)]
+    if case in ("trail", "sentence"):
+        line = [
+            token("Document", 10),
+            token(">" if case == "trail" else "in", 90),
+        ] + line
+    lines = [line, line] if case == "duplicate" else [line]
+    if case == "trail":
+        lines.append([token("Preview", 70), token("options", 130)])
+    monkeypatch.setattr(visual, "_lines", lambda image: (lines, image.size))
+
+    def read():
+        return visual.menu_selection(
+            before, after, origin, (-380, 120, -330, 132), "Preview"
+        )
+
+    if case == "duplicate":
+        with pytest.raises(ComputerError, match="More than one"):
+            read()
+    elif case in ("heading", "trail"):
+        assert read().rect == (-210, 120, -160, 132)
+    else:
+        assert read() is None
+
+
 def test_only_close_lowercase_fragments_in_isolated_column_are_joined():
     image = Image.new("RGB", (200, 40))
     line = [

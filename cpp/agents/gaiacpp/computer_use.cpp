@@ -2542,16 +2542,19 @@ json navigateMenu(const std::vector<NavigationStep>& steps, const std::function<
     for (size_t i = 0; i < steps.size(); ++i) {
         const auto& step = steps[i];
         bool attempted = false;
+        const bool selection = i + 1 == steps.size() && step.tab == step.expected;
         auto result = clickWindowLabel(step.app, step.tab, [&](json action) {
             if (i == 0 && action.at("operation") == "controls") action["_menu_root"] = true;
             if (action.at("operation") == "click") {
                 attempted = true;
                 action["_expected_label"] = step.expected;
+                if (selection) action["_menu_selection"] = true;
                 if (inferCategory && i == 1 && steps.size() == 3) action["_menu_category"] = true;
             }
             return dispatch(action);
         });
         if (result.contains("error") || result.value("action","") != "click" ||
+            (selection && !result.value("selection_relocated", false)) ||
             detail::lowerAscii(result.value("visible_label","")) != detail::lowerAscii(step.expected)) {
             if (!result.contains("error"))
                 result = {{"status","error"}, {"error","Menu transition not confirmed."}};

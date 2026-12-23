@@ -805,6 +805,28 @@ TEST(ComputerUseAgentTest, MenuMissingRootReportsNoClick) {
     EXPECT_TRUE(result.at("verified_steps").empty());
 }
 
+TEST(ComputerUseAgentTest, MenuCannotVerifyItselfWithTheOriginalLabel) {
+    for (bool moved : {false, true}) {
+        int clicks = 0;
+        auto receipt = navigateMenu({{"Editor","Insert","Oval"},{"Editor","Oval","Oval"}},
+            [&](const json& action) -> json {
+                const std::string label = clicks == 0 ? "Insert" : "Oval";
+                const auto ref = label + " [abcdef123456]";
+                if (action.at("operation") == "controls") {
+                    json row = {{"name",label},{"address",ref},{"actions",json::array({"click"})},
+                                {"properties",{{"app","editor"},{"enabled",true},{"role","visible text"},{"source","window image"}}}};
+                    return {{"app","app:editor"},{"total",1},{"results",json::array({row})}};
+                }
+                EXPECT_EQ(action.value("_menu_selection",false), clicks == 1);
+                ++clicks;
+                return {{"action","click"},{"confirmed",true},{"address",ref},
+                        {"visible_label","Oval"},{"selection_relocated", moved}};
+            }, false);
+        EXPECT_EQ(receipt.contains("error"), !moved);
+        EXPECT_EQ(clicks, 2);
+    }
+}
+
 TEST(ComputerUseAgentTest, MenuRequiresEvidenceAndNeverRetriesAnUncertainClick) {
     const std::vector<NavigationStep> route = {
         {"Editor","Insert","Shapes"}, {"Editor","Shapes","Oval"}, {"Editor","Oval","Insert Oval"}};
