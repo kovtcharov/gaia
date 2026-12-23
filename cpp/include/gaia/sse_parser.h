@@ -31,6 +31,15 @@ namespace gaia {
 
 using json = nlohmann::json;
 
+/// The fields needed after a streamed reply. Never retains the sequence of deltas.
+struct StreamMetadata {
+    json response;  // usage and x_lemonade_context can arrive in separate events
+    std::string finishReason;
+    std::string reasoningField;
+    bool reasoned = false;
+    bool sawData = false;
+};
+
 /// Stateful SSE parser for OpenAI-compatible streaming chat completions.
 ///
 /// Thread-safety: NOT thread-safe. Use from a single thread only.
@@ -40,6 +49,12 @@ public:
 
     /// Construct with a per-token callback.
     explicit SseParser(TokenCallback cb);
+
+    /// Collect reply metadata during parsing. The destination must outlive the parser.
+    void collectMetadata(StreamMetadata& output) {
+        output = {};
+        metadata_ = &output;
+    }
 
     /// Called with each piece of the model's reasoning (``delta.reasoning_content``), which
     /// is never part of the answer.
@@ -133,6 +148,7 @@ private:
 
     void recordMalformed(const std::string& data);
 
+    StreamMetadata* metadata_ = nullptr;
     TokenCallback callback_;
     std::string   buffer_;     // Accumulates partial lines across feed() calls
     TokenCallback reasoning_;

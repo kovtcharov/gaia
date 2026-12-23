@@ -16,12 +16,14 @@ SseParser::SseParser(TokenCallback cb) : callback_(std::move(cb)) {}
 bool SseParser::feed(const char* data, size_t len) {
     if (done_) return false;
 
+    // The retained partial line has already been searched for a newline.
+    size_t searchFrom = buffer_.size();
     buffer_.append(data, len);
 
     // Process all complete lines in the buffer
     size_t pos = 0;
     while (pos < buffer_.size()) {
-        const size_t nl = buffer_.find('\n', pos);
+        const size_t nl = buffer_.find('\n', searchFrom);
         if (nl == std::string::npos) break; // Incomplete line — wait for more data
 
         // Extract the line, stripping trailing \r if present (\r\n support)
@@ -32,6 +34,7 @@ bool SseParser::feed(const char* data, size_t len) {
 
         processLine(line);
         pos = nl + 1;
+        searchFrom = pos;
 
         if (done_) break;
     }
@@ -65,6 +68,8 @@ void SseParser::processData(const std::string& payload) {
     const std::string& data = (!payload.empty() && payload[0] == ' ')
                               ? payload.substr(1) : payload;
 
+    if (metadata_) metadata_->sawData = true;
+
     // [DONE] sentinel signals end of stream
     if (data == "[DONE]") {
         done_ = true;
@@ -93,6 +98,7 @@ void SseParser::processData(const std::string& payload) {
         // Only a count above any seen before is progress; resent, reordered or falling counts are not.
         if (j.contains("usage") && j["usage"].is_object()) {
             const auto& usage = j["usage"];
+            if (metadata_) metadata_->response["usage"] = usage;
             const char* const keys[] = {"prompt_tokens", "completion_tokens", "total_tokens"};
             for (size_t i = 0; i < 3; ++i) {
                 const auto it = usage.find(keys[i]);
@@ -105,6 +111,12 @@ void SseParser::processData(const std::string& payload) {
             }
         }
 
+        if (metadata_) {
+            if (const auto it = j.find("x_lemonade_context"); it != j.end()) {
+                metadata_->response["x_lemonade_context"] = *it;
+            }
+        }
+
         if (!j.contains("choices") || !j["choices"].is_array() || j["choices"].empty()) {
             return;
         }
@@ -114,6 +126,7 @@ void SseParser::processData(const std::string& payload) {
         if (const auto finish = choice.find("finish_reason");
             finish != choice.end() && finish->is_string() && !finish->get_ref<const std::string&>().empty()) {
             hasFinishReason_ = true;
+            if (metadata_) metadata_->finishReason = finish->get_ref<const std::string&>();
         }
         if (!choice.contains("delta")) return;
 
@@ -127,7 +140,14 @@ void SseParser::processData(const std::string& payload) {
             if (delta.contains(key) && delta[key].is_string() && !delta[key].get_ref<const std::string&>().empty()) {
                 progress.made = true;
                 hasReasoning_ = true;
-                if (reasoning_) reasoning_(delta[key].get<std::string>());
+                const auto& piece = delta[key].get_ref<const std::string&>();
+                if (metadata_) {
+                    if (metadata_->reasoningField.empty() || metadata_->reasoningField == "reasoning") {
+                        metadata_->reasoningField = key;
+                    }
+                    if (piece.find_first_not_of(" \t\r\n") != std::string::npos) metadata_->reasoned = true;
+                }
+                if (reasoning_) reasoning_(piece);
                 break;
             }
         }

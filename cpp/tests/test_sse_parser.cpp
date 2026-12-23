@@ -19,6 +19,47 @@ static bool feedString(SseParser& parser, const std::string& s) {
     return parser.feed(s.data(), s.size());
 }
 
+TEST(SseParserTest, MetadataSurvivesFragmentationAndSeparateUsageEvent) {
+    StreamMetadata info;
+    std::string answer;
+    SseParser parser([&](const std::string& text) { answer += text; });
+    parser.collectMetadata(info);
+    const std::string stream =
+        ": ping\r\n"
+        "data: {\"choices\":[{\"delta\":{\"reasoning\":\"   \"}}]}\r\n"
+        "data: {\"choices\":[{\"delta\":{\"reasoning\":\"thinking\"}}]}\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"length\"}],"
+        "\"x_lemonade_context\":{\"size\":4096}}\n\n"
+        "data: {\"choices\":[],\"usage\":{\"completion_tokens\":4}}\n"
+        "data: [DONE]";
+    for (char c : stream) parser.feed(&c, 1);
+    parser.finish();
+    EXPECT_TRUE(parser.done());
+    EXPECT_EQ(answer, "ok");
+    EXPECT_EQ(info.finishReason, "length");
+    EXPECT_TRUE(info.reasoned);
+    EXPECT_EQ(info.reasoningField, "reasoning");
+    EXPECT_EQ(info.response["usage"]["completion_tokens"], 4);
+    EXPECT_EQ(info.response["x_lemonade_context"]["size"], 4096);
+    EXPECT_EQ(info.response.size(), 2u);
+}
+
+TEST(SseParserTest, NewStreamClearsMetadataAndBlankReasoningDoesNotCount) {
+    StreamMetadata info;
+    info.reasoned = true;
+    info.finishReason = "length";
+    info.response["usage"] = 3;
+    SseParser parser([](const std::string&) {});
+    parser.collectMetadata(info);
+    feedString(parser, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\" \\n\"}}]}");
+    parser.finish();
+    EXPECT_TRUE(info.sawData);
+    EXPECT_FALSE(info.reasoned);
+    EXPECT_EQ(info.reasoningField, "reasoning_content");
+    EXPECT_TRUE(info.finishReason.empty());
+    EXPECT_TRUE(info.response.is_null());
+}
+
 // ---------------------------------------------------------------------------
 // 1. Single complete event
 // ---------------------------------------------------------------------------

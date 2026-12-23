@@ -21,6 +21,7 @@
 #include <gtest/gtest.h>
 
 #include <gaia/agent.h>
+#include <gaia/sse_parser.h>
 #include <gaia/lemonade_client.h>
 
 #include "support/mock_llm_server.h"
@@ -709,6 +710,38 @@ TEST(LemonadeErrorDecodeTest, StreamingMalformedEventFailsLoudly) {
     EXPECT_NE(msg.find("1 streamed event(s)"), std::string::npos) << msg;
     EXPECT_NE(msg.find("/chat/completions"), std::string::npos) << msg;
     EXPECT_NE(msg.find("content"), std::string::npos) << msg;
+}
+
+TEST(LemonadeErrorDecodeTest, MetadataModeDropsSseOnlyAndStillCountsWireBytes) {
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    const std::string event = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n";
+    const std::string stream = event + "data: [DONE]\n\n";
+    const std::string plain = R"({"choices":[{"message":{"content":"whole"}}]})";
+    server.pushSseStream(stream);
+    server.pushSseStream(stream);
+    server.pushSseStream(plain);
+    std::string large;
+    for (int i = 0; i < 2000; ++i) large += event;
+    server.pushSseStream(large + "data: [DONE]\n\n");
+    LemonadeClient client(server.baseUrl());
+    StreamMetadata info;
+    std::vector<ToolCall> calls;
+    std::string text;
+    auto token = [&](const std::string& piece) { text += piece; };
+    EXPECT_EQ(client.chatCompletionsStreaming(kChatRequest, token, calls, 10), stream);
+    EXPECT_TRUE(client.chatCompletionsStreaming(kChatRequest, token, calls, 10, &info).empty());
+    EXPECT_EQ(text, "okok");
+    EXPECT_TRUE(info.sawData);
+    EXPECT_EQ(client.chatCompletionsStreaming(kChatRequest, token, calls, 10, &info), plain);
+    EXPECT_FALSE(info.sawData);
+    client.setMaxReplyBytes(65536);
+    try {
+        client.chatCompletionsStreaming(kChatRequest, token, calls, 10, &info);
+        FAIL() << "accepted more than the wire limit";
+    } catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("65536"), std::string::npos) << e.what();
+    }
 }
 
 TEST(LemonadeErrorDecodeTest, StreamingCleanStreamStillSucceeds) {

@@ -14,6 +14,7 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "gaia/sse_parser.h"
 #include "gaia/tool_draft.h"
 #include "gaia/tool_result_summary.h"
 #include "gaia/utf8.h"
@@ -1032,48 +1033,6 @@ std::vector<ToolCall> parseToolCallsArray(const json& arr) {
     return calls;
 }
 
-UsageStats extractUsage(const json& responseJson);
-
-/// What a streamed reply's events say beyond its text.
-struct StreamSummary {
-    UsageStats usage;          // sent in the last event when the request asks for it
-    std::string finishReason;  // "stop", "length", "tool_calls"
-    bool reasoned = false;     // the model sent reasoning, whether or not it answered
-};
-
-StreamSummary summarizeStream(const std::string& raw) {
-    StreamSummary summary;
-    json serverContext;  // on the final choice event, ahead of the usage one
-    for (size_t pos = 0; pos < raw.size();) {
-        size_t end = raw.find('\n', pos);
-        if (end == std::string::npos) end = raw.size();
-        const std::string line = raw.substr(pos, end - pos);
-        pos = end + 1;
-        if (line.rfind("data:", 0) != 0) continue;
-        const json event = parseBoundedJsonOrDiscarded(line.substr(5));
-        if (!event.is_object()) continue;
-        if (event.contains("usage") && event["usage"].is_object()) summary.usage = extractUsage(event);
-        if (const auto context = event.find("x_lemonade_context"); context != event.end()) serverContext = *context;
-        const auto choices = event.find("choices");
-        if (choices == event.end() || !choices->is_array() || choices->empty()) continue;
-        const json& choice = (*choices)[0];
-        if (!choice.is_object()) continue;
-        const auto finish = choice.find("finish_reason");
-        if (finish != choice.end() && finish->is_string()) summary.finishReason = finish->get<std::string>();
-        const auto delta = choice.find("delta");
-        if (delta == choice.end() || !delta->is_object()) continue;
-        for (const char* key : {"reasoning_content", "reasoning"}) {
-            const auto text = delta->find(key);
-            if (text != delta->end() && text->is_string() &&
-                text->get_ref<const std::string&>().find_first_not_of(" \t\r\n") != std::string::npos) {
-                summary.reasoned = true;
-            }
-        }
-    }
-    readServerContext(serverContext, summary.usage);
-    return summary;
-}
-
 UsageStats extractUsage(const json& responseJson) {
     UsageStats usage;
     if (responseJson.contains("usage") && responseJson["usage"].is_object()) {
@@ -1306,6 +1265,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         std::string accumulated;
         std::vector<ToolCall> streamedToolCalls;
         std::string rawResponse;
+        StreamMetadata summary;
         // A long think shows as progress rather than nothing: how much, never what.
         size_t reasonedWords = 0;
         bool inWord = false;
@@ -1411,7 +1371,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                     console_->printStreamToken(token);
                 },
                 streamedToolCalls,
-                timeoutSec
+                timeoutSec, &summary
             );
         } catch (const std::exception& e) {
             if (pastCallCutoff() && !cancelRequested()) {
@@ -1449,13 +1409,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             throw ReasoningBudgetSpent("stopped after about " + std::to_string(reasonedBytes / 4) +
                                            " tokens of reasoning with no answer or tool call",
                                        static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes),
-                                       stoppedUsage(summarizeStream(rawResponse).usage));
+                                       stoppedUsage(extractUsage(summary.response)));
         }
 
         if (!lastReasoning_.empty()) {
-            lastReasoningField_ = rawResponse.find("\"reasoning_content\"") != std::string::npos ? "reasoning_content"
-                                  : rawResponse.find("\"reasoning\"") != std::string::npos   ? "reasoning"
-                                                                                           : "reasoning_content";
+            lastReasoningField_ = summary.reasoningField.empty() ? "reasoning_content" : summary.reasoningField;
         }
 
         // Never consume tool_calls we did not ask for. Some servers volunteer
@@ -1470,17 +1428,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         if (!streamedToolCalls.empty()) {
             validateStreamedToolCalls(streamedToolCalls);
             if (!accumulated.empty()) console_->printStreamEnd();
-            const StreamSummary summary = summarizeStream(rawResponse);
             if (cfg.debug) {
                 std::cerr << "[LLM] streamed tool_calls=" << streamedToolCalls.size() << std::endl;
             }
-            return {accumulated, summary.usage, std::move(streamedToolCalls), summary.finishReason};
+            return {accumulated, extractUsage(summary.response), std::move(streamedToolCalls), summary.finishReason};
         }
 
         if (!accumulated.empty()) {
             console_->printStreamEnd();
-            const StreamSummary summary = summarizeStream(rawResponse);
-            return {accumulated, summary.usage, {}, summary.finishReason};
+            return {accumulated, extractUsage(summary.response), {}, summary.finishReason};
         }
 
         // Fallback: server returned a non-streaming response despite "stream":true.
@@ -1515,14 +1471,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             }
         }
 
-        const StreamSummary summary = summarizeStream(rawResponse);
         if (summary.finishReason == "length") {
             throw ReplyLimitReached(
                 "The model reached its reply limit of " + std::to_string(cfg.replyTokenLimit()) +
                 " tokens before giving an answer" +
                 (summary.reasoned ? " (its reasoning used the whole limit)" : "") + ". " + raiseLimit(cfg) +
                 " or ask for a shorter answer.",
-                summary.reasoned, summary.usage);
+                summary.reasoned, extractUsage(summary.response));
         }
         if (summary.reasoned && !cfg.useNativeToolCalls()) {
             throw UnreadableLlmReply("Empty reply: " + reasoningOnlyHint(cfg));

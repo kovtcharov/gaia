@@ -26,6 +26,8 @@ namespace gaia {
 
 using json = nlohmann::json;
 
+struct StreamMetadata;
+
 // ---- Constants (mirrors Python LemonadeClient defaults) ----
 
 inline constexpr const char* LEMONADE_DEFAULT_URL        = "http://localhost:13305/api/v1";
@@ -357,6 +359,14 @@ public:
                                          StreamCallback onToken,
                                          std::vector<ToolCall>& outToolCalls,
                                          int timeoutSec = LEMONADE_REQUEST_TIMEOUT);
+
+    /// With a metadata destination, return only a non-SSE response body (when the
+    /// server ignored stream). The byte limit still applies to the entire wire reply.
+    std::string chatCompletionsStreaming(const json& requestBody,
+                                         StreamCallback onToken,
+                                         std::vector<ToolCall>& outToolCalls,
+                                         int timeoutSec,
+                                         StreamMetadata* metadata);
 
     // ---- Configuration ----
 
