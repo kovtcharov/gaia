@@ -222,8 +222,10 @@ const inputStats = (page: Page) => page.evaluate(() => {
     };
 });
 
-async function openApp(page: Page, sessionId: string): Promise<CDPSession> {
-    await page.addInitScript(instrument);
+async function openApp(page: Page, sessionId: string, trackInput = true): Promise<CDPSession> {
+    // The input and long-frame observers append to arrays for the lifetime of
+    // the page. A retained-heap run would count our own measurements as growth.
+    if (trackInput) await page.addInitScript(instrument);
     await heavyApi(page);
     await useTheme(page, 'light');
     await useLocale(page, 'en');
@@ -462,7 +464,8 @@ if (process.env.PERF_SOAK === '1') {
         test.setTimeout(600_000);
         const errors: string[] = [];
         page.on('pageerror', (error) => errors.push(error.message));
-        const cdp = await openApp(page, HEAVY_A);
+        const cdp = await openApp(page, HEAVY_A, false);
+        expect(await page.evaluate(() => '__perf' in window)).toBe(false);
         const samples: Sample[] = [];
         const snapshot = async (switches: number) => {
             // Sample the same chat with the dialog closed and transient objects collected.
