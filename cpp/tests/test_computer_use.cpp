@@ -849,6 +849,73 @@ TEST(ComputerUseAgentTest, NamedAdditionLocksEndpointsAndRequiresRelocatedLabel)
         EXPECT_FALSE(menuRoute(prompt).menu) << prompt;
 }
 
+TEST(ComputerUseAgentTest, MenuPanelDiscoveryRequiresCleanMissAndFreshRoot) {
+    for (std::string mode : {"hidden", "visible", "ambiguous", "failed click", "wrong panel", "invalid"}) {
+        SCOPED_TRACE(mode);
+        int roots = 0, icons = 0, clicks = 0;
+        std::string label, ref;
+        auto result = navigateMenu({{"Editor","Add Effect","Bloom"},{"Editor","Bloom","Bloom"}},
+            [&](const json& action) -> json {
+                if (action.at("operation") == "controls") {
+                    auto query = action.at("query").get<std::string>();
+                    const bool icon = query == "visual icon panel for effect";
+                    label = icon ? "panel for effect" : query.substr(13);
+                    if (icon) ++icons;
+                    if (label == "Add Effect") {
+                        EXPECT_TRUE(action.value("_menu_root", false));
+                        ++roots;
+                        if (mode == "ambiguous") return {{"app","app:editor"},{"total",2},{"results",json::array()}};
+                        if (roots == 1 && mode != "visible" && mode != "failed click")
+                            return {{"app","app:editor"},{"total",0},{"results",json::array()}};
+                    }
+                    ref = label + " [abcdef123456]";
+                    json row = {{"name",label},{"address",ref},{"actions",json::array({"click"})},
+                                {"properties",{{"app","editor"},{"enabled",true},{"role",icon ? "visual icon" : "visible text"},
+                                               {"source","window image"}}}};
+                    return {{"app","app:editor"},{"total",1},{"results",json::array({row})}};
+                }
+                ++clicks;
+                EXPECT_EQ(action.at("control"), ref);
+                if (mode == "failed click") return {{"error","Exact screenshot label not found."}};
+                const std::string next = label == "panel for effect" ? "Add Effect" : "Bloom";
+                EXPECT_EQ(action.at("_expected_label"), next);
+                return {{"action","click"},{"confirmed",true},{"address",ref},
+                        {"visible_label",mode == "wrong panel" ? "Other" : next},{"selection_relocated",label == "Bloom"}};
+            }, true, mode != "invalid");
+        EXPECT_EQ(result.contains("error"), mode != "visible" && mode != "hidden");
+        EXPECT_EQ(result.contains("opened_panel"), mode == "hidden");
+        EXPECT_EQ(roots, mode == "hidden" ? 2 : 1);
+        EXPECT_EQ(icons, mode == "hidden" || mode == "wrong panel" ? 1 : 0);
+        EXPECT_EQ(clicks, mode == "hidden" ? 3 : mode == "visible" ? 2 :
+                          mode == "failed click" || mode == "wrong panel" ? 1 : 0);
+    }
+}
+
+TEST(ComputerUseAgentTest, MenuUsesNewlyVisibleItemWithoutClickingPredictedCategory) {
+    const auto route = bindMenu(menuRoute("In Editor add a Bloom effect."), "Editor Add Effect > Light > Bloom");
+    ASSERT_TRUE(route.namedAddition);
+    int clicks = 0;
+    auto result = navigateMenu(route.steps, [&](const json& action) -> json {
+        const std::string label = clicks == 0 ? "Add Effect" : "Bloom";
+        const auto ref = label + " [abcdef123456]";
+        if (action.at("operation") == "controls") {
+            EXPECT_EQ(action.at("query"), "visual label " + label);
+            json row = {{"name",label},{"address",ref},{"actions",json::array({"click"})},
+                        {"properties",{{"app","editor"},{"enabled",true},{"role","visible text"},{"source","window image"}}}};
+            return {{"app","app:editor"},{"total",1},{"results",json::array({row})}};
+        }
+        if (!clicks) EXPECT_EQ(action.at("_direct_menu_item"), "Bloom");
+        EXPECT_EQ(action.value("_menu_selection",false), clicks == 1);
+        ++clicks;
+        return {{"action","click"},{"confirmed",true},{"address",ref},
+                {"visible_label","Bloom"},{"selection_relocated",clicks == 2}};
+    }, route.inferCategory, route.namedAddition);
+    EXPECT_EQ(clicks, 2);
+    EXPECT_EQ(result.at("menu_query"), "Editor Add Effect > Bloom");
+    EXPECT_TRUE(result.value("confirmed",false));
+    EXPECT_EQ(result.at("verified_steps").size(), 2u);
+}
+
 TEST(ComputerUseAgentTest, MenuCannotVerifyItselfWithTheOriginalLabel) {
     for (bool moved : {false, true}) {
         int clicks = 0;

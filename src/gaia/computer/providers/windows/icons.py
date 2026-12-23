@@ -932,6 +932,42 @@ def _tab_target(image, buttons, description):
     return button
 
 
+def panel_tab(image, origin, app, kind):
+    """Resolve a missing Add control through a single visible strip of tabs."""
+    if kind not in ("modifier", "effect", "filter") or not re.fullmatch(
+        r"[a-zA-Z0-9_.+-]{1,64}", app
+    ):
+        return None
+    strips = []
+    for side in ("left", "right"):
+        region, offset, _ = _icon_region(image, origin, f"{side} sidebar tabs")
+        buttons = _tab_buttons(region)
+        if buttons:
+            strips.append((region, offset, buttons))
+    if len(strips) != 1:
+        return None
+    region, (x, y), buttons = strips[0]
+    # No full window, document text or cursor coordinates go to the model.
+    # The second pass must locate that symbol, then identify its crop blind.
+    symbol = _read_image(
+        _tab_grid(region, buttons),
+        f"In {app}, what icon opens the {kind.title()}s panel? Reply only with "
+        "the color and shape of its symbol in 2 words or none if absent.",
+        box=False,
+    )
+    if not isinstance(symbol, str) or not re.fullmatch(
+        r"(red|green|blue|orange|yellow|purple|white|gray|grey|cyan) "
+        r"(wrench|sliders|gear|layers|palette|star|funnel)",
+        symbol.strip().lower(),
+    ):
+        return None
+    rect = _tab_target(region, buttons, symbol.strip().lower())
+    if not rect:
+        return None
+    l, t, r, b = rect
+    return l + x, t + y, r + x, b + y
+
+
 def locate(image, origin, description):
     sidebar = description.casefold().startswith(("left sidebar ", "right sidebar "))
     right = description.casefold().startswith("right sidebar ")

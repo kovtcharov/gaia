@@ -2859,6 +2859,9 @@ std::string tabRouteAnswer(const TabRoute& route, const json& result) {
     if (route.menu) {
         const auto bound = bindMenu(route, result.value("menu_query", ""));
         if (!bound.menu) return "I couldn't verify the menu path.";
+        if (result.value("panel_attempted", false))
+            return "I clicked a sidebar icon in " + bound.steps.front().app + " but couldn't verify " +
+                   bound.steps.front().tab + ". I stopped there.";
         for (size_t i = 0; i < bound.steps.size(); ++i) {
             const auto& step = bound.steps[i];
             if (i >= done.size() || !done[i].is_object() || done[i].value("app","") != step.app ||
@@ -2879,7 +2882,9 @@ std::string tabRouteAnswer(const TabRoute& route, const json& result) {
             choices += step.tab;
         }
         if (bound.steps.back().expected == bound.steps.back().tab)
-            return "In " + bound.steps.front().app + ", I chose " + choices +
+            return "In " + bound.steps.front().app +
+                   (result.value("opened_panel", false) ? ", I opened the sidebar panel, then chose " :
+                                                         ", I chose ") + choices +
                    ". I saw " + bound.steps.back().tab + " outside the menu.";
         return "In " + bound.steps.front().app + ", I chose " + choices +
                ". I saw " + bound.steps.back().expected + ".";
@@ -4324,7 +4329,7 @@ void GaiaAgent::registerTools() {
                         if (route.menu) {
                             const auto bound = bindMenu(route, args.value("query", ""));
                             if (!bound.menu) throw std::invalid_argument("Menu path changed.");
-                            return navigateMenu(bound.steps, dispatch, bound.inferCategory);
+                            return navigateMenu(bound.steps, dispatch, bound.inferCategory, bound.namedAddition);
                         }
                         auto result = navigateTabs(route.steps, dispatch, route.verified);
                         if (result.contains("verified_steps") && result.contains("error") &&

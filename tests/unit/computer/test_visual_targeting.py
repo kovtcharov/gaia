@@ -585,6 +585,50 @@ def _inset_panel(size=26, *, duplicate=False, second=False):
     return image
 
 
+@pytest.mark.parametrize("left", [False, True])
+def test_panel_tab_uses_only_gallery_and_blind_crop(monkeypatch, left):
+    frame = _inset_panel()
+    if left:
+        frame = frame.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    reader = Mock(side_effect=["red gear", "F", "red gear icon"])
+    monkeypatch.setattr(icons, "_read_image", reader)
+    rect = icons.panel_tab(frame, (-1380, -100), "editor", "effect")
+    x, y, right, bottom = rect
+    assert abs((x + right) // 2 + 1380 - (211 if left else 688)) <= 1
+    assert (y + bottom) // 2 == 190
+    gallery, locate, check = reader.call_args_list
+    assert gallery.args[0].size == locate.args[0].size == (400, 208)
+    assert "Effects" in gallery.args[1]
+    assert check.args[0].size == (96, 96)
+    assert "gear" not in check.args[1]
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        ["none"],
+        ["red delete"],
+        ["red gear", "X"],
+        ["red gear", "F", "red cross"],
+        ["blue gear", "F", "blue gear"],
+    ],
+)
+def test_panel_tab_requires_agreement(monkeypatch, answers):
+    reader = Mock(side_effect=answers)
+    monkeypatch.setattr(icons, "_read_image", reader)
+    assert icons.panel_tab(_inset_panel(), (0, 0), "editor", "filter") is None
+
+
+def test_panel_tab_refuses_two_strips_or_unbound_request(monkeypatch):
+    reader = Mock()
+    monkeypatch.setattr(icons, "_read_image", reader)
+    frame = _inset_panel()
+    assert icons.panel_tab(frame, (0, 0), "editor", "delete") is None
+    frame.paste(frame.crop((600, 0, 900, 750)), (0, 0))
+    assert icons.panel_tab(frame, (0, 0), "editor", "modifier") is None
+    reader.assert_not_called()
+
+
 @pytest.mark.parametrize("size", [20, 26, 32, 34, 40, 52])
 def test_grid_maps_one_verified_tile_to_physical_screen(monkeypatch, size):
     frame = _inset_panel(size)
@@ -752,7 +796,8 @@ def test_inset_sidebar_requires_reciprocal_highlight(case):
 
 
 @pytest.mark.parametrize("case", ["selected", "interrupted", "moved", "changed"])
-def test_sidebar_hover_precedes_single_verified_press(monkeypatch, case):
+@pytest.mark.parametrize("name", ["right sidebar square", "panel for effect"])
+def test_sidebar_hover_precedes_single_verified_press(monkeypatch, case, name):
     from gaia.computer.providers.windows import controls
 
     def frame(active, hover=False):
@@ -770,7 +815,7 @@ def test_sidebar_hover_precedes_single_verified_press(monkeypatch, case):
     if case == "changed":
         ImageDraw.Draw(preview).rectangle(rect, fill="white")
     ident = controls.Identity(
-        name="right sidebar square",
+        name=name,
         rect=rect,
         visual_frame=(0, 0, *initial.size),
         icon_pixels=icons.fingerprint(initial, (0, 0), rect),
