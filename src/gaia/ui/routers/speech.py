@@ -263,6 +263,28 @@ def _prepare_spoken_reply(spoken_reply: bool = False) -> None:
         _prepare_lock.release()
 
 
+_recognizer_lock = threading.Lock()
+
+
+@router.post("/api/speech/dictate/prepare")
+def prepare_dictation() -> Dict[str, bool]:
+    """Overlap local recognizer startup with speech. Never accept audio here."""
+    from gaia.audio.lemonade_asr import LemonadeASRClient
+
+    if not _recognizer_lock.acquire(blocking=False):
+        return {"prepared": False}
+    try:
+        prepared = LemonadeASRClient(timeout=3).prepare_installed_recognizer()
+        if prepared:
+            logger.info("Prepared the local recognizer during recording")
+        return {"prepared": prepared}
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning("Dictation preparation failed: %s", exc)
+        raise HTTPException(503, "Could not prepare local dictation.") from exc
+    finally:
+        _recognizer_lock.release()
+
+
 @router.post("/api/speech/dictate")
 async def dictate(
     request: Request, background_tasks: BackgroundTasks, spoken_reply: bool = False

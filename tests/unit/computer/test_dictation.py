@@ -116,6 +116,87 @@ def test_single_spoken_reply_does_not_require_auto_read(monkeypatch):
             assert settings.read_aloud_auto is False
 
 
+def test_prepare_dictation_never_waits_on_another_warmup(monkeypatch):
+    recognizer = Mock()
+    monkeypatch.setattr(
+        lemonade_asr, "LemonadeASRClient", Mock(return_value=recognizer)
+    )
+    app = FastAPI()
+    app.include_router(speech.router)
+    url = "/api/speech/dictate/prepare"
+    with TestClient(app) as client:
+        with speech._recognizer_lock:
+            assert client.post(url).json() == {"prepared": False}
+        recognizer.prepare_installed_recognizer.assert_not_called()
+        recognizer.prepare_installed_recognizer.side_effect = [
+            ConnectionError("unavailable"),
+            True,
+        ]
+        assert client.post(url).status_code == 503
+        assert client.post(url).json() == {"prepared": True}
+        recognizer.transcribe.assert_not_called()
+
+
+def test_recognizer_preparation_requires_all_local_parts_and_empty_slot(monkeypatch):
+    from contextlib import nullcontext
+
+    client = lemonade_asr.LemonadeASRClient(base_url="http://localhost:1234/v1")
+    base = client.base_url
+    health = {
+        "max_models": {"transcription": 1},
+        "all_models_loaded": [{"type": "llm"}],
+    }
+    occupied = dict(health, all_models_loaded=[{"type": "transcription"}])
+    entry = {
+        "id": client.model,
+        "recipe": "whispercpp",
+        "downloaded": True,
+        "labels": ["transcription"],
+        "checkpoints": {"main": "local", "npu_cache": "cache"},
+        "checkpoint_status": [
+            {"type": "main", "present": True},
+            {"type": "npu_cache", "present": True},
+        ],
+    }
+    check, load, local = Mock(return_value=health), Mock(), Mock()
+    monkeypatch.setattr(client, "_get_json", check)
+    monkeypatch.setattr(client, "_post_json", load)
+    monkeypatch.setattr(client, "_refuse_unless_local", local)
+    monkeypatch.setattr(client, "_slot_lease", nullcontext)
+    monkeypatch.setattr(client, "catalog", lambda: [entry])
+    client.base_url = "https://example.org"
+    assert not client.prepare_installed_recognizer()
+    check.assert_not_called()
+    client.base_url = base
+    for state in (occupied, {}, dict(health, max_models={"transcription": True})):
+        check.return_value = state
+        assert not client.prepare_installed_recognizer()
+    check.return_value = health
+    for key, value in (
+        ("recipe", "cloud"),
+        ("downloaded", False),
+        ("labels", []),
+        ("checkpoint_status", None),
+        ("checkpoint_status", entry["checkpoint_status"][:1]),
+        ("checkpoint_status", [{"type": "main", "present": False}]),
+    ):
+        old = entry[key]
+        entry[key] = value
+        assert not client.prepare_installed_recognizer()
+        entry[key] = old
+    local.assert_not_called()
+    check.side_effect = [health, occupied, health, health]
+    assert not client.prepare_installed_recognizer()
+    load.assert_not_called()
+    assert client.prepare_installed_recognizer()
+    load.assert_called_once_with(
+        f"{base}/load",
+        {"model_name": client.model},
+        what="dictation preparation",
+        timeout=10,
+    )
+
+
 def test_voice_preparation_uses_only_installed_local_kokoro(monkeypatch):
     monkeypatch.setattr(lemonade_tts, "refuse_unless_speech_offered", lambda: None)
     client = lemonade_tts.LemonadeTTSClient(

@@ -4,9 +4,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DictationButton, dictationDraft, toPcm } from '../DictationButton';
-import { dictate } from '../../services/speechApi';
+import { dictate, prepareDictation } from '../../services/speechApi';
 
-vi.mock('../../services/speechApi', () => ({ dictate: vi.fn() }));
+vi.mock('../../services/speechApi', () => ({ dictate: vi.fn(), prepareDictation: vi.fn() }));
 vi.mock('../../stores/readAloudStore', () => ({ useReadAloudStore: { getState: () => ({ stop: vi.fn() }) } }));
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -180,6 +180,18 @@ it.each(['Open cloud storage.', 'In Cloud, open files.', 'Switch Claude to Code.
         expect(onCommand).toHaveBeenCalledExactlyOnceWith(text);
     }
 );
+
+it('prepares recognition once after speech without waiting for it to finish', async () => {
+    vi.mocked(prepareDictation).mockClear().mockReturnValueOnce(new Promise<void>(() => {}));
+    const { begin, tick, onCommand } = voiceSetup();
+    await begin();
+    await tick(1000);
+    expect(prepareDictation).not.toHaveBeenCalled();
+    await tick(600, 0.1);
+    expect(prepareDictation).toHaveBeenCalledExactlyOnceWith();
+    await tick(1800);
+    expect(onCommand).toHaveBeenCalledExactlyOnceWith('Open Calculator.');
+});
 
 it('allows an early send only after hearing speech and sends only once', async () => {
     const { begin, tick, onCommand } = voiceSetup();
