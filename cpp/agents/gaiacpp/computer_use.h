@@ -196,12 +196,13 @@ struct TabRoute {
     json verified;  // null on a new request, even an empty array means resume
     bool menu = false;
     bool inferCategory = false;
+    bool namedAddition = false;
 };
 
 TabRoute menuRoute(const std::string& request);
 TabRoute bindMenu(TabRoute route, const std::string& proposed);
 json navigateMenu(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,
-                  bool inferCategory);
+                  bool inferCategory, bool namedAddition = false);
 json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,
                   const json& verified = nullptr);
 

@@ -2279,6 +2279,15 @@ class AppSession:
                 provider = self.pc._providers_for("control")[0]
                 from gaia.computer.providers.windows.visual import LabelPreview
 
+                direct = request.get("_direct_menu_item")
+                if direct is not None and (
+                    not isinstance(direct, str)
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 -]{0,47}", direct)
+                    or request.get("_menu_category")
+                    or request.get("_menu_selection")
+                ):
+                    raise Refused("Choose one named menu item.")
+                provider.direct_menu_item = direct
                 provider.label_preview = LabelPreview()
                 provider.expected_visual_label = expected_label
                 provider.require_submenu = request.get("_menu_category") is True
@@ -2299,6 +2308,7 @@ class AppSession:
                 if expected_label is not None:
                     provider.label_preview = None
                     provider.expected_visual_label = None
+                    provider.direct_menu_item = None
                     provider.require_submenu = False
                     provider.menu_selection = False
             if op in {"drag", "reorder", "scroll"}:

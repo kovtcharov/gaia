@@ -2725,6 +2725,39 @@ def test_visual_outcome_needs_two_matching_observations(monkeypatch, case):
     assert result.get("visible_label") == ("Ready" if ok else None)
 
 
+@pytest.mark.parametrize("case", ["new", "existing", "missing", "unstable"])
+def test_direct_menu_item_requires_new_stable_label(monkeypatch, case):
+    from gaia.computer.providers.windows import visual
+
+    provider, target, _ = _window_ocr(monkeypatch)
+    calls = []
+    samples = []
+    provider._win.click = lambda x, y, h, **kw: calls.append((x, y, h))
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+
+    def read(frame, origin, query, *, verify=False, whole_line=False):
+        if not verify:
+            return target
+        if query == "Bloom":
+            if not calls and case != "existing":
+                return None
+            samples.append(query)
+            if case == "missing" or (case == "unstable" and len(samples) % 2 == 0):
+                return None
+        return visual.Label(query, (10, 40, 80, 60), True)
+
+    monkeypatch.setattr(visual, "read", read)
+    (row,) = provider.find("control", "app visual label Timer")
+    provider.expected_visual_label = "Light"
+    provider.direct_menu_item = "Bloom"
+    result = provider.act(row.address, "click", {})
+    assert calls == [(50, 50, 10)]
+    if case == "unstable":
+        assert not result["confirmed"]
+    else:
+        assert result["visible_label"] == ("Bloom" if case == "new" else "Light")
+
+
 @pytest.mark.parametrize(
     "change", ["moved", "disappeared", "same", "partial", "occluded", "blank"]
 )

@@ -2524,6 +2524,7 @@ class ControlProvider(Provider):
         self.bags_dialog = False
         self.input_guard = None
         self.expected_visual_label = None
+        self.direct_menu_item = None
         self.label_preview = None
         self.observe_label = False
         self.hover_submenu = None
@@ -3949,6 +3950,10 @@ class ControlProvider(Provider):
                         toolbar.verify_icon(frame, origin, query, rect, names)
                     elif auto and query.startswith("top toolbar "):
                         return None
+                    elif query.startswith("panel for "):
+                        rect = icons.panel_tab(
+                            frame, origin, info.app, query.removeprefix("panel for ")
+                        )
                     else:
                         rect = icons.locate(frame, origin, query)
                 except icons.NeedsTooltip as pending:
@@ -6393,7 +6398,7 @@ class ControlProvider(Provider):
         sidebar = None
         strip = None
         if ident.icon_pixels and ident.name.startswith(
-            ("left sidebar ", "right sidebar ")
+            ("left sidebar ", "right sidebar ", "panel for ")
         ):
             from . import icons
 
@@ -6532,6 +6537,16 @@ class ControlProvider(Provider):
                 self.input_guard.check_since(marker)
             elif guard:
                 check()
+        direct = getattr(self, "direct_menu_item", None)
+        if isinstance(direct, str):
+            # Only a newly revealed item may bypass a predicted submenu.
+            frame, origin = visual.capture(hwnd)
+            if visual.read(frame, origin, direct, verify=True, whole_line=True):
+                direct = None
+            if guard:
+                check()
+        else:
+            direct = None
         selection_before = None
         if self.menu_selection is True:
             selection_before, origin = visual.capture(hwnd)
@@ -6732,6 +6747,7 @@ class ControlProvider(Provider):
                             previous = None
                             continue
                     frame, origin = visual.capture(hwnd)
+                    expected = destination
                     if selection_before is not None:
                         if (*origin, *frame.size) != ident.visual_frame:
                             break
@@ -6739,9 +6755,17 @@ class ControlProvider(Provider):
                             selection_before, frame, origin, ident.rect, destination
                         )
                     else:
-                        found = visual.read(
-                            frame, origin, destination, verify=True, whole_line=True
-                        )
+                        found = None
+                        if direct:
+                            found = visual.read(
+                                frame, origin, direct, verify=True, whole_line=True
+                            )
+                            if found:
+                                expected = direct
+                        if not found:
+                            found = visual.read(
+                                frame, origin, destination, verify=True, whole_line=True
+                            )
                     if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
                         self.win.pid(hwnd),
                         self.win.class_name(hwnd),
@@ -6750,14 +6774,14 @@ class ControlProvider(Provider):
                     if (
                         not found
                         or (selection_before is None and not found.standalone)
-                        or found.text.casefold() != destination.casefold()
+                        or found.text.casefold() != expected.casefold()
                     ):
                         previous = None
                         continue
-                    if previous == found.rect:
+                    if previous == (expected, found.rect):
                         receipt = {
                             "confirmed": True,
-                            "visible_label": destination,
+                            "visible_label": expected,
                             "detail": "Clicked once and verified the requested text in two window images.",
                         }
                         if selection_before is not None:
@@ -6765,7 +6789,7 @@ class ControlProvider(Provider):
                         if ident.settings_navigation:
                             receipt["navigation_selected"] = True
                         return receipt
-                    previous = found.rect
+                    previous = (expected, found.rect)
                     continue
                 if ident.menu_open is not None:
 

@@ -2583,6 +2583,7 @@ TabRoute menuRoute(const std::string& request) {
         kind.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(kind.front())));
         name.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(name.front())));
         labels = {"Add " + kind, name};
+        route.namedAddition = true;
         route.inferCategory = true;
     } else if (std::regex_match(words, m, command)) {
         labels = {detail::lowerAscii(m.str(1)), detail::trim(m.str(2))};
@@ -2634,7 +2635,7 @@ TabRoute bindMenu(TabRoute route, const std::string& proposed) {
 }
 
 json navigateMenu(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,
-                  bool inferCategory) {
+                  bool inferCategory, bool namedAddition) {
     if (steps.size() < 2 || steps.size() > (inferCategory ? 3u : 4u))
         return {{"status", "error"}, {"error", "Invalid menu length."}};
     std::string path = steps.front().app + " ";
@@ -2647,25 +2648,65 @@ json navigateMenu(const std::vector<NavigationStep>& steps, const std::function<
         path += step.tab;
     }
     json done = json::array();
+    bool openedPanel = false;
     for (size_t i = 0; i < steps.size(); ++i) {
         const auto& step = steps[i];
         bool attempted = false;
         const bool selection = i + 1 == steps.size() && step.tab == step.expected;
-        auto result = clickWindowLabel(step.app, step.tab, [&](json action) {
+        auto perform = [&](json action) {
             if (i == 0 && action.at("operation") == "controls") action["_menu_root"] = true;
             if (action.at("operation") == "click") {
                 attempted = true;
                 action["_expected_label"] = step.expected;
+                if (namedAddition && inferCategory && i == 0 && steps.size() == 3)
+                    action["_direct_menu_item"] = steps.back().tab;
                 if (selection) action["_menu_selection"] = true;
                 if (inferCategory && i == 1 && steps.size() == 3) action["_menu_category"] = true;
             }
             return dispatch(action);
-        });
+        };
+        auto result = clickWindowLabel(step.app, step.tab, perform);
+        // Only a clean miss can trigger discovery. An ambiguous result, a
+        // lost window or any attempted menu click ends the operation.
+        if (i == 0 && namedAddition && inferCategory && !attempted &&
+            (step.tab == "Add Modifier" || step.tab == "Add Effect" || step.tab == "Add Filter") &&
+            result.value("error", "") == "Exact screenshot label not found.") {
+            const auto panel = "panel for " + detail::lowerAscii(step.tab.substr(4));
+            bool panelClick = false;
+            auto tab = clickWindowLabel(step.app, panel, [&](json action) {
+                if (action.at("operation") == "click") {
+                    panelClick = true;
+                    action["_expected_label"] = step.tab;
+                }
+                return dispatch(action);
+            }, true);
+            if (tab.contains("error") || !panelClick || tab.value("visible_label", "") != step.tab) {
+                if (!tab.contains("error")) tab = {{"status","error"},{"error","Panel not verified."}};
+                tab["menu_query"] = path;
+                tab["verified_steps"] = done;
+                tab["menu_click_attempted"] = false;
+                tab["panel_attempted"] = panelClick;
+                return tab;
+            }
+            openedPanel = true;
+            result = clickWindowLabel(step.app, step.tab, perform);
+        }
+        // A menu can open a submenu under the pointer. Prefer a verified
+        // direct item over a predicted category, and report the actual path.
+        if (namedAddition && inferCategory && i == 0 && steps.size() == 3 &&
+            !result.contains("error") && result.value("action","") == "click" &&
+            result.value("visible_label","") == steps.back().tab) {
+            path = step.app + " " + step.tab + " > " + steps.back().tab;
+            done.push_back({{"app",step.app}, {"tab",step.tab}, {"visible_label",steps.back().tab}});
+            ++i;
+            continue;
+        }
         if (result.contains("error") || result.value("action","") != "click" ||
             (selection && !result.value("selection_relocated", false)) ||
             detail::lowerAscii(result.value("visible_label","")) != detail::lowerAscii(step.expected)) {
             if (!result.contains("error"))
                 result = {{"status","error"}, {"error","Menu transition not confirmed."}};
+            if (openedPanel) result["opened_panel"] = true;
             result["menu_click_attempted"] = attempted;
             result["menu_query"] = path;
             result["verified_steps"] = done;
@@ -2673,7 +2714,9 @@ json navigateMenu(const std::vector<NavigationStep>& steps, const std::function<
         }
         done.push_back({{"app",step.app}, {"tab",step.tab}, {"visible_label",step.expected}});
     }
-    return {{"confirmed",true}, {"menu_query",path}, {"verified_steps",done}};
+    json receipt = {{"confirmed",true}, {"menu_query",path}, {"verified_steps",done}};
+    if (openedPanel) receipt["opened_panel"] = true;
+    return receipt;
 }
 
 json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,
