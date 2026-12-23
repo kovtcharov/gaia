@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AudioLines, Mic, Square, X } from 'lucide-react';
 import { useT } from '../i18n/useT';
-import { dictate } from '../services/speechApi';
+import { dictate, prepareDictation } from '../services/speechApi';
 import { usePickedElementsStore } from '../stores/pickedElementsStore';
 import { useReadAloudStore } from '../stores/readAloudStore';
 
@@ -211,7 +211,10 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
                         track.removeEventListener('mute', lost);
                     }
                 };
-                listenForPause(job, job.stream, () => finish(t('composer.noVoice')), () => setHeardSpeech(true));
+                listenForPause(job, job.stream, () => finish(t('composer.noVoice')), () => {
+                    setHeardSpeech(true);
+                    void prepareDictation();
+                });
             }
             recorder.start();
             const start = performance.now();
