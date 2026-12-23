@@ -1291,6 +1291,14 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                                                       StreamCallback onToken,
                                                       std::vector<ToolCall>& outToolCalls,
                                                       int timeoutSec, int silenceSec) {
+    return chatCompletionsStreaming(requestBody, std::move(onToken), outToolCalls, timeoutSec, silenceSec, nullptr);
+}
+
+std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
+                                                      StreamCallback onToken,
+                                                      std::vector<ToolCall>& outToolCalls,
+                                                      int timeoutSec, int silenceSec,
+                                                      StreamMetadata* metadata) {
     outToolCalls.clear();
     refuseCloudUnderLocalOnly(requestBody);
 
@@ -1301,6 +1309,8 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
 
     SseParser parser(std::move(onToken));
     parser.setStopOnMalformed(true);
+    if (metadata) parser.collectMetadata(*metadata);
+    size_t received = 0;
     if (reasoningCallback_) parser.setReasoningCallback(reasoningCallback_);
     if (toolCallCallback_) parser.setToolCallCallback(toolCallCallback_);
     std::string rawBytes;
@@ -1319,13 +1329,19 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
         body.dump(-1, ' ', false, json::error_handler_t::replace),
         [&](const char* data, size_t len) -> bool {
             if (abortCheck_ && abortCheck_()) return false;
-            if (len > maxReplyBytes_ - rawBytes.size()) {
+            if (len > maxReplyBytes_ - received) {
                 tooLarge = true;
                 return false;
             }
-            rawBytes.append(data, len);
-            if (rawBytes.size() - len < 64 && startsWithHtml(rawBytes)) return false;
+            if (!metadata || !metadata->sawData) {
+                rawBytes.append(data, len);
+                if (received < 64 && startsWithHtml(rawBytes)) return false;
+            }
+            received += len;
             const bool more = parser.feed(data, len);
+            if (metadata && metadata->sawData && !rawBytes.empty() && !startsWithHtml(rawBytes, true)) {
+                std::string().swap(rawBytes);
+            }
             if (maxToolCalls_ > 0 && parser.toolCallCount() > maxToolCalls_) {
                 flooded = true;
                 return false;
@@ -1372,6 +1388,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                         url);
     }
     parser.finish();
+    if (metadata && metadata->sawData) rawBytes.clear();
 
     if (parser.hasError()) {
         const json& event = parser.errorEvent();
