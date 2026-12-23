@@ -825,6 +825,29 @@ TEST(ComputerUseAgentTest, SpokenMenuBindsCompletePathOnly) {
     }
 }
 
+TEST(ComputerUseAgentTest, NamedAdditionLocksEndpointsAndRequiresRelocatedLabel) {
+    for (const auto& prompt : {"In Studio, add a bloom effect.", "Please add a Bloom effect in Studio!",
+                               "In Studio add Bloom effect"}) {
+        const auto route = menuRoute(prompt);
+        ASSERT_TRUE(route.inferCategory) << prompt;
+        EXPECT_EQ(route.query, "Studio Add Effect > Bloom");
+        const auto bound = bindMenu(route, "Studio Add Effect > Light > Bloom");
+        ASSERT_EQ(bound.steps.size(), 3u);
+        EXPECT_EQ(bound.steps.back().expected, "Bloom");
+        EXPECT_FALSE(bindMenu(route, "Studio Add Effect > Light > Blur").menu);
+        EXPECT_FALSE(bindMenu(route, "Studio Delete > Light > Bloom").menu);
+        EXPECT_FALSE(bindMenu(route, "Other Add Effect > Light > Bloom").menu);
+    }
+    EXPECT_EQ(menuRoute("Add an Edge Detect filter in Photo Editor.").query,
+              "Photo Editor Add Filter > Edge Detect");
+    EXPECT_EQ(menuRoute("In Designer, add a mirror modifier.").query, "Designer Add Modifier > Mirror");
+    for (const auto& prompt : {"In Studio, add a Bloom effect twice.", "Add a Bloom effect in Studio and save.",
+                               "In Studio do not add a Bloom effect.", "In Studio, add no Bloom effect.",
+                               "In Studio, add a Bloom effect to the selection.", "Add a Bloom effect.",
+                               "In Studio, add a Bloom or Blur effect.", "In Studio, add a Bloom effect if needed."})
+        EXPECT_FALSE(menuRoute(prompt).menu) << prompt;
+}
+
 TEST(ComputerUseAgentTest, MenuCannotVerifyItselfWithTheOriginalLabel) {
     for (bool moved : {false, true}) {
         int clicks = 0;
