@@ -805,6 +805,27 @@ TEST(ComputerUseAgentTest, MenuMissingRootReportsNoClick) {
     EXPECT_TRUE(result.at("verified_steps").empty());
 }
 
+TEST(ComputerUseAgentTest, SpokenMenuBindsCompletePathOnly) {
+    for (const auto& [prompt, path] : std::vector<std::pair<std::string,std::string>>{
+            {"In Studio, open Add Effect, then Light, then choose Bloom.", "Studio Add Effect > Light > Bloom"},
+            {"Please in Photo Editor open View and then select Grid.", "Photo Editor View > Grid"},
+            {"In Studio open File then New then Templates then click Letter.", "Studio File > New > Templates > Letter"},
+            {"In Studio, open View then choose Grid and save.", ""},
+            {"In Studio, open View then click Zoom then choose Grid.", ""},
+            {"In Studio, open View then never select Grid.", ""},
+            {"In Studio, open View then choose Grid twice.", ""},
+            {"In Studio, open View then choose View.", ""},
+            {"In Studio, open View then Layout then Zoom then Type then select Grid.", ""}}) {
+        const auto route = menuRoute(prompt);
+        EXPECT_EQ(route.query, path) << prompt;
+        EXPECT_EQ(route.menu, !path.empty()) << prompt;
+        if (!path.empty()) {
+            EXPECT_TRUE(bindMenu(route, path).menu);
+            EXPECT_FALSE(bindMenu(route, path + " > Save").menu);
+        }
+    }
+}
+
 TEST(ComputerUseAgentTest, MenuCannotVerifyItselfWithTheOriginalLabel) {
     for (bool moved : {false, true}) {
         int clicks = 0;

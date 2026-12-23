@@ -2525,6 +2525,93 @@ json searchWindowsSettings(const std::string& topic, const std::function<json(co
     return result;
 }
 
+// Keep the app, root command, final item and receipt bound to this turn.
+// Only a category between those endpoints can come from the planner.
+TabRoute menuRoute(const std::string& request) {
+    TabRoute route;
+    if (request.size() > 260 || request.find_first_of("\r\n") != std::string::npos) return {};
+    static const std::regex scope(
+        R"(^(?:please )?in ([a-z][a-z0-9 +.-]{0,39}), (.+)$)", std::regex::icase);
+    static const std::regex command(
+        R"(^(?:please )?use the menus? to (add|insert) (?:an? )?([a-z][a-z0-9 -]{0,30})[.!]?$)", std::regex::icase);
+    static const std::regex path(
+        R"(^(?:please )?(?:click|choose|select) (.+) and (?:check if|verify that) ([a-z0-9][a-z0-9 &-]{0,47}) (?:appears|is visible)[.?!]?$)", std::regex::icase);
+    static const std::regex barePath(
+        R"(^(?:please )?(?:click|choose|select) ([a-z0-9][a-z0-9 &>-]*>[a-z0-9 &>-]+?)[.!]?$)", std::regex::icase);
+    static const std::regex compound(R"(\b(and|then|or|before|after|instead|without|except|not|don't|never|followed|with|using|via)\b)", std::regex::icase);
+    std::smatch m;
+    // Speech often loses the comma after the app. Only consume a complete
+    // path ending in an explicit selection. Never infer extra steps.
+    static const std::regex spoken(
+        R"(^(?:please )?in ([a-z][a-z0-9 +.-]{0,39}?),? (?:please )?open (.+?)[.!]?$)", std::regex::icase);
+    const bool verbal = std::regex_match(request, m, spoken);
+    if (!verbal && !std::regex_match(request, m, scope)) return {};
+    const auto app = detail::trim(m.str(1)), words = m.str(2);
+    std::vector<std::string> labels;
+    std::string receipt;
+    if (verbal) {
+        static const std::regex separator(R"(,? (?:and )?then )", std::regex::icase);
+        static const std::regex finalChoice(R"(^(?:choose|select|click) (.+)$)", std::regex::icase);
+        static const std::regex mixed(
+            R"(\b(if|unless|only|except|instead|never|not|without|again|twice|once|choose|select|click|open|type|press|drag|hover|wait|please|do|cancel)\b)",
+            std::regex::icase);
+        const std::sregex_token_iterator end;
+        for (std::sregex_token_iterator it(words.begin(), words.end(), separator, -1); it != end; ++it)
+            labels.push_back(detail::trim(it->str()));
+        if (labels.size() < 2 || labels.size() > 4 ||
+            !std::regex_match(labels.back(), m, finalChoice)) return {};
+        labels.back() = detail::trim(m.str(1));
+        for (const auto& label : labels)
+            if (std::regex_search(label, mixed)) return {};
+    } else if (std::regex_match(words, m, command)) {
+        labels = {detail::lowerAscii(m.str(1)), detail::trim(m.str(2))};
+        for (auto& s : labels) s.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(s.front())));
+        receipt = labels.front() + " " + labels.back();
+        route.inferCategory = true;
+    } else if (std::regex_match(words, m, path) || std::regex_match(words, m, barePath)) {
+        if (m.size() > 2) receipt = detail::trim(m.str(2));
+        std::istringstream input(m.str(1));
+        for (std::string item; std::getline(input, item, '>');) labels.push_back(detail::trim(item));
+        if (labels.size() < 2 || labels.size() > 4 || m.str(1).back() == '>') return {};
+    } else return {};
+    static const std::regex literal(R"([A-Za-z0-9][A-Za-z0-9 &-]{0,47})");
+    std::set<std::string> seen{detail::lowerAscii(receipt)};
+    if (std::regex_search(receipt, compound) || std::regex_search(app, compound)) return {};
+    // Without an explicit outcome, require the clicked label to appear
+    // at a different location after the menu item disappears.
+    if (receipt.empty()) receipt = labels.back();
+    route.menu = true;
+    route.query = app + " ";
+    for (size_t i = 0; i < labels.size(); ++i) {
+        const auto& label = labels[i];
+        if (!std::regex_match(label, literal) || std::regex_search(label, compound) ||
+            !seen.insert(detail::lowerAscii(label)).second) return {};
+        if (i) route.query += " > ";
+        route.query += label;
+        route.steps.push_back({app, label, i+1 < labels.size() ? labels[i+1] : receipt});
+    }
+    return route;
+}
+
+TabRoute bindMenu(TabRoute route, const std::string& proposed) {
+    if (!route.menu || proposed.size() > 260) return {};
+    if (proposed == route.query) return route;
+    if (!route.inferCategory || route.steps.size() != 2) return {};
+    const auto root = route.steps.front(), leaf = route.steps.back();
+    const auto prefix = root.app + " " + root.tab + " > ", suffix = " > " + leaf.tab;
+    if (proposed.size() <= prefix.size()+suffix.size() || proposed.find(prefix) != 0 ||
+        proposed.compare(proposed.size()-suffix.size(), suffix.size(), suffix) != 0) return {};
+    const auto category = proposed.substr(prefix.size(), proposed.size()-prefix.size()-suffix.size());
+    static const std::regex name(R"([A-Za-z][A-Za-z0-9-]{0,23}(?: [A-Za-z0-9-]{1,23})?)");
+    if (!std::regex_match(category, name) || category.size() > 47 ||
+        detail::lowerAscii(category) == detail::lowerAscii(root.tab) ||
+        detail::lowerAscii(category) == detail::lowerAscii(leaf.tab)) return {};
+    route.steps.front().expected = category;
+    route.steps.insert(route.steps.begin()+1, NavigationStep{root.app, category, leaf.tab});
+    route.query = proposed;
+    return route;
+}
+
 json navigateMenu(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,
                   bool inferCategory) {
     if (steps.size() < 2 || steps.size() > (inferCategory ? 3u : 4u))
