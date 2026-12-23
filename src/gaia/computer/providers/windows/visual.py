@@ -293,6 +293,36 @@ def _lines(image):
     return lines, scaled
 
 
+class LabelPreview:
+    """Reuse one successful OCR match during a single pointer preview."""
+
+    def __init__(self):
+        self._last = None
+
+    def locate(self, hwnd, image, origin, query, menu_root):
+        import hashlib
+
+        # Include the whole window. A second matching label anywhere in it
+        # invalidates the target. Do not hold pixels or an OCR transcript.
+        key = (
+            hwnd,
+            origin,
+            image.size,
+            image.mode,
+            query,
+            menu_root,
+            hashlib.sha256(image.tobytes()).digest(),
+        )
+        previous = self._last
+        if previous is not None and previous[0] == key:
+            return previous[1]
+        self._last = None
+        hit = read(image, origin, query, menu_root=menu_root)
+        if hit and hit.standalone:
+            self._last = key, hit
+        return hit
+
+
 def menu_selection(before, after, origin, rect, name):
     """Verify a new heading or breadcrumb, never the still-open menu item."""
     from PIL import ImageChops

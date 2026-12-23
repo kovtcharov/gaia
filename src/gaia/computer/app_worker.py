@@ -2342,6 +2342,9 @@ class AppSession:
                         "Choose a short label to verify after a window image click."
                     )
                 provider = self.pc._providers_for("control")[0]
+                from gaia.computer.providers.windows.visual import LabelPreview
+
+                provider.label_preview = LabelPreview()
                 provider.expected_visual_label = expected_label
                 provider.require_submenu = request.get("_menu_category") is True
                 provider.menu_selection = request.get("_menu_selection") is True
@@ -2359,6 +2362,7 @@ class AppSession:
                     provider.observe_label = False
                     provider.hover_submenu = None
                 if expected_label is not None:
+                    provider.label_preview = None
                     provider.expected_visual_label = None
                     provider.require_submenu = False
                     provider.menu_selection = False
