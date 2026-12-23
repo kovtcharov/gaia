@@ -10219,6 +10219,28 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualTableDoesNotGuessAfterFailedVerificati
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionDoesNotRetryUnreadableGrid) {
+    const std::string error = "I found the row, but couldn't read the cell reliably. Zoom in on the table.";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", json({{"status", "error"}, {"error", error}}).dump()}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "row-check"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Paint"},
+                                                   {"query", "visual question"}}));
+    mock().pushResponse(answerReply("Guessed an order."));
+    Turn run(port_, queryBody("row-check", "In Table.png in Paint, what is in column B for record 123456?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("row-check", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->value("answer", ""), error);
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionUsesLocalObservationWithoutSecondCall) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
