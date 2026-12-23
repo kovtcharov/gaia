@@ -8751,7 +8751,12 @@ std::optional<std::string> GaiaAgent::optionalSuiteFolder(const std::string& com
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
     const std::string& answer, const std::vector<CallSeen>& calls, const std::string& request,
     const std::string& scratchDir) {
-    if (answer.empty()) return std::nullopt;
+    // Even shorthand claims name a test or suite, or use pass or green.
+    const std::string lower = detail::lowerAscii(answer);
+    if (lower.find("test") == std::string::npos && lower.find("suite") == std::string::npos &&
+        lower.find("pass") == std::string::npos && lower.find("green") == std::string::npos) {
+        return std::nullopt;
+    }
     return testRunGap(calls, answer, request, false, scratchDir);
 }
 
