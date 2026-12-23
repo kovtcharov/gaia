@@ -512,9 +512,9 @@ def _checkbox_candidates(image, origin, lines, scaled, *, retry, skip=()):
             return
 
 
-def overview(image, origin, *, menu=False):
+def overview(image, origin, *, menu=False, column=False):
     """Locate short label candidates. Keep paragraphs and raw pixels local."""
-    yield from _short_labels(image, origin, *_lines(image), menu=menu)
+    yield from _short_labels(image, origin, *_lines(image), menu=menu, column=column)
 
 
 def nearby_labels(image, origin, point, *, popup=False):
@@ -531,7 +531,7 @@ def nearby_labels(image, origin, point, *, popup=False):
     return list(overview(area, (left, top), menu=True))
 
 
-def new_label_column(before, after, point):
+def new_label_column(before, after, point, *, submenu=False):
     """One newly visible group aligned near the click, never an isolated redraw."""
     x, y = point
     known = {label.text.casefold() for label in before}
@@ -553,19 +553,67 @@ def new_label_column(before, after, point):
                 break
         else:
             groups.append([row])
+    reach = 320 if submenu else 128
     hits = [
         group
         for group in groups
         if len(group) >= 3
         and len({row.text.casefold() for row in group}) == len(group)
         and any(
-            row.rect[0] - 128 <= x <= row.rect[2] + 128 and abs(row.rect[1] - y) <= 96
+            row.rect[0] - reach <= x <= row.rect[2] + reach
+            and abs(row.rect[1] - y) <= 96
             for row in group
         )
     ]
     if len(hits) != 1:
         return ()
+    if submenu:
+        return tuple(hits[0]) if len(hits[0]) <= 32 else ()
     return tuple(hits[0][:16])
+
+
+def submenu_column(before, after, point, image, origin, parent_image):
+    """Read a drawn flyout on either side, excluding its leading icon gutter."""
+    from PIL import ImageChops
+
+    group = new_label_column(before, after, point, submenu=True)
+    if not group:
+        return ()
+    ox, oy = origin
+    start = group[0].rect[0]
+    if abs(start - point[0]) < 24:
+        return ()
+    left = max(start - 4, ox)
+    right = min(ox + image.width, start + 300)
+    if start < point[0]:
+        # Quantize the crop so minor pointer shifts do not change OCR scaling.
+        right = min(right, left + ((point[0] - left + 8) // 16) * 16)
+    top = max(oy, group[0].rect[1] - 96)
+    bottom = min(oy + image.height, group[-1].rect[3] + 160)
+    region = (left - ox, top - oy, right - ox, bottom - oy)
+    area = image.crop(region)
+    changes = ImageChops.difference(
+        area.convert("L"), parent_image.crop(region).convert("L")
+    )
+    rows = list(group)
+    for row in overview(area, (left, top), menu=True, column=True):
+        x, y, _, end = row.rect
+        if abs(x - start) > 4:
+            continue
+        # Retain the first pass where the second missed an existing line.
+        for i, old in enumerate(rows):
+            if y < old.rect[3] and old.rect[1] < end:
+                if row.text.replace(" ", "") == old.text.replace(" ", ""):
+                    rows[i] = row
+                break
+        else:
+            rows.append(row)
+    result = new_label_column(before, rows, point, submenu=True)
+    for row in result:
+        x, y, r, b = row.rect
+        if changes.crop((x - left, y - top, r - left, b - top)).getextrema()[1] < 32:
+            return ()
+    return result
 
 
 def _word_gap(image, boxes, sx, top, bottom):
@@ -613,7 +661,7 @@ def read_menu_gap(image, origin, label):
     raise ComputerError("Could not verify the missing word in a menu option.")
 
 
-def _short_labels(image, origin, lines, scaled, *, menu=False):
+def _short_labels(image, origin, lines, scaled, *, menu=False, column=False):
     sw, sh = scaled
     x, y = origin
     sx, sy = image.width / sw, image.height / sh
@@ -621,7 +669,19 @@ def _short_labels(image, origin, lines, scaled, *, menu=False):
         if not 1 <= len(line) <= 5:
             continue
         words, boxes = zip(*line)
-        text = " ".join(" ".join(words).split())
+        # The OCR engine sometimes splits a single word between letters.
+        # Only join lowercase fragments in an isolated, aligned menu column.
+        if column and len(words) > 1:
+            text = words[0]
+            for word, prev, cur in zip(words[1:], boxes, boxes[1:]):
+                gap = cur.x - (prev.x + prev.width)
+                if not (
+                    word[:1].islower() and 0 <= gap < min(prev.height, cur.height) / 5
+                ):
+                    text += " "
+                text += word
+        else:
+            text = " ".join(" ".join(words).split())
         if not 2 <= len(text) <= 40 or not any(c.isalpha() for c in text):
             continue
         # Repeated swatches and segmented dividers often become "OOOOOO".

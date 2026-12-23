@@ -2525,6 +2525,7 @@ class ControlProvider(Provider):
         self.input_guard = None
         self.expected_visual_label = None
         self.observe_label = False
+        self.hover_submenu = None
         self.require_submenu = False
         self.menu_root_request = False
         self.step_check = None
@@ -6227,6 +6228,71 @@ class ControlProvider(Provider):
             verify()
         return (target, expected_frame), rows, image, verify
 
+    def _read_submenu(
+        self, hwnd, frame, point, existing, surface, rows, labels, release, name
+    ):
+        """Hover once on the verified parent row. Never press a child item."""
+        from . import visual
+
+        matches = [row for row in labels if row.text.casefold() == name.casefold()]
+        if len(matches) != 1 or matches[0].missing_at or type(release) is not int:
+            return None
+        left, top, right, bottom = matches[0].rect
+        aim = right - min(16, max(1, (right - left) // 3)), (top + bottom) // 2
+        win = self.win
+        self.input_guard.check_since(release)
+        _wait_for_preview(self._pointer.show(*aim, release, label="Hover"))
+        current, fresh, parent_image, verify = self._menu_frame(
+            hwnd, point, existing, frame
+        )
+        if current != surface or fresh != rows:
+            return None
+        pid = win.pid(hwnd)
+        before = set(win.top_windows(process_id=pid, owned_by=hwnd))
+        if before != existing | ({surface[0]} - {hwnd}):
+            return None
+
+        def check():
+            verify()
+            if win.root(win.user32.WindowFromPoint(win.wt.POINT(*aim))) != surface[0]:
+                raise ComputerError("The submenu row is covered.")
+            self.input_guard.check_since(release)
+
+        marker = win.hover_button(hwnd, aim, check)
+        self._pointer.acknowledge_hover(marker)
+        previous = None
+        for delay in (0.15, 0.2, 0.16, 0.16, 0.22, 0.25):
+            time.sleep(delay)
+            self.input_guard.check_since(marker)
+            verify()
+            if surface[0] != hwnd and not (
+                set(win.top_windows(process_id=pid, owned_by=hwnd)) - before
+            ):
+                previous = None
+                continue
+            child, choices, image, verify_child = self._menu_frame(
+                hwnd, aim, before, frame
+            )
+            if child[0] == hwnd:
+                group = visual.submenu_column(
+                    rows, choices, aim, image, frame[:2], parent_image
+                )
+            else:
+                group = visual.new_label_column(rows, choices, aim, submenu=True)
+            if group and previous == (child, group):
+                if any(looks_secret(row.text) for row in group):
+                    return None
+
+                def stable():
+                    verify()
+                    verify_child()
+                    self.input_guard.check_since(marker)
+
+                stable()
+                return child, group, image, stable
+            previous = child, group
+        return None
+
     def _visual_click(self, hwnd, gen, n, ident, expected, guard, *, slide_text=None):
         """Re-read after the glide, then deliver at most one foreground click."""
         from gaia.computer.providers.windows import visual
@@ -6577,6 +6643,26 @@ class ControlProvider(Provider):
                     if any(looks_secret(row.text) for row in labels):
                         break
                     self._require_visible(hwnd)
+                    receipt = {}
+                    if isinstance(self.hover_submenu, str):
+                        child = self._read_submenu(
+                            hwnd,
+                            ident.visual_frame,
+                            point,
+                            existing,
+                            surface,
+                            rows,
+                            labels,
+                            release if guard else None,
+                            self.hover_submenu,
+                        )
+                        if not child:
+                            return {
+                                "confirmed": True,
+                                "detail": "Clicked once. Could not verify the submenu.",
+                            }
+                        surface, labels, image, verify = child
+                        receipt["hovered_submenu"] = self.hover_submenu
                     # Keep this read bounded to one small crop per click.
                     # A failed refinement must never trigger another click.
                     names = []
@@ -6598,6 +6684,7 @@ class ControlProvider(Provider):
                     self._require_visible(hwnd)
                     return {
                         "confirmed": True,
+                        **receipt,
                         "new_labels": names,
                         "detail": "New labels appeared near the click in two images."
                         + note,

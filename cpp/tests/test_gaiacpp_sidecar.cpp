@@ -8582,6 +8582,41 @@ TEST_F(GaiacppSidecar, DesktopLookupLabelReadbackUsesOnlyObservedChoices) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupLabelSubmenuRequiresMatchingReceipt) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:studio","resolved_app":{"name":"Studio","address":"app:studio"},"total":1,
+            "results":[{"name":"Preview","address":"Preview [abcdef123456]","actions":["click"],
+            "properties":{"app":"studio","role":"visible text","enabled":true,"source":"window image"}}],
+            "address":"Preview [abcdef123456]","confirmed":true,"action":"click",
+            "hovered_submenu":"Layout","new_labels":["Page","Spread","Book","Print...","What's This?","Fit","Zoom","Layout","Options"]})"}
+    }));
+    int i = 0;
+    for (const auto& prompt : {"In Studio, open Preview and hover over Layout. What options are there?",
+                               "In Studio, open the Preview menu and hover over Shapes. What options appear?"}) {
+        const auto id = "panel-" + std::to_string(++i);
+        const json opts = {{"surface","agent_ui"}, {"session_id",id}, {"model","Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","click"}, {"app","Studio"},
+                                                       {"query","visual label Preview"}}));
+        Turn run(port_, queryBody(id, prompt, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto result = run.waitType("final");
+        ASSERT_TRUE(result);
+        if (i == 2) {
+            EXPECT_EQ(result->value("answer", ""), "I clicked Preview in Studio once. I couldn't verify the Shapes submenu.");
+            continue;
+        }
+        EXPECT_EQ(result->value("answer", ""), "I opened Preview in Studio and hovered over Layout. I can see these options.\n\n"
+                  "- Page\n- Spread\n- Book\n- Print...\n- What's This?\n- Fit\n- Zoom\n- Layout\n- Options");
+        EXPECT_EQ(modelRequests().size(), i);
+        EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupStopsWhenExactScreenshotLabelIsMissing) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
@@ -9878,7 +9913,7 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSameRecordRequiresContinuousKey) 
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
     const json call = {{"id", "lookup"}, {"type", "function"}, {"function", fn}};
-    for (const std::string mode : {"match", "chain", "paired", "wrong-key", "wrong-id", "failed", "sum", "mixed", "broken"}) {
+    for (const std::string mode : {"match", "chain", "paired", "date", "event", "date-mixed", "wrong-key", "wrong-id", "failed", "sum", "mixed", "broken"}) {
         const json result = {{"confirmed", mode != "failed"}, {"key", mode == "wrong-key" ? "A42" : "B42"},
                              {"statistic", mode == "sum" ? json("sum") : json(nullptr)}};
         const json prior = json::array({
@@ -9900,10 +9935,14 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSameRecordRequiresContinuousKey) 
             chat["turns"].push_back(next);
         }
         const auto before = modelRequests().size();
-        const bool bound = mode == "match" || mode == "chain" || mode == "paired";
+        const bool bound = mode == "match" || mode == "chain" || mode == "paired" ||
+                           mode == "date" || mode == "event";
         mock().pushResponse(answerReply("Ready."));
         if (bound) mock().pushResponse(answerReply("No action taken."));
         Turn run(port_, queryBody(session, mode == "mixed" ? "Show me priority and save for that record." :
+                                  mode == "date" ? "What was the complaint, and when was it closed?" :
+                                  mode == "event" ? "When was it created?" :
+                                  mode == "date-mixed" ? "When was it closed? Reopen it." :
                                   mode == "paired" ? "What was the complaint, and which borough was it in?" :
                                   "What are the owner and age for that record?", chat));
         ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
