@@ -74,6 +74,23 @@ def test_phrase_requires_full_ink_coverage():
     assert not grid._phrase(cell, words + [(78, 80, "X")])
 
 
+@pytest.mark.parametrize("target,expected", [(0, 0), (22, 10), (39, 19)])
+def test_underlined_retry_rebases_row_in_tall_window(monkeypatch, target, expected):
+    image = Image.new("RGB", (320, 880), "white")
+    for i in range(28):
+        image.putpixel((120 + i, 56 + target * 20 + (0, 1, 2, 1)[i % 4]), (255, 90, 90))
+
+    def column(strip, edges, top, step, count, index, factor, *, cleaned):
+        assert strip.height == 400 and count == 20
+        assert strip.getpixel((22, 16 + expected * step)) == (255, 255, 255)
+        values = ["OTHER"] * count
+        values[expected] = "ABCD"
+        return values
+
+    monkeypatch.setattr(grid, "_column", column)
+    assert grid._underlined_code(image, [36, 114, 192], 40, 20, 40, 1, target) == "ABCD"
+
+
 @pytest.mark.parametrize("case", ["wave", "straight", "gap", "disagree", "number"])
 def test_only_retry_wavy_spellcheck_marks_on_copy(monkeypatch, case):
     image = frame()

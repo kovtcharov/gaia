@@ -1232,6 +1232,8 @@ const messages: Messages = {
     'activity.iconUnverified': 'Symbol nicht bestätigt · Kein Klick',
     'activity.menuUnclear': 'Menü nicht eindeutig erkannt',
     'activity.paneUnclear': 'Scrollbereich nicht eindeutig erkannt',
+    'activity.multipleWindows': 'Mehrere Fenster gefunden',
+    'activity.cellUnclear': 'Zeile gefunden · Zelle unleserlich',
     'activity.windowUnclear': 'Fenster nicht eindeutig erkannt',
     'activity.desktopCondition': 'Bedingung nicht erfüllt',
     'activity.desktopStopped': 'Bei Schritt {n} von {total} gestoppt',

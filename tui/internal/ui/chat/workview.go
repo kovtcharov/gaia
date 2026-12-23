@@ -814,6 +814,16 @@ func (m ChatModel) renderAct(e workEntry, finished, recovered bool, width int) [
 	} else if last.DesktopPaused && !approvalDeclined(last.Approval) {
 		state = "paused"
 		suffix = " · paused"
+	} else if last.Tool == "pc_app" && last.Call.desktopStep == "image" &&
+		state == "fail" && !approvalDeclined(last.Approval) {
+		// Keep the worker receipt in Ctrl+O. The reply asks for the missing detail.
+		switch last.Detail {
+		case "failed: More than one window matches. Choose a single window.":
+			state, suffix = "clarify", " · multiple windows"
+		case "failed: I found the row, but couldn't read the cell reliably. Zoom in on the table.",
+			"failed: The two cell readings disagree. Zoom in on the table.":
+			state, suffix = "clarify", " · cell unclear"
+		}
 	}
 	if a := approvalClass(last.Approval); a != "" {
 		suffix += " · " + clean(a)
@@ -829,7 +839,7 @@ func (m ChatModel) renderAct(e workEntry, finished, recovered bool, width int) [
 	switch state {
 	case "fail":
 		dot = dotFailStyle
-	case "calm", "live", "open", "paused", "unconfirmed":
+	case "calm", "live", "open", "paused", "unconfirmed", "clarify":
 		dot = dotLiveStyle
 	}
 	// The repeat count rides through the cut, so a long headline keeps its "x14".

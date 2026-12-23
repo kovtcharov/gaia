@@ -10219,6 +10219,55 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualTableDoesNotGuessAfterFailedVerificati
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionResumesOnlyPairedWindowChoice) {
+    const std::string question = "Look at the picture currently visible in Paint. What is in column B for record 59995278?";
+    const std::string prompt = "I found multiple Paint windows. Which one should I read? Reply with the filename, including its extension.";
+    const json error = {{"status", "error"}, {"error", "More than one window matches. Choose a single window."}};
+    const json ok = {{"app", "app:mspaint"}, {"source", "local vision"}, {"observation", "Verified value"}};
+    const json pages = {{"by_query", {{"visual question " + question, error},
+                                     {"window City.png | visual question " + question, ok}}}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", pages.dump()}
+    }));
+    const json args = {{"operation", "controls"}, {"app", "Paint"}, {"query", "visual question"}};
+    const json fn = {{"name", "pc_app"}, {"arguments", args.dump()}};
+    const json call = {{"id", "read"}, {"type", "function"}, {"function", fn}};
+    for (const std::string mode : {"initial", "valid", "unpaired", "path", "mixed", "stale"}) {
+        const auto id = "window-choice-" + mode;
+        json chat = {{"session_id", id}, {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        if (mode != "initial") {
+            json prior = json::array({
+                {{"role", "user"}, {"content", question}},
+                {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+                {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "unpaired" ? "wrong" : "read"},
+                 {"content", error.dump()}},
+                {{"role", "assistant"}, {"content", mode == "stale" ? "Done" : prompt}}
+            });
+            chat["turns_complete"] = true;
+            chat["turns"] = json::array({prior});
+        }
+        const auto before = modelRequests().size();
+        const bool read = mode == "initial" || mode == "valid";
+        mock().pushResponse(read ? nativeToolReply("pc_app", args) : answerReply("Ready."));
+        Turn run(port_, queryBody(id, mode == "initial" ? question : mode == "path" ? "../City.png" :
+            mode == "mixed" ? "City.png and close it" : "City.png", chat));
+        if (read) {
+            auto card = run.waitType("needs_confirmation");
+            ASSERT_TRUE(card) << run.describe();
+            auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+            ASSERT_TRUE(decision && decision->status == 200);
+        }
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        const auto requests = modelRequests();
+        ASSERT_EQ(requests.size(), before + 1) << mode;
+        EXPECT_EQ(requests.back().at("tools").dump().find("Inspect the named window image locally") != std::string::npos, read) << mode;
+        if (read) EXPECT_EQ(final->value("answer", ""), mode == "initial" ? prompt : "Verified value");
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionBindsAppFirstAndTitledImages) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

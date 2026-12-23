@@ -1748,7 +1748,8 @@ std::string visualQuestionApp(const std::string& request) {
     std::smatch first;
     // "I have open in" describes the current window. Strip it only for
     // classifying a scoped read. An instruction to open anything stays mixed.
-    static const std::regex alreadyOpen(R"( I have open in )", std::regex::icase);
+    static const std::regex alreadyOpen(
+        R"( (?:I have open|(?:currently )?(?:visible|shown|displayed)) in )", std::regex::icase);
     const auto scopedRead = std::regex_replace(question, alreadyOpen, " in ",
                                                std::regex_constants::format_first_only);
     const bool namedContent = std::regex_match(scopedRead, first, scoped);
@@ -1799,6 +1800,43 @@ std::string visualQuestionApp(const std::string& request) {
     if (!std::regex_match(question, match, pattern)) return {};
     const auto app = match[1].str();
     return detail::lowerAscii(app) == "windows settings" ? "Settings" : app;
+}
+
+constexpr auto kAmbiguousRead = "More than one window matches. Choose a single window.";
+
+std::string askReadWindow(const std::string& app) {
+    return "I found multiple " + app + " windows. Which one should I read? Reply with the filename, including its extension.";
+}
+
+// A filename alone is a window choice only after a paired, unsuccessful
+// screen read. Resolve it against live windows again, never against disk.
+std::string windowReadContinuation(const std::string& request, const std::vector<Message>& history,
+                                   std::string& title) {
+    if (history.size() < 4 || request.size() > 66) return {};
+    const auto& reply = history.back();
+    if (reply.role != MessageRole::ASSISTANT || reply.content.rfind("I found multiple ", 0) != 0) return {};
+    const auto& result = history[history.size() - 2];
+    const auto& plan = history[history.size() - 3];
+    const auto& original = history[history.size() - 4];
+    if (original.role != MessageRole::USER || plan.role != MessageRole::ASSISTANT ||
+        plan.toolCalls.size() != 1 || result.role != MessageRole::TOOL || result.name != "pc_app") return {};
+    const auto& call = plan.toolCalls.front();
+    if (call.name != "pc_app" || call.id.empty() || call.id != result.toolCallId) return {};
+    const auto words = priorSheetRequest(original.content);
+    const auto app = visualQuestionApp(words);
+    if (app.empty() || reply.content != askReadWindow(app)) return {};
+    const auto args = json::parse(call.arguments, nullptr, false);
+    const auto page = json::parse(result.content, nullptr, false);
+    if (!page.contains("error") || page.at("error") != kAmbiguousRead ||
+        !args.contains("operation") || args.at("operation") != "controls" ||
+        !args.contains("app") || args.at("app") != app ||
+        !args.contains("query") || args.at("query") != "visual question") return {};
+    static const std::regex filename(R"([a-zA-Z0-9][a-zA-Z0-9 _-]{0,55}\.[a-zA-Z0-9]{1,8})");
+    auto choice = detail::trim(request);
+    if (!choice.empty() && choice.back() == '.') choice.pop_back();
+    if (!std::regex_match(choice, filename)) return {};
+    title = choice;
+    return words;
 }
 
 std::string imageQuery(const std::string& request) {
@@ -4241,7 +4279,7 @@ void GaiaAgent::registerTools() {
                     }
                 }
                 if (args.at("operation") == "controls" && !visualQuestionApp(inspectionRequest()).empty()) {
-                    const auto title = documentObservation(turnRequest()).second;
+                    const auto title = inspectionTitle_.empty() ? documentObservation(turnRequest()).second : inspectionTitle_;
                     const auto prefix = title.empty() ? std::string{} : "window " + title + " | ";
                     params["query"] = prefix + "visual question " + detail::trim(inspectionRequest());
                 }
@@ -6819,11 +6857,11 @@ void GaiaAgent::compactNativePrompt(json& messages) const {
         messages.back().value("role", "") == "user" &&
         turnToolCalls().empty() &&
         (!documentTab(turnRequest()).title.empty() || !regionalIcon(imageRequest()).first.empty() ||
-         !selectionFollowUp_.empty() || !sheetRow(sheetRequest()).app.empty()) &&
+         !inspectionFollowUp_.empty() || !sheetRow(sheetRequest()).app.empty()) &&
         messages.back().contains("content") && messages.back()["content"].is_string() &&
         priorSheetRequest(messages.back()["content"].get<std::string>()) == detail::trim(turnRequest())) {
         messages.erase(messages.begin() + 1, messages.end() - 1);
-        if (!selectionFollowUp_.empty()) messages.back()["content"] = selectionFollowUp_;
+        if (!inspectionFollowUp_.empty()) messages.back()["content"] = inspectionFollowUp_;
         if (!sheetFollowUp_.empty())
             messages.back()["content"] = turnRequest() + "\nRequested Calc scope: " + sheetFollowUp_;
         return;
@@ -7899,7 +7937,9 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             error == "Choose one visible desktop app for the window overview." ||
             error == "Choose one visible desktop app for the visual question.")
             return "I couldn't identify an open " + overviewApp(inspectionRequest()) + " window to inspect.";
-        if (error == "More than one window matches. Choose a single window.")
+        if (error == kAmbiguousRead && !visualQuestionApp(inspectionRequest()).empty())
+            return askReadWindow(visualQuestionApp(inspectionRequest()));
+        if (error == kAmbiguousRead)
             return "I found more than one matching window. Which one should I inspect?";
         if (result.contains("status") && result.at("status") == "denied" &&
             result.contains("hint") && result.at("hint") == ToolRegistry::declinedHint())
@@ -8877,8 +8917,11 @@ void GaiaAgent::onTurnStart() {
     paletteFollowUp_ = options_.scheduledDesktop ? std::string{} :
                        paletteContinuation(turnRequest(), priorMessages);
     sheetReceipt_.clear();
-    selectionFollowUp_ = options_.scheduledDesktop ? std::string{} :
-                         selectionContinuation(turnRequest(), priorMessages);
+    inspectionTitle_.clear();
+    inspectionFollowUp_ = options_.scheduledDesktop ? std::string{} :
+                          windowReadContinuation(turnRequest(), priorMessages, inspectionTitle_);
+    if (!options_.scheduledDesktop && inspectionFollowUp_.empty())
+        inspectionFollowUp_ = selectionContinuation(turnRequest(), priorMessages);
     sheetFollowUp_ = options_.scheduledDesktop ? std::string{} :
                      sheetContinuation(turnRequest(), priorMessages, sheetReceipt_);
     optionEditApp_ = options_.scheduledDesktop || inspectDesktopOnly(inspectionRequest())
@@ -8937,7 +8980,7 @@ void GaiaAgent::onTurnStart() {
         } else if (desktopLesson_ && desktopLookup_) {
             selectedTools_ = {"pc_app"};
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
-            (!selectionFollowUp_.empty() || !sheetFollowUp_.empty() || !settingsSearch(turnRequest()).empty() || !activeTabRoute(turnRequest(), *this).steps.empty() ||
+            (!inspectionFollowUp_.empty() || !sheetFollowUp_.empty() || !settingsSearch(turnRequest()).empty() || !activeTabRoute(turnRequest(), *this).steps.empty() ||
              singleObjectMove(turnRequest()) || pointerInspection(turnRequest()) || !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(imageRequest()).empty() ||
              (flightLookup_ && (comparisonMonth(turnRequest()) || !currentListingTrips().empty() || newDatedGrid(detail::lowerAscii(turnRequest())))) ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||

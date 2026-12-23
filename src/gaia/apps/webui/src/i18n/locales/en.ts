@@ -1428,6 +1428,8 @@ export const enMessages = {
     'activity.iconUnverified': 'Icon unverified · No click',
     'activity.menuUnclear': 'Couldn’t identify the menu',
     'activity.paneUnclear': 'Couldn’t identify one scroll area',
+    'activity.multipleWindows': 'Found multiple windows',
+    'activity.cellUnclear': 'Found the row · Cell unclear',
     'activity.windowUnclear': 'Couldn’t identify the window',
     'activity.desktopCondition': 'Condition not met',
     'activity.desktopStopped': 'Stopped on step {n} of {total}',

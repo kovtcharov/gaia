@@ -1426,6 +1426,8 @@ const messages: Messages = {
     'activity.iconUnverified': 'تعذّر التحقق من الأيقونة · لم يتم النقر',
     'activity.menuUnclear': 'تعذّر تحديد القائمة',
     'activity.paneUnclear': 'تعذّر تحديد منطقة التمرير',
+    'activity.multipleWindows': 'عُثر على عدة نوافذ',
+    'activity.cellUnclear': 'عُثر على الصف · الخلية غير واضحة',
     'activity.windowUnclear': 'تعذّر تحديد النافذة',
     'activity.desktopCondition': 'لم يتحقق الشرط',
     'activity.desktopStopped': 'توقف عند الخطوة {n} من أصل {total}',

@@ -153,6 +153,13 @@ def _column(image, edges, top, step, count, index, factor, *, cleaned=False):
 
 def _underlined_code(image, edges, top, step, count, index, row):
     """Retry a blank OCR result only for a red wavy underline on white."""
+    # Windows OCR can skew short words in tall strips. Keep nearby baseline
+    # context while bounding the retry independently of the window height.
+    local_count = min(count, 20)
+    first = max(0, min(row - local_count // 2, count - local_count))
+    top += first * step
+    row -= first
+    count = local_count
     left, right = edges[index : index + 2]
     pad = round(step * 0.8)
     x = max(0, left - pad)
