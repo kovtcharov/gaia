@@ -670,6 +670,11 @@ void addNamedDevices(json& result, const json& devices) {
 
 }  // namespace
 
+std::optional<double> BashTools::freeMemoryGb() {
+    const auto memory = memoryFigures();
+    return memory ? std::optional<double>(memory->available / 1e9) : std::nullopt;
+}
+
 ToolInfo BashTools::systemInfo(std::function<json()> hardwareInfo) {
     ToolInfo info;
     info.name = "get_system_info";
