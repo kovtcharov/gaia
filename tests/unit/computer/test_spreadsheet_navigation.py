@@ -70,6 +70,37 @@ def test_literal_list_preserves_order_and_empty_cells(monkeypatch, fields):
     )
 
 
+@pytest.mark.parametrize(
+    "heading", ["Request ID", "request_no", "Unique_Key", "RequestNumber", "ID"]
+)
+def test_spoken_identifier_requires_one_key_heading(heading):
+    labels = {"A": "request_date", "B": heading, "C": "customer_id"}
+    assert summary._record_identifier(labels, "request") == "B"
+    for other in ("request_id", "Unique Key", "ID"):
+        with pytest.raises(ComputerError, match="exact identifier"):
+            summary._record_identifier({**labels, "D": other}, "request")
+    with pytest.raises(ComputerError):
+        summary._record_identifier({"A": "request_date", "B": "customer_id"}, "request")
+
+
+def test_spoken_key_checks_live_tab_and_reads_named_columns(monkeypatch):
+    labels = {"A": "unique_key", "B": "complaint_type", "C": "closed_date"}
+    monkeypatch.setattr(sheet, "_jump", Mock())
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    monkeypatch.setattr(
+        sheet, "_find_rows", Mock(return_value=(None, ["12"], "Requests"))
+    )
+    values = {"A": "B42", "B": "Noise", "C": "2025-09-01"}
+    monkeypatch.setattr(summary, "_table_rows", Mock(return_value=[values]))
+    args = (Mock(), 1, "request identifier, complaint and closed_date", "B42")
+    assert summary.lookup_fields(*args) == (
+        "Row 12 — unique_key B42, complaint_type Noise, closed_date 2025-09-01."
+    )
+    values["A"] = "C42"
+    with pytest.raises(ComputerError, match="identifier"):
+        summary.lookup_fields(*args)
+
+
 def test_keyed_record_spoken_columns_keep_exact_key(monkeypatch):
     labels = {"A": "record_id", "B": "closed_date", "C": "incident_zip"}
     monkeypatch.setattr(sheet, "_jump", Mock())

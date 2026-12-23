@@ -3665,6 +3665,19 @@ class ControlProvider(Provider):
     def _visual_question(self, info, question):
         from gaia.computer.providers.windows import icons
 
+        # Do not guess record values from a dense or partially visible grid.
+        # Supported lookups arrive separately through spreadsheet.navigate.
+        if info.app == "scalc" and re.search(
+            r"\b(?:request|ticket|record|case|issue|invoice|order|row|id|key|\w+_(?:id|key))"
+            r"\s*(?:(?:number|no\.?|id)\s*)?[:#-]?\s*[a-z_-]*\d",
+            question,
+            re.I,
+        ):
+            raise ComputerError(
+                "I need an exact row or identifier lookup to verify that record. "
+                "Specify the workbook, identifier column and requested fields."
+            )
+
         if re.match(
             r"^(?:please )?(?:what|which) (?:dialog|dialog box|popup) is (?:open|visible) in ",
             question.strip(),
