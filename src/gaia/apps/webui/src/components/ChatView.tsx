@@ -198,7 +198,6 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const agentSteps = useChatStore((s) => s.agentSteps);
     const cards = useChatStore((s) => s.cards);
     const isLoadingMessages = useChatStore((s) => s.isLoadingMessages);
-    const systemStatus = useChatStore((s) => s.systemStatus);
     const {
         setMessages, addMessage, removeMessage, removeMessagesFrom, updateSessionInList,
         setStreaming, setStreamContent, clearStreamContent,
