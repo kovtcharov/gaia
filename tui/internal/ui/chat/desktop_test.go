@@ -776,6 +776,9 @@ func TestDesktopImageClickSummary(t *testing.T) {
 }
 
 func TestDesktopRouteLabels(t *testing.T) {
+	if got := desktopCall([]byte(`{"operation":"set_number","query":"Editor Private = 4"}`)).Derived; got != "Adjust and verify the number" {
+		t.Errorf("unexpected number label %q", got)
+	}
 	if got := desktopCall(json.RawMessage(`{"operation":"settings_search","query":"private"}`)).Derived; got != "Search Windows Settings" {
 		t.Errorf("unexpected Settings search label %q", got)
 	}

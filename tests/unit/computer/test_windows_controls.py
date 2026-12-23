@@ -2505,6 +2505,24 @@ def _window_ocr(monkeypatch):
     return provider, result, seen
 
 
+def test_numeric_lookup_survives_owner_check_with_duplicate_tooltip(monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import stepper, visual
+
+    provider, label, _ = _window_ocr(monkeypatch)
+    locate = Mock(return_value=label)
+    monkeypatch.setattr(stepper, "locate", locate)
+    monkeypatch.setattr(visual, "read", Mock(side_effect=ComputerError("duplicate")))
+    provider.number_field_request = True
+    (target,) = provider.find("control", "app visual label Timer")
+    provider.number_field_request = False
+    provider.describe(target.address)
+    assert locate.call_count >= 2
+    with pytest.raises(ComputerError, match="duplicate"):
+        provider.find("control", "app visual label Timer")
+
+
 @pytest.mark.parametrize(
     "case",
     ["zoom", "full", "missing", "changed", "partial", "duplicate", "hidden", "outside"],

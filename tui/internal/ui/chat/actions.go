@@ -156,6 +156,8 @@ func desktopCall(args json.RawMessage) callInfo {
 		info.Derived = "Filter rows in Calc"
 	case "compose_slide":
 		info.Derived = "Create and verify a slide in Impress"
+	case "set_number":
+		info.Derived = "Adjust and verify the number"
 	case "settings_search":
 		info.Derived = "Search Windows Settings"
 	case "navigate":

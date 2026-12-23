@@ -790,6 +790,34 @@ TEST(ComputerUseAgentTest, SettingsSearchTypesOnlyInAttestedBoxAndRequiresCurren
     }
 }
 
+TEST(ComputerUseAgentTest, IntegerStepperBindsOneVisibleLabelAndChecksResult) {
+    for (const auto& prompt : {"In Editor, set Size to 04.", "In Editor set Size to 10.5.",
+                               "In Editor, set Width and Height to 3.", "In Editor do not set Width to 3.",
+                               "In Editor, set Size to 10 then save.", "In Editor, set Size to 1000."})
+        EXPECT_FALSE(integerRoute(prompt).integer) << prompt;
+    const auto route = integerRoute("In Editor, set Brush Size to 4.");
+    ASSERT_TRUE(route.integer);
+    EXPECT_EQ(route.query, "Editor Brush Size = 4");
+    for (auto actual : {"3","4",""}) {
+        int calls = 0;
+        auto result = adjustInteger(route, [&](const json& action) -> json {
+            const auto ref = "Brush Size [abcdef123456]";
+            if (++calls == 1) {
+                EXPECT_EQ(action.at("query"), "visual label Brush Size");
+                EXPECT_EQ(action.at("_number_field"), true);
+                json row = {{"name","Brush Size"},{"address",ref},{"actions",json::array({"click"})},
+                            {"properties",{{"app","editor"},{"enabled",true},{"role","visible text"},{"source","window image"}}}};
+                return {{"app","app:editor"},{"total",1},{"results",json::array({row})}};
+            }
+            EXPECT_EQ(action.at("control"), ref);
+            EXPECT_EQ(action.at("_number_target"), "4");
+            return {{"action","click"},{"confirmed",true},{"address",ref},{"verified_number",actual}};
+        });
+        EXPECT_EQ(calls,2);
+        EXPECT_EQ(result.contains("error"), std::string(actual) != "4");
+    }
+}
+
 TEST(ComputerUseAgentTest, MenuMissingRootReportsNoClick) {
     int calls = 0;
     auto result = navigateMenu({{"Editor","Insert","Table"},{"Editor","Table","Insert Table"}},

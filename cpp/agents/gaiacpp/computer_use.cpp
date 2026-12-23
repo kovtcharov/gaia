@@ -2525,6 +2525,41 @@ json searchWindowsSettings(const std::string& topic, const std::function<json(co
     return result;
 }
 
+TabRoute integerRoute(const std::string& request) {
+    if (request.size() > 128 || request.find_first_of("\r\n") != std::string::npos) return {};
+    static const std::regex set(
+        R"(^(?:please )?in ([a-z][a-z0-9 +.-]{0,39}?),? (?:please )?set ([a-z][a-z0-9-]*(?: [a-z0-9-]+){0,4}) to (0|[1-9][0-9]{0,2})[.!]?$)",
+        std::regex::icase);
+    static const std::regex compound(
+        R"(\b(and|then|or|if|unless|not|never|without|instead|before|after|only|don't|click|press|open|set|save|from|to|except)\b)",
+        std::regex::icase);
+    std::smatch m;
+    if (!std::regex_match(request, m, set) || m.length(2) > 40 ||
+        request.find("  ") != std::string::npos) return {};
+    const auto app = m.str(1), label = m.str(2);
+    if (std::regex_search(app, compound) || std::regex_search(label, compound)) return {};
+    TabRoute route;
+    route.integer = true;
+    route.steps.push_back({app, label, m.str(3)});
+    route.query = app + " " + label + " = " + m.str(3);
+    return route;
+}
+
+json adjustInteger(const TabRoute& route, const std::function<json(const json&)>& dispatch) {
+    if (!route.integer || route.steps.size() != 1)
+        return {{"status","error"},{"error","Invalid numeric setting."}};
+    const auto& step = route.steps.front();
+    auto result = clickWindowLabel(step.app, step.tab, [&](json action) {
+        if (action.at("operation") == "click") action["_number_target"] = step.expected;
+        else if (action.at("operation") == "controls") action["_number_field"] = true;
+        return dispatch(action);
+    });
+    if (result.contains("error")) return result;
+    if (!result.contains("verified_number") || result["verified_number"] != step.expected)
+        return {{"status","error"},{"unconfirmed_change",true},{"error","Numeric value not verified."}};
+    return result;
+}
+
 // Keep the app, root command, final item and receipt bound to this turn.
 // Only a category between those endpoints can come from the planner.
 TabRoute menuRoute(const std::string& request) {

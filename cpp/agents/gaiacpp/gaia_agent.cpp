@@ -1494,14 +1494,26 @@ SheetRow sheetRow(const std::string& request) {
         return {m.str(1), m.str(5), "", m[2].matched ? "quantity" : m.str(4), "",
                 m[2].matched ? "return" : maximum ? "max" : "min"};
     }
+    // Spoken headings such as "facility type" end at a list boundary.
+    // Keep checking the noun and reject imperative phrases like "type X".
+    const auto mixedRowFields = [](const std::string& fields) {
+        static const std::regex typeSuffix(
+            R"(\b((?!(?:and|or|then)\b)[a-z][a-z0-9_]*) +type(?= *(?:,|and\b|$)))",
+            std::regex::icase);
+        return std::regex_search(std::regex_replace(fields, typeSuffix, "$1"), mixed);
+    };
     // For an unfamiliar sheet, bind a literal column name and a short
     // list of requested headers. Keep both out of the planner's arguments.
     static const std::regex byHeader(
-        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|look up|locate) ([a-z][a-z0-9_]{0,30}) +([a-z0-9][a-z0-9_-]{1,31}) in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.,] +(?:what are|what is|show me|tell me|read) (?:the )?([a-z][a-z0-9_]{0,30}(?:(?:, |,? and )[a-z][a-z0-9_]{0,30}){0,3})[.?!]?$)",
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|look up|locate) ([a-z][a-z0-9_]{0,30}) +([a-z0-9][a-z0-9_-]{1,31}) in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.,] +(?:what are|what is|show me|tell me|read) (?:the )?([a-z][a-z0-9_ ,]{0,109})[.?!]?$)",
         std::regex::icase);
     if (std::regex_match(text, m, byHeader)) {
         const auto fields = m.str(2) + ", " + m.str(5);
-        if (fields.size() > 110 || std::regex_search(fields, mixed)) return {};
+        // Allow spoken multi-word headings, with the same boundaries as a row read.
+        static const std::regex headings(
+            R"(^[a-z][a-z0-9_]{0,30}(?: (?!(?:and|or)\b)[a-z][a-z0-9_]{0,30}){0,3}(?:(?:, |,? and )[a-z][a-z0-9_]{0,30}(?: (?!(?:and|or)\b)[a-z][a-z0-9_]{0,30}){0,3}){0,3}$)",
+            std::regex::icase);
+        if (fields.size() > 110 || mixedRowFields(fields) || !std::regex_match(m.str(5), headings)) return {};
         return {m.str(1), m.str(4), "", fields, m.str(3)};
     }
     static const std::regex lookup(
@@ -1513,14 +1525,6 @@ SheetRow sheetRow(const std::string& request) {
             ? ", description and quantity" : "";
         return {m.str(1), m.str(4), "", m.str(2) + fields, m.str(3)};
     }
-    // Spoken headings such as "facility type" end at a list boundary.
-    // Keep checking the noun and reject imperative phrases like "type X".
-    const auto mixedRowFields = [](const std::string& fields) {
-        static const std::regex typeSuffix(
-            R"(\b((?!(?:and|or|then)\b)[a-z][a-z0-9_]*) +type(?= *(?:,|and\b|$)))",
-            std::regex::icase);
-        return std::regex_search(std::regex_replace(fields, typeSuffix, "$1"), mixed);
-    };
     if (std::regex_match(text, m, bookFirst)) {
         if (std::stoi(m.str(4)) > 1048576 || mixedRowFields(m.str(3))) return {};
         return {m.str(2), m.str(1), m.str(4), m.str(3)};
@@ -2742,6 +2746,7 @@ std::string settingsSearch(const std::string& request) {
 }
 
 TabRoute tabRoute(const std::string& request) {
+    if (const auto number = integerRoute(request); number.integer) return number;
     if (const auto menu = menuRoute(request); menu.menu) return menu;
     if (request.size() > 512 || detail::lowerAscii(request).find("then ") == std::string::npos ||
         request.find_first_of("\r\n") != std::string::npos) return {};
@@ -3432,6 +3437,12 @@ void GaiaAgent::registerTools() {
                 return args;
             }
             const auto route = activeTabRoute(turnRequest(), *this);
+            if (op == "set_number" || route.integer) {
+                if (!desktopLookup_ || options_.scheduledDesktop || !route.integer || op != "set_number" ||
+                    args.size() != 2 || args.value("query", "") != route.query || !turnToolCalls().empty())
+                    throw std::invalid_argument("Use the requested app, field and number exactly once.");
+                return args;
+            }
             if (op == "navigate" || (desktopLookup_ && !options_.scheduledDesktop && !route.steps.empty())) {
                 const auto proposed = args.value("query", "");
                 if (route.menu) {
@@ -4245,7 +4256,7 @@ void GaiaAgent::registerTools() {
                     return page;
                 }
                 if ((args.at("operation") == "click" || args.at("operation") == "navigate" ||
-                     args.at("operation") == "compose_slide" || isFareComparison(args.at("operation")) ||
+                     args.at("operation") == "compose_slide" || args.at("operation") == "set_number" || isFareComparison(args.at("operation")) ||
                      args.at("operation") == "settings_search") && desktopLookup_ && !options_.scheduledDesktop &&
                     !args.contains("control")) {
                     bool namedIcon = false;
@@ -4295,6 +4306,8 @@ void GaiaAgent::registerTools() {
                         return composeSlide(slideDraft(turnRequest()), dispatch);
                     if (args.at("operation") == "settings_search")
                         return searchWindowsSettings(settingsSearch(turnRequest()), dispatch);
+                    if (args.at("operation") == "set_number")
+                        return adjustInteger(integerRoute(turnRequest()), dispatch);
                     if (args.at("operation") == "navigate") {
                         const auto route = activeTabRoute(turnRequest(), *this);
                         if (route.menu) {
@@ -5687,7 +5700,9 @@ std::string GaiaAgent::getSystemPrompt() const {
                    "'. It opens Windows Settings, enters the query and reads suggestions without selecting them.";
         if (const auto route = activeTabRoute(turnRequest(), *this); !route.steps.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
-                   (route.inferCategory ?
+                   (route.integer ? "\nCall pc_app once with operation set_number and exact query '" + route.query +
+                    "'. It verifies a visible integer stepper and checks each change."
+                    : route.inferCategory ?
                     "\nCall pc_app once with operation navigate. Start from '" + route.query +
                     "'. Insert the application's actual submenu category between the two labels if needed. "
                     "Keep the app and endpoints exactly. Separate labels with ' > '."
@@ -7082,12 +7097,13 @@ json GaiaAgent::nativeToolSchemas() const {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
-            fn["description"] = route.menu ? "Click the menu path in order and verify every step." :
+            fn["description"] = route.integer ? "Set and verify the named integer using visible stepper arrows." :
+                                route.menu ? "Click the menu path in order and verify every step." :
                                 topic.empty() ? "Verify the requested tabs in order. Stop on the first failed check."
                                               : "Search Windows Settings and read suggestions without applying changes.";
             auto& params = fn["parameters"];
             params["properties"] = {
-                {"operation", {{"type", "string"}, {"enum", {topic.empty() ? "navigate" : "settings_search"}}}},
+                {"operation", {{"type", "string"}, {"enum", {route.integer ? "set_number" : topic.empty() ? "navigate" : "settings_search"}}}},
                 {"query", {{"type", "string"}, {"enum", {topic.empty() ? route.query : topic}}}}};
             if (route.inferCategory)
                 params["properties"]["query"] = {{"type","string"}, {"description",
@@ -7706,6 +7722,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             return "I added the slide but couldn't verify the title. I stopped before entering the body text.";
         return "I couldn't verify a new slide. Check Impress before adding another.";
     }
+    if (integerRoute(turnRequest()).integer && !desktopInputError(error) && error != kWindowsPromptBlocked)
+        return "I couldn't verify the numeric setting. Check its current value before continuing.";
     if (result.contains("verified_steps") && !desktopInputError(error) && error != kWindowsPromptBlocked) {
         const auto route = activeTabRoute(turnRequest(), *this);
         if (!route.steps.empty()) return tabRouteAnswer(route, result);
@@ -8202,6 +8220,15 @@ std::string GaiaAgent::completedToolAnswer() const {
         if (other.empty() || next["confirmed"] != true || next["source"] != "local vision" ||
             next["tab"] != doc.second) return missing;
         return "**" + doc.title + "** — " + first + "\n\n**" + doc.second + "** — " + other;
+    }
+    if (last.args.value("operation", "") == "set_number") {
+        const auto route = integerRoute(turnRequest());
+        const auto result = json::parse(last.output, nullptr, false);
+        if (!route.integer || !result.is_object() || !result.value("confirmed",false) ||
+            result.value("verified_number","") != route.steps.front().expected)
+            return "I couldn't verify the numeric setting.";
+        const auto& field = route.steps.front();
+        return "I verified " + field.tab + " is " + field.expected + " in " + field.app + ".";
     }
     if (last.args.value("operation", "") == "navigate")
         return tabRouteAnswer(activeTabRoute(turnRequest(), *this), json::parse(last.output, nullptr, false));

@@ -1222,6 +1222,8 @@ const messages: Messages = {
     'activity.readingTab': 'Leyendo la pestaña seleccionada',
     'activity.readTab': 'Se leyó la pestaña seleccionada',
     'activity.checkingSheet': 'Verificando filas de la hoja en Calc',
+    'activity.adjustingNumber': 'Ajustando el número',
+    'activity.verifiedNumber': 'Se verificó el número solicitado',
     'activity.menuChoosing': 'Navegando por los menús de {app}',
     'activity.menuChosen': 'Se verificó la selección del menú en {app}',
     'activity.checkedSheet': 'Filas de la hoja verificadas en Calc',
