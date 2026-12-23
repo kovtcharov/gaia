@@ -39,20 +39,38 @@ def _grid(image):
             continue
         step = ys[1] - ys[0]
         top = ys[0] - step
-        if (
-            not 12 <= step <= 48
-            or top < step
-            or any(b - a != step for a, b in zip(ys, ys[1:]))
-        ):
+        if not 12 <= step <= 48 or top < step:
+            continue
+        expected = range(ys[0], ys[-1] + 1, step)
+        if any(y not in expected for y in ys):
+            continue
+        gaps = sorted(set(expected).difference(ys))
+        # A selected first cell can cover its top and bottom rules. Verify
+        # both continuations before using the undisturbed rows for the edges.
+        if gaps and (len(gaps) != 2 or gaps[1] - gaps[0] != step):
             continue
         edges = [left]
         for x in range(left + 1, right - 1):
             if all(px[x, y - step // 2] == shade for y in ys):
                 edges.append(x)
+        if gaps and (
+            len(edges) < 2
+            or not all(
+                any(
+                    r == right
+                    and color == shade
+                    and abs(l - edges[1]) <= 5
+                    and y in rows
+                    for (l, r, color), rows in rules.items()
+                )
+                for y in gaps
+            )
+        ):
+            continue
         if len(edges) >= 5 and all(
             24 <= b - a <= 600 for a, b in zip(edges, edges[1:])
         ):
-            candidates.append((edges, top, step, len(ys)))
+            candidates.append((edges, top, step, len(expected)))
     return candidates[0] if len(candidates) == 1 else None
 
 
@@ -79,16 +97,36 @@ def _letters(image, edges, top, step, index):
     )
 
 
-def _column(image, edges, top, step, count, index, factor):
+def _phrase(cell, words):
+    """Require a single line with no unrecognized ink between or beyond words."""
+    ink = cell.convert("L").point(lambda p: 255 if p < 180 else 0)
+    bounds = ink.getbbox()
+    if not bounds or bounds[0] == 0 or bounds[2] == cell.width:
+        return ""
+    for start, end, _ in words:
+        if start < 0 or end > cell.width or end <= start:
+            return ""
+        ink.paste(0, (round(start) - 1, 0, round(end) + 1, cell.height))
+    if ink.getbbox():
+        return ""
+    return " ".join(value for _, _, value in sorted(words))
+
+
+def _column(image, edges, top, step, count, index, factor, *, cleaned=False):
     left, right = edges[index : index + 2]
     pad = round(step * (0.8 if factor == 2 else 0.6))
     x = max(0, left - pad)
     tile = image.crop((x, top + 1, min(image.width, right + pad), top + count * step))
+    # Neighboring fragments can skew Windows OCR's word coordinates.
+    if index:
+        tile.paste("white", (0, 0, left - x + 1, tile.height))
+        tile.paste("white", (right - x, 0, tile.width, tile.height))
     lines, (w, h) = visual._lines(
         tile.resize((tile.width * factor, tile.height * factor))
     )
     rows = [[] for _ in range(count)]
-    for line in lines:
+    line_ids = [set() for _ in rows]
+    for line_id, line in enumerate(lines):
         for value, box in line:
             cx = x + (box.x + box.width / 2) * tile.width / w
             cy = 1 + (box.y + box.height / 2) * tile.height / h
@@ -97,8 +135,57 @@ def _column(image, edges, top, step, count, index, factor):
             n = int(cy // step)
             if not 0 <= n < count or abs(cy - (n + 0.5) * step) > 0.28 * step:
                 raise ComputerError("Text crosses a grid line. Zoom in on the row.")
-            rows[n].append((cx, value))
-    return [" ".join(value for _, value in sorted(row)) for row in rows]
+            start = x + box.x * tile.width / w - left - 1
+            rows[n].append((start, start + box.width * tile.width / w, value))
+            line_ids[n].add(line_id)
+    values = []
+    for n, words in enumerate(rows):
+        if not words or len(line_ids[n]) != 1:
+            values.append("")
+        elif not index and not cleaned and len(words) == 1:
+            values.append(words[0][2])
+        else:
+            y = top + n * step
+            cell = image.crop((left + 1, y + 1, right, y + step))
+            values.append(_phrase(cell, words))
+    return values
+
+
+def _underlined_code(image, edges, top, step, count, index, row):
+    """Retry a blank OCR result only for a red wavy underline on white."""
+    left, right = edges[index : index + 2]
+    pad = round(step * 0.8)
+    x = max(0, left - pad)
+    strip = image.crop((x, top, min(image.width, right + pad), top + count * step))
+    bounds = [left - x, right - x]
+    pixels = strip.load()
+    bottom = (row + 1) * step
+    band = range(bottom - step // 4, bottom)
+    marks = defaultdict(list)
+    for u in range(bounds[0] + 1, bounds[1]):
+        if pixels[u, bottom - 1] != (255, 255, 255):
+            return ""
+        for v in band:
+            r, g, b = pixels[u, v]
+            if r == 255 and b <= g < 255:
+                marks[u].append(v)
+    # Expect a continuous, thin wave with several alternating crests and
+    # troughs. Leave straight lines, colored text and isolated marks alone.
+    if len(marks) < step or max(marks) - min(marks) + 1 != len(marks):
+        return ""
+    depths = [max(vs) for vs in marks.values()]
+    if max(depths) - min(depths) < 2 or max(map(len, marks.values())) > 3:
+        return ""
+    turns = [a < b for a, b in zip(depths, depths[1:]) if a != b]
+    if sum(a != b for a, b in zip(turns, turns[1:])) < 3:
+        return ""
+    for u, vs in marks.items():
+        for v in vs:
+            pixels[u, v] = (255, 255, 255)
+    a, b = [
+        _column(strip, bounds, 0, step, count, 0, f, cleaned=True)[row] for f in (1, 2)
+    ]
+    return a if a == b and re.fullmatch(r"[A-Z]{2,12}", a) else ""
 
 
 def read(image, question):
@@ -142,12 +229,16 @@ def read(image, question):
             if index
             else ids[n]
         )
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.,/-]{0,63}", value):
-            raise ComputerError(
-                "I found the row, but couldn't read the cell reliably. Zoom in on the table."
-            )
         results.append((n, ids[n], value))
     if results[0] != results[1]:
         raise ComputerError("The two cell readings disagree. Zoom in on the table.")
-    _, record, value = results[0]
+    row, record, value = results[0]
+    if not value:
+        value = _underlined_code(image, edges, top, step, count, index, row)
+    if len(value) > 64 or not re.fullmatch(
+        r"[a-zA-Z0-9][a-zA-Z0-9.,/-]*(?: [a-zA-Z0-9][a-zA-Z0-9.,/-]*){0,7}", value
+    ):
+        raise ComputerError(
+            "I found the row, but couldn't read the cell reliably. Zoom in on the table."
+        )
     return f"Record {record} · column {col} · {value}"

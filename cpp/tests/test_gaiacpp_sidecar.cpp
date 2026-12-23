@@ -10219,6 +10219,32 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualTableDoesNotGuessAfterFailedVerificati
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionBindsAppFirstAndTitledImages) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:mspaint","source":"local vision","observation":"Verified value"})"}
+    }));
+    int i = 0;
+    for (const auto& question : {
+             "In Paint, what does column B say for record 123456 in Table.png?",
+             "Look at the open window titled Table.png - Paint. What is in column D for record 123456?"}) {
+        const auto id = "image-window-" + std::to_string(++i);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Paint"},
+                                                       {"query", "visual question"}}));
+        Turn run(port_, queryBody(id, question, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_EQ(final->value("answer", ""), "Verified value");
+        EXPECT_EQ(modelRequests().size(), static_cast<size_t>(i));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionDoesNotRetryUnreadableGrid) {
     const std::string error = "I found the row, but couldn't read the cell reliably. Zoom in on the table.";
     ASSERT_NO_FATAL_FAILURE(startSidecar({

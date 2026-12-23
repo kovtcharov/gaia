@@ -572,6 +572,10 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/result_schema.cpp
         agents/gaiacpp/embedded_skills.cpp
     )
+    if(MSVC)
+        # Release builds of the agent exceed the standard COFF section limit.
+        set_property(SOURCE agents/gaiacpp/gaia_agent.cpp APPEND PROPERTY COMPILE_OPTIONS /bigobj)
+    endif()
     # The starter skills ride inside the binary, so every install has them.
     option(GAIACPP_EMBED_SKILLS "Carry the starter skills (hub/skills) inside gaiacpp" ON)
     if(GAIACPP_EMBED_SKILLS)

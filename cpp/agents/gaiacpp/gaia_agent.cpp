@@ -1555,11 +1555,24 @@ SheetRow sheetRow(const std::string& request) {
 // Never send a path, a guessed title or a model-generated selector.
 std::pair<std::string, std::string> documentObservation(const std::string& request) {
     if (request.size() > 180) return {};
+    // Preserve the original question for the worker. Normalize only the
+    // window binding so a filename in a screen read doesn't trigger file search.
+    auto text = detail::trim(request);
+    static const std::regex appFirst(
+        R"(^(?:please )?in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?), +([a-z0-9 ,'-]{1,100}) in ([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8})[?.!]?$)",
+        std::regex::icase);
+    static const std::regex titled(
+        R"(^(?:please )?(?:look at|inspect) the (?:open )?window titled ([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) - ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +([a-z0-9 ,'-]{1,100})[?.!]?$)",
+        std::regex::icase);
+    std::smatch binding;
+    if (std::regex_match(text, binding, appFirst))
+        text = binding.format("In $3 in $1, $2");
+    else if (std::regex_match(text, binding, titled))
+        text = binding.format("In $1 in $2, $3");
     static const std::regex scope(
         R"(^(?:please )?(?:look at|inspect|in) (?:the open )?([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +((?:what|which|who|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?(?: +leave (?:it|the [a-z0-9-]{2,24}) (?:alone|unchanged)[.!]?)?$)",
         std::regex::icase);
     std::smatch m;
-    const auto text = detail::trim(request);
     if (!std::regex_match(text, m, scope)) return {};
     static const std::regex mixed(
         R"(\b(app|window|this|that|browser|desktop|then|also|switch|move|create|edit|remove|copy|paste|drag|run|write|print|share|search|folder|click|press|type|delete|send|close|save|select|toggle|change|download|password|token|secret|code)\b)",

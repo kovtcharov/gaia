@@ -32,6 +32,17 @@ def test_locates_rules_in_window_space(x, top, step):
     assert grid._grid(im) is None
 
 
+def test_selected_first_cell_needs_both_remaining_rules():
+    image = frame()
+    expected = grid._grid(image)
+    pen = ImageDraw.Draw(image)
+    pen.rectangle((36, 150, 116, 170), outline="blue")
+    pen.line((114, 150, 114, 170), fill="blue")
+    assert grid._grid(image) == expected
+    pen.line((117, 170, 776, 170), fill="white")
+    assert grid._grid(image) is None
+
+
 def test_column_ignores_overlap_and_rescales_ocr_boxes(monkeypatch):
     def lines(tile):
         # Interior spans x = 16..94 before enlargement.
@@ -44,8 +55,48 @@ def test_column_ignores_overlap_and_rescales_ocr_boxes(monkeypatch):
         )
 
     monkeypatch.setattr(grid.visual, "_lines", lines)
-    values = grid._column(frame(), [36, 114, 192], 90, 20, 7, 1, 2)
+    image = frame()
+    ImageDraw.Draw(image).rectangle((121, 116, 124, 122), fill="black")
+    values = grid._column(image, [36, 114, 192], 90, 20, 7, 1, 2)
     assert values == ["", "Target", "", "", "", "", ""]
+
+
+def test_phrase_requires_full_ink_coverage():
+    cell = Image.new("RGB", (80, 20), "white")
+    pen = ImageDraw.Draw(cell)
+    pen.rectangle((3, 4, 24, 14), fill="black")
+    pen.rectangle((32, 4, 55, 14), fill="black")
+    words = [(32, 56, "Leak"), (3, 25, "Water")]
+    assert grid._phrase(cell, words) == "Water Leak"
+    assert not grid._phrase(cell, words[:1])
+    assert not grid._phrase(cell, words[1:])
+    pen.point((79, 8), fill="black")
+    assert not grid._phrase(cell, words + [(78, 80, "X")])
+
+
+@pytest.mark.parametrize("case", ["wave", "straight", "gap", "disagree", "number"])
+def test_only_retry_wavy_spellcheck_marks_on_copy(monkeypatch, case):
+    image = frame()
+    for i in range(28):
+        if case == "gap" and i == 14:
+            continue
+        depth = 0 if case == "straight" else (0, 1, 2, 1)[i % 4]
+        image.putpixel((120 + i, 106 + depth), (255, 90, 90))
+    before = image.tobytes()
+    calls = []
+
+    def column(strip, edges, top, step, count, index, factor, *, cleaned):
+        calls.append(factor)
+        assert cleaned and strip.getpixel((22, 16)) == (255, 255, 255)
+        if case == "number":
+            return ["321"]
+        return ["XYZ" if case == "disagree" and factor == 2 else "ABC"]
+
+    monkeypatch.setattr(grid, "_column", column)
+    result = grid._underlined_code(image, [36, 114, 192], 90, 20, 7, 1, 0)
+    assert result == ("ABC" if case == "wave" else "")
+    assert calls == ([] if case in ("straight", "gap") else [1, 2])
+    assert image.tobytes() == before
 
 
 @pytest.mark.parametrize(
