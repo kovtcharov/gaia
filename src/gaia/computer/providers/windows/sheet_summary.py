@@ -435,6 +435,22 @@ def _table_rows(provider, info, selection, rows, columns, sheet_name):
     return result
 
 
+def _record_identifier(labels, term):
+    """Resolve a spoken record noun only when its identifier is unambiguous."""
+    names = {
+        term + suffix for suffix in ("id", "identifier", "key", "number", "no", "code")
+    }
+    names.update({"id", "uniqueid", "uniquekey"})
+    matches = [
+        col
+        for col, label in labels.items()
+        if label and re.sub(r"[ _-]", "", label.casefold()) in names
+    ]
+    if len(matches) != 1:
+        raise ComputerError("Specify the exact identifier column for this record.")
+    return matches[0]
+
+
 def _matching_fields(
     provider, info, names, key, *, bulk=False, fold_status=False, allow_type=False
 ):
@@ -448,6 +464,8 @@ def _matching_fields(
         matches = [
             c for c, label in labels.items() if label and label.casefold() == name
         ]
+        if allow_type and not columns and name.endswith(" identifier"):
+            matches = [_record_identifier(labels, name.split()[0])]
         # Only shorten a uniquely named category for a displayed value.
         # Keep identifiers and aggregate inputs exact.
         if allow_type and columns and " " in name and not matches:

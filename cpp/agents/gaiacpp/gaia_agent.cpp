@@ -1170,7 +1170,7 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
     const bool switching = request.size() <= 100 && std::regex_match(request, next, switchFilter) &&
                            !filterText(next.str(1)).empty();
     static const std::regex recordFields(
-        R"(^(?:and |now )?(?:what are|what is|what's|show me|tell me) (?:the )?([a-z][a-z0-9_]*(?:(?:, |,? and )[a-z][a-z0-9_]*){0,3}) (?:for|on|in) (?:that|this|the same) (?:record|row|entry)[.?!]?$)",
+        R"(^(?:and |now )?(?:what are|what is|what was|what were|what's|show me|tell me) (?:the )?([a-z][a-z0-9_ ,]{0,85}) (?:for|on|in) (?:that|this|the same) (?:record|row|entry)[.?!]?$)",
         std::regex::icase);
     static const std::regex pairedFields(
         R"(^what (?:was|is) the ([a-z][a-z0-9_]*),? and (?:which|what) ([a-z][a-z0-9_]*) (?:was|is) it in[.?!]?$)",
@@ -1504,10 +1504,22 @@ SheetRow sheetRow(const std::string& request) {
             std::regex::icase);
         return std::regex_search(std::regex_replace(fields, typeSuffix, "$1"), mixed);
     };
+    // A record question needs an exact key and cell read. A window image
+    // alone cannot establish which row a figure came from.
+    static const std::regex recordQuestion(
+        "^(?:please )?in (?:the (?:open )?)?" + book +
+        R"(, +(?:what was|what is|what's|show me) (?:the )?([a-z][a-z0-9_]{0,29}(?: [a-z][a-z0-9_]{0,19})?) (?:for|on) (?:the )?(request|ticket|record|order|invoice|case|issue) (?:#|number |id )?([a-z0-9][a-z0-9_-]{1,31})(?:,? and when was it (opened|closed|created|updated|resolved|submitted|shipped|delivered|paid))?[.?!]?$)",
+        std::regex::icase);
+    if (std::regex_match(text, m, recordQuestion)) {
+        const auto field = m.str(3);
+        if (mixedRowFields(field) || m.str(5).find_first_of("0123456789") == std::string::npos) return {};
+        const auto date = m[6].matched ? " and " + detail::lowerAscii(m.str(6)) + "_date" : "";
+        return {m.str(2), m.str(1), "", detail::lowerAscii(m.str(4)) + " identifier, " + field + date, m.str(5)};
+    }
     // For an unfamiliar sheet, bind a literal column name and a short
     // list of requested headers. Keep both out of the planner's arguments.
     static const std::regex byHeader(
-        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|look up|locate) ([a-z][a-z0-9_]{0,30}) +([a-z0-9][a-z0-9_-]{1,31}) in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.,] +(?:what are|what is|show me|tell me|read) (?:the )?([a-z][a-z0-9_ ,]{0,109})[.?!]?$)",
+        R"(^(?:please )?in (LibreOffice Calc|Calc), +(?:please )?(?:find|look up|locate) ([a-z][a-z0-9_]{0,30}(?: identifier)?) +([a-z0-9][a-z0-9_-]{1,31}) in (?:the (?:open )?)?([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx|xls|ods|csv))(?: workbook)?[.,] +(?:what are|what is|show me|tell me|read) (?:the )?([a-z][a-z0-9_ ,]{0,109})[.?!]?$)",
         std::regex::icase);
     if (std::regex_match(text, m, byHeader)) {
         const auto fields = m.str(2) + ", " + m.str(5);
@@ -7615,6 +7627,15 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     }
     if (error == "No unique visible window matches that title. Check the title or bring the document into view.")
         return "I couldn't identify one visible window with that title. Which window should I use?";
+    if (error == "I need an exact row or identifier lookup to verify that record. Specify the workbook, identifier column and requested fields.")
+        return "I can't verify that record from the screen alone. What are the workbook name, ID column and fields to check?";
+    if (error == "Specify the exact identifier column for this record." && !sheetRow(sheetRequest()).key.empty())
+        return "I couldn't identify a single ID column in row 1. What's its exact heading?";
+    if (error == "Several rows share this identifier." && !sheetRow(sheetRequest()).key.empty())
+        return "Several rows have that ID. Which row should I check?";
+    if ((error == "Cannot identify distinct column headings." || error == "Cannot identify a unique column heading.") &&
+        !sheetRow(sheetRequest()).key.empty() && sheetRow(sheetRequest()).statistic.empty())
+        return "I couldn't match each requested field to a different column. What are the exact headings in row 1?";
     if (error == "Cannot identify a unique column heading." && sheetRow(sheetRequest()).statistic == "blank_count")
         return "I couldn't match the column to one visible heading in row 1. Which column should I check for blanks?";
     if (error == "Cannot identify a unique grouping column heading." && sheetRow(sheetRequest()).statistic == "blank_count")

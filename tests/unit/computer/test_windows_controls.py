@@ -2505,6 +2505,24 @@ def _window_ocr(monkeypatch):
     return provider, result, seen
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What happened to request 59997055?",
+        "Who owns ticket #AB-42?",
+        "When was unique_key 399 closed?",
+        "Look at row 100001 and tell me its value.",
+    ],
+)
+def test_calc_record_question_never_guesses_from_pixels(monkeypatch, question):
+    from types import SimpleNamespace
+
+    provider, _, seen = _window_ocr(monkeypatch)
+    with pytest.raises(ComputerError, match="identifier lookup"):
+        provider._visual_question(SimpleNamespace(app="scalc"), question)
+    assert not seen
+
+
 def test_numeric_lookup_survives_owner_check_with_duplicate_tooltip(monkeypatch):
     from unittest.mock import Mock
 

@@ -9262,7 +9262,9 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenSpreadsheetKeyUsesOneBoundOperation) {
     size_t expectedCalls = 0;
     for (const auto* question : {
         "In Calc, find unique_key 59997055 in City Services.xlsx. What are the agency, status and closed date?",
-        "In Calc, find unique_key 59997055 in City Services.xlsx. What are the complaint type and incident zip?"
+        "In Calc, find unique_key 59997055 in City Services.xlsx. What are the complaint type and incident zip?",
+        "In City Services.xlsx in Calc, what was the complaint for request 59997055 and when was it closed?",
+        "In Issues.ods in LibreOffice Calc, show me the priority for ticket #59997055."
     }) {
         const auto session = "spoken-key-" + std::to_string(expectedCalls);
         const json opts = {{"surface", "agent_ui"}, {"session_id", session}, {"model", "Qwen4-35B-A3B-GGUF"}};
@@ -9671,6 +9673,21 @@ void GaiacppSidecar::checkSheetFailure(const std::string& task, const std::strin
     EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetAmbiguousRecordKey) {
+    checkSheetFailure("In Work.xlsx in Calc, what is the status for case C472?",
+                      "Specify the exact identifier column for this record.", "exact heading");
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetRepeatedRecordKey) {
+    checkSheetFailure("In Work.xlsx in Calc, what is the status for case C472?",
+                      "Several rows share this identifier.", "Which row");
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetUnknownRecordField) {
+    checkSheetFailure("In Work.xlsx in Calc, what is the status for case C472?",
+                      "Cannot identify distinct column headings.", "exact headings");
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetBlockedFocus) {
     checkSheetFailure("In LibreOffice Calc, look up case_id C472 in Work.xlsx. What are the department, status and priority?",
                       "Could not focus the spreadsheet.", "open dialog");
@@ -9958,11 +9975,11 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSameRecordRequiresContinuousKey) 
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
     const json call = {{"id", "lookup"}, {"type", "function"}, {"function", fn}};
-    for (const std::string mode : {"match", "chain", "paired", "date", "event", "date-mixed", "wrong-key", "wrong-id", "failed", "sum", "mixed", "broken"}) {
+    for (const std::string mode : {"match", "past", "plural", "chain", "paired", "date", "event", "date-mixed", "wrong-key", "wrong-id", "failed", "sum", "mixed", "broken"}) {
         const json result = {{"confirmed", mode != "failed"}, {"key", mode == "wrong-key" ? "A42" : "B42"},
                              {"statistic", mode == "sum" ? json("sum") : json(nullptr)}};
         const json prior = json::array({
-            {{"role", "user"}, {"content", "In Calc, find ticket B42 in Tickets.xlsx. What are the team and status?"}},
+            {{"role", "user"}, {"content", mode == "past" || mode == "plural" ? "In Tickets.xlsx in Calc, what was the complaint for request B42 and when was it closed?" : "In Calc, find ticket B42 in Tickets.xlsx. What are the team and status?"}},
             {{"role", "assistant"}, {"tool_calls", json::array({call})}},
             {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "wrong-id" ? "other" : "lookup"},
              {"content", result.dump()}},
@@ -9981,10 +9998,12 @@ TEST_F(GaiacppSidecar, DesktopLookupSpreadsheetSameRecordRequiresContinuousKey) 
         }
         const auto before = modelRequests().size();
         const bool bound = mode == "match" || mode == "chain" || mode == "paired" ||
-                           mode == "date" || mode == "event";
+                           mode == "date" || mode == "event" || mode == "past" || mode == "plural";
         mock().pushResponse(answerReply("Ready."));
         if (bound) mock().pushResponse(answerReply("No action taken."));
         Turn run(port_, queryBody(session, mode == "mixed" ? "Show me priority and save for that record." :
+                                  mode == "past" ? "What was the agency for that record?" :
+                                  mode == "plural" ? "What were the incident zip and closed date for this row?" :
                                   mode == "date" ? "What was the complaint, and when was it closed?" :
                                   mode == "event" ? "When was it created?" :
                                   mode == "date-mixed" ? "When was it closed? Reopen it." :
