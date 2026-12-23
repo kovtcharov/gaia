@@ -131,6 +131,7 @@ var paletteLabels = map[string]string{
 var desktopVisual = regexp.MustCompile(`(?i)^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview|question)(?:\s|$)`)
 var desktopIconRegion = regexp.MustCompile(`^visual icon (top toolbar|bottom toolbar|bottom status bar|left sidebar|right sidebar) [a-z0-9][a-z0-9 -]{0,39}$`)
 var desktopRef = regexp.MustCompile(` \[[0-9a-f]{12}\]$`)
+var desktopMenu = regexp.MustCompile(`(?i)^[a-z][a-z0-9 +.-]{0,39} ((add|insert)( [a-z][a-z0-9-]{0,23})?|edit|view|file|tools|format|select|window|help)( > [a-z0-9][a-z0-9 &-]{0,47}){1,3}$`)
 var desktopRoute = regexp.MustCompile(`^(Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))( > (Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))){1,3}$`)
 var desktopFare = regexp.MustCompile(`^[$€£][0-9,]+, (?:[a-z]+ price, )?[A-Z][a-z]{2} [0-9]{1,2} to [A-Z][a-z]{2} [0-9]{1,2}$`)
 
@@ -161,6 +162,8 @@ func desktopCall(args json.RawMessage) callInfo {
 		info.Derived = "Check app tabs"
 		if route := argValue(args, "query"); desktopRoute.MatchString(route) {
 			info.Derived = "Check " + strings.ReplaceAll(route, " > ", " → ")
+		} else if desktopMenu.MatchString(route) {
+			info.Derived = fmt.Sprintf("Follow %d menu steps", 1+strings.Count(route, " > "))
 		}
 	case "find":
 		info.Category = "desktop-read"

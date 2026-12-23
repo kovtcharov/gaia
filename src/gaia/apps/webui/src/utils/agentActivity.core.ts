@@ -265,7 +265,7 @@ function menuProgress(args: Record<string, unknown>) {
     const steps = args.query.split(' > ');
     if (steps.length < 2 || steps.length > 4 ||
         !steps.slice(1).every(step => /^[a-z0-9][a-z0-9 &-]{0,47}$/i.test(step))) return;
-    const root = /^(.+) (?:add|insert|edit|view|file|tools|format|select|window|help)$/i.exec(steps[0]);
+    const root = /^(.+?) (?:(?:add|insert)(?: [a-z][a-z0-9-]{0,23})?|edit|view|file|tools|format|select|window|help)$/i.exec(steps[0]);
     const app = root && knownApp(root[1]);
     if (app) return { app, count: steps.length };
 }

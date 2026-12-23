@@ -206,6 +206,9 @@ it('describes a menu sequence without displaying raw user or model captions', ()
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'navigate', query: 'Blender Add > Private > Torus' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Blender · 3 menu steps');
     expect(transcriptSummary([row])).toBe('Verified 3 menu steps in Blender');
+    const multi = { ...row, detail: 'operation: navigate, query: Blender Add Modifier > Generate > Mirror' };
+    expect(transcriptSummary([multi])).toBe('Verified 3 menu steps in Blender');
+    expect(desktopProgress([{ ...multi, active: true }], false)?.label).toBe('Blender · 3 menu steps');
     expect(transcriptSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
     expect(transcriptSummary([{ ...row, detail: row.detail.replace('Blender', 'Secret') }])).not.toContain('Secret');
 });
