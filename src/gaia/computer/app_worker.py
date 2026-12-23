@@ -2307,6 +2307,13 @@ class AppSession:
                 ):
                     raise Refused("Choose one visible window label to inspect.")
                 provider = self.pc._providers_for("control")[0]
+                child = request.get("_hover_submenu")
+                if child is not None and (
+                    not isinstance(child, str)
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 &-]{0,39}", child)
+                ):
+                    raise Refused("Choose one named submenu to preview.")
+                provider.hover_submenu = child
                 provider.observe_label = True
             if request.get("_observe_icon") is True:
                 if (
@@ -2349,6 +2356,7 @@ class AppSession:
             finally:
                 if observe_label:
                     provider.observe_label = False
+                    provider.hover_submenu = None
                 if expected_label is not None:
                     provider.expected_visual_label = None
                     provider.require_submenu = False

@@ -1174,10 +1174,18 @@ std::string sheetContinuation(const std::string& request, const std::vector<Mess
     static const std::regex pairedFields(
         R"(^what (?:was|is) the ([a-z][a-z0-9_]*),? and (?:which|what) ([a-z][a-z0-9_]*) (?:was|is) it in[.?!]?$)",
         std::regex::icase);
+    // Turn a dated event into a heading candidate only. The live sheet
+    // must still resolve one column and the preceding verified record key.
+    static const std::regex datedEvent(
+        R"(^(?:what (?:was|is) the ([a-z][a-z0-9_]*),? and )?when was (?:it|that (?:record|entry|ticket)) (opened|closed|created|updated|resolved|submitted|shipped|delivered|paid)[.?!]?$)",
+        std::regex::icase);
     const auto recordColumns = [](const std::string& text) -> std::string {
         if (text.size() > 100) return {};
         std::smatch columns;
         if (std::regex_match(text, columns, recordFields)) return columns.str(1);
+        if (std::regex_match(text, columns, datedEvent))
+            return (columns[1].matched ? columns.str(1) + " and " : "") +
+                   detail::lowerAscii(columns.str(2)) + "_date";
         if (std::regex_match(text, columns, pairedFields))
             return columns.str(1) + " and " + columns.str(2);
         return {};
@@ -2208,7 +2216,28 @@ std::string clickReadbackBase(const std::string& request) {
     return match.prefix().str();
 }
 
+struct SubmenuReadback {
+    std::string app, root, child;
+};
+
+SubmenuReadback submenuReadback(const std::string& request) {
+    if (request.size() > 160 || request.find_first_of("hH") == std::string::npos) return {};
+    static const std::regex route(
+        R"(^(?:please )?in (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?),? (?:please )?(?:open|click) (?:the )?([a-z0-9][a-z0-9 &-]{0,39}?)(?: menu)?,? (?:and (?:then )?|then )hover (?:over |on )?(?:the )?([a-z0-9][a-z0-9 &-]{0,39}?)(?: submenu)?(?:[.?] what options (?:are there|appear|are available|do you see)| and tell me what appears)[.?]?$)",
+        std::regex::icase);
+    static const std::regex mixed(
+        R"(\b(and|or|then|not|only|never|before|after|when|except|instead|unless|if|twice|again|once|with|using|click|press|type|drag|select|hover|open|here|there|in|on|double|right|left|without)\b)",
+        std::regex::icase);
+    std::smatch m;
+    if (!std::regex_match(request, m, route)) return {};
+    for (int i = 1; i <= 3; ++i)
+        if (std::regex_search(m.str(i), mixed)) return {};
+    return {m.str(1), detail::trim(m.str(2)), detail::trim(m.str(3))};
+}
+
 std::pair<std::string, std::string> labelReadback(const std::string& request) {
+    if (auto submenu = submenuReadback(request); !submenu.child.empty())
+        return {submenu.app, submenu.root};
     const auto command = clickReadbackBase(detail::trim(request));
     if (command.empty()) return {};
     static const std::string app = R"(([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: window| app)?)";
@@ -4324,8 +4353,11 @@ void GaiaAgent::registerTools() {
                                      !clickReadbackBase(turnRequest()).empty())
                                 step["_observe_icon"] = true;
                             else if (!namedIcon && step.value("_image_request", false) &&
-                                     !labelReadback(turnRequest()).first.empty())
+                                     !labelReadback(turnRequest()).first.empty()) {
                                 step["_observe_label"] = true;
+                                const auto submenu = submenuReadback(turnRequest());
+                                if (!submenu.child.empty()) step["_hover_submenu"] = submenu.child;
+                            }
                         }
                         if (step.at("operation") == "controls" && args.at("operation") == "click" &&
                             !labelReadback(turnRequest()).first.empty() &&
@@ -8547,8 +8579,14 @@ std::string GaiaAgent::completedToolAnswer() const {
             }
             if (!labelReadback(turnRequest()).first.empty()) {
                 auto answer = "I clicked " + label + " in " + target + " once.";
+                const auto submenu = submenuReadback(turnRequest());
+                if (!submenu.child.empty()) {
+                    if (result["hovered_submenu"] != submenu.child)
+                        return answer + " I couldn't verify the " + submenu.child + " submenu.";
+                    answer = "I opened " + label + " in " + target + " and hovered over " + submenu.child + ".";
+                }
                 const auto& labels = result["new_labels"];
-                if (labels.is_array() && labels.size() >= 3 && labels.size() <= 16) {
+                if (labels.is_array() && labels.size() >= 3 && labels.size() <= (submenu.child.empty() ? 16u : 32u)) {
                     const bool bullets = labels.size() > 5;
                     std::string list;
                     for (const auto& entry : labels) {

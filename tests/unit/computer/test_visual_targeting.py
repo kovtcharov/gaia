@@ -12,6 +12,113 @@ from gaia.computer.errors import ComputerError
 from gaia.computer.providers.windows import icons, visual
 
 
+def test_only_close_lowercase_fragments_in_isolated_column_are_joined():
+    image = Image.new("RGB", (200, 40))
+    line = [
+        (word, SimpleNamespace(x=x, y=2, width=30, height=20))
+        for x, word in [(0, "Sub"), (33, "divide"), (70, "all"), (102, "Edges")]
+    ]
+    for column, expected in [
+        (True, "Subdivide all Edges"),
+        (False, "Sub divide all Edges"),
+    ]:
+        result = list(
+            visual._short_labels(image, (0, 0), [line], image.size, column=column)
+        )
+        assert result[0].text == expected
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+def test_drawn_submenu_uses_changed_column_on_either_side(monkeypatch, side):
+    origin = (-600, 120)
+    point = (-300, 165)
+    start = point[0] + 210 * side
+    names = ["Entry " + chr(65 + i) for i in range(18)]
+    rows = [
+        visual.Label(name, (start, y, start + 60, y + 12), True)
+        for name, y in zip(names, range(140, 500, 20))
+    ]
+    initial = rows[1:5] + rows[6:16]
+    image = Image.new("RGB", (600, 500), "black")
+    old = Image.new("RGB", image.size, "white")
+
+    def refine(area, offset, *, menu, column):
+        assert menu and column and offset[0] == start - 4
+        assert area.width < image.width
+        return rows[:3] + rows[4:]
+
+    monkeypatch.setattr(visual, "overview", refine)
+    assert visual.submenu_column([], initial, point, image, origin, old) == tuple(rows)
+    assert not visual.submenu_column([], initial, point, image, origin, image)
+    assert not visual.submenu_column(rows, initial, point, image, origin, old)
+
+
+@pytest.mark.parametrize(
+    "case", ["match", "missing", "duplicate", "moved", "gone", "changed", "takeover"]
+)
+def test_submenu_requires_stable_row_and_child(monkeypatch, case):
+    from gaia.computer.providers.windows import controls
+
+    monkeypatch.setattr(controls.time, "sleep", lambda _: None)
+    provider = Mock()
+    win = provider.win
+    win.root.return_value = 2
+    win.hover_button.side_effect = lambda hwnd, point, check: check() or 42
+    win.top_windows.side_effect = [[2]] + [[2, 3]] * 6
+    row = visual.Label("Layout", (20, 10, 120, 30), True)
+    rows = [row] * (2 if case == "duplicate" else 1)
+    choices = [
+        visual.Label(text, (130, y, 210, y + 14), True)
+        for text, y in zip(["Page", "Spread", "Book"], [15, 45, 75])
+    ]
+    surface = (2, (10, 5, 120, 130))
+    parent = (surface, [] if case == "moved" else rows, None, Mock())
+    reads = [
+        (
+            (3, (120, 10 + (i if case == "changed" else 0), 100, 90)),
+            choices,
+            None,
+            Mock(),
+        )
+        for i in range(6)
+    ]
+    provider._menu_frame.side_effect = [parent] + reads
+    if case == "gone":
+        win.top_windows.side_effect = [[2]] * 7
+    if case == "takeover":
+        provider.input_guard.check_since.side_effect = [None, ComputerError("handoff")]
+
+    def read():
+        return controls.ControlProvider._read_submenu(
+            provider,
+            1,
+            (0, 0, 400, 400),
+            (10, 10),
+            set(),
+            surface,
+            rows,
+            rows,
+            41,
+            "Other" if case == "missing" else "Layout",
+        )
+
+    if case == "takeover":
+        with pytest.raises(ComputerError, match="handoff"):
+            read()
+        provider._pointer.acknowledge_hover.assert_not_called()
+    elif case == "match":
+        result = read()
+        assert result[1] == tuple(choices)
+        result[3]()
+        provider.input_guard.check_since.assert_called_with(42)
+        win.hover_button.assert_called_once()
+        assert win.hover_button.call_args.args[1] == (104, 20)
+    else:
+        assert read() is None
+        assert win.hover_button.call_count == int(case in {"gone", "changed"})
+    win.click.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "case", ["match", "hidden", "moved", "wrong", "duplicate", "sensitive"]
 )
