@@ -631,6 +631,18 @@ it.each([
         .not.toContain('No click');
 });
 
+it.each([
+    ['More than one window matches. Choose a single window.', 'Found multiple windows'],
+    ["I found the row, but couldn't read the cell reliably. Zoom in on the table.", 'Found the row · Cell unclear'],
+    ['The two cell readings disagree. Zoom in on the table.', 'Found the row · Cell unclear'],
+])('summarizes a window read once for %s', (reason, label) => {
+    const row = { ...reads[0], detail: 'app: Paint, operation: controls, query: visual question', success: false,
+        result: 'error: ' + reason };
+    const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(container.querySelector('.flow-tool-failure')).toBeNull();
+});
+
 it('shows one explanation when an overview cannot identify the app', () => {
     const row = { ...reads[0], detail: 'app: Blender, operation: controls, query: visual overview', success: false,
         result: 'error: No unique exact app match. Use find and ask which app to open.' };

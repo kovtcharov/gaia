@@ -1378,6 +1378,8 @@ const messages: Messages = {
     'activity.iconUnverified': 'Ícono sin verificar · No se hizo clic',
     'activity.menuUnclear': 'No se pudo identificar el menú',
     'activity.paneUnclear': 'No se pudo identificar el área de desplazamiento',
+    'activity.multipleWindows': 'Se encontraron varias ventanas',
+    'activity.cellUnclear': 'Fila encontrada · Celda ilegible',
     'activity.windowUnclear': 'No se pudo identificar la ventana',
     'activity.desktopCondition': 'No se cumplió la condición',
     'activity.desktopStopped': 'Se detuvo en el paso {n} de {total}',

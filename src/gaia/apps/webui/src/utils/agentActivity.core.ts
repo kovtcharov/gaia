@@ -137,10 +137,16 @@ export function desktopConnectorFailure(step: AgentStep | undefined, t: Translat
         step.declined || step.refused || step.timedOut || step.autoDeclined) return;
     switch (step.tool) {
         case 'pc_app':
+            if (step.result?.replace(/^error: /, '') === 'More than one window matches. Choose a single window.')
+                return t('activity.multipleWindows');
+            if ([
+                "I found the row, but couldn't read the cell reliably. Zoom in on the table.",
+                'The two cell readings disagree. Zoom in on the table.',
+            ].includes(step.result?.replace(/^error: /, '') ?? ''))
+                return t('activity.cellUnclear');
             if ([
                 'No unique visible window matches that title. Check the title or bring the document into view.',
                 'No unique exact app match. Use find and ask which app to open.',
-                'More than one window matches. Choose a single window.',
                 'Choose one visible desktop app for the window overview.',
             ].includes(step.result?.replace(/^error: /, '') ?? ''))
                 return t('activity.windowUnclear');

@@ -660,9 +660,10 @@ private:
     const std::string& imageRequest() const {
         return paletteFollowUp_.empty() ? turnRequest() : paletteFollowUp_;
     }
-    std::string selectionFollowUp_;
+    std::string inspectionFollowUp_;
+    std::string inspectionTitle_;
     const std::string& inspectionRequest() const {
-        return selectionFollowUp_.empty() ? turnRequest() : selectionFollowUp_;
+        return inspectionFollowUp_.empty() ? turnRequest() : inspectionFollowUp_;
     }
     std::string sheetFollowUp_;
     std::string sheetReceipt_;

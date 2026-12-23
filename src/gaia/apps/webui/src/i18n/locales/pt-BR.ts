@@ -1378,6 +1378,8 @@ const messages: Messages = {
     'activity.iconUnverified': 'Ícone não confirmado · Nenhum clique',
     'activity.menuUnclear': 'Não foi possível identificar o menu',
     'activity.paneUnclear': 'Não foi possível identificar a área de rolagem',
+    'activity.multipleWindows': 'Várias janelas encontradas',
+    'activity.cellUnclear': 'Linha encontrada · Célula ilegível',
     'activity.windowUnclear': 'Não foi possível identificar a janela',
     'activity.desktopCondition': 'Condição não atendida',
     'activity.desktopStopped': 'Parou na etapa {n} de {total}',

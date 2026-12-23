@@ -491,6 +491,27 @@ func TestUnconfirmedDesktopChangeHasItsOwnOutcome(t *testing.T) {
 	}
 }
 
+func TestDesktopReadClarificationKeepsRawFailureInDetails(t *testing.T) {
+	ok := false
+	for reason, label := range map[string]string{
+		"More than one window matches. Choose a single window.": "multiple windows",
+		"The two cell readings disagree. Zoom in on the table.": "cell unclear",
+	} {
+		call := desktopCall(json.RawMessage(`{"operation":"controls","app":"Paint","query":"visual question"}`))
+		item := ActivityItem{Kind: "tool", Tool: "pc_app", Content: call.Derived, Call: call,
+			Done: true, Success: &ok, Detail: "failed: " + reason}
+		entry := workEntry{kind: "act", text: item.Content, items: []ActivityItem{item}}
+		m := ChatModel{}
+		folded := strings.Join(m.renderAct(entry, true, false, 110), " ")
+		if !strings.Contains(folded, label) || strings.Contains(folded, "failed:") {
+			t.Errorf("unexpected clarification: %s", folded)
+		}
+		if !strings.Contains(strings.Join(m.renderActExpanded(entry, false, 110), " "), reason) {
+			t.Errorf("lost expanded reason: %s", reason)
+		}
+	}
+}
+
 func TestDesktopTakeoverKeepsFailureInDetailsOnly(t *testing.T) {
 	for _, tc := range []struct {
 		tool, reason string
