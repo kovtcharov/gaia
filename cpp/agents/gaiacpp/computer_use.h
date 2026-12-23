@@ -189,6 +189,17 @@ json searchWindowsSettings(const std::string& topic, const std::function<json(co
 struct NavigationStep {
     std::string app, tab, expected;
 };
+// Compose only fully understood tab requests. All other workflows keep the general planner.
+struct TabRoute {
+    std::vector<NavigationStep> steps;
+    std::string query;
+    json verified;  // null on a new request, even an empty array means resume
+    bool menu = false;
+    bool inferCategory = false;
+};
+
+TabRoute menuRoute(const std::string& request);
+TabRoute bindMenu(TabRoute route, const std::string& proposed);
 json navigateMenu(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,
                   bool inferCategory);
 json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,
