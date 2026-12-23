@@ -197,8 +197,11 @@ struct TabRoute {
     bool menu = false;
     bool inferCategory = false;
     bool namedAddition = false;
+    bool integer = false;
 };
 
+TabRoute integerRoute(const std::string& request);
+json adjustInteger(const TabRoute& route, const std::function<json(const json&)>& dispatch);
 TabRoute menuRoute(const std::string& request);
 TabRoute bindMenu(TabRoute route, const std::string& proposed);
 json navigateMenu(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,

@@ -1676,6 +1676,15 @@ class AppSession:
                         and not offset
                         and query.startswith("visual label ")
                     )
+                    numeric = (
+                        request.get("_number_field") is True
+                        and not managed
+                        and not offset
+                        and query.startswith("visual label ")
+                    )
+                    if numeric:
+                        controls = self.pc._providers_for("control")[0]
+                        controls.number_field_request = True
                     if menu_root:
                         controls = self.pc._providers_for("control")[0]
                         controls.menu_root_request = True
@@ -1694,6 +1703,8 @@ class AppSession:
                                 closest_matches=False,
                             )
                         finally:
+                            if numeric:
+                                controls.number_field_request = False
                             if menu_root:
                                 controls.menu_root_request = False
                             if toolbar:
@@ -2293,6 +2304,23 @@ class AppSession:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")
                 self.pending_gesture = True
             expected_label = request.get("_expected_label")
+            number = request.get("_number_target")
+            if number is not None:
+                if (
+                    op != "click"
+                    or not previous[5]
+                    or not request.get("_image_request")
+                    or expected_label is not None
+                    or request.get("_observe_label")
+                    or request.get("_observe_icon")
+                    or not isinstance(number, str)
+                    or not re.fullmatch(r"0|[1-9][0-9]{0,2}", number)
+                    or sys.platform != "win32"
+                    or simulated()
+                ):
+                    raise Refused("Choose a visible integer field.")
+                provider = self.pc._providers_for("control")[0]
+                provider.number_target = int(number)
             observe = None
             observe_label = request.get("_observe_label") is True
             if observe_label:
@@ -2367,6 +2395,8 @@ class AppSession:
                     ),
                 )
             finally:
+                if number is not None:
+                    provider.number_target = None
                 if observe_label:
                     provider.observe_label = False
                     provider.hover_submenu = None

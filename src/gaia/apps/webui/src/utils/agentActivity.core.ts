@@ -498,6 +498,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: last.active ? t('activity.comparingWeekends') : toolRowText(last, t), urgent };
     const menu = menuProgress(desktopArgs(last.detail));
     if (menu) return { label: last.active ? t('activity.menuChoosing', menu) : toolRowText(last, t), urgent };
+    if (desktopArgs(last.detail).operation === 'set_number')
+        return { label: last.active ? t('activity.adjustingNumber') : toolRowText(last, t), urgent };
     if (desktopArgs(last.detail).operation === 'filter_rows')
         return { label: last.active ? t('activity.filteringSheet') : toolRowText(last, t), urgent };
     if (desktopArgs(last.detail).operation === 'go_to_row')
@@ -643,6 +645,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         const menu = menuProgress(args);
         if (menu) return {
             label: ref('activity.menuChosen', menu), activeLabel: ref('activity.menuChoosing', menu),
+        };
+        if (args.operation === 'set_number') return {
+            label: ref('activity.verifiedNumber'), activeLabel: ref('activity.adjustingNumber'),
         };
         if (args.operation === 'filter_rows') return {
             label: ref('activity.filteredSheet'), activeLabel: ref('activity.filteringSheet'),
@@ -978,6 +983,9 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             if (reason === 'Cannot identify a unique grouping column heading.') return t('activity.sheetGroupNeeded');
             return t('activity.sheetUnconfirmed');
         }
+        if (desktopArgs(step.detail).operation === 'set_number' && !step.active && !step.skipped &&
+            !step.declined && !step.refused && !step.timedOut && !step.autoDeclined && step.success != null)
+            return t(step.success ? 'activity.verifiedNumber' : 'activity.desktopStepsUnconfirmed');
         if (desktopArgs(step.detail).operation === 'compose_slide' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success ? 'activity.composedSlide' : 'activity.desktopStepsUnconfirmed');
@@ -1619,7 +1627,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);
     if (rows.length === 1 && rows[0].tool === 'pc_app'
-        && (['go_to_row', 'filter_rows', 'compose_slide', 'weekend_fares', 'month_fares'].includes(String(desktopArgs(rows[0].detail).operation ?? '')) || desktopOperation(rows[0].detail) === '_open'
+        && (['go_to_row', 'filter_rows', 'set_number', 'compose_slide', 'weekend_fares', 'month_fares'].includes(String(desktopArgs(rows[0].detail).operation ?? '')) || desktopOperation(rows[0].detail) === '_open'
             || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail) || menuProgress(desktopArgs(rows[0].detail))))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);

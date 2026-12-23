@@ -1076,6 +1076,8 @@ const messages: Messages = {
     'activity.readingTab': 'Ausgewählter Tab wird gelesen',
     'activity.readTab': 'Ausgewählter Tab gelesen',
     'activity.checkingSheet': 'Zeilen in Calc werden geprüft',
+    'activity.adjustingNumber': 'Zahlenwert wird angepasst',
+    'activity.verifiedNumber': 'Gewünschter Zahlenwert bestätigt',
     'activity.menuChoosing': 'Navigiere durch die Menüs in {app}',
     'activity.menuChosen': 'Menüauswahl in {app} bestätigt',
     'activity.checkedSheet': 'Zeilen in Calc geprüft',

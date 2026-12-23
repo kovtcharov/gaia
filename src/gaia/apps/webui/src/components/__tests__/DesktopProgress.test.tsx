@@ -202,6 +202,13 @@ it('shows the Settings search without copying private search terms into activity
     expect(transcriptSummary([{ ...row, success: false }])).not.toContain('Checked');
 });
 
+it('reports verified number changes without echoing the field or value', () => {
+    const row = { ...reads[0], detail: 'operation: set_number, query: Editor Private = 4' };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Adjusting the number');
+    expect(transcriptSummary([row])).toBe('Verified the requested number');
+    expect(transcriptSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
+});
+
 it('describes a menu sequence without displaying raw user or model captions', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'navigate', query: 'Blender Add > Private > Torus' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Navigating menus in Blender');

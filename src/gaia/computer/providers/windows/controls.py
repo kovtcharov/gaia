@@ -295,6 +295,7 @@ class Identity:
     label_evidence: tuple = field(default=(), repr=False, compare=False)
     visual_toggle: Optional[int] = None
     menu_root: bool = False
+    number_field: bool = False
     # A negative checkbox probe is reusable only on this exact label gutter.
     visual_gutter: Optional[int] = field(default=None, repr=False, compare=False)
     pixel_checkbox: tuple[int, ...] = ()
@@ -936,6 +937,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.visual_selected,
             ident.visual_toggle,
             ident.menu_root,
+            ident.number_field,
             ident.pixel_checkbox,
             ident.radio_group,
             ident.slide_placeholder,
@@ -2546,6 +2548,8 @@ class ControlProvider(Provider):
         self.input_guard = None
         self.expected_visual_label = None
         self.direct_menu_item = None
+        self.number_target = None
+        self.number_field_request = False
         self.label_preview = None
         self.observe_label = False
         self.hover_submenu = None
@@ -3880,6 +3884,7 @@ class ControlProvider(Provider):
         hit_test=False,
         prior_gutter=None,
         menu_root=False,
+        number_field=False,
     ):
         from gaia.computer.providers.windows import visual
 
@@ -4140,7 +4145,11 @@ class ControlProvider(Provider):
                 found = visual.read_small_label(frame, origin, region, query)
         if not found and (not chromium or not region):
             preview = self.label_preview
-            if preview is not None and not (chromium or settings):
+            if number_field:
+                from . import stepper
+
+                found = stepper.locate(frame, origin, query)
+            elif preview is not None and not (chromium or settings):
                 found = preview.locate(info.hwnd, frame, origin, query, menu_root)
             else:
                 found = (
@@ -4270,6 +4279,7 @@ class ControlProvider(Provider):
             visual_toggle=toggle,
             visual_gutter=gutter,
             menu_root=menu_root,
+            number_field=number_field,
             radio_group=found.radio_group,
             pixel_checkbox=(
                 visual.checkbox_pixels(frame, origin, found) or ()
@@ -4375,7 +4385,12 @@ class ControlProvider(Provider):
         recover = icon and getattr(self, "toolbar_request", None) == query
         try:
             ident = self._visual_match(
-                info, query, icon=icon, menu=menu, menu_root=self.menu_root_request
+                info,
+                query,
+                icon=icon,
+                menu=menu,
+                menu_root=self.menu_root_request,
+                number_field=self.number_field_request is True,
             )
         except ComputerError as exc:
             if (
@@ -4974,6 +4989,7 @@ class ControlProvider(Provider):
                     ident.name,
                     menu=ident.menu_open is not None,
                     menu_root=ident.menu_root,
+                    number_field=ident.number_field,
                     ui=ui,
                     hit_test=hit_test,
                     prior_gutter=(
@@ -7430,6 +7446,15 @@ class ControlProvider(Provider):
 
         if guard:
             win.reveal_behind_gaia(hwnd, ident.click_point(), guard[1])
+        if ident.number_field != isinstance(self.number_target, int):
+            raise Refused("Find the numeric control again.")
+        if ident.number_field:
+            from . import stepper
+
+            if not ident.visual or not guard:
+                raise Refused("A visible numeric field is required.")
+            self.step_check = None
+            return stepper.adjust(self, hwnd, ident, self.number_target, guard)
         if ident.visual:
             return self._visual_click(
                 hwnd, gen, n, ident, expected, guard, slide_text=slide_text

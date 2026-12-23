@@ -450,6 +450,8 @@ def _matching_fields(
         ]
         # Only shorten a uniquely named category for a displayed value.
         # Keep identifiers and aggregate inputs exact.
+        if allow_type and columns and " " in name and not matches:
+            matches = [_named_column(labels, name)]
         if allow_type and columns and not matches:
             related = [
                 c

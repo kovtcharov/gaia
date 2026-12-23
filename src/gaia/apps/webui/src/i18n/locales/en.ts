@@ -1272,6 +1272,8 @@ export const enMessages = {
     'activity.readingTab': 'Reading the selected tab',
     'activity.readTab': 'Read the selected tab',
     'activity.checkingSheet': 'Checking spreadsheet rows in Calc',
+    'activity.adjustingNumber': 'Adjusting the number',
+    'activity.verifiedNumber': 'Verified the requested number',
     'activity.menuChoosing': 'Navigating menus in {app}',
     'activity.menuChosen': 'Verified the menu selection in {app}',
     'activity.checkedSheet': 'Checked spreadsheet rows in Calc',

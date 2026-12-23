@@ -70,6 +70,29 @@ def test_literal_list_preserves_order_and_empty_cells(monkeypatch, fields):
     )
 
 
+def test_keyed_record_spoken_columns_keep_exact_key(monkeypatch):
+    labels = {"A": "record_id", "B": "closed_date", "C": "incident_zip"}
+    monkeypatch.setattr(sheet, "_jump", Mock())
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    find = Mock(return_value=(None, ["54"], "Sheet"))
+    monkeypatch.setattr(sheet, "_find_rows", find)
+    names = ["record_id", "closed date", "incident zip"]
+    assert summary._matching_fields(Mock(), 1, names, "27", allow_type=True) == (
+        labels,
+        "A",
+        ["54"],
+        "Sheet",
+    )
+    for fields, allow in [
+        (["record id", "closed date"], True),
+        (["record_id", "incident zip"], False),
+        (["record_id", "closed_date", "closed date"], True),
+    ]:
+        with pytest.raises(ComputerError):
+            summary._matching_fields(Mock(), 1, fields, "27", allow_type=allow)
+    find.assert_called_once()
+
+
 def test_literal_name_precedes_spoken_alias():
     labels = {"B": "item_code", "C": "Item Code"}
     assert summary._named_column(labels, "item code") == "C"

@@ -1270,6 +1270,8 @@ const messages: Messages = {
     'activity.readingTab': 'جارٍ قراءة علامة التبويب المحددة',
     'activity.readTab': 'تمت قراءة علامة التبويب المحددة',
     'activity.checkingSheet': 'جارٍ التحقق من صفوف الجدول في Calc',
+    'activity.adjustingNumber': 'ضبط القيمة الرقمية',
+    'activity.verifiedNumber': 'تم التحقق من القيمة المطلوبة',
     'activity.menuChoosing': 'التنقل في قوائم {app}',
     'activity.menuChosen': 'تم التحقق من اختيار القائمة في {app}',
     'activity.checkedSheet': 'تم التحقق من صفوف الجدول في Calc',
