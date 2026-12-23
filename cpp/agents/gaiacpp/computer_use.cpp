@@ -2545,8 +2545,18 @@ TabRoute menuRoute(const std::string& request) {
     static const std::regex spoken(
         R"(^(?:please )?in ([a-z][a-z0-9 +.-]{0,39}?),? (?:please )?open (.+?)[.!]?$)", std::regex::icase);
     const bool verbal = std::regex_match(request, m, spoken);
-    if (!verbal && !std::regex_match(request, m, scope)) return {};
-    const auto app = detail::trim(m.str(1)), words = m.str(2);
+    // A named addition supplies both endpoints. Only the intervening
+    // category is model-selected. Keep qualifiers on the general agent path.
+    static const std::regex addition(
+        R"(^(?:please )?in ([a-z][a-z0-9 +.-]{0,39}?),? (?:please )?add (?:an? )?([a-z][a-z0-9-]*(?: [a-z0-9-]+){0,3}) (modifier|effect|filter)[.!]?$)",
+        std::regex::icase);
+    static const std::regex trailingApp(
+        R"(^(?:please )?add (?:an? )?([a-z][a-z0-9-]*(?: [a-z0-9-]+){0,3}) (modifier|effect|filter) in ([a-z][a-z0-9 +.-]{0,39}?)[.!]?$)",
+        std::regex::icase);
+    const bool leading = !verbal && std::regex_match(request, m, addition);
+    const bool trailing = !verbal && !leading && std::regex_match(request, m, trailingApp);
+    if (!verbal && !leading && !trailing && !std::regex_match(request, m, scope)) return {};
+    const auto app = detail::trim(m.str(trailing ? 3 : 1)), words = m.str(2);
     std::vector<std::string> labels;
     std::string receipt;
     if (verbal) {
@@ -2563,6 +2573,17 @@ TabRoute menuRoute(const std::string& request) {
         labels.back() = detail::trim(m.str(1));
         for (const auto& label : labels)
             if (std::regex_search(label, mixed)) return {};
+    } else if (leading || trailing) {
+        auto kind = detail::lowerAscii(m.str(trailing ? 2 : 3));
+        auto name = m.str(trailing ? 1 : 2);
+        static const std::regex qualifier(
+            R"(\b(if|unless|only|again|twice|once|do|skip|avoid|no|then|to|from|in|on|add|remove|delete|cancel|please|save)\b)",
+            std::regex::icase);
+        if (std::regex_search(name, qualifier) || std::regex_search(app, qualifier)) return {};
+        kind.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(kind.front())));
+        name.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(name.front())));
+        labels = {"Add " + kind, name};
+        route.inferCategory = true;
     } else if (std::regex_match(words, m, command)) {
         labels = {detail::lowerAscii(m.str(1)), detail::trim(m.str(2))};
         for (auto& s : labels) s.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(s.front())));
