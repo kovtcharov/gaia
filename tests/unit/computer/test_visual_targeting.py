@@ -13,6 +13,53 @@ from gaia.computer.providers.windows import icons, visual
 
 
 @pytest.mark.parametrize(
+    "change", ["pixel", "origin", "window", "name", "menu", "size", "mode"]
+)
+def test_label_preview_reuses_only_identical_frames(monkeypatch, change):
+    target = visual.Label("Preview", (5, 5, 16, 16), True)
+    recognize = Mock(side_effect=[target, ComputerError("ambiguous"), None, target])
+    monkeypatch.setattr(visual, "read", recognize)
+    image = Image.new("RGB", (200, 100))
+    preview = visual.LabelPreview()
+    args = [4, image, (-400, 0), "Preview", False]
+    assert preview.locate(*args) == target
+    args[1] = image.copy()
+    assert preview.locate(*args) == target
+    assert recognize.call_count == 1
+    if change == "pixel":
+        args[1].putpixel((199, 99), (0, 0, 1))
+    elif change == "origin":
+        args[2] = (0, 0)
+    elif change == "window":
+        args[0] += 1
+    elif change == "name":
+        args[3] = "Other"
+    elif change == "menu":
+        args[4] = True
+    elif change == "size":
+        args[1] = image.resize((100, 200))
+    else:
+        args[1] = image.convert("RGBA")
+    with pytest.raises(ComputerError, match="ambiguous"):
+        preview.locate(*args)
+    assert preview.locate(*args) is None
+    assert preview.locate(*args) == target
+    assert recognize.call_count == 4
+
+
+def test_label_preview_never_reuses_partial_or_cross_action_match(monkeypatch):
+    partial = visual.Label("Preview", (5, 5, 16, 16), False)
+    exact = visual.Label("Preview", partial.rect, True)
+    recognize = Mock(side_effect=[partial, exact, None])
+    monkeypatch.setattr(visual, "read", recognize)
+    preview = visual.LabelPreview()
+    args = (4, Image.new("RGB", (20, 20)), (0, 0), "Preview", False)
+    assert preview.locate(*args) is partial
+    assert preview.locate(*args) is exact
+    assert visual.LabelPreview().locate(*args) is None
+
+
+@pytest.mark.parametrize(
     "case",
     [
         "heading",
@@ -223,7 +270,7 @@ def test_popup_pairs_visible_text_with_one_native_menu_row(case):
 def test_merged_menu_matches_one_closed_native_control(monkeypatch, case):
     from gaia.computer.providers.windows import controls
 
-    provider = Mock()
+    provider = Mock(label_preview=visual.LabelPreview())
     frame = Image.new("RGB", (800, 600))
     provider._capture_window.return_value = (frame, (0, 0), Mock())
     info = SimpleNamespace(hwnd=7, class_name="Editor", app="studio")

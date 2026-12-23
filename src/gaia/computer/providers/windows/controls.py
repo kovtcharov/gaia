@@ -2524,6 +2524,7 @@ class ControlProvider(Provider):
         self.bags_dialog = False
         self.input_guard = None
         self.expected_visual_label = None
+        self.label_preview = None
         self.observe_label = False
         self.hover_submenu = None
         self.require_submenu = False
@@ -4112,11 +4113,15 @@ class ControlProvider(Provider):
             if region and not found:
                 found = visual.read_small_label(frame, origin, region, query)
         if not found and (not chromium or not region):
-            found = (
-                visual.read(frame, origin, query, menu_root=True)
-                if menu_root
-                else visual.read(frame, origin, query)
-            )
+            preview = self.label_preview
+            if preview is not None and not (chromium or settings):
+                found = preview.locate(info.hwnd, frame, origin, query, menu_root)
+            else:
+                found = (
+                    visual.read(frame, origin, query, menu_root=True)
+                    if menu_root
+                    else visual.read(frame, origin, query)
+                )
         if (
             not found
             and info.app == "simpress"
@@ -6631,8 +6636,17 @@ class ControlProvider(Provider):
         # same transition twice, never retry the click itself.
         previous = None
         try:
-            for delay in (0.18, 0.22, 0.25, 0.35):
-                time.sleep(delay)
+            # Count capture and OCR toward the sampling interval. Still use
+            # two independent reads and preserve the full slow-window budget.
+            fast = bool(destination and not ident.settings_navigation)
+            delays = (
+                (0.08, 0.22, 0.25, 0.35, 0.35) if fast else (0.18, 0.22, 0.25, 0.35)
+            )
+            started = time.monotonic()
+            for delay in delays:
+                elapsed = time.monotonic() - started if fast else 0
+                time.sleep(max(0, delay - elapsed))
+                started = time.monotonic()
                 if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
                     self.win.pid(hwnd),
                     self.win.class_name(hwnd),
