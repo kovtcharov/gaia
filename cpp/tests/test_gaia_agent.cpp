@@ -1239,6 +1239,17 @@ TEST(GaiaAgentTest, AFailedTurnListsTheFilesItChangedAndTheCommandsItRan) {
     EXPECT_EQ(capped.find("still in place"), std::string::npos) << "no file was changed: " << capped;
 }
 
+TEST(GaiaAgentTest, TestClaimCheckKeepsExplicitAndShorthandFormsAfterLongProse) {
+    std::string prose;
+    for (int i = 0; i < 300; ++i) prose += "A short note. ";
+    const std::string task = "Run the unit tests for this code.";
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(prose, {}, task));
+    for (const char* claim : {"SUBTESTS SUCCEEDED.", "The SUITE finished successfully.",
+                              "12 PASSED.", "Everything is GREEN."}) {
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(prose + claim, {}, task)) << claim;
+    }
+}
+
 TEST(GaiaAgentTest, ATestsPassClaimNeedsATestRunThatPassedAfterTheLastChange) {
     const std::string none = "no tests were run this turn";
     const std::string failed = "the tests run this turn didn't pass";

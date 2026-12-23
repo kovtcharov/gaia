@@ -6568,6 +6568,14 @@ bool scopeCovers(const RunScope& wide, const RunScope& narrow) {
 
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
     const std::string& answer, const std::vector<CallSeen>& calls, const std::string& request) {
+    // Every explicit form in passingTestClaim names a test or suite, and every
+    // shorthand form contains pass or green. Avoid running the sentence and
+    // failure regexes on unrelated prose. Keep substrings for "subtests", etc.
+    const std::string lower = detail::lowerAscii(answer);
+    if (lower.find("test") == std::string::npos && lower.find("suite") == std::string::npos &&
+        lower.find("pass") == std::string::npos && lower.find("green") == std::string::npos) {
+        return std::nullopt;
+    }
     const std::string claim = passingTestClaim(answer, hasTestOrCodeContext(answer, calls, request));
     if (claim.empty()) return std::nullopt;
     struct Run {
