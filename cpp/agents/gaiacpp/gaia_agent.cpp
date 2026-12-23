@@ -7632,6 +7632,12 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     if (error == "I couldn't verify the visible rows. Zoom in on one complete table and try again." ||
         error == "I couldn't verify every row. Zoom in on the table." ||
         error == "I couldn't verify every row. Zoom in on one table." ||
+        error == "I couldn't verify the grid. Show the column letters and complete row." ||
+        error == "I couldn't verify a unique ID in the visible first column." ||
+        error == "I found the row, but couldn't read the cell reliably. Zoom in on the table." ||
+        error == "The two cell readings disagree. Zoom in on the table." ||
+        error == "Specify one column and one visible record ID." ||
+        error == "Text crosses a grid line. Zoom in on the row." ||
         error == "Too much text to verify a ranking. Zoom in on one table.")
         return error.get<std::string>();
     // A real takeover or OS prompt takes precedence over app-specific diagnostics.

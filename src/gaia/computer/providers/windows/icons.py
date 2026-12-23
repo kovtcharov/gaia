@@ -1548,6 +1548,11 @@ def _sidebar_scope(question):
 def describe(image, question, *, screen=False):
     """Ask the local reader for one observation, never a target or an action."""
     if not screen:
+        from . import visual_grid
+
+        cell = visual_grid.read(image, question)
+        if cell:
+            return cell
         ranking = _compare_visible_rows(image, question)
         if ranking:
             return ranking
