@@ -265,7 +265,7 @@ const desktopApps = new Map(Object.entries({
 }));
 
 // A visual path contains user and planner text. Only render the known
-// application name and the number of steps, never the raw menu captions.
+// application name. A submenu may already be open so the planned count can change.
 function menuProgress(args: Record<string, unknown>) {
     if (args.operation !== 'navigate' || typeof args.query !== 'string') return;
     const steps = args.query.split(' > ');
@@ -273,7 +273,7 @@ function menuProgress(args: Record<string, unknown>) {
         !steps.slice(1).every(step => /^[a-z0-9][a-z0-9 &-]{0,47}$/i.test(step))) return;
     const root = /^(.+?) (?:(?:add|insert)(?: [a-z][a-z0-9-]{0,23})?|edit|view|file|tools|format|select|window|help)$/i.exec(steps[0]);
     const app = root && knownApp(root[1]);
-    if (app) return { app, count: steps.length };
+    if (app) return { app };
 }
 
 function knownApp(target: unknown) {

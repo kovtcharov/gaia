@@ -163,7 +163,7 @@ func desktopCall(args json.RawMessage) callInfo {
 		if route := argValue(args, "query"); desktopRoute.MatchString(route) {
 			info.Derived = "Check " + strings.ReplaceAll(route, " > ", " → ")
 		} else if desktopMenu.MatchString(route) {
-			info.Derived = fmt.Sprintf("Follow %d menu steps", 1+strings.Count(route, " > "))
+			info.Derived = "Choose a menu item"
 		}
 	case "find":
 		info.Category = "desktop-read"
