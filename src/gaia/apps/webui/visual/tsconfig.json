@@ -4,5 +4,5 @@
     "lib": ["ES2020", "ES2022.Array", "DOM"],
     "types": ["node"]
   },
-  "include": ["./*.ts"]
+  "include": ["./*.ts", "../src/types/agent.ts"]
 }
