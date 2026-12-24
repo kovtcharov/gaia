@@ -37,6 +37,19 @@ describe('Browser activity', () => {
         expect(toolRowText(region)).toBe('Edited field: Region');
     });
 
+    it('shows the observed fields in a completed group and keeps partial edits out', () => {
+        const batch = tool(5, 'browser_batch', { narration: 'Editing fields: Subject, Region, Queue' });
+        expect(toolRowText({ ...batch, active: true })).toBe('Editing Subject, Region, Queue');
+        expect(toolRowText(batch)).toBe('Edited Subject, Region, Queue');
+        expect(stepsSummary([page, batch, apply])).toBe('Edited Subject, Region, Queue · Clicked Apply filters');
+        expect(stepsSummary([page, batch, region, apply])).not.toContain('Clicked Apply filters');
+        expect(stepsSummary([page, { ...batch, success: false }, apply])).not.toContain('Clicked Apply filters');
+        expect(toolRowText({ ...batch, success: false })).not.toContain('Edited');
+        expect(toolRowText({ ...batch, narration: 'Running actions in the browser: private' })).not.toContain('private');
+        expect(toolRowText({ ...batch, narration: 'Editing fields: Region, Region' })).not.toContain('Edited');
+        expect(toolRowText({ ...batch, narration: 'Editing fields: A, B, C, D' })).not.toContain('Edited');
+    });
+
     it('keeps retries, repeated actions and unfinished forms out of the completed summary', () => {
         const retry = { ...region, success: false, result: 'The page changed before the action ran.' };
         expect(toolRowText(retry)).toBe(retry.result);

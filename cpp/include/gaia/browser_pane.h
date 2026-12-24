@@ -180,7 +180,7 @@ private:
 
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
     std::string requireSessionId() const;
-    enum class Observation { Read, Click, Edit };
+    enum class Observation { Read, Activate, Edit };
     json takeSnapshot(const std::string& cursorLabel = "", Observation cause = Observation::Read);
     std::string formatSnapshot(const json& merged) const;
     std::optional<RefMeta> lookupRefMetaLocked(const std::string& ref) const;

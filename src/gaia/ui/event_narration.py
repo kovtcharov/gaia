@@ -570,7 +570,7 @@ def derive_narration(
 
     # An internal ref, workspace path or typed value is never a step title.
     # Only a separate, observed name can supply detail, including on old calls.
-    if name in ("browser_click", "browser_type", "browser_snapshot"):
+    if name in ("browser_click", "browser_type", "browser_snapshot", "browser_batch"):
         title = _NARRATION_OVERRIDES[name]
         if (
             name != "browser_snapshot"
@@ -580,6 +580,12 @@ def derive_narration(
             and not _HIDDEN_CHARS.search(control_label)
             and not re.search(r"[<>\r\n]", control_label)
         ):
+            if name == "browser_batch":
+                # Only a complete list of observed field labels is useful.
+                labels = _collapse(control_label)
+                if len(labels) > 56:
+                    return title
+                return f"Editing fields: {labels}"
             return f"{title}: {_clip(_collapse(control_label), 56)}"
         return title
 

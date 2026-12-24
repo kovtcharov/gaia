@@ -12,6 +12,8 @@ app.whenReady().then(async () => {
   const source = fs.readFileSync(path.join(__dirname, "../../../cpp/src/browser_pane.cpp"), "utf8");
   const match = /kSnapshotJs = R"JS\(([\s\S]+?)\)JS";/.exec(source);
   assert.ok(match, "the native browser snapshot script is available");
+  // Join adjacent C++ raw literals, just as the native compiler does.
+  const snapshotJs = match[1].replace(/\)JS"\s+R"JS\(/g, "");
   const win = new BrowserWindow({ show: false, width: 820, height: 600 });
   const run = script => win.webContents.executeJavaScript(script);
   const findScript = /kFindJs = R"JS\(([\s\S]+?)\)JS";/.exec(source);
@@ -30,6 +32,11 @@ app.whenReady().then(async () => {
     <table><tr><td>45</td><td>Gray fox</td></tr><tr><td>14</td><td>Blue jay</td></tr></table>
     <textarea>Original notes</textarea>
     <input aria-label="Query" type="text" value="Original query">
+    <input aria-label="Empty search" type="search">
+    <input aria-label="Blank" type="text">
+    <input aria-label="Locked" type="text" readonly>
+    <input aria-label="Spaces" type="text" value=" ">
+    <input aria-label="Private" autocomplete="current-password" type="text">
     <input type="password" value="NEVER SHOW">
     <input type="password" role="textbox" value="NEVER SHOW" aria-label="Log in">
     <input type="text" autocomplete="current-password" value="NEVER SHOW">
@@ -42,7 +49,7 @@ app.whenReady().then(async () => {
     topic.selectedIndex = 149;
     document.getElementById('long').textContent = 'Long text '.repeat(800);
     true;`);
-  const snapshot = gen => run(`(${match[1]})({ attr: "data-test-ref", gen: ${gen}, maxNameChars: 120, maxElements: 120, maxTextChars: 4000 })`);
+  const snapshot = gen => run(`(${snapshotJs})({ attr: "data-test-ref", gen: ${gen}, maxNameChars: 120, maxElements: 120, maxTextChars: 4000 })`);
   const page = await snapshot(1);
   const [region, topic, languages] = page.elements.filter(el => el.role === "select");
   assert.equal(region.name, "Region");
@@ -55,7 +62,8 @@ app.whenReady().then(async () => {
   assert.ok(page.text_truncated && page.text.length <= 4000);
   assert.match(page.text, /45 \| Gray fox\n14 \| Blue jay/);
   assert.doesNotMatch(JSON.stringify(page), /NOT VISIBLE|NEVER SHOW/);
-  assert.equal(page.elements.filter(el => el.role === "password").length, 3);
+  assert.equal(page.elements.filter(el => el.role === "password").length, 4);
+  assert.deepEqual(page.elements.filter(el => el.empty).map(el => el.name), ["Empty search", "Blank"]);
   assert.ok(page.elements.filter(el => el.role === "password").every(el => !el.namedControl));
   assert.equal(page.elements.find(el => el.name === "Original notes").namedControl, undefined);
   assert.equal(page.elements.find(el => el.name === "Query").namedControl, true);
@@ -300,7 +308,7 @@ app.whenReady().then(async () => {
   const readForm = async (gen, editing = true) => {
     const args = { attr: "data-test-ref", gen, maxNameChars: 120, maxElements: 120, maxTextChars: 4000,
       formObservation: editing ? "edit" : "read" };
-    const code = `(${match[1]})(${JSON.stringify(args)}, globalThis.formState ??= {})`;
+    const code = `(${snapshotJs})(${JSON.stringify(args)}, globalThis.formState ??= {})`;
     const result = await win.webContents.executeJavaScriptInIsolatedWorld(258, [{ code }], false);
     return result.elements.map(el => el.ref);
   };
@@ -364,6 +372,53 @@ app.whenReady().then(async () => {
   const dupes = await readForm(40);
   await run("for (const o of document.querySelector('dialog select').options) o.hidden = !o.hidden; true");
   assert.notEqual((await readForm(41))[0], dupes[0], "a different duplicate is now visible");
+  // A click, dropdown change or synthetic submit must not make an old count
+  // look fresh. A real submit can expose a misleading substring match.
+  await run(`document.body.innerHTML = '<form><label>Search<input id="q" value="art"></label>' +
+    '<label>Team<select><option>All</option><option>East</option></select></label>' +
+    '<button>Apply</button></form><div role="status">16 results</div>' +
+    '<table><tr><td>8</td><td>Carton</td></tr></table>';
+    document.querySelector('form').onsubmit = event => event.preventDefault(); true;`);
+  const readStatus = async gen => {
+    const args = { attr: "data-test-ref", gen, maxNameChars: 120, maxElements: 120, maxTextChars: 4000,
+      formObservation: "read" };
+    const code = `(${snapshotJs})(${JSON.stringify(args)}, globalThis.formState ??= {})`;
+    return win.webContents.executeJavaScriptInIsolatedWorld(258, [{ code }], false);
+  };
+  assert.equal((await readStatus(42)).refreshed, false);
+  await run("document.querySelector('select').selectedIndex=1; document.querySelector('[role=status]').textContent='15 results'; true");
+  assert.equal((await readStatus(43)).refreshed, false, "unrelated update");
+  await run("document.querySelector('form').requestSubmit(); true");
+  assert.equal((await readStatus(44)).refreshed, false, "status unchanged");
+  await run("document.querySelector('form').dispatchEvent(new Event('submit', {bubbles:true})); " +
+    "document.querySelector('[role=status]').textContent='2 results'; true");
+  assert.equal((await readStatus(45)).refreshed, false, "scripted event");
+  await run("document.querySelector('form').requestSubmit(); document.querySelector('[role=status]').textContent='1 result'; true");
+  const applied = await readStatus(46);
+  assert.equal(applied.refreshed, true);
+  assert.equal(applied.elements.find(el => el.role === 'textbox').within, 'Carton');
+  assert.equal((await readStatus(47)).refreshed, false, "submit consumed");
+  await run("document.querySelector('#q').value='Carton'; document.querySelector('form').requestSubmit(); " +
+    "document.querySelector('[role=status]').textContent='3 results'; true");
+  const exact = await readStatus(48);
+  assert.equal(exact.refreshed, true);
+  assert.ok(!exact.elements.some(el => el.within), "a whole word");
+  await run("document.querySelector('form').requestSubmit(); document.querySelector('[role=status]').textContent='4 results'; true");
+  assert.equal((await readStatus(50)).refreshed, false, "intervening observation");
+  await run(`document.body.insertAdjacentHTML('beforeend',
+    '<form id="news"><input type="email"><button>Join</button></form><div role="alert">Ready</div>');
+    document.querySelector('#news').onsubmit = e => e.preventDefault(); true;`);
+  await readStatus(51);
+  await run("document.querySelector('form').requestSubmit(); document.querySelector('[role=alert]').textContent='Filters saved'; true");
+  assert.equal((await readStatus(52)).refreshed, false, "another live region changed");
+  await run("document.querySelector('[role=alert]').remove(); true");
+  await readStatus(53);
+  await run("document.querySelector('#news').requestSubmit(); document.querySelector('[role=status]').textContent='5 results'; true");
+  assert.equal((await readStatus(54)).refreshed, false, "unrelated form submission");
+  await run("document.querySelector('form').requestSubmit(); document.querySelector('[role=status]').textContent='5 results · Updated'; true");
+  assert.equal((await readStatus(55)).refreshed, false, "unchanged count within one live region");
+  await run("document.querySelector('form').requestSubmit(); document.querySelector('[role=status]').textContent='0 results'; true");
+  assert.equal((await readStatus(56)).refreshed, true, "new zero count");
   win.destroy();
   console.log("FIXTURE state verified");
   app.quit();

@@ -382,6 +382,7 @@ TEST(BrowserPanePhase1Test, CompactsEarlierSnapshotsKeepingLatestInFull) {
 
 TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAndBatch) {
     const std::string token = "phase1-token-456";
+    std::atomic<bool> refreshed{false}, collision{false};
     std::mutex reqMu;
     std::vector<std::pair<std::string, gaia::json>> calls;
 
@@ -420,7 +421,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     registerOp("act", [](const gaia::json&) -> gaia::json {
         return {{"ok", true}, {"url", "https://example.com/feed"}};
     });
-    registerOp("evaluate", [](const gaia::json& b) -> gaia::json {
+    registerOp("evaluate", [&refreshed, &collision](const gaia::json& b) -> gaia::json {
         if (b.value("frames", "") == "main") {
             return {{"tabId", "tab-1"}, {"url", "https://example.com/feed"},
                     {"userInteracted", b.at("args").at(0) == "Interrupted"},
@@ -445,11 +446,14 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                              {{"ref", "g1e6"}, {"role", "button"}, {"name", "Upvote"}},  // 4th identical -> trimmed
                              {{"ref", "g1e9"}, {"role", "link"}, {"name", "Checking on the guys I told to buy bitcoin at $125k"}, {"href", "https://example.com/post/buy-btc"}},
                              {{"ref", "g1e7"}, {"role", "button"}, {"name", "Delete account"}},
-                             {{"ref", "g1e8"}, {"role", "textbox"}, {"name", "Search"}},
+                             {{"ref", "g1e8"}, {"role", "textbox"}, {"name", "Search"}, {"empty", true},
+                              {"within", collision ? "Carton" : ""}},
                              {{"ref", b.at("args").value("formObservation", "") == "edit" ? "g2e10" : "g1e10"},
                               {"role", "select"}, {"name", "Region"}, {"strictField", true}},
                          })},
                          {"truncated", false},
+                         {"statusText", "0 results"},
+                         {"refreshed", refreshed.load()},
                          {"text", "Shadow DOM post summary"},
                          {"text_truncated", false},
                      }}}
@@ -502,11 +506,18 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_NE(snap.find("[g1e3] button \"Upvote\""), std::string::npos);
     EXPECT_NE(snap.find("[g1e5] button \"Upvote\""), std::string::npos);
     EXPECT_EQ(snap.find("[g1e6]"), std::string::npos);
+    EXPECT_NE(snap.find("textbox \"Search\" (empty)"), std::string::npos);
+    const auto firstHint = openRes.value("next_step", "");
+    EXPECT_NE(firstHint.find("browser_batch"), std::string::npos);
+    EXPECT_NE(firstHint.find("No click or Enter"), std::string::npos);
+    EXPECT_NE(firstHint.find("dependent fields individually"), std::string::npos);
 
     // Non-destructive click & type auto-approved by unified browser_site grant (confirmCalls stays 1).
     auto clickRes = reg.executeTool("browser_click", {{"ref", "g1e1"}});
     EXPECT_EQ(clickRes.value("status", ""), "ok");
     EXPECT_EQ(confirmCalls, 1);
+
+    EXPECT_FALSE(clickRes.contains("next_step"));  // same status, no confirmed submission
 
     // Navigation link whose headline contains "buy" must NOT trigger destructive-button confirmation!
     EXPECT_FALSE(session->isDestructiveRef("g1e9"));
@@ -517,6 +528,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     auto typeRes = reg.executeTool("browser_type", {{"ref", "g1e8"}, {"text", "AMD"}});
     EXPECT_EQ(typeRes.value("status", ""), "ok");
     const auto review = typeRes.value("next_step", "");
+    EXPECT_NE(review.find("text field is still empty"), std::string::npos);
     EXPECT_NE(review.find("requested search words"), std::string::npos);
     EXPECT_NE(review.find("Submit once only if requested"), std::string::npos);
     EXPECT_EQ(confirmCalls, 1);
@@ -549,14 +561,31 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_TRUE(stale.value("page_changed", false));
     EXPECT_EQ(fillCount(), 1u);
 
+    refreshed = true;
     auto enterRes = reg.executeTool("browser_type", {{"ref", "g1e8"}, {"text", "AMD"}, {"press_enter", true}});
     EXPECT_EQ(enterRes.value("status", ""), "ok");
+    const auto resultHint = enterRes.value("next_step", "");
+    EXPECT_NE(resultHint.find("including zero"), std::string::npos);
+    EXPECT_EQ(resultHint.find("unrelated words"), std::string::npos);
+    EXPECT_NE(resultHint.find("stale"), std::string::npos);
+    EXPECT_NE(resultHint.find("Never resubmit"), std::string::npos);
+    EXPECT_EQ(resultHint.find("browser_batch"), std::string::npos);
     {
         std::lock_guard<std::mutex> lock(reqMu);
         ASSERT_FALSE(calls.empty());
         ASSERT_EQ(calls.back().first, "evaluate");
         EXPECT_EQ(calls.back().second.at("args").value("formObservation", ""), "read");
     }
+
+    const auto pick = reg.executeTool("browser_type", {{"ref", "g1e10"}, {"text", "North"}, {"press_enter", true}});
+    EXPECT_EQ(pick.value("next_step", ""), review);
+    collision = true;
+    auto ambiguous = reg.executeTool("browser_type", {{"ref", "g1e8"}, {"text", "art"}, {"press_enter", true}});
+    EXPECT_NE(ambiguous.value("next_step", "").find("unrelated words"), std::string::npos);
+    EXPECT_EQ(ambiguous.value("next_step", "").find("Carton"), std::string::npos);
+    EXPECT_NE(ambiguous.value("snapshot", "").find("Carton"), std::string::npos);
+    collision = false;
+    refreshed = false;
 
     // 2. Destructive-click confirmation guard: even with standing browser_site grant, "Delete account" asks fresh!
     const gaia::ToolInfo* clickTool = reg.findTool("browser_click");
@@ -3074,6 +3103,8 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
             {"dialogTextComplete", n == 2 || n == 5},
             {"statusText", n <= 2 ? "" : "0 results"},
             {"elements", gaia::json::array({
+                {{"ref", "g" + std::to_string(n) + "e2"}, {"role", "searchbox"}, {"name", "Lookup"}},
+                {{"ref", "g" + std::to_string(n) + "e3"}, {"role", "select"}, {"name", "Zone"}, {"disabled", n == 4}},
                 {{"ref", "g" + std::to_string(n) + "e1"}, {"role", "link"}, {"name", "Story"},
                  {"href", "https://example.com/story/1"}},
             })},
