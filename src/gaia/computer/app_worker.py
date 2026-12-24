@@ -11,6 +11,7 @@ import time
 from contextlib import nullcontext
 from datetime import date, timedelta
 
+from gaia.computer.engine import DirectAppAction
 from gaia.computer.errors import (
     Cancelled,
     ComputerError,
@@ -24,6 +25,7 @@ from gaia.computer.gate import TIER_CLICK, TIER_FULL, TIER_VIEW, Gate, PersonApp
 from gaia.computer.model import Level
 from gaia.computer.providers import simulated
 
+_GESTURES = {"drag", "reorder", "scroll"}
 _ACTIONS = {
     "press",
     "toggle",
@@ -631,6 +633,8 @@ class AppSession:
                 "error": "The app is waiting for Document Recovery.",
             }
         except NotConfirmed:
+            if request.get("operation") in _GESTURES:
+                self.pending_gesture = True
             # The operation was delivered. A fresh lookup must not make it
             # retryable in the same turn or expose typed values in the error.
             self.listed.clear()
@@ -2275,7 +2279,7 @@ class AppSession:
                     "If image lookup failed, report that without clicking."
                 )
             raw = previous[3]
-            if self.pc.app_for(raw) != owner:
+            if not owner:
                 raise Refused("The control belongs to a different app. Find it again.")
             args = {}
             if op == "select" and request.get("value"):
@@ -2311,10 +2315,6 @@ class AppSession:
                 if not isinstance(value, str) or not value or len(value) > 4096:
                     raise Refused("Type needs 1 to 4096 characters.")
                 args["value"] = value
-            if self.pc.needs_person("act", {"address": raw, "action": op, **args}):
-                raise Refused(
-                    "This control requires separate confirmation. The direct app tool cannot perform this action yet."
-                )
             if (
                 owner == "managedchrome"
                 and op == "click"
@@ -2330,14 +2330,14 @@ class AppSession:
                 # A second press could invert a successful change. Expire every
                 # alias for this control even when confirmation times out.
                 self.listed = {k: v for k, v in self.listed.items() if v[3] != raw}
-            if op in {"drag", "reorder", "scroll"}:
+            if op in _GESTURES:
                 if op == "reorder":
                     self.listed = {
                         k: v for k, v in self.listed.items() if v[1] != owner
                     }
                 if self.pending_gesture:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")
-                self.pending_gesture = True
+            direct = DirectAppAction(owner)
             expected_label = request.get("_expected_label")
             number = request.get("_number_target")
             if number is not None:
@@ -2433,11 +2433,16 @@ class AppSession:
                         raw,
                         op,
                         args,
+                        direct_app=direct,
                         expected_toggle=(
                             previous[4] if op == "toggle" or toggle_click else None
                         ),
                     )
             finally:
+                # Once dispatched, a failed gesture might already have moved
+                # the page. A failed lookup or permission check sent no input.
+                if op in _GESTURES and direct.dispatched:
+                    self.pending_gesture = True
                 if number is not None:
                     provider.number_target = None
                 if observe_label:
@@ -2449,7 +2454,7 @@ class AppSession:
                     provider.direct_menu_item = None
                     provider.require_submenu = False
                     provider.menu_selection = False
-            if op in {"drag", "reorder", "scroll"}:
+            if op in _GESTURES:
                 if result.get("confirmed") is not True:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")
                 self.pending_gesture = False

@@ -14,6 +14,7 @@ from gaia.computer.engine import (
     NAMES_IN_A_MISS,
     STOP_SEARCHING,
     Computer,
+    DirectAppAction,
     same_value,
 )
 from gaia.computer.errors import (
@@ -34,6 +35,7 @@ from gaia.computer.model import (
     PropertySpec,
     Provider,
     Resource,
+    Risk,
     split_address,
 )
 from gaia.computer.providers.sim import sim_providers
@@ -651,6 +653,76 @@ def test_change_slower_than_the_window_is_not_confirmed():
 
 
 # -- act -----------------------------------------------------------------------
+
+
+class _DirectControl(FakeProvider):
+    """A provider with separate live reads and cheap identity checks."""
+
+    def __init__(self):
+        super().__init__(kind="control", level=Level.APPS)
+        self.reads = 0
+        self.owner = "editor"
+        self.risk = Risk.REVERSIBLE
+
+    def describe(self, address):
+        self.reads += 1
+        return super().describe(address)
+
+    def app_of(self, address):
+        return self.owner
+
+    def action_spec(self, address, name):
+        return ActionSpec(name, self.risk) if name == "poke" else None
+
+    def identity(self, address):
+        return "control-id"
+
+
+def test_direct_app_resolves_one_live_snapshot_per_action():
+    pc, provider = make(Level.APPS, grants=("editor",), providers=[_DirectControl()])
+    for count in (1, 2):
+        assert pc.act("control:x", "poke", direct_app=DirectAppAction("editor"))[
+            "confirmed"
+        ]
+        assert provider.reads == count
+    assert len(provider.calls) == 2
+
+
+@pytest.mark.parametrize("expected", ["", "other", "Editor"])
+def test_direct_app_rejects_a_different_or_missing_binding(expected):
+    pc, provider = make(
+        Level.APPS, grants=("editor", "other"), providers=[_DirectControl()]
+    )
+    with pytest.raises(Refused, match="different app"):
+        pc.act("control:x", "poke", direct_app=DirectAppAction(expected))
+    assert not provider.calls
+
+
+def test_direct_app_rechecks_the_owner_under_the_change_lock(monkeypatch):
+    pc, provider = make(
+        Level.APPS, grants=("editor", "other"), providers=[_DirectControl()]
+    )
+    spend = pc._spend_approval
+
+    def switch(*args, **kwargs):
+        spend(*args, **kwargs)
+        provider.owner = "other"
+
+    monkeypatch.setattr(pc, "_spend_approval", switch)
+    with pytest.raises(Refused, match="different app"):
+        pc.act("control:x", "poke", direct_app=DirectAppAction("editor"))
+    assert not provider.calls
+
+
+@pytest.mark.parametrize("risk", [Risk.UNRESTORABLE, Risk.CONSEQUENTIAL, Risk.ADMIN])
+def test_direct_app_refuses_person_only_calls_without_spending_an_approval(risk):
+    pc, provider = make(Level.APPS, grants=("editor",), providers=[_DirectControl()])
+    provider.risk = risk
+    pc.approve_once("act", {"address": "control:x", "action": "poke"})
+    with pytest.raises(Refused, match="separate confirmation"):
+        pc.act("control:x", "poke", direct_app=DirectAppAction("editor"))
+    assert not provider.calls
+    assert pc.act("control:x", "poke")["confirmed"]
 
 
 def test_act_confirms_and_journals():
