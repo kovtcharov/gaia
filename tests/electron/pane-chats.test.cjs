@@ -98,6 +98,19 @@ describe("each chat shows its own tabs", () => {
     expect(host.tabs.get(host.state().activeTabId).view.visible).toBe(true);
   });
 
+  test("releasing the old tab never publishes the new chat with the old pane visibility", () => {
+    const { host } = makeHost();
+    host.setView("chat-a", true);
+    const tab = host.tabs.get(host.activeTabId);
+    tab.state.agentActing = true;
+    const sent = [];
+    jest.spyOn(host, "publish").mockImplementation(() => sent.push(host.state()));
+    host.setView("chat-b", false);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ chat: "chat-b", visible: false });
+    expect(tab.state.agentActing).toBe(false);
+  });
+
   test("a chat that never opened the pane has no tabs, and showing it closed makes none", () => {
     const { host } = makeHost();
     host.setView("chat-a", true);

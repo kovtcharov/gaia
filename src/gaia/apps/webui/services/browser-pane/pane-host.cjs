@@ -142,11 +142,15 @@ function hideCursor(tab, immediate = false) {
   if (cursor) void cursor.hide({ immediate });
 }
 
-function disposeCursor(tab) {
+function clearActivity(tab) {
   clearTimeout(tab.busyTimer);
   clearTimeout(tab.actTimer);
   tab.state.agentBusy = false;
   tab.state.agentActing = false;
+}
+
+function disposeCursor(tab) {
+  clearActivity(tab);
   const cursor = tab.cursor ?? tab.cdp?.pointer;
   if (cursor) void cursor.dispose();
   tab.cursor = null;
@@ -2099,13 +2103,23 @@ class PaneHost {
   /** Dismiss the boxes this chat's agent opened and left, in its tabs still shared with it. */
   releaseDialogs(sessionId) {
     let dismissed = 0;
+    let changed = false;
     for (const tab of this.chatTabs(sessionId)) {
+      // The linger timers bridge the model's pauses between steps. A
+      // completed turn releases the strip together with the pointer.
+      if (!tab.busy && (tab.state.agentBusy || tab.state.agentActing)) {
+        clearActivity(tab);
+        this.setAwake(tab, false);
+        changed = true;
+      }
       hideCursor(tab);
       const d = tab.state.dialog;
       if (!d || d.openedBy !== "agent" || tab.state.control !== "shared") continue;
       this.answerDialog(tab, false, null);
       dismissed += 1;
     }
+    // setView releases the previous chat before publishing the new view.
+    if (changed && sessionId === this.shown) this.publish();
     return { dismissed };
   }
 
