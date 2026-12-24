@@ -174,7 +174,8 @@ private:
 
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
     std::string requireSessionId() const;
-    json takeSnapshot(const std::string& cursorLabel = "");
+    enum class Observation { Read, Click, Edit };
+    json takeSnapshot(const std::string& cursorLabel = "", Observation cause = Observation::Read);
     std::string formatSnapshot(const json& merged) const;
     std::optional<RefMeta> lookupRefMetaLocked(const std::string& ref) const;
     std::string findMatchingRefLocked(const RefMeta& target, bool wasDestructive, bool forTyping) const;

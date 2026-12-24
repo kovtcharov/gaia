@@ -2966,7 +2966,8 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
         gaia::json val = {
             {"url", "https://example.com/feed"},
             {"title", "Feed"},
-            {"modal", n <= 2},
+            {"modal", n <= 2 || n == 5},
+            {"dialogTextComplete", n == 2 || n == 5},
             {"statusText", n <= 2 ? "" : "0 results"},
             {"elements", gaia::json::array({
                 {{"ref", "g" + std::to_string(n) + "e1"}, {"role", "link"}, {"name", "Story"},
@@ -3024,6 +3025,11 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
     EXPECT_NE(check.find("matches the requested filters"), std::string::npos);
     EXPECT_NE(check.find("do not claim success"), std::string::npos);
     EXPECT_FALSE(session->snapshot().contains("next_step"));
+    const auto complete = session->snapshot();
+    const auto textHint = complete.value("next_step", "");
+    EXPECT_NE(textHint.find("active dialog text"), std::string::npos);
+    EXPECT_NE(textHint.find("requested work is complete"), std::string::npos);
+    EXPECT_EQ(complete.value("snapshot", "").find("[UNTRUSTED PAGE CONTENT_"), 0u);
 
     std::error_code ec;
     fs::remove(discFile, ec);

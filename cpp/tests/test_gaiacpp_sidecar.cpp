@@ -8190,6 +8190,50 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     EXPECT_EQ(pane.acts, 0);
 }
 
+TEST_F(GaiacppBrowserCards, CurrentPageChecksTheEditedDialogBeforeReportingItsResult) {
+    auto form = [](const std::string& prefix, const std::string& value) {
+        return json{{"url", FakePane::kPage}, {"title", "Gate"}, {"modal", true}, {"text", "Options"},
+                    {"elements", json::array({
+                        {{"ref", prefix + "e1"}, {"role", "select"}, {"name", "Queue"},
+                         {"value", value}, {"options", "All, Returns"}},
+                        pageElement(prefix + "e2", "button", "Apply"),
+                    })}};
+    };
+    const json result = {{"url", FakePane::kPage}, {"title", "Gate"}, {"statusText", "0 matches"},
+                         {"elements", json::array()}, {"text", "No items"}};
+    FakePane pane(root_ / "home", {form("g1", "All"), form("g2", "Returns"), result});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    mock().pushResponse(nativeToolReply("browser_snapshot", json::object()));
+    mock().pushResponse(nativeToolReply("browser_type", {{"ref", "g1e1"}, {"text", "Returns"}}));
+    mock().pushResponse(nativeToolReply("browser_click", {{"ref", "g2e2"}}));
+    mock().pushResponse(answerReply("The Returns queue has no matches."));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "check-edit"},
+                       {"model", "accounts/fireworks/models/deepseek-v4p1-flash-1214"}};
+    Turn run(port_, queryBody("check-edit", "In the Gate tab, show Returns and tell me how many match.", opts));
+    auto card = nextCard(run);
+    ASSERT_TRUE(card) << run.describe();
+    ASSERT_EQ(card->value("action", ""), "browser_snapshot");
+    ASSERT_TRUE(decideFor("check-edit", "always", card->at("confirm_id").get<std::string>()));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    EXPECT_EQ(pane.acts, 2);
+    const auto requests = modelRequests();
+    ASSERT_GE(requests.size(), 4u);
+    std::vector<json> views;
+    for (const auto& msg : requests.back().at("messages")) {
+        if (msg.value("role", "") == "tool")
+            views.push_back(json::parse(msg.at("content").get<std::string>()));
+    }
+    ASSERT_EQ(views.size(), 3u);
+    EXPECT_NE(views[0].value("next_step", "").find("already open"), std::string::npos);
+    EXPECT_NE(views[1].value("next_step", "").find("current field values"), std::string::npos);
+    EXPECT_NE(views[1].value("snapshot", "").find("value=\"Returns\""), std::string::npos);
+    EXPECT_NE(views[2].value("snapshot", "").find("Page status: 0 matches"), std::string::npos);
+    EXPECT_EQ(views[2].dump().find("Returns"), std::string::npos);
+    EXPECT_NE(views[2].value("next_step", "").find("preceding field values"), std::string::npos);
+    EXPECT_NE(views[2].value("next_step", "").find("Never clear or broaden"), std::string::npos);
+    EXPECT_NE(views[2].value("next_step", "").find("do not claim success"), std::string::npos);
+}
+
 TEST_F(GaiacppBrowserCards, CurrentPageKeepsControlsAndChangedTextAcrossAFieldEdit) {
     const std::string body = "Rows before review " + std::string(300, 'x');
     auto page = [&](int generation, const std::string& value, const std::string& text) {

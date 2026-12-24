@@ -14,6 +14,9 @@ app.whenReady().then(async () => {
   assert.ok(match, "the native browser snapshot script is available");
   const win = new BrowserWindow({ show: false, width: 820, height: 600 });
   const run = script => win.webContents.executeJavaScript(script);
+  const findScript = /kFindJs = R"JS\(([\s\S]+?)\)JS";/.exec(source);
+  assert.ok(findScript, "the native page search script is available");
+  const find = term => run(`(${findScript[1]})([${JSON.stringify(term)}, 60])`);
   await win.loadURL("about:blank");
   await run(`document.body.innerHTML = \`
     <label>Region<select id="region"><option>Any</option>
@@ -56,6 +59,12 @@ app.whenReady().then(async () => {
   await run('document.getElementById("region").selectedIndex = 0; document.querySelector("dialog").showModal()');
   const detail = await snapshot(2);
   assert.equal(detail.modal, true);
+  assert.equal(detail.dialogTextComplete, true);
+  assert.equal((await find("Forest")).matches.length, 1);
+  assert.equal((await find("Long text")).matches.length, 0);
+  await run('document.querySelector("dialog").appendChild(document.createElement("input")); true');
+  assert.equal((await snapshot(2)).dialogTextComplete, false);
+  await run('document.querySelector("dialog input").remove(); true');
   assert.equal(detail.statusText, "");
   assert.deepEqual(detail.elements.map(el => el.name), ["Close"]);
   assert.match(detail.text, /Record 45\nHabitat\nForest/);
@@ -78,6 +87,49 @@ app.whenReady().then(async () => {
   const longPage = await snapshot(5);
   assert.equal(longPage.elements.find(el => el.name === "Topic").value, "…");
   assert.ok(longPage.elements.reduce((n, el) => n + (el.options || "").length, 0) <= 1200);
+  await run(`const component = document.createElement("article");
+    document.body.append(component);
+    const shell = component.attachShadow({mode:"open"});
+    shell.innerHTML = '<dialog><p>Invoice 4501</p><button>Close</button></dialog>';
+    shell.querySelector("dialog").showModal();
+    true;`);
+  const nested = await snapshot(6);
+  assert.equal(nested.modal, true);
+  assert.deepEqual(nested.elements.map(el => el.name), ["Close"]);
+  assert.equal((await find("Invoice 4501")).matches.length, 1);
+  assert.equal((await find("32 results")).matches.length, 0);
+  await run('shell.querySelector("p").innerText = "Row ".repeat(3000); true');
+  assert.equal((await snapshot(7)).dialogTextComplete, false);
+  await run(`shell.querySelector("p").innerText = "Expired invoice";
+    const dialog = shell.querySelector("dialog");
+    dialog.close();
+    document.querySelector("#long").remove();
+    document.querySelectorAll("select").forEach(el => el.remove());
+    const info = document.createElement("aside");
+    info.innerHTML = "<style>/* Style text */</style>Visible label<span hidden>Hidden note</span>";
+    shell.append(info);
+    true;`);
+  assert.equal((await find("32 results")).matches.length, 1);
+  assert.equal((await find("Expired invoice")).matches.length, 0);
+  const closed = await snapshot(8);
+  assert.doesNotMatch(closed.text, /Expired invoice|Hidden note|Style text/);
+  assert.match(closed.text, /Visible label/);
+  assert.equal((await find("Hidden note")).matches.length, 0);
+  assert.equal((await find("Visible label")).matches.length, 1);
+  await run(`const nestedHost = document.createElement("section");
+    dialog.append(nestedHost);
+    const fields = nestedHost.attachShadow({mode:"open"});
+    dialog.showModal();
+    true;`);
+  for (const field of ["<div contenteditable>Title</div>",
+                       '<div contenteditable="plaintext-only">Title</div>', "<canvas></canvas>"]) {
+    await run("fields.innerHTML = " + JSON.stringify(field) + "; true");
+    assert.equal((await snapshot(9)).dialogTextComplete, false, field);
+  }
+  await run('fields.innerHTML = "<span>Read this</span>"; true');
+  const summary = await snapshot(10);
+  assert.equal(summary.dialogTextComplete, true);
+  assert.match(summary.text, /Read this/);
   win.destroy();
   console.log("FIXTURE state verified");
   app.quit();
