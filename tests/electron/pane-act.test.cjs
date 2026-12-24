@@ -240,6 +240,26 @@ describe("trusted input", () => {
     expect(wc.mainFrame.executeJavaScript.mock.calls.some(([code]) => code.includes("el.select()"))).toBe(true);
   });
 
+  test("a failed selection never sends text or a submit key", async () => {
+    const { host, wc, cdp } = makeHost();
+    wc.mainFrame.executeJavaScript.mockImplementation(code =>
+      Promise.resolve(code.includes("scrollIntoView") ? { ...POINT, tag: "input", type: "text" } : !code.includes("el.select()"))
+    );
+    const fill = host.agentAct("chat-1", null, { kind: "fill", text: "private", pressEnter: true }, TARGET, APP);
+    await expect(fill).rejects.toMatchObject({ code: "not_actionable" });
+    expect(inputSent(cdp).every(([name]) => name === "Input.dispatchMouseEvent")).toBe(true);
+  });
+
+  test("a key is not sent when a target refuses focus", async () => {
+    const { host, wc, cdp } = makeHost();
+    wc.mainFrame.executeJavaScript.mockImplementation(code =>
+      Promise.resolve(code.includes("scrollIntoView") ? POINT : false)
+    );
+    const key = host.agentAct("chat-1", null, { kind: "press", key: "Enter" }, TARGET, APP);
+    await expect(key).rejects.toMatchObject({ code: "not_actionable" });
+    expect(inputSent(cdp)).toEqual([]);
+  });
+
   test("a dropdown option is picked by its label, with no mouse events", async () => {
     const { host, wc, cdp } = makeHost();
     pageSays(wc, { ...POINT, tag: "select", type: "" });
@@ -523,9 +543,19 @@ describe("elements inside frames", () => {
     expect(inputSent(cdp)[0][1]).toMatchObject({ x: 120 + 7 + 100, y: 48 + 9 + 200 });
   });
 
+  test("no text reaches another frame that retained keyboard focus", async () => {
+    const { host, wc, cdp } = makeHost();
+    const { target } = frameChain(wc, { probe: { ...POINT, tag: "input", type: "text" } });
+    wc.focusedFrame = wc.mainFrame;
+    const fill = host.agentAct("chat-1", null, { kind: "fill", text: "Ada", pressEnter: true }, target, APP);
+    await expect(fill).rejects.toMatchObject({ code: "not_actionable" });
+    expect(inputSent(cdp).some(([name]) => name === "Input.insertText" || name === "Input.dispatchKeyEvent")).toBe(false);
+  });
+
   test("typing in a frame clicks into the field there, selects in that frame, and inserts the text", async () => {
     const { host, wc, cdp } = makeHost();
     const { leaf, target } = frameChain(wc, { probe: { ...POINT, tag: "input", type: "text" } });
+    wc.focusedFrame = leaf;
     await host.agentAct("chat-1", null, { kind: "fill", text: "Ada", pressEnter: false }, target, APP);
     expect(inputSent(cdp).map(([m, p]) => `${m}:${p.type || p.text}`)).toEqual([
       "Input.dispatchMouseEvent:mouseMoved",
@@ -1075,10 +1105,17 @@ describe("shadow DOM piercing", () => {
     const hit = await probe('[data-gaia-ref="g1e3"]');
     expect(hit).toEqual({ x: 200, y: 36, tag: "input", type: "search", isPassword: false, name: "", editable: false });
 
+    doc.activeElement = outerHost;
+    outerShadow.activeElement = innerHost;
+    innerShadow.activeElement = innerInput;
     const selectText = vm.runInNewContext(`(${SELECT_TEXT_JS})`, sandbox);
     expect(selectText('[data-gaia-ref="g1e3"]')).toBe(true);
-    expect(focused).toEqual(["input"]);
+    expect(focused).toEqual([]); // a click already focused the field
+    innerShadow.activeElement = null;
+    expect(selectText('[data-gaia-ref="g1e3"]')).toBe(false);
+    expect(focused).toEqual([]);
     expect(selected).toEqual(["input"]);
+    innerShadow.activeElement = innerInput;
 
     const focusFn = vm.runInNewContext(`(${FOCUS_JS})`, sandbox);
     expect(focusFn('[data-gaia-ref="g1e3"]')).toBe(true);

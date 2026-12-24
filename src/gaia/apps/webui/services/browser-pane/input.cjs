@@ -74,10 +74,47 @@ const CLOSEST_DEEP_JS = `const closestDeep = (el, sel) => {
     return null;
   };`;
 
+const PASSWORD_FIELD_JS = `const passwordField = el => {
+    if (el.tagName !== "INPUT") return false;
+    const type = (el.getAttribute("type") || "").toLowerCase();
+    const pwRe = /\\b(pass(word|code|phrase)|current-password|new-password)\\b/i;
+    const labelText = [...(el.labels || [])].map((l) => l.innerText || "").join(" ");
+    const hints = [
+      el.getAttribute("autocomplete") || "",
+      el.getAttribute("name") || "",
+      el.getAttribute("id") || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("placeholder") || "",
+      labelText,
+    ].join(" ");
+    return type === "password" || pwRe.test(hints);
+  };`;
+
+const OWNS_POINT_JS = `const elHref = el.tagName === "A" && el.href ? el.href : "";
+  const mine = (n) => {
+    if (n === el) return true;
+    // A link, button or other actionable descendant can take a click
+    // inside a label. Plain label text still activates its control.
+    const action = closestDeep(n, 'a[href],button,input,textarea,select,summary,[role=button],[role=link],[role=checkbox],[role=menuitem],[tabindex],[onclick],[contenteditable]');
+    const plainInside = parent => !action || action === parent || !parent.contains(action);
+    if (el.contains(n)) return plainInside(el);
+    for (const label of el.labels || []) {
+      if (label.contains(n)) return plainInside(label);
+    }
+    if (n.tagName === "SLOT" && typeof n.assignedElements === "function" &&
+        n.assignedElements({ flatten: true }).some((a) => a === el || a.contains(el))) return true;
+    if (elHref) {
+      const topLink = closestDeep(n, "a");
+      if (topLink && topLink.href && topLink.href === elHref) return true;
+    }
+    return false;
+  };`;
+
 // Runs in the target's frame. Waits two frames after scrolling (or 120 ms when
 // a hidden view does not paint) so the point is where the element settled.
 // The point is in that frame's viewport; toMainFrame moves it to the page's.
 const PROBE_JS = `async (sel) => {
+  ${PASSWORD_FIELD_JS}
   ${DEEP_QUERY_JS}
   ${DEEP_POINT_JS}
   ${CLOSEST_DEEP_JS}
@@ -91,18 +128,7 @@ const PROBE_JS = `async (sel) => {
   if (el.disabled || closestDeep(el, "fieldset[disabled]") || el.getAttribute("aria-disabled") === "true") return { fail: "disabled" };
   const x = r.left + r.width / 2;
   const y = r.top + r.height / 2;
-  const elHref = el.tagName === "A" && el.href ? el.href : "";
-  const mine = (n) => {
-    if (n === el || el.contains(n)) return true;
-    if ([...(el.labels || [])].some((l) => l.contains(n))) return true;
-    if (n.tagName === "SLOT" && typeof n.assignedElements === "function" &&
-        n.assignedElements({ flatten: true }).some((a) => a === el || a.contains(el))) return true;
-    if (elHref) {
-      const topLink = closestDeep(n, "a");
-      if (topLink && topLink.href && topLink.href === elHref) return true;
-    }
-    return false;
-  };
+  ${OWNS_POINT_JS}
   const vwMax = typeof window !== "undefined" && window.innerWidth ? window.innerWidth : 0;
   const vhMax = typeof window !== "undefined" && window.innerHeight ? window.innerHeight : 0;
   const rRight = typeof r.right === "number" ? r.right : r.left + r.width;
@@ -143,17 +169,7 @@ const PROBE_JS = `async (sel) => {
     if (mine(top)) {
       const tag = el.tagName.toLowerCase();
       const type = (el.getAttribute("type") || "").toLowerCase();
-      const pwRe = /\\b(pass(word|code|phrase)|current-password|new-password)\\b/i;
-      const labelText = [...(el.labels || [])].map((l) => l.innerText || "").join(" ");
-      const hints = [
-        el.getAttribute("autocomplete") || "",
-        el.getAttribute("name") || "",
-        el.getAttribute("id") || "",
-        el.getAttribute("aria-label") || "",
-        el.getAttribute("placeholder") || "",
-        labelText,
-      ].join(" ");
-      const isPassword = type === "password" || (tag === "input" && pwRe.test(hints));
+      const isPassword = passwordField(el);
       const name = (el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 80);
       return { x: px, y: py, tag, type, isPassword, name, editable: el.isContentEditable };
     }
@@ -165,14 +181,38 @@ const PROBE_JS = `async (sel) => {
 }`;
 
 // Selects the field's current text, so the typing that follows replaces it.
-const SELECT_TEXT_JS = `(sel) => {
+// Never take focus back after a real click. A handler may have redirected
+// the user to another control, even inside the same open shadow root.
+const ACTIVE_TARGET_JS = `const ownsFocus = el => {
+  let active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement)
+    active = active.shadowRoot.activeElement;
+  return !!el && el === active && !el.disabled;
+};`;
+
+const READY_FIELD_JS = `
   ${DEEP_QUERY_JS}
+  ${CLOSEST_DEEP_JS}
+  ${ACTIVE_TARGET_JS}
+  ${PASSWORD_FIELD_JS}
+  const ready = el => ownsFocus(el) && !el.readOnly && !passwordField(el) &&
+    !closestDeep(el, '[inert],fieldset[disabled],[aria-disabled="true"]') &&
+    (el.tagName === "TEXTAREA" || el.isContentEditable ||
+     (el.tagName === "INPUT" && !${JSON.stringify([...UNTYPED_INPUTS])}.includes(el.type)));
+`;
+
+const SELECT_TEXT_JS = `(sel) => {
+  ${READY_FIELD_JS}
   const el = deepQuery(sel);
-  if (!el) return false;
-  el.focus();
+  if (!ready(el)) return false;
   if (typeof el.select === "function") el.select();
   else { const range = document.createRange(); range.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(range); }
-  return true;
+  return ready(el);
+}`;
+
+const STILL_FOCUSED_JS = `(sel) => {
+  ${READY_FIELD_JS}
+  return ready(deepQuery(sel));
 }`;
 
 // A native popup is outside the page. Pick by visible label, preserving
@@ -228,7 +268,14 @@ const CHOOSE_OPTION_JS = `([sel, label, x, y]) => {
   return { chosen: opt.label };
 }`;
 
-const FOCUS_JS = `(sel) => { ${DEEP_QUERY_JS} const el = deepQuery(sel); if (!el) return false; el.focus(); return true; }`;
+const FOCUS_JS = `(sel) => {
+  ${DEEP_QUERY_JS}
+  ${ACTIVE_TARGET_JS}
+  const el = deepQuery(sel);
+  if (!el) return false;
+  el.focus();
+  return ownsFocus(el);
+}`;
 
 const VIEWPORT_CENTER_JS = `() => ({ x: Math.round((window.innerWidth || 0) / 2), y: Math.round((window.innerHeight || 0) / 2) })`;
 
@@ -288,7 +335,15 @@ const FRAME_BOX_JS = `([index, x, y]) => {
 }`;
 
 // Notes whether a press reached the frame: CDP answers a mouse event without error even when no page sees it.
-const ARM_PRESS_JS = `(key) => {
+const ARM_PRESS_JS = `([key, sel, x, y]) => {
+  ${DEEP_QUERY_JS}
+  ${DEEP_POINT_JS}
+  ${CLOSEST_DEEP_JS}
+  const el = deepQuery(sel);
+  if (!el || el.disabled || closestDeep(el, '[inert],[aria-disabled="true"]')) return false;
+  ${OWNS_POINT_JS}
+  const hit = deepElementFromPoint(x, y);
+  if (!hit || !mine(hit)) return false;
   let seen = false;
   const on = () => { seen = true; };
   window.addEventListener("pointerdown", on, true);
@@ -440,8 +495,7 @@ async function locate(ctx, frame, selector) {
     throw new BridgeError("not_actionable", `That element is covered by ${found.by}. Close or dismiss that first, then try again.`, { coveredBy: found.by });
   }
   // Main-frame coordinates move the cursor. The final check runs in the field's frame.
-  const point = found.tag === "select" ? { localX: found.x, localY: found.y } : {};
-  return { ...found, ...point, ...(await toMainFrame(ctx, frame, found.x, found.y)) };
+  return { ...found, localX: found.x, localY: found.y, ...(await toMainFrame(ctx, frame, found.x, found.y)) };
 }
 
 /**
@@ -465,7 +519,6 @@ const windowHiddenError = () =>
   );
 
 async function clickAt(ctx, { x, y }) {
-  await ctx.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
   await ctx.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
   await ctx.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
 }
@@ -497,15 +550,7 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
     if (ctx.cursor) {
       await ctx.cursor.moveTo(at.x, at.y, { label });
     }
-    if (frame.parent) {
-      await checkLanding(ctx, frame, at);
-      // The covering page might share the frame's origin. Recheck every
-      // parent after the preview, including movement of the iframe itself.
-      const now = await toMainFrame(ctx, frame, at.localX, at.localY);
-      if (Math.hypot(now.x - at.x, now.y - at.y) > 1) {
-        throw new BridgeError("not_actionable", "The dropdown's frame moved. Nothing was changed.");
-      }
-    }
+    if (frame.parent) await checkTargetFrame(ctx, frame, at);
     const res = await ctx.exec(frame, call(CHOOSE_OPTION_JS, [selector, text, at.localX, at.localY]));
     if (res && res.fail === "covered") {
       throw new BridgeError("not_actionable", "The dropdown moved or was covered before the selection. Nothing was changed.");
@@ -532,11 +577,20 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
   if (!typeable) {
     throw new BridgeError("not_actionable", "That element doesn't take typing (it is a button, link, checkbox or similar). Use browser_click on it instead.");
   }
-  await clickIn(ctx, frame, at, label);
-  await ctx.exec(frame, call(SELECT_TEXT_JS, selector));
+  await clickIn(ctx, frame, at, selector, label);
+  if (!(await ctx.exec(frame, call(SELECT_TEXT_JS, selector)))) {
+    throw new BridgeError("not_actionable", "The field changed or lost focus after the click. Nothing was typed.");
+  }
+  checkFocus(ctx, frame);
   if (text) await ctx.send("Input.insertText", { text });
   else await pressKey(ctx, "Backspace");
-  if (pressEnter) await pressKey(ctx, "Enter");
+  if (pressEnter) {
+    if (!(await ctx.exec(frame, call(STILL_FOCUSED_JS, selector)))) {
+      throw new BridgeError("not_actionable", "The field changed after editing. Enter was not pressed. Check the page before continuing.");
+    }
+    checkFocus(ctx, frame);
+    await pressKey(ctx, "Enter");
+  }
 }
 
 /**
@@ -558,14 +612,27 @@ async function checkLanding(ctx, frame, at) {
   }
 }
 
-async function clickIn(ctx, frame, at, label = "Clicking") {
+async function checkTargetFrame(ctx, frame, at) {
   await checkLanding(ctx, frame, at);
-  if (ctx.cursor) {
-    await ctx.cursor.moveTo(at.x, at.y, { label, eyes: "tool", mode: "click" });
-    await ctx.cursor.pulse(at.x, at.y);
+  if (!frame.parent) return;
+  // Another frame on the same site can cover the target during movement.
+  const now = await toMainFrame(ctx, frame, at.localX, at.localY);
+  if (Math.hypot(now.x - at.x, now.y - at.y) > 1) {
+    throw new BridgeError("not_actionable", "The target frame moved. Nothing was pressed.");
   }
+}
+
+async function clickIn(ctx, frame, at, selector, label = "Clicking") {
+  if (ctx.cursor) await ctx.cursor.moveTo(at.x, at.y, { label, eyes: "tool", mode: "click" });
+  await checkLanding(ctx, frame, at);
+  await ctx.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
+  if (ctx.cursor) await ctx.cursor.pulse(at.x, at.y);
+  // Hover and the pointer animation may have opened a menu or dialog.
+  await checkTargetFrame(ctx, frame, at);
   const key = `__gaiaPress${Math.random().toString(36).slice(2)}`;
-  await ctx.exec(frame, call(ARM_PRESS_JS, key));
+  if (!(await ctx.exec(frame, call(ARM_PRESS_JS, [key, selector, at.localX, at.localY])))) {
+    throw new BridgeError("not_actionable", "The target moved or was covered. Nothing was pressed.");
+  }
   await clickAt(ctx, at);
   if (ctx.pointer) void ctx.pointer.command("pulse");
   let seen;
@@ -707,7 +774,7 @@ async function upload(ctx, frame, selector, files, label = "Uploading") {
 
   try {
     const at = await locate(ctx, frame, selector);
-    await clickIn(ctx, frame, at, label);
+    await clickIn(ctx, frame, at, selector, label);
     const chooser = earlyChooser || (await new Promise((resolve, reject) => {
       resolveChooser = resolve;
       timer = setTimeout(() => {
@@ -751,7 +818,9 @@ async function perform({ ctx, action, frame, selector }) {
     keyFor(action.key);
     if (frame) {
       await previewTarget(ctx, frame, selector, "Press key");
-      await ctx.exec(frame, call(FOCUS_JS, selector));
+      if (!(await ctx.exec(frame, call(FOCUS_JS, selector)))) {
+        throw new BridgeError("not_actionable", "The control did not receive focus. No key was pressed.");
+      }
     }
     checkFocus(ctx, frame);
     await pressKey(ctx, action.key);
@@ -782,7 +851,7 @@ async function perform({ ctx, action, frame, selector }) {
     return;
   }
   if (!frame) throw new BridgeError("bad_request", `A ${action.kind} needs a target element.`);
-  if (action.kind === "click") await clickIn(ctx, frame, await previewTarget(ctx, frame, selector, "Click"), action.label || "Clicking");
+  if (action.kind === "click") await clickIn(ctx, frame, await previewTarget(ctx, frame, selector, "Click"), selector, action.label || "Clicking");
   else if (action.kind === "upload") await upload(ctx, frame, selector, action.files, action.label || "Uploading");
   else await fill(ctx, frame, selector, action.text, action.pressEnter, action.label || "Typing");
 }
