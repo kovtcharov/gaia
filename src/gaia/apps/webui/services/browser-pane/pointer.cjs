@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: MIT
 "use strict";
 
-const { CursorSession } = require("./cursor-session.cjs");
+const { CursorSession, cursorLayer } = require("./cursor-session.cjs");
 const INTENTS = new Set(["Open date grid", "View prices", "Departure", "Return", "Search",
   "Click", "Fill field", "Press key", "Scrolling"]);
 
 // Runs in a separate world in the main frame. Only viewport coordinates and a
 // fixed label cross into the document. Never render field values or selectors.
-function install(capturing) {
+function install(capturing, mount) {
   globalThis.__gaiaAgentCursor?.destroy();
   const host = document.createElement("div");
   host.ariaHidden = "true";
@@ -30,6 +30,7 @@ function install(capturing) {
   tip.style.cssText = "position:absolute;left:40px;top:39px;width:44px;height:44px;transform-origin:12px 12px;pointer-events:none";
   layer.append(glow, canvas, tip);
   root.append(layer);
+  const top = mount?.(host, root);
   const draw = canvas.getContext("2d");
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   let point, animation, glowAnimation, press, timer, currentLabel;
@@ -91,6 +92,7 @@ function install(capturing) {
     press?.cancel();
     cancelAnimationFrame(animation);
     clearTimeout(timer);
+    top?.stop();
     layer.style.opacity = "0";
     if (immediate || motion.matches) host.remove();
     else timer = setTimeout(() => host.remove(), 130);
@@ -116,6 +118,7 @@ function install(capturing) {
     press?.cancel();
     cancelAnimationFrame(animation);
     if (!host.isConnected) document.documentElement.append(host);
+    top?.start();
     layer.style.visibility = capturing ? "hidden" : "visible";
     if (label !== currentLabel) paint(label);
     layer.style.transition = motion.matches ? "none" : "opacity 120ms ease";
@@ -154,7 +157,7 @@ function install(capturing) {
 
 class PanePointer extends CursorSession {
   constructor(cdp) {
-    super(cdp, capturing => "(" + install.toString() + ")(" + capturing + ")");
+    super(cdp, capturing => "(" + install.toString() + ")(" + capturing + "," + cursorLayer.toString() + ")");
   }
 
   async command(operation, x, y, label) {

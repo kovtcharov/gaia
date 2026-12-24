@@ -214,4 +214,63 @@ class CursorSession {
   }
 }
 
-module.exports = { CursorSession };
+// Passed as source to both isolated cursor renderers. A z-index cannot
+// paint above Chromium's top layer. Lift just the overlay inside the closed
+// shadow root, without moving the site's dialog or dismissing its popovers.
+function cursorLayer(host, root) {
+  if (typeof host.showPopover !== "function") return null;
+  let active = false;
+  let layer;
+  function lift() {
+    if (!host.isConnected) return;
+    if (!layer) {
+      layer = document.createElement("div");
+      layer.style.cssText = "all:initial;position:fixed;inset:0;display:block;pointer-events:none;overflow:visible";
+      layer.inert = true;
+      layer.popover = "manual";
+      while (root.firstChild) layer.appendChild(root.firstChild);
+      root.appendChild(layer);
+    } else if (layer.matches(":popover-open")) {
+      layer.hidePopover();
+    }
+    layer.showPopover();
+  }
+  function opened(event) {
+    if (event.newState === "open" && event.target !== host &&
+        event.target.matches?.("dialog:modal, :popover-open")) lift();
+  }
+  // A shadow dialog's toggle event stays in its shadow tree. Focus
+  // crosses that boundary. Walk only the focused branch, including when
+  // resuming inside an already open dialog. Never poll the document.
+  let focusedLayer;
+  function focused() {
+    let target = document.activeElement;
+    let current;
+    while (target?.shadowRoot) {
+      target = target.shadowRoot.activeElement;
+      current = target?.closest("dialog:modal, :popover-open") || current;
+    }
+    if (current && current !== focusedLayer) lift();
+    focusedLayer = current;
+  }
+  function start() {
+    if (active) {
+      focused();
+      return;
+    }
+    active = true;
+    document.addEventListener("toggle", opened, true);
+    document.addEventListener("focusin", focused, true);
+    focused();
+    if (!focusedLayer && document.querySelector("dialog:modal, :popover-open")) lift();
+  }
+  function stop() {
+    active = false;
+    focusedLayer = undefined;
+    document.removeEventListener("toggle", opened, true);
+    document.removeEventListener("focusin", focused, true);
+  }
+  return { start, stop };
+}
+
+module.exports = { CursorSession, cursorLayer };

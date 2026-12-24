@@ -6,7 +6,7 @@
 // style it, or intercept pointer events. All visuals live inside a closed
 // shadow root on a non-interactive fixed host element.
 
-(function startAgentCursor(cfg) {
+(function startAgentCursor(cfg, mount) {
   "use strict";
   if (globalThis.__gaiaAgentCursor) globalThis.__gaiaAgentCursor.destroy();
 
@@ -40,6 +40,7 @@
 
   const host = document.createElement("gaia-agent-cursor");
   host.style.cssText = "all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block;";
+  host.ariaHidden = "true";
   const root = host.attachShadow({ mode: "closed" });
   // Built node by node: pages that enforce Trusted Types (Google's consoles) refuse innerHTML.
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -366,6 +367,7 @@
   }
 
   (document.documentElement || document).appendChild(host);
+  const top = mount?.(host, root);
 
   let shown = false;
   let capturing = Boolean(cfg && cfg.capturing);
@@ -480,6 +482,7 @@
 
     cancelGlide();
     if (!capturing) host.style.display = "block";
+    top?.start();
     labelEl.textContent = label;
     if (dotEl) dotEl.classList.toggle("thinking", thinking);
     if (pillEl) pillEl.classList.toggle("thinking", thinking);
@@ -611,6 +614,7 @@
   }
 
   function hide(opts) {
+    top?.stop();
     const immediate = Boolean(opts && opts.immediate);
     cancelGlide();
     stopEyesTimer();
@@ -638,6 +642,7 @@
   }
 
   function setStatus(opts) {
+    top?.start();
     const label = (opts && typeof opts.label === "string" && opts.label) || "GAIA";
     const thinking = Boolean(opts && opts.thinking);
     const eyes = (opts && typeof opts.eyes === "string" && opts.eyes) || (thinking ? "think" : "read");
@@ -663,6 +668,7 @@
   }
 
   function destroy() {
+    top?.stop();
     cancelGlide();
     stopEyesTimer();
     shown = false;
