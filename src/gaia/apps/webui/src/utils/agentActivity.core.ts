@@ -59,6 +59,14 @@ function documentWindowRead(args: Record<string, unknown>): boolean {
         && /^visual question(?:\s|$)/i.test(windowQuery(args.query));
 }
 
+// A click with a document name and a bare query is one conditional
+// menu action. A successful inspection alone says nothing about a click.
+function documentMenu(args: Record<string, unknown>): boolean {
+    return args.operation === 'click' && Object.keys(args).length === 3
+        && typeof args.app === 'string' && /^[a-z0-9_][a-z0-9_ .-]{0,144}\.[a-z0-9]{1,12}$/i.test(args.app)
+        && typeof args.query === 'string' && /^[a-z0-9-]+(?: +[a-z0-9-]+){0,2}$/i.test(args.query);
+}
+
 function visualLookup(args: Record<string, unknown>): boolean {
     return args.operation === 'controls' && (primaryScreen(args)
         || /^visual (?:label|icon|menu|overview|question)(?:\s|$)/i.test(windowQuery(args.query)));
@@ -214,6 +222,7 @@ function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined
         if (app) return t('activity.desktopScreenFailed', { text: app });
     }
     if (op === '_click' && !desktopUnconfirmed(step)) {
+        if (text === 'Cannot verify the named menu.') return t('activity.menuUnclear');
         if (text === 'No unique enabled tab.' || text === 'Exact screenshot label not found.')
             return t('activity.desktopTargetMissing');
         if (text === 'GAIA covers the target. Did not click.'
@@ -655,6 +664,12 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         };
         if (documentTabRead(args)) return {
             label: ref('activity.readTab'), activeLabel: ref('activity.readingTab'),
+        };
+        if (documentMenu(args)) return {
+            label: mcp?.desktopObservation === 'expanded' ? ref('activity.desktopMenuOpened')
+                : mcp?.desktopObservation === 'collapsed' ? ref('activity.desktopMenuClosed')
+                    : ref('activity.desktopMenuChecked'),
+            activeLabel: ref('activity.desktopMenuChecking'),
         };
         const menu = menuProgress(args);
         if (menu) return {

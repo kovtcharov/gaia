@@ -1793,6 +1793,9 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                 title={
                     ran ? markStrayDirection(ran)
                     : waiting || live ? toolRowText(step, t)
+                    // Desktop narration describes the pending call and may include a private label.
+                    // The visible result already describes what actually happened.
+                    : step.tool === 'pc_app' ? undefined
                     : step.narration && step.narration !== line ? markStrayDirection(step.narration) : undefined
                 }
             >

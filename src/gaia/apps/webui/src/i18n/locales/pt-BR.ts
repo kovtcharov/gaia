@@ -1382,6 +1382,8 @@ const messages: Messages = {
     'activity.notepadMenuFailed': 'Não foi possível clicar no menu {menu} do Bloco de Notas',
     'activity.notepadMenuOpened': 'Abriu o menu {menu} no Bloco de Notas',
     'activity.notepadMenuClosed': 'Fechou o menu {menu} no Bloco de Notas',
+    'activity.desktopMenuChecking': 'Verificando o menu',
+    'activity.desktopMenuChecked': 'Verificou o menu',
     'activity.desktopMenuOpened': 'Abriu o menu',
     'activity.desktopMenuClosed': 'Fechou o menu',
     'activity.desktopMenuOpenedIn': 'Abriu um menu em {app}',
