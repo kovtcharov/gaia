@@ -725,6 +725,7 @@ private:
         return wheelPane_.empty() ? "scroll area" : "scroll area " + wheelPane_;
     }
     std::atomic<bool> settingsLookup_{false};
+    std::atomic<bool> pageLookup_{false};
     std::atomic<bool> desktopLesson_{false};
     std::atomic<bool> flightLookup_{false};
     json listingReply_;
@@ -788,6 +789,7 @@ private:
     void notePendingGuardRemoval(const std::string& target, const std::filesystem::path& lock);
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
+    std::string turnBrowserTab_;                 // one title + URL read, shared by selection and context
     std::string turnBrowserBrief_;               // active per-turn /gaia-browser instructions, cleared on turn end
     std::shared_ptr<BrowserPaneSession> browserPane_;
     std::unique_ptr<SkillLibrary> skills_;

@@ -7801,6 +7801,7 @@ namespace {
 class FakePane {
 public:
     static constexpr const char* kPage = "http://127.0.0.1:58231/b.html";
+    static constexpr const char* kOtherSite = "http://127.0.0.1:58232";
     static constexpr const char* kSite = "http://127.0.0.1:58231";
 
     FakePane(const fs::path& home, std::vector<json> reads, json frames = json::array()) {
@@ -7816,10 +7817,24 @@ public:
             json reply = {{"activeTabId", "t1"},
                           {"tabs", json::array({{{"id", "t1"}, {"url", kPage}, {"title", "Gate"},
                                                  {"active", true}, {"openedBy", b["sessionId"]}}})}};
+            if (secondTab) {
+                if (b.value("op", "") == "select" && b.value("tabId", "") == "t2") {
+                    site = kOtherSite;
+                    switched = true;
+                }
+                reply["tabs"].push_back({{"id", "t2"}, {"title", "Orders"}, {"url", kOtherSite},
+                                         {"active", switched.load()}, {"openedBy", b["sessionId"]}});
+                if (switched) {
+                    reply["activeTabId"] = "t2";
+                    reply["tabs"][0]["active"] = false;
+                }
+            }
             if (windowNeeded) reply["windowNeeded"] = true;
             return reply;
         });
-        on("origin", [this](const json&, int&) { return json{{"tabId", "t1"}, {"origin", site.load()}}; });
+        on("origin", [this](const json&, int&) {
+            return json{{"tabId", switched ? "t2" : "t1"}, {"origin", site.load()}};
+        });
         on("navigate", [](const json&, int&) { return json{{"tabId", "t1"}, {"url", kPage}}; });
         on("dialog", [](const json&, int&) { return json{{"released", true}}; });
         on("evaluate", [this, reads, frames](const json&, int&) {
@@ -7855,6 +7870,7 @@ public:
 
     std::atomic<int> acts{0}, evaluations{0};
     std::atomic<bool> windowHidden{false}, windowNeeded{false};
+    std::atomic<bool> secondTab{false}, switched{false};
     std::atomic<const char*> site{kSite}, movesTo{nullptr};
 
 private:
@@ -7903,6 +7919,115 @@ protected:
 
     std::set<std::string> seen_;
 };
+
+TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOtherTasks) {
+    FakePane pane(root_ / "home", {json::array()});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "page-chat"},
+                       {"model", "fireworks.deepseek-v4p1-flash-1214"}};
+    int i = 0;
+    auto check = [&](const std::string& request, bool focused) {
+        SCOPED_TRACE(request);
+        mock().pushResponse(answerReply("Checked."));
+        Turn run(port_, queryBody("page-" + std::to_string(++i), request, opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        auto bodies = modelRequests();
+        ASSERT_FALSE(bodies.empty());
+        const auto& body = bodies.back();
+        std::set<std::string> names;
+        for (const auto& schema : body.at("tools"))
+            names.insert(schema.at("function").at("name").get<std::string>());
+        const std::string system = body.at("messages").front().at("content");
+        EXPECT_NE(system.find("## Safety and honesty"), std::string::npos);
+        EXPECT_EQ(system.find("## Current browser page") != std::string::npos, focused);
+        if (focused) {
+            EXPECT_EQ(system.find("STAGES (required)"), std::string::npos);
+            EXPECT_EQ(system.find("update_plan"), std::string::npos);
+            // Policy, memory and feature settings still belong to the turn.
+            EXPECT_EQ(system.find("- Working directory:"), std::string::npos);
+            EXPECT_EQ(system.find("- OS:"), std::string::npos);
+            EXPECT_EQ(system.find("The user's own folders"), std::string::npos);
+        }
+        EXPECT_TRUE(names.count("search_tools"));
+        if (focused) {
+            for (const char* tool : {"browser_snapshot", "browser_tabs", "browser_type", "browser_click",
+                                     "browser_scroll", "browser_find", "browser_batch", "call_tool"})
+                EXPECT_TRUE(names.count(tool)) << tool;
+            for (const char* tool : {"browser_browse", "bash_execute", "web_fetch", "web_search", "file_write"})
+                EXPECT_FALSE(names.count(tool)) << tool;
+        } else {
+            EXPECT_TRUE(names.count("file_read") || names.count("pc_app") || names.count("browser_browse"));
+        }
+    };
+    check("How many issues are on the active GAIA Browser tab?", true);
+    check("In the orders tab in GAIA Browser, which orders are on hold?", true);
+    check("Show overdue accounts on this web page.", true);
+    check("What is on the active tab in VS Code?", false);
+    check("In a design tool, explain the current page.", false);
+    check("Read this page and save it to summary.md", false);
+    check("Read this browser tab and save it to summary.md", false);
+    check("Read the Gate tab and write the results to my notes.", false);
+    check("In GAIA Browser go to example.com.", false);
+    check("Read the total in the open Gate tab.", true);
+    check("Which tickets need my attention in the Gate tab?", true);
+    check("Read the first row on the Gate page.", true);
+    check("Read the total in the open unrelated tab.", false);
+    check("Check the open Gateway tab.", false);
+    check("Read the Gate page and email it to me.", false);
+    check("What are the top issues on the current page of the PDF?", false);
+    check("Open a new tab in Chrome.", false);
+    check("What is the formula on the active tab in Excel?", false);
+    check("Save the current page to a file.", false);
+    check("Research this topic on multiple sites using GAIA Browser.", false);
+    check("What tools are installed?", false);
+    EXPECT_EQ(pane.evaluations, 0);
+    EXPECT_EQ(pane.acts, 0);
+}
+
+TEST_F(GaiacppBrowserCards, CurrentPageSwitchesBeforeAskingForTheNamedSite) {
+    FakePane pane(root_ / "home", {json::array()});
+    pane.secondTab = true;
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    mock().pushResponse(nativeToolReply("browser_tabs", json::object()));
+    mock().pushResponse(nativeToolReply("browser_tabs", {{"switch_to", "t2"}}));
+    mock().pushResponse(nativeToolReply("browser_snapshot", json::object()));
+    mock().pushResponse(answerReply("Page access declined."));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "page-other"},
+                       {"model", "fireworks.deepseek-v4p1-flash-1214"}};
+    Turn run(port_, queryBody("page-switch", "Read the total in the Orders tab in GAIA Browser.", opts));
+    auto card = nextCard(run);
+    ASSERT_TRUE(card) << run.describe();
+    EXPECT_TRUE(pane.switched);
+    EXPECT_EQ(card->value("action", ""), "browser_snapshot");
+    EXPECT_EQ(card->value("always_scope", ""), std::string("browser_site:site:") + FakePane::kOtherSite);
+    ASSERT_TRUE(decideFor("page-switch", "deny", (*card)["confirm_id"].get<std::string>()));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    const auto requests = modelRequests();
+    ASSERT_GE(requests.size(), 3u);
+    const auto prompt = requests.front().at("messages").dump();
+    EXPECT_NE(prompt.find("switch to the unique requested tab first"), std::string::npos);
+    EXPECT_NE(prompt.find("Active GAIA Browser tab: Gate"), std::string::npos);
+    EXPECT_EQ(pane.evaluations, 0);
+    EXPECT_EQ(pane.acts, 0);
+}
+
+TEST_F(GaiacppBrowserCards, CurrentPageSnapshotKeepsTheOriginApprovalAndRefusal) {
+    FakePane pane(root_ / "home", {json::array()});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    mock().pushResponse(toolReply("browser_snapshot", json::object()));
+    mock().pushResponse(answerReply("Page access declined."));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "page-ask"},
+                       {"model", "fireworks.deepseek-v4p1-flash-1214"}};
+    Turn run(port_, queryBody("page-denial", "Read the headline on the current browser tab.", opts));
+    auto card = nextCard(run);
+    ASSERT_TRUE(card) << run.describe();
+    EXPECT_EQ(card->value("action", ""), "browser_snapshot");
+    EXPECT_EQ(card->value("always_scope", ""), std::string("browser_site:site:") + FakePane::kSite);
+    ASSERT_TRUE(decideFor("page-denial", "deny", (*card)["confirm_id"].get<std::string>()));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    EXPECT_EQ(pane.evaluations, 0);
+    EXPECT_EQ(pane.acts, 0);
+}
 
 TEST_F(GaiacppBrowserCards, ClickAndTypeNameTheElementAndTheSite) {
     FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "Open the gate"),
