@@ -175,18 +175,57 @@ const SELECT_TEXT_JS = `(sel) => {
   return true;
 }`;
 
-// A <select> opens a native popup that input events cannot drive, so the option is set the way a pick would set it.
-const CHOOSE_OPTION_JS = `([sel, label]) => {
+// A native popup is outside the page. Pick by visible label, preserving
+// the identity of the option even when several options share a value.
+const CHOOSE_OPTION_JS = `([sel, label, x, y]) => {
+  ${DEEP_POINT_JS}
   ${DEEP_QUERY_JS}
+  ${CLOSEST_DEEP_JS}
   const el = deepQuery(sel);
-  if (!el) return { fail: "gone" };
-  const want = label.trim().toLowerCase();
-  const opt = [...el.options].find((o) => (o.label || o.text).trim().toLowerCase() === want);
-  if (!opt) return { fail: "option", options: [...el.options].map((o) => (o.label || o.text).trim()).slice(0, 20) };
-  el.value = opt.value;
-  el.dispatchEvent(new Event("input", { bubbles: true }));
-  el.dispatchEvent(new Event("change", { bubbles: true }));
-  return { chosen: opt.label || opt.text };
+  if (!el || el.tagName !== "SELECT") return { fail: "gone" };
+  // A modal or a moving overlay may take the target during the preview.
+  // Recheck inside the same renderer task that changes the selection.
+  const hit = deepElementFromPoint(x, y);
+  if (!hit || !el.contains(hit)) return { fail: "covered" };
+  if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ||
+      el.matches(":disabled") || closestDeep(el, '[inert], [aria-disabled="true"]'))
+    return { fail: "disabled" };
+  const want = label.trim();
+  const folded = want.toLowerCase();
+  const canPick = option => {
+    if (option.matches(":disabled") || option.closest('[hidden], [inert], [aria-disabled="true"]')) return false;
+    const visible = node => {
+      const style = getComputedStyle(node);
+      return style.display !== "none" && style.visibility === "visible";
+    };
+    return visible(option) && (option.parentElement.tagName !== "OPTGROUP" || visible(option.parentElement));
+  };
+  let exact = false;
+  let found = false;
+  let opt = null;
+  let ambiguous = false;
+  for (const option of el.options) {
+    const name = option.label.trim();
+    if (name !== want && (exact || name.toLowerCase() !== folded)) continue;
+    // Prefer the exact spelling when two labels differ only by case.
+    if (!exact && name === want) {
+      exact = true;
+      opt = null;
+      ambiguous = false;
+    }
+    found = true;
+    if (!canPick(option)) continue;
+    if (opt) ambiguous = true;
+    opt = option;
+  }
+  if (ambiguous) return { fail: "ambiguous" };
+  if (!opt) return { fail: found ? "disabled" : "option" };
+  if (!opt.selected) {
+    opt.selected = true;
+    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  return { chosen: opt.label };
 }`;
 
 const FOCUS_JS = `(sel) => { ${DEEP_QUERY_JS} const el = deepQuery(sel); if (!el) return false; el.focus(); return true; }`;
@@ -400,7 +439,9 @@ async function locate(ctx, frame, selector) {
   if (found.fail === "covered") {
     throw new BridgeError("not_actionable", `That element is covered by ${found.by}. Close or dismiss that first, then try again.`, { coveredBy: found.by });
   }
-  return { ...found, ...(await toMainFrame(ctx, frame, found.x, found.y)) };
+  // Main-frame coordinates move the cursor. The final check runs in the field's frame.
+  const point = found.tag === "select" ? { localX: found.x, localY: found.y } : {};
+  return { ...found, ...point, ...(await toMainFrame(ctx, frame, found.x, found.y)) };
 }
 
 /**
@@ -456,9 +497,27 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
     if (ctx.cursor) {
       await ctx.cursor.moveTo(at.x, at.y, { label });
     }
-    const res = await ctx.exec(frame, call(CHOOSE_OPTION_JS, [selector, text]));
+    if (frame.parent) {
+      await checkLanding(ctx, frame, at);
+      // The covering page might share the frame's origin. Recheck every
+      // parent after the preview, including movement of the iframe itself.
+      const now = await toMainFrame(ctx, frame, at.localX, at.localY);
+      if (Math.hypot(now.x - at.x, now.y - at.y) > 1) {
+        throw new BridgeError("not_actionable", "The dropdown's frame moved. Nothing was changed.");
+      }
+    }
+    const res = await ctx.exec(frame, call(CHOOSE_OPTION_JS, [selector, text, at.localX, at.localY]));
+    if (res && res.fail === "covered") {
+      throw new BridgeError("not_actionable", "The dropdown moved or was covered before the selection. Nothing was changed.");
+    }
+    if (res && res.fail === "ambiguous") {
+      throw new BridgeError("not_actionable", "Several options share that label. Use a unique visible label or ask the user which option they want.");
+    }
+    if (res && res.fail === "disabled") {
+      throw new BridgeError("not_actionable", "The dropdown or that option is disabled or hidden. Leave the current choice in place.");
+    }
     if (res && res.fail === "option") {
-      throw new BridgeError("not_actionable", `That dropdown has no option "${text}". Its options: ${res.options.join(", ")}.`);
+      throw new BridgeError("not_actionable", "That dropdown has no matching option. Check the visible labels in a fresh browser snapshot.");
     }
     if (!res || res.fail) throw new BridgeError("element_not_found", "That dropdown is not on the page any more. Call browser_snapshot() to get current refs.");
     return;
@@ -481,11 +540,11 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
 }
 
 /**
- * Click at `at` only if the browser's own hit test puts that point inside
+ * Allow input at `at` only if the browser's own hit test puts that point inside
  * `frame`'s site. The point comes from scripts the page can tamper with, so
  * it is checked where the page can't reach before any input is sent.
  */
-async function clickIn(ctx, frame, at, label = "Clicking") {
+async function checkLanding(ctx, frame, at) {
   if (typeof ctx.landing !== "function" || typeof ctx.frameSite !== "function") {
     throw new BridgeError("internal", "GAIA can't check where a click lands in this tab, so it sends none.");
   }
@@ -497,6 +556,10 @@ async function clickIn(ctx, frame, at, label = "Clicking") {
       "Nothing was clicked: the spot the page gave for that element is not inside the element's own frame, so the click could land somewhere else. Call browser_snapshot() and try again, or ask the user to do this step."
     );
   }
+}
+
+async function clickIn(ctx, frame, at, label = "Clicking") {
+  await checkLanding(ctx, frame, at);
   if (ctx.cursor) {
     await ctx.cursor.moveTo(at.x, at.y, { label, eyes: "tool", mode: "click" });
     await ctx.cursor.pulse(at.x, at.y);

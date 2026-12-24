@@ -130,6 +130,84 @@ app.whenReady().then(async () => {
   const summary = await snapshot(10);
   assert.equal(summary.dialogTextComplete, true);
   assert.match(summary.text, /Read this/);
+  // Use Chromium's native controls and the same fill path as the app.
+  const { perform } = require("../../../src/gaia/apps/webui/services/browser-pane/input.cjs");
+  const frame = win.webContents.mainFrame;
+  const ctx = { exec: (target, code) => target.executeJavaScript(code) };
+  const choose = text => perform({ ctx, frame, selector: "#plan", action: { kind: "fill", text } });
+  await run(`document.body.innerHTML = \`
+    <select id="plan" aria-label="Plan">
+      <option value="none">None</option>
+      <option value="1">Economy</option>
+      <option value="1" label="Business">B</option>
+      <option disabled>Private</option>
+      <optgroup label="Restricted" disabled><option>Special</option></optgroup>
+      <option hidden>Old</option>
+      <option>Plus</option><option>Plus</option>
+      <option>US</option><option>Us</option>
+      <option style="display:none">Hidden</option>
+      <optgroup label="Legacy" hidden><option>Legacy</option></optgroup>
+      <option aria-disabled="true">Unavailable</option>
+    </select>\`;
+    const plan = document.querySelector("#plan");
+    const events = [];
+    for (const e of ["input", "change"]) plan.addEventListener(e, event => events.push(event.type));
+    true;`);
+  await choose("business");
+  assert.equal(await run("plan.selectedIndex"), 2, "different labels can share the same option value");
+  assert.deepEqual(await run("events.slice()"), ["input", "change"]);
+  await choose("Business");
+  assert.deepEqual(await run("events.slice()"), ["input", "change"], "no repeated actions on an unchanged field");
+  for (const name of ["Special", "Private", "Old", "Plus", "us", "Missing", "Hidden", "Legacy", "Unavailable"]) {
+    await assert.rejects(choose(name), { code: "not_actionable" });
+    assert.equal(await run("plan.selectedIndex"), 2, name);
+    assert.equal(await run("events.length"), 2, name);
+  }
+  await choose("Us");
+  assert.equal(await run("plan.selectedIndex"), 9);
+  await run("plan.multiple = true; true");
+  await choose("Economy");
+  assert.deepEqual(await run("Array.from(plan.selectedOptions, o => o.label)"), ["Economy", "Us"]);
+  ctx.cursor = { moveTo: () => run("plan.disabled = true; true") };
+  await assert.rejects(choose("Business"), { code: "not_actionable" });
+  assert.deepEqual(await run("Array.from(plan.selectedOptions, o => o.label)"), ["Economy", "Us"]);
+  ctx.cursor.moveTo = () => run("plan.hidden = true; true");
+  await run("plan.disabled = false; true");
+  await assert.rejects(choose("Business"), { code: "not_actionable" });
+  assert.equal(await run("events.length"), 6);
+  await run("plan.hidden = false; true");
+  ctx.cursor.moveTo = () => run(`const cover = document.createElement("dialog");
+    cover.innerText = "Confirm";
+    document.body.append(cover);
+    cover.showModal();
+    true;`);
+  await assert.rejects(choose("Business"), { code: "not_actionable" });
+  assert.deepEqual(await run("Array.from(plan.selectedOptions, o => o.label)"), ["Economy", "Us"]);
+  assert.equal(await run("events.length"), 6);
+  await run("cover.close(); true");
+  delete ctx.cursor;
+  // Both frames share an origin. A parent modal that appears during
+  // pointer movement must still prevent a change to the covered child.
+  await run(`const embedded = document.createElement("iframe");
+    document.body.prepend(embedded);
+    const child = embedded.contentDocument;
+    child.body.innerHTML = '<select id="seat"><option>Desk</option><option>Booth</option></select>';
+    const seat = child.querySelector("#seat");
+    const picks = [];
+    seat.addEventListener("input", () => picks.push("input"));
+    seat.addEventListener("change", () => picks.push("change"));
+    true;`);
+  const inside = frame.frames[0];
+  assert.ok(inside);
+  ctx.frameSite = () => "https://same.example";
+  ctx.landing = async () => "https://same.example";
+  const chooseSeat = text => perform({ ctx, frame: inside, selector: "#seat", action: { kind: "fill", text } });
+  await chooseSeat("Booth");
+  assert.equal(await run("seat.selectedIndex"), 1);
+  ctx.cursor = { moveTo: () => run("cover.showModal(); true") };
+  await assert.rejects(chooseSeat("Desk"), { code: "not_actionable" });
+  assert.equal(await run("seat.selectedIndex"), 1);
+  assert.deepEqual(await run("picks.slice()"), ["input", "change"]);
   win.destroy();
   console.log("FIXTURE state verified");
   app.quit();

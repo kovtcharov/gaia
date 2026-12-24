@@ -494,6 +494,28 @@ describe("elements inside frames", () => {
     expect(asked).toContain("[0,120,48]");
   });
 
+  test("a dropdown checks its site on the page and its target at the original local point", async () => {
+    const { host, wc, cdp } = makeHost();
+    const { leaf, target } = frameChain(wc, {
+      boxes: [{ left: 26, top: 433 }], probe: { ...POINT, tag: "select", type: "" },
+    });
+    await host.agentAct("chat-1", null, { kind: "fill", text: "Pro", pressEnter: false }, target, APP);
+    expect(cdp.landingOrigin).toHaveBeenCalledWith(146, 481);
+    const code = leaf.executeJavaScript.mock.calls.find(([js]) => js.includes("opt.selected = true"));
+    expect(code[0]).toContain('"Pro",120,48]');
+    expect(inputSent(cdp)).toEqual([]);
+  });
+
+  test("a frame covered by another site cannot change a dropdown", async () => {
+    const { host, wc, cdp } = makeHost();
+    const { leaf, target } = frameChain(wc, { probe: { ...POINT, tag: "select", type: "" } });
+    wc._landsIn = "https://other.example";
+    const fill = host.agentAct("chat-1", null, { kind: "fill", text: "Pro", pressEnter: false }, target, APP);
+    await expect(fill).rejects.toMatchObject({ code: "not_actionable" });
+    expect(leaf.executeJavaScript.mock.calls.some(([js]) => js.includes("opt.selected = true"))).toBe(false);
+    expect(inputSent(cdp)).toEqual([]);
+  });
+
   test("each frame up the chain adds its own offset", async () => {
     const { host, wc, cdp } = makeHost();
     const { target } = frameChain(wc, { depth: 2, boxes: [{ left: 100, top: 200 }, { left: 7, top: 9 }] });
