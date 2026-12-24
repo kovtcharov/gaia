@@ -6641,3 +6641,27 @@ def test_filtered_walk_keeps_visibility_and_rejects_partial_menu_results():
     root.FindAllBuildCache.assert_called_with(
         ui.U.TreeScope_Descendants, ui.auto.CreateAndCondition.return_value, ui.fp_req
     )
+
+
+@pytest.mark.parametrize("kind", [c.MENUITEM, c.BUTTON, c.TEXT])
+def test_typed_recheck_avoids_testing_every_role_without_broadening_it(kind):
+    from unittest.mock import Mock
+
+    ui = object.__new__(c._Uia)
+    ui.auto, ui.U, ui.cancel = Mock(), Mock(), Mock()
+    ui.req, ui.any_cond = object(), object()
+    root = ui.auto.ElementFromHandle.return_value
+    root.FindAllBuildCache.return_value.Length = 0
+    assert ui.walk(42, listing=False, control_type=kind) == []
+
+    # Only a role already admitted by any_cond can replace its disjunction.
+    base = ui.any_cond if kind == c.TEXT else ui.auto.ControlViewCondition
+    ui.auto.CreatePropertyCondition.assert_called_once_with(
+        ui.U.UIA_ControlTypePropertyId, kind
+    )
+    ui.auto.CreateAndCondition.assert_called_once_with(
+        base, ui.auto.CreatePropertyCondition.return_value
+    )
+    root.FindAllBuildCache.assert_called_once_with(
+        ui.U.TreeScope_Descendants, ui.auto.CreateAndCondition.return_value, ui.req
+    )

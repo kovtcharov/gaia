@@ -341,6 +341,10 @@ def test_only_the_same_blank_popup_can_be_read_again(monkeypatch, case):
     [
         "open",
         "close",
+        "slow",
+        "delayed",
+        "slow and delayed",
+        "no change",
         "no marker",
         "changed popup",
         "lost focus",
@@ -378,7 +382,16 @@ def test_a_menu_receipt_requires_two_unchanged_observations_of_our_input(
         menu_popup=88 if closing else 0,
     )
     provider._fresh_or_refuse.return_value = (None, point, {})
-    monkeypatch.setattr(controls.time, "sleep", lambda _: None)
+    now = 0.0
+
+    def advance(seconds):
+        nonlocal now
+        assert seconds >= 0
+        now += seconds
+
+    monkeypatch.setattr(
+        controls, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    )
     monkeypatch.setattr(
         visual, "capture", lambda h: (Image.new("RGB", FRAME[2:]), FRAME[:2])
     )
@@ -387,10 +400,21 @@ def test_a_menu_receipt_requires_two_unchanged_observations_of_our_input(
     cancelled = False
     provider.input_guard = InputGuard(lambda: cancelled, sample=lambda: (marker, 0.0))
     samples = []
+    times = []
 
     def observe(api, hwnd, rect):
         nonlocal marker, cancelled
         samples.append((hwnd, rect))
+        times.append(now)
+        start = now
+        if case in ("slow", "slow and delayed"):
+            advance(0.32)
+        if (
+            (case == "delayed" and start < 0.95)
+            or (case == "slow and delayed" and start < 1.15)
+            or case == "no change"
+        ):
+            return 0
         if len(samples) == (1 if case.endswith("first") else 2):
             if case.startswith("escape"):
                 marker += 1
@@ -409,12 +433,24 @@ def test_a_menu_receipt_requires_two_unchanged_observations_of_our_input(
         provider, 42, 1, 1, point, controls.Risk.REVERSIBLE, (150, Mock())
     )
     win.click.assert_called_once()
-    if case in ("open", "close"):
+    if case in ("open", "close", "slow", "delayed", "slow and delayed"):
         assert receipt["confirmed"] and receipt["menu_click"]
         assert receipt["now"] == ("collapsed" if closing else "expanded")
-        assert samples == [(42, LABEL)] * 2
+        if case.endswith("delayed"):
+            assert times[-2] >= (1.15 if case.startswith("slow") else 0.95)
+            assert times[-1] > times[-2]
+            assert len(times) <= 5
+        else:
+            assert samples == [(42, LABEL)] * 2
+            # The two reads remain spaced out, but a slow provider already
+            # spent that time gathering its first sample.
+            assert times[1] - times[0] == pytest.approx(
+                0.32 if case == "slow" else 0.22
+            )
     else:
         assert not receipt["confirmed"] and "menu_click" not in receipt
+        if case == "no change":
+            assert len(times) == 4 and times[-1] >= 1.0
         if case.endswith(("first", "second")):
             assert len(samples) == (1 if case.endswith("first") else 2)
         if case == "no marker":
