@@ -26,6 +26,10 @@ const { attachTabPolicy, classifyNavigation, isAuthHostUrl, isLocalPageHost, por
 const { TabCdp } = require("./cdp-session.cjs");
 const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
+
+// Private to each document. The page and the preload cannot rewrite the
+// snapshot's WeakMap of form fields. No additional round trip per edit.
+const FORM_OBSERVATION_WORLD = 258;
 const { AgentCursor } = require("./cursor.cjs");
 const { PickerSession } = require("./picker.cjs");
 const chromeCookieImport = require("./chrome-cookie-import.cjs");
@@ -1664,6 +1668,12 @@ class PaneHost {
         tab.cursor.setStatus(label || "Observing page...", { thinking: true, eyes: "read" }).catch(() => {});
       }
       const main = wc.mainFrame;
+      const formRead = args?.formObservation === "read" || args?.formObservation === "edit";
+      const startUrl = wc.getURL();
+      const documentGen = tab.documentGen;
+      if (formRead && (!startUrl || !inScope(startUrl, allowedOrigins))) {
+        throw new BridgeError("off_scope", "The page changed before it could be read. Check the current page.");
+      }
       const targets = frames === "all" ? [main, ...main.framesInSubtree.filter((f) => f !== main)] : [main];
       const code = `(${script})(${JSON.stringify(args)})`;
       const results = [];
@@ -1676,7 +1686,20 @@ class PaneHost {
           continue;
         }
         try {
-          const read = await this.raceDialog(tab, withTimeout(frame.executeJavaScript(code, false), EVAL_TIMEOUT_MS, "Reading the page"));
+          let evaluation;
+          if (frame === main && formRead) {
+            const options = tab.userTouchedSinceEval ? { ...args, formObservation: "read" } : args;
+            // WebContents can navigate between scheduling this read and executing it.
+            // Check the approved page in the isolated world before touching its DOM.
+            const isolated = `(() => {
+              if (location.href !== ${JSON.stringify(startUrl)}) throw new Error("The page changed before it could be read.");
+              return (${script})(${JSON.stringify(options)}, globalThis.formState ??= {});
+            })()`;
+            evaluation = wc.executeJavaScriptInIsolatedWorld(FORM_OBSERVATION_WORLD, [{ code: isolated }], false);
+          } else {
+            evaluation = frame.executeJavaScript(code, false);
+          }
+          const read = await this.raceDialog(tab, withTimeout(evaluation, EVAL_TIMEOUT_MS, "Reading the page"));
           if (read.dialog) throw this.dialogError(read.dialog);
           results.push({ frameId, url: frame.url, ok: true, value: read.value });
         } catch (err) {
@@ -1685,6 +1708,10 @@ class PaneHost {
         }
       }
       this.requirePage(tab, allowedOrigins);
+      if (formRead && (this.agentTab(sessionId, id) !== tab || tab.view.webContents !== wc || wc.mainFrame !== main ||
+          tab.documentGen !== documentGen || wc.getURL() !== startUrl)) {
+        throw new BridgeError("off_scope", "The page changed while it was being read. Read the new page again.");
+      }
       if (tab.cursor && tab.state.control === "shared") {
         tab.cursor.setStatus("Thinking...", { thinking: true, eyes: "think" }).catch(() => {});
       }
@@ -2551,7 +2578,9 @@ class PaneHost {
     wc.on("did-frame-navigate", () => {
       tab.frameGen += 1;
     });
+    tab.documentGen = 0;
     wc.on("did-navigate", update((_event, url) => {
+      tab.documentGen += 1;
       tab.authNavInFlight = false;
       s.url = url;
       this.reconcileAuthCdp(tab, url);

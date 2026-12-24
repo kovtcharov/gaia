@@ -690,6 +690,39 @@ describe("agent ops", () => {
     expect(wc.mainFrame.executeJavaScript).not.toHaveBeenCalled();
   });
 
+  test("form identity is isolated in the main frame and user input forces a fresh observation", async () => {
+    const { host } = makeHost();
+    host.navigate(host.activeTabId, "http://localhost:5173/");
+    const tab = host.tabs.get(host.activeTabId);
+    const wc = tab.view.webContents;
+    const child = { url: "http://localhost:5173/frame", processId: 4, routingId: 7, executeJavaScript: jest.fn(async () => ({})) };
+    wc.mainFrame.framesInSubtree = [child, wc.mainFrame];
+    wc.executeJavaScriptInIsolatedWorld = jest.fn(async () => ({ title: "Orders" }));
+    const observe = () => host.agentEvaluate("chat-1", null, "(args) => args", { gen: 2, formObservation: "edit" }, "all", ["http://localhost:5173"]);
+    await observe();
+    const [world, scripts] = wc.executeJavaScriptInIsolatedWorld.mock.calls[0];
+    expect(world).toBe(258);
+    expect(scripts[0].code).toContain('"formObservation":"edit"');
+    expect(wc.mainFrame.executeJavaScript).not.toHaveBeenCalled();
+    expect(child.executeJavaScript.mock.calls[0][0]).not.toContain("globalThis.formState");
+    tab.userTouchedSinceEval = true;
+    const result = await observe();
+    expect(wc.executeJavaScriptInIsolatedWorld.mock.calls[1][1][0].code).toContain('"formObservation":"read"');
+    expect(result.userInteracted).toBe(true);
+    const run = (location) => require("node:vm").runInNewContext(scripts[0].code, { location });
+    expect(() => run({ href: "https://elsewhere.example/" })).toThrow("page changed");
+    wc.executeJavaScriptInIsolatedWorld.mockImplementationOnce(async () => {
+      wc.emit("did-navigate", {}, wc.getURL());
+      return { title: "New document, same URL" };
+    });
+    await expect(observe()).rejects.toMatchObject({ code: "off_scope" });
+    wc.executeJavaScriptInIsolatedWorld.mockImplementationOnce(async () => {
+      host.selectTab(host.addTab("chat-1"));
+      return { title: "Tab is now in the background" };
+    });
+    await expect(observe()).rejects.toMatchObject({ code: "off_scope" });
+  });
+
   test("evaluate runs Python's script in every frame, main first", async () => {
     const { host } = makeHost();
     host.navigate(host.activeTabId, "http://localhost:5173/");

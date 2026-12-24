@@ -584,6 +584,7 @@ export type BridgeErrorCode =
   | "unknown_op"
   | "internal"
   | "no_such_tab"
+  | "ambiguous_tab"
   | "no_page"
   | "unsupported"
   | "blocked_navigation"

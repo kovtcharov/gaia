@@ -287,6 +287,83 @@ app.whenReady().then(async () => {
   await clickBox();
   assert.equal(await run("document.querySelector('#box').checked"), true);
   debuggerApi.detach();
+  // The same form can supply several fields in one model response. Only
+  // unchanged controls in the same document should retain their refs.
+  await run(`document.body.innerHTML = \`
+    <form id="shipment">
+      <label>Tracking number<input id="tracking"></label>
+      <label>Carrier<select id="carrier"><option>All</option><option>Post</option></select></label>
+      <label>Region<select id="region"><option>Any</option><option>North</option></select></label>
+      <button id="go">Search</button>
+    </form>
+    <dialog><label>Carrier<select><option>All</option></select></label></dialog>\`; true;`);
+  const readForm = async (gen, editing = true) => {
+    const args = { attr: "data-test-ref", gen, maxNameChars: 120, maxElements: 120, maxTextChars: 4000,
+      formObservation: editing ? "edit" : "read" };
+    const code = `(${match[1]})(${JSON.stringify(args)}, globalThis.formState ??= {})`;
+    const result = await win.webContents.executeJavaScriptInIsolatedWorld(258, [{ code }], false);
+    return result.elements.map(el => el.ref);
+  };
+  const first = await readForm(20, false);
+  assert.equal(first.length, 4);
+  await run("document.querySelector('#tracking').value = 'AB12'");
+  const second = await readForm(21);
+  assert.notEqual(second[0], first[0], "edited field");
+  assert.equal(second[1], first[1], "unchanged carrier");
+  assert.equal(second[2], first[2], "unchanged region");
+  assert.notEqual(second[3], first[3], "never keep a submit button");
+  await run("document.querySelector('#carrier').selectedIndex = 1");
+  const third = await readForm(22);
+  assert.notEqual(third[1], first[1]);
+  assert.equal(third[2], first[2], "third field is still addressable");
+  assert.equal(await run("document.querySelector('#region').getAttribute('data-test-ref')"), first[2]);
+  await run("document.querySelector('#region').replaceWith(document.querySelector('#region').cloneNode(true)); true");
+  const copied = await readForm(23);
+  assert.notEqual(copied[2], first[2], "replacement with copied attributes");
+  await run("document.querySelector('#carrier').setAttribute('aria-label', 'Deliver to'); true");
+  const renamed = await readForm(24);
+  assert.notEqual(renamed[1], copied[1], "repurposed field");
+  await run("document.querySelector('#carrier').disabled = true; true");
+  const disabled = await readForm(25);
+  assert.notEqual(disabled[1], renamed[1], "disabled field");
+  await run("document.querySelector('dialog').showModal(); true");
+  const modalFields = await readForm(26);
+  assert.equal(modalFields.length, 1);
+  assert.ok(!disabled.includes(modalFields[0]));
+  await run("document.querySelector('dialog').close(); true");
+  const back = await readForm(27);
+  assert.ok(back.every(ref => !disabled.includes(ref)), "no reuse across dialogs");
+  const fresh = await readForm(28, false);
+  assert.ok(fresh.every(ref => !back.includes(ref)), "explicit refresh or user intervention");
+  const gap = await readForm(30);
+  assert.ok(gap.every(ref => !fresh.includes(ref)), "an intervening observation in another tab");
+  assert.notEqual(gap[0], fresh[0], "filled text is never retained");
+  await run("document.querySelector('#region').options[1].text = 'West'");
+  const options = await readForm(31);
+  assert.notEqual(options[2], gap[2], "changed choices under the same label");
+  await run("document.querySelector('#region').name = 'billingRegion'");
+  const rebound = await readForm(32);
+  assert.notEqual(rebound[2], options[2], "same label, different field");
+  await run("document.querySelector('form').action = '/submit'");
+  const destination = await readForm(33);
+  assert.notEqual(destination[2], rebound[2], "form was repurposed");
+  assert.notEqual(destination[0], rebound[0], "filled text gets a fresh ref on every edit");
+  await run("document.querySelector('#tracking').value = ''");
+  const empty = await readForm(34);
+  const kept = await readForm(35);
+  assert.equal(kept[0], empty[0], "empty text field");
+  await run("document.querySelector('#tracking').type = 'password'");
+  const secret = await readForm(36);
+  assert.notEqual(secret[0], kept[0], "changed to password");
+  assert.notEqual((await readForm(37))[0], secret[0], "empty password field");
+  await run("document.querySelector('dialog').showModal(); true");
+  const current = await readForm(38);
+  assert.deepEqual(await readForm(39), current, "same open dialog");
+  await run(`document.querySelector("dialog select").innerHTML =
+    '<option value="N">North</option><option value="S" hidden>North</option>'; true`);
+  const dupes = await readForm(40);
+  await run("for (const o of document.querySelector('dialog select').options) o.hidden = !o.hidden; true");
+  assert.notEqual((await readForm(41))[0], dupes[0], "a different duplicate is now visible");
   win.destroy();
   console.log("FIXTURE state verified");
   app.quit();

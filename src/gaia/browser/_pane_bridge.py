@@ -161,6 +161,7 @@ _STEP_SUMMARY = "The browser pane could not do that step."
 
 #: What GAIA says for each bridge code, never quoting the page.
 _STEP_SUMMARIES = {
+    "ambiguous_tab": "More than one tab matches. List the tabs and ask which one to use.",
     "no_such_tab": "That browser pane tab is gone. Call browser-pane/browser_tabs to see the open ones.",
     "no_page": "The browser pane tab has no web page in it. Open one with browser_open(url).",
     "unsupported": "The browser pane can't do that on this page.",
@@ -214,6 +215,7 @@ ERROR_CODES = frozenset(
         "unknown_op",
         "internal",
         "no_such_tab",
+        "ambiguous_tab",
         "no_page",
         "unsupported",
         "blocked_navigation",
