@@ -904,6 +904,7 @@ def test_missing_label_never_returns_a_partial_action_target(app):
     app("open", query="settings")
     missing = app("controls", query="night light draft")
     assert missing["results"] == []
+    assert "names here" not in missing["note"]
     assert "not_granted" not in missing
     assert app("controls", query="night light")["total"] == 1
 

@@ -948,6 +948,23 @@ def test_find_with_one_word_or_no_shared_word_still_says_nothing_matches():
         assert "closest" not in out["note"]
 
 
+def test_scoped_control_miss_never_probes_other_windows():
+    class ScopedControls(FakeProvider):
+        def find(self, kind, query):
+            self.calls.append(query)
+            if not query:
+                raise AssertionError("Unscoped control discovery")
+            return []
+
+    computer, provider = make(providers=[ScopedControls("control")])
+    for _ in range(EMPTY_FINDS_BEFORE_STOP):
+        result = computer.find("control", "editor Print", closest_matches=False)
+        assert result["results"] == []
+        assert "editor Print" in result["note"]
+    assert provider.calls == ["editor Print"] * EMPTY_FINDS_BEFORE_STOP
+    assert STOP_SEARCHING in result["note"]
+
+
 def test_find_that_matches_every_word_says_nothing_about_closest():
     computer, _ = make()
     assert "note" not in computer.find("setting", "dark mode")
