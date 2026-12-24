@@ -1149,8 +1149,15 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
 
     const std::string url = merged.value("url", "");
     const std::string title = merged.value("title", "");
+    bool closedDialog = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
+        // Use the previous top-level controls to recognize a return to
+        // the same page. A frame or an unrelated navigation is not a match.
+        closedDialog = !modal && !url.empty() && lastSnapshotUrl_ == url &&
+            std::any_of(refMeta_.begin(), refMeta_.end(), [](const auto& entry) {
+                return entry.second.frameId.empty() && entry.second.inModal;
+            });
         prevRefMeta_ = std::move(refMeta_);
         refMeta_ = std::move(nextMeta);
         if (!url.empty() && url != lastSnapshotUrl_) {
@@ -1168,6 +1175,18 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         {"title", title},
         {"snapshot", formatSnapshot(merged)},
     };
+    // The observation may be the goal or a step toward it. These hints
+    // are independent of any instructions printed by the page.
+    if (modal && !userInteracted) {
+        out["next_step"] = "This dialog is already open. If the requested information or view is here, "
+                           "leave it visible and report it now. Otherwise use only the controls needed "
+                           "to complete the requested task, respecting existing permissions.";
+    } else if (closedDialog && !userInteracted && !merged.value("statusText", "").empty()) {
+        out["next_step"] = "Check that the requested action completed and that the current page status "
+                           "matches the requested filters. If verified, report it now, including zero "
+                           "matches. Keep the requested view in place. If cancelled, stale or unclear, "
+                           "do not claim success.";
+    }
     if (userInteracted) {
         out["user_interacted"] = true;
         out["note"] = "The user interacted with this browser tab recently; take the current page state into account.";

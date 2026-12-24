@@ -2962,10 +2962,12 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
     httplib::Server bridge;
     bridge.Post("/v1/evaluate", [&](const httplib::Request&, httplib::Response& res) {
         const int n = ++evalCount;
-        const bool userInteracted = (n >= 2);
+        const bool userInteracted = (n == 2);
         gaia::json val = {
             {"url", "https://example.com/feed"},
             {"title", "Feed"},
+            {"modal", n <= 2},
+            {"statusText", n <= 2 ? "" : "0 results"},
             {"elements", gaia::json::array({
                 {{"ref", "g" + std::to_string(n) + "e1"}, {"role", "link"}, {"name", "Story"},
                  {"href", "https://example.com/story/1"}},
@@ -3004,12 +3006,24 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
     EXPECT_EQ(snap1.value("status", ""), "ok");
     EXPECT_FALSE(snap1.value("user_interacted", false));
     EXPECT_FALSE(snap1.contains("note"));
+    EXPECT_NE(snap1.value("next_step", "").find("already open"), std::string::npos);
 
     const gaia::json snap2 = session->snapshot();
     EXPECT_EQ(snap2.value("status", ""), "ok");
     EXPECT_TRUE(snap2.value("user_interacted", false));
+    EXPECT_FALSE(snap2.contains("next_step"));
     EXPECT_EQ(snap2.value("note", ""),
               "The user interacted with this browser tab recently; take the current page state into account.");
+
+    const auto hint = snap1.value("next_step", "");
+    EXPECT_NE(hint.find("controls needed"), std::string::npos);
+    const auto after = session->snapshot();
+    // No action has happened. A dialog may have been cancelled, and the
+    // status could be stale. Never attribute that status to an action.
+    const auto check = after.value("next_step", "");
+    EXPECT_NE(check.find("matches the requested filters"), std::string::npos);
+    EXPECT_NE(check.find("do not claim success"), std::string::npos);
+    EXPECT_FALSE(session->snapshot().contains("next_step"));
 
     std::error_code ec;
     fs::remove(discFile, ec);

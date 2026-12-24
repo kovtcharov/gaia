@@ -7839,8 +7839,9 @@ public:
         on("dialog", [](const json&, int&) { return json{{"released", true}}; });
         on("evaluate", [this, reads, frames](const json&, int&) {
             const json& elements = reads[(std::min)(static_cast<size_t>(evaluations++), reads.size() - 1)];
-            json all = json::array({{{"frameId", nullptr}, {"url", kPage}, {"ok", true},
-                                     {"value", {{"url", kPage}, {"title", "Gate"}, {"elements", elements}, {"text", "x"}}}}});
+            const json view = elements.is_object()
+                ? elements : json{{"url", kPage}, {"title", "Gate"}, {"elements", elements}, {"text", "x"}};
+            json all = json::array({{{"frameId", nullptr}, {"url", kPage}, {"ok", true}, {"value", view}}});
             for (const auto& f : frames) all.push_back(f);
             return json{{"tabId", "t1"}, {"url", kPage}, {"frames", all}};
         });
@@ -7982,6 +7983,76 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     check("What tools are installed?", false);
     EXPECT_EQ(pane.evaluations, 0);
     EXPECT_EQ(pane.acts, 0);
+}
+
+TEST_F(GaiacppBrowserCards, CurrentPageKeepsControlsAndChangedTextAcrossAFieldEdit) {
+    const std::string body = "Rows before review " + std::string(300, 'x');
+    auto page = [&](int generation, const std::string& value, const std::string& text) {
+        const auto prefix = "g" + std::to_string(generation);
+        return json{{"url", FakePane::kPage}, {"title", "Gate"}, {"text", text},
+                    {"elements", json::array({
+                        {{"ref", prefix + "e1"}, {"role", "textbox"}, {"name", "Owner"}, {"value", value}},
+                        pageElement(prefix + "e2", "button", "Apply"),
+                    })}};
+    };
+    FakePane pane(root_ / "home", {page(1, "Alex", body), page(2, "Ada", body),
+                                   page(3, "Ada", "Updated result for Ada")});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    mock().pushResponse(nativeToolReply("browser_snapshot", json::object()));
+    mock().pushResponse(nativeToolReply("browser_type", {{"ref", "g1e1"}, {"text", "Ada"}}));
+    mock().pushResponse(nativeToolReply("browser_click", {{"ref", "g2e2"}}));
+    mock().pushResponse(answerReply("The owner filter now shows Ada."));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "page-field"},
+                       {"model", "accounts/fireworks/models/deepseek-v4p1-flash-1214"}};
+    Turn run(port_, queryBody("page-field", "In the Gate tab, set the owner filter to Ada. What changed?", opts));
+    auto card = nextCard(run);
+    ASSERT_TRUE(card) << run.describe();
+    ASSERT_EQ(card->value("action", ""), "browser_snapshot");
+    ASSERT_TRUE(decideFor("page-field", "always", card->at("confirm_id").get<std::string>()));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    EXPECT_EQ(pane.acts, 2);
+    const auto requests = modelRequests();
+    ASSERT_GE(requests.size(), 4u);
+    const auto& last = requests.back();
+    EXPECT_EQ(last.at("chat_template_kwargs").at("enable_thinking"), false);
+    std::vector<std::string> views;
+    for (const auto& msg : last.at("messages")) {
+        if (msg.value("role", "") != "tool") continue;
+        const auto result = json::parse(msg.at("content").get<std::string>());
+        views.push_back(result.at("snapshot").get<std::string>());
+        EXPECT_EQ(views.back().find("[UNTRUSTED PAGE CONTENT_"), 0u);
+        EXPECT_NE(views.back().find("[/UNTRUSTED PAGE CONTENT_"), std::string::npos);
+    }
+    ASSERT_EQ(views.size(), 3u);
+    EXPECT_NE(views[0].find("value=\"Alex\""), std::string::npos);
+    EXPECT_EQ(views[0].find(body), std::string::npos);
+    EXPECT_NE(views[1].find("value=\"Ada\""), std::string::npos);
+    EXPECT_NE(views[1].find(body), std::string::npos);
+    EXPECT_NE(views[2].find("Updated result for Ada"), std::string::npos);
+    // A snapshot is still complete when first observed.
+    EXPECT_NE(requests.at(requests.size() - 3).at("messages").dump().find(body), std::string::npos);
+}
+
+TEST_F(GaiacppBrowserCards, CurrentPageRespectsExplicitReasoningAndOrdinaryConversation) {
+    FakePane pane(root_ / "home", {json::array()});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    json opts = {{"surface", "agent_ui"}, {"session_id", "page-thinking"},
+                 {"model", "fireworks.deepseek-v4p1-flash-1214"}};
+    const auto ask = [&](const std::string& id, const std::string& request) {
+        mock().pushResponse(answerReply("Checked."));
+        Turn run(port_, queryBody(id, request, opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+    };
+    const std::string question = "How many results are on the active GAIA Browser tab?";
+    ASSERT_NO_FATAL_FAILURE(ask("view", question));
+    EXPECT_EQ(modelRequests().back().at("chat_template_kwargs").at("enable_thinking"), false);
+    ASSERT_NO_FATAL_FAILURE(ask("chat", "Explain how tides work."));
+    EXPECT_FALSE(modelRequests().back().contains("chat_template_kwargs"));
+    opts["reasoning_effort"] = "high";
+    ASSERT_NO_FATAL_FAILURE(ask("view-high", question));
+    const auto explicitBody = modelRequests().back();
+    EXPECT_EQ(explicitBody.at("reasoning_effort"), "high");
+    EXPECT_FALSE(explicitBody.contains("chat_template_kwargs"));
 }
 
 TEST_F(GaiacppBrowserCards, CurrentPageSwitchesBeforeAskingForTheNamedSite) {
