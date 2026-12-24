@@ -995,7 +995,11 @@ class SnapshotTable:
                 own = []
                 # A scroll reference binds both pane and position. A later
                 # lookup of the same runtime element must not rewrite either.
-                if ident.runtime_id and not ident.replay and ident.scroll_position is None:
+                if (
+                    ident.runtime_id
+                    and not ident.replay
+                    and ident.scroll_position is None
+                ):
                     own.append(("rid", ident.runtime_id))
                 if not ident.replay and sem_counts[_semantic_key(ident)] == 1:
                     own.append(_semantic_key(ident))
