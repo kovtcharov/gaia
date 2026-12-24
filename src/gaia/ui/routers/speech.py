@@ -257,28 +257,37 @@ def _dictate(pcm: bytes) -> str:
 _prepare_lock = threading.Lock()
 
 
-def _prepare_spoken_reply(spoken_reply: bool = False) -> None:
-    """Overlap local voice startup with the turn, after returning the transcript."""
+def _prepare_spoken_reply(spoken_reply: bool = False) -> bool:
+    """Warm an installed voice without queuing duplicate loads."""
     if not _prepare_lock.acquire(blocking=False):
-        return
+        return False
     try:
         # A single voice command requests playback independently of the
         # persistent "read every reply" preference.
         if not spoken_reply and not GaiaConfig.load().read_aloud_auto:
-            return
+            return False
         if speech_output_unproven_reason():
-            return
+            return False
         from gaia.audio.lemonade_tts import LemonadeTTSClient
 
         started = time.monotonic()
         if LemonadeTTSClient(timeout=45).prepare_installed_voice():
             logger.info("Prepared the local voice in %.2fs", time.monotonic() - started)
+            return True
+        return False
     except (OSError, RuntimeError, ValueError, GaiaConfigError) as exc:
         # Playback has its own error reporting. A failed speculative load
         # must not invalidate an already transcribed recording.
-        logger.warning("Voice preparation after dictation failed: %s", exc)
+        logger.warning("Local voice preparation failed: %s", exc)
+        return False
     finally:
         _prepare_lock.release()
+
+
+@router.post("/api/speech/prepare")
+def prepare_speech() -> Dict[str, bool]:
+    """Warm the local speaker during an action. No text is synthesized."""
+    return {"prepared": _prepare_spoken_reply(spoken_reply=True)}
 
 
 _recognizer_lock = threading.Lock()
@@ -308,7 +317,10 @@ def prepare_dictation() -> Dict[str, bool]:
 
 @router.post("/api/speech/dictate")
 async def dictate(
-    request: Request, background_tasks: BackgroundTasks, spoken_reply: bool = False
+    request: Request,
+    background_tasks: BackgroundTasks,
+    spoken_reply: bool = False,
+    defer_voice: bool = False,
 ) -> Dict[str, str]:
     """Accept up to one minute of 16 kHz mono signed little-endian PCM."""
     if request.headers.get("content-type") != "audio/pcm":
@@ -323,5 +335,8 @@ async def dictate(
     text = await asyncio.to_thread(_dictate, bytes(pcm))
     if not text:
         raise HTTPException(422, "No speech detected.")
-    background_tasks.add_task(_prepare_spoken_reply, spoken_reply)
+    # Loading a local voice can serialize other inference in Lemonade.
+    # New desktop clients wait for a tool to start, or load on playback.
+    if not (spoken_reply and defer_voice):
+        background_tasks.add_task(_prepare_spoken_reply, spoken_reply)
     return {"text": text}

@@ -91,7 +91,7 @@ def test_dictation_prepares_only_enabled_replies(monkeypatch, post, caplog):
     voice.prepare_installed_voice.assert_not_called()
     voice.prepare_installed_voice.side_effect = ConnectionError("unavailable")
     assert post(bytes(6400)).json() == {"text": "Find the grid"}
-    assert "Voice preparation after dictation failed" in caplog.text
+    assert "Local voice preparation failed: unavailable" in caplog.text
     voice.prepare_installed_voice.side_effect = None
     assert post(bytes(6400)).status_code == 200
     assert voice.prepare_installed_voice.call_count == 2
@@ -250,3 +250,42 @@ def test_voice_preparation_uses_only_installed_local_kokoro(monkeypatch):
         what="voice preparation",
         timeout=12,
     )
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_deferred_voice_waits_for_a_tool_and_accepts_no_audio(monkeypatch, auto):
+    app = FastAPI()
+    app.include_router(speech.router)
+    monkeypatch.setattr(speech, "_dictate", lambda pcm: "Check the total")
+    monkeypatch.setattr(speech, "speech_output_unproven_reason", lambda: None)
+    monkeypatch.setattr(
+        speech.GaiaConfig, "load", lambda: SimpleNamespace(read_aloud_auto=auto)
+    )
+    voice = Mock()
+    voice.prepare_installed_voice.return_value = True
+    monkeypatch.setattr(lemonade_tts, "LemonadeTTSClient", lambda **kwargs: voice)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/speech/dictate?spoken_reply=true&defer_voice=true",
+            content=bytes(6400),
+            headers={"Content-Type": "audio/pcm"},
+        )
+        assert response.json() == {"text": "Check the total"}
+        voice.prepare_installed_voice.assert_not_called()
+        with speech._prepare_lock:
+            assert client.post("/api/speech/prepare").json() == {"prepared": False}
+        voice.prepare_installed_voice.assert_not_called()
+        assert client.post("/api/speech/prepare").json() == {"prepared": True}
+        voice.prepare_installed_voice.assert_called_once_with()
+        voice.synthesize.assert_not_called()
+
+
+def test_deferred_voice_unavailable_does_not_start_a_model(monkeypatch):
+    app = FastAPI()
+    app.include_router(speech.router)
+    monkeypatch.setattr(speech, "speech_output_unproven_reason", lambda: "unavailable")
+    voice = Mock()
+    monkeypatch.setattr(lemonade_tts, "LemonadeTTSClient", voice)
+    with TestClient(app) as client:
+        assert client.post("/api/speech/prepare").json() == {"prepared": False}
+    voice.assert_not_called()
