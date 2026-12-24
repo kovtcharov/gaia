@@ -201,6 +201,67 @@ class TestActivityLines:
         assert retry["summary"] == "The page changed before the action ran."
         assert done["success"] is True
 
+    @pytest.mark.parametrize(
+        "receipt, success, summary",
+        [
+            ({"completed_steps": 1}, True, "Completed 1 browser step"),
+            (
+                {"completed_steps": 3, "total_steps": 3},
+                True,
+                "Completed 3 browser steps",
+            ),
+            (
+                {"completed_steps": 0, "stopped_at_step": 1, "acted": False},
+                False,
+                "Stopped at the first browser step",
+            ),
+            (
+                {"completed_steps": 1, "total_steps": 3, "stopped_at_step": 2},
+                False,
+                "Stopped after 1 of 3 browser steps",
+            ),
+            (
+                {"completed_steps": 2, "total_steps": 3, "stopped_at_step": 2},
+                False,
+                "Stopped after 1 of 3 browser steps",
+            ),
+            (
+                {"completed_steps": 1, "steps": [{"status": "error"}]},
+                False,
+                "Browser steps not confirmed",
+            ),
+            ({"completed_steps": True}, False, "Browser steps not confirmed"),
+            ({"completed_steps": 0}, False, "Browser steps not confirmed"),
+            (
+                {"completed_steps": 1, "stopped_at_step": False},
+                False,
+                "Browser steps not confirmed",
+            ),
+        ],
+    )
+    def test_browser_batch_reports_only_completed_steps(
+        self, receipt, success, summary
+    ):
+        page = {"status": "ok", "total_steps": 1, "snapshot": "private", **receipt}
+        handler = _relay(
+            {"type": "tool_call", "tool": "browser_batch", "args": {}},
+            {"type": "tool_result", "tool": "browser_batch", "data": page},
+        )
+        [result] = [e for e in handler.events if e["type"] == "tool_result"]
+        assert result["success"] is success
+        assert result["summary"] == summary
+        assert result["data"] == page
+
+    def test_browser_yields_before_retrying_after_input(self):
+        page = {"acted": False, "page_changed": True, "user_interacted": True}
+        handler = _relay(
+            {"type": "tool_call", "tool": "browser_click", "args": {"ref": "g1e2"}},
+            {"type": "tool_result", "tool": "browser_click", "data": page},
+        )
+        [result] = [e for e in handler.events if e["type"] == "tool_result"]
+        assert result["success"] is False
+        assert result["summary"] == "You took over before the action ran."
+
     def test_an_edit_step_reads_like_the_python_agents(self):
         handler = _relay(
             {

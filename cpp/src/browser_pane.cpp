@@ -926,6 +926,25 @@ bool isDestructiveBrowserLabel(const std::string& label) {
 
 namespace {
 
+// Every evaluation consumes the bridge's input flag, including a find or
+// a refresh while resolving a stale target. Preserve it in the observation.
+bool noteUserInteraction(const json& res, json& out) {
+    if (!res.contains("userInteracted") || res["userInteracted"] != true) return false;
+    out["user_interacted"] = true;
+    out["note"] = "The user interacted with this browser tab recently; take the current page state into account.";
+    return true;
+}
+
+json unperformedBrowserAction(json fresh) {
+    fresh["acted"] = false;
+    fresh["page_changed"] = true;
+    fresh["message"] = fresh.value("user_interacted", false)
+        ? "The user interacted with this tab before the action ran. Stop and recheck before continuing."
+        : "The page updated before that action ran, so that item is no longer visible. "
+          "Use the current page below to continue with a visible item directly.";
+    return fresh;
+}
+
 std::string extractHeaderLine(const std::string& text, const std::string& prefix) {
     size_t pos = 0;
     while (pos < text.size()) {
@@ -1292,33 +1311,32 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
             sameSlotClickStreak_ = 0;
         }
     }
-    const bool userInteracted =
-        res.contains("userInteracted") && res["userInteracted"].is_boolean() && res["userInteracted"].get<bool>();
     json out = {
         {"status", "ok"},
         {"url", url},
         {"title", title},
         {"snapshot", formatSnapshot(merged)},
     };
+    if (noteUserInteraction(res, out)) return out;
     // The observation may be the goal or a step toward it. These hints
     // are independent of any instructions printed by the page.
-    if (modal && !userInteracted && merged.value("dialogTextComplete", false)) {
+    if (modal && merged.value("dialogTextComplete", false)) {
         out["next_step"] = "The active dialog text is shown here. Report its fields, even when only an "
                            "organization or category is listed. 'Leave open' means keep this view untouched. "
                            "Pinning, saving or closing is a separate action. Do it only if explicitly "
                            "requested. Once the requested work is complete, answer without another click.";
-    } else if (!userInteracted && cause == Observation::Edit && !closedDialog &&
+    } else if (cause == Observation::Edit && !closedDialog &&
                std::any_of(merged["elements"].begin(), merged["elements"].end(), [](const json& el) {
                    return el.value("role", "") == "select";
                })) {
         out["next_step"] = "Check every criterion before submitting. Have you entered the requested search "
                            "words as well as the dropdown values? Finish any missing edits first. Use the latest "
                            "refs. Submit once only if requested and needed.";
-    } else if (modal && !userInteracted) {
+    } else if (modal) {
         out["next_step"] = "This dialog is already open. If the requested information or view is here, "
                            "leave it visible and report it now. Otherwise use only the controls needed "
                            "to complete the requested task, respecting existing permissions.";
-    } else if (closedDialog && !userInteracted && !merged.value("statusText", "").empty()) {
+    } else if (closedDialog && !merged.value("statusText", "").empty()) {
         if (cause == Observation::Click) {
             out["next_step"] = "Check the preceding field values and the new page status. A verified empty "
                                "result is a complete answer. Preserve the user's criteria. Never clear or broaden "
@@ -1330,10 +1348,6 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                                "matches. Keep the requested view in place. If cancelled, stale or unclear, "
                                "do not claim success.";
         }
-    }
-    if (userInteracted) {
-        out["user_interacted"] = true;
-        out["note"] = "The user interacted with this browser tab recently; take the current page state into account.";
     }
     return out;
 }
@@ -1513,6 +1527,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
         if (e.code() != "element_not_found") throw;
 
         json freshSnap = takeSnapshot("Refreshing page...");
+        if (freshSnap.value("user_interacted", false)) return unperformedBrowserAction(std::move(freshSnap));
         if (!isPick && targetMeta) {
             std::string matchedRef;
             json matchedFrameId = nullptr;
@@ -1538,12 +1553,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
                 }
             }
         }
-        freshSnap["acted"] = false;
-        freshSnap["page_changed"] = true;
-        freshSnap["message"] =
-            "The page updated before that action ran, so that item is no longer visible. "
-            "Use the current page below to continue with a visible item directly.";
-        return freshSnap;
+        return unperformedBrowserAction(std::move(freshSnap));
     }
 }
 
@@ -1658,17 +1668,9 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
         sameSlotClickStreak_ = 0;
     }
 
-    auto notActed = [](json fresh) {
-        fresh["acted"] = false;
-        fresh["page_changed"] = true;
-        fresh["message"] =
-            "The page updated before that action ran, so that item is no longer visible. "
-            "Use the current page below to continue with a visible item directly.";
-        return fresh;
-    };
     // A stable field reference survives an edit only if its identity did.
     // A same-label replacement must never receive a queued edit.
-    if (changedField) return notActed(takeSnapshot("Refreshing page..."));
+    if (changedField) return unperformedBrowserAction(takeSnapshot("Refreshing page..."));
 
     auto performFill = [&](const std::string& targetRef, const json& targetFrameId,
                            const std::vector<std::string>& allowed) {
@@ -1690,6 +1692,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
         if (e.code() != "element_not_found") throw;
 
         json freshSnap = takeSnapshot("Refreshing page...");
+        if (freshSnap.value("user_interacted", false)) return unperformedBrowserAction(std::move(freshSnap));
         if (!isPick && targetMeta && !targetMeta->strictField) {
             std::string matchedRef;
             json matchedFrameId = nullptr;
@@ -1714,7 +1717,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
                 }
             }
         }
-        return notActed(std::move(freshSnap));
+        return unperformedBrowserAction(std::move(freshSnap));
     }
 }
 
@@ -1745,11 +1748,13 @@ json BrowserPaneSession::find(const std::string& text) {
     } else {
         body << "No matches found for \"" << text << "\".";
     }
-    return {
+    json out = {
         {"status", "ok"},
         {"url", val.value("url", "")},
         {"result", fenceBrowserPage(val.value("url", ""), val.value("title", ""), body.str())},
     };
+    noteUserInteraction(res, out);
+    return out;
 }
 
 json BrowserPaneSession::back() {
@@ -2289,6 +2294,11 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
             stoppedAt = static_cast<int>(i + 1);
             break;
         }
+        if (latestSnap.is_object() && latestSnap.value("user_interacted", false)) {
+            stoppedReason = "The user interacted with this tab. Recheck the current view before continuing.";
+            stoppedAt = static_cast<int>(i + 1);
+            break;
+        }
         const auto step = browser_batch::parseStep(steps[i]);
         if (!step) {
             stoppedReason = "Step " + std::to_string(i + 1) + " is missing a string 'tool' field.";
@@ -2363,6 +2373,7 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                 const std::string text = args.value("text", "");
                 json findRes = find(text);
                 stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "find"}, {"status", "ok"}, {"result", findRes.value("result", "")}});
+                if (findRes.value("user_interacted", false)) latestSnap = std::move(findRes);
             } else if (toolName == "snapshot") {
                 latestSnap = snapshot();
                 stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "snapshot"}, {"status", "ok"}, {"url", latestSnap.value("url", "")}});
@@ -2379,10 +2390,18 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         }
     }
 
+    if (stoppedReason.empty() && total < steps.size()) {
+        stoppedReason = "Reached the limit of " + std::to_string(total) + " browser steps in one call.";
+        stoppedAt = static_cast<int>(total + 1);
+    }
+    // Failed and stale steps belong in the trace, but did not complete.
+    const auto completed = std::count_if(stepResults.begin(), stepResults.end(), [](const json& step) {
+        return step.value("status", "") == "ok";
+    });
     json out = {
         {"status", "ok"},
-        {"completed_steps", static_cast<int>(stepResults.size())},
-        {"total_steps", static_cast<int>(total)},
+        {"completed_steps", static_cast<int>(completed)},
+        {"total_steps", steps.size()},
         {"steps", std::move(stepResults)},
     };
     if (!stoppedReason.empty()) {
@@ -2393,6 +2412,13 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         out["url"] = latestSnap.value("url", "");
         out["title"] = latestSnap.value("title", "");
         out["snapshot"] = latestSnap.value("snapshot", "");
+        // Carry forward the last observation. A prior hint must not
+        // suggest continuing a batch that stopped or changed underneath us.
+        for (const char* key : {"user_interacted", "note", "acted", "page_changed", "message"}) {
+            if (latestSnap.contains(key)) out[key] = latestSnap.at(key);
+        }
+        if (stoppedReason.empty() && latestSnap.contains("next_step"))
+            out["next_step"] = latestSnap.at("next_step");
     }
     return out;
 }
