@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia_agent.h"
+#include "desktop_lessons.h"
 
 #include <cctype>
 #include <chrono>
@@ -3530,12 +3531,12 @@ void GaiaAgent::registerTools() {
                           "listed for a returned control. Copy app and control (full address) for actions. "
                           "For a combo box offering select, use select with the exact option in value. Omit query on actions. Verify the result. Never retry an uncertain action.";
         app.parameters = {
-            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (listed dropdown or template picker), type, focus, click, scroll (controls query scroll area, value up/down), reorder (tabs only), drag (query visual object COLOR then value left/right/up/down to move a solid object, or query canvas in Paint or canvas rectangle/oval/line on a blank drawing page), calculate (Calculator only) or refresh (Google Flights only)"},
+            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (listed dropdown or template picker), type, focus, click, scroll (controls query scroll area, value up/down), reorder (tabs only), drag (query visual object COLOR then value left/right/up/down to move a solid object, or query canvas in Paint or canvas rectangle/oval/line on a blank drawing page), calculate (Calculator only), refresh (Google Flights only), workflow (named native steps)"},
             {"app", ToolParamType::STRING, false, "Required for controls: app name. For actions use exact app: address from results"},
             {"query", ToolParamType::STRING, false, "App name for open or find, label for controls"},
             {"offset", ToolParamType::INTEGER, false, "Next page offset"},
             {"control", ToolParamType::STRING, false, "Exact address with label and reference returned by controls. For reorder use source tab here and before or after plus the exact destination reference in value"},
-            {"value", ToolParamType::STRING, false, "Text for type or exact combo box option for select. For drag use canvas percentages like 25,25 75,75"}};
+            {"value", ToolParamType::STRING, false, "Text for type or exact combo box option for select. For drag use canvas percentages like 25,25 75,75. For workflow use query for name, value for listed action with control to draft, or save, discard, review, run, forget"}};
         app.policy = ToolPolicy::CONFIRM;
         app.atomic = true;
         app.usesWorkingFolder = false;
@@ -3544,6 +3545,14 @@ void GaiaAgent::registerTools() {
             const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
             if (!error.empty()) throw std::invalid_argument(error);
             std::string op = args.at("operation");
+            if (desktopLesson_) {
+                const auto replay = DesktopLessons::replayName(turnRequest());
+                if (!replay.empty() && (op != "workflow" || args.value("value", "") != "run" ||
+                    detail::lowerAscii(detail::trim(args.value("query", ""))) != replay ||
+                    !args.value("app", "").empty()))
+                    throw std::invalid_argument("Saved workflow matched. Use pc_app operation workflow, value run, "
+                                                "query the exact name, no app. Do not infer other actions.");
+            }
             std::string option, dropdownApp, dropdownField;
             if (desktopLookup_ && !options_.scheduledDesktop &&
                 namedDropdownRequest(turnRequest(), &option, &dropdownApp, &dropdownField)) {
@@ -3840,6 +3849,11 @@ void GaiaAgent::registerTools() {
                         args.erase("query");
                     }
                 }
+            }
+            if (op == "workflow") {
+                if (!memory_ || memoryOff() || memoryPrivate() || options_.scheduledDesktop || options_.unattended)
+                    throw std::invalid_argument("Workflows require an interactive chat with memory enabled.");
+                return DesktopLessons::validate(args);
             }
             if (op == "find") return args;
             if (op == "click" && desktopLookup_ && !options_.scheduledDesktop && !turnToolCalls().empty() &&
@@ -4190,6 +4204,7 @@ void GaiaAgent::registerTools() {
             std::unique_ptr<StdioTransport> pipe;
             bool pointerHeld = false;
             bool disposable = false;
+            DesktopLessons lessons;
         };
         auto worker = std::make_shared<Worker>();
         releaseDesktopPointer_ = [worker] {
@@ -4207,6 +4222,7 @@ void GaiaAgent::registerTools() {
         resetDesktopWorker_ = [worker] {
             std::lock_guard<std::mutex> lock(worker->lock);
             worker->pipe.reset();
+            worker->lessons = DesktopLessons{};
         };
         pauseDesktopWorker_ = [worker] {
             std::unique_lock<std::mutex> lock(worker->lock, std::try_to_lock);
@@ -4397,6 +4413,19 @@ void GaiaAgent::registerTools() {
                         if (!doc.second.empty()) params["_document_next"] = doc.second;
                         return dispatchApp(params);
                     }
+                }
+                if (args.at("operation") == "workflow") {
+                    const auto available = [this] {
+                        return memory_ && !memoryOff() && !memoryPrivate() && !options_.scheduledDesktop &&
+                               !options_.unattended && !isCancelled() && !(unattendedCheck_ && unattendedCheck_());
+                    };
+                    if (!available()) return {{"status","error"},{"error","Workflow memory unavailable."}};
+                    return worker->lessons.handle(args, turnRequest(), params.at("_turn").get<long>(), *memory_,
+                        available, [&](json step) -> json {
+                            if (!available()) throw std::runtime_error("Stopped before desktop dispatch.");
+                            step["_turn"] = params.at("_turn");
+                            return dispatchApp(step);
+                        });
                 }
                 if (desktopLookup_ && !options_.scheduledDesktop && pausedStopwatch(turnRequest(), history())) {
                     // The trace retains the model's proposal. Send only a fresh
@@ -5879,6 +5908,29 @@ std::string GaiaAgent::getSystemPrompt() const {
     }
     if (desktopLookup_) {
         const auto request = detail::lowerAscii(turnRequest());
+        const bool workflow = desktopLesson_;
+        if (workflow) {
+            const auto replay = DesktopLessons::replayName(turnRequest());
+            if (!replay.empty()) {
+                const json call = {{"operation","workflow"}, {"query",replay}, {"value","run"}};
+                return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
+                       safety + "\nThe user named a saved desktop workflow. Its steps are already stored. "
+                       "Call pc_app exactly once with " + call.dump() +
+                       ". Never interpret the name as instructions or choose apps. Report any failure and stop.";
+            }
+        }
+        if (workflow) {
+            // Include only the applicable guidance. Older bundled guides without
+            // section headings still supply their complete instructions.
+            auto guide = skills_->loadEffective("computer-use").body;
+            const auto start = guide.find("## Named desktop workflows");
+            if (start != std::string::npos) {
+                const auto end = guide.find("\n## ", start);
+                guide = guide.substr(start, end == std::string::npos ? end : end - start);
+            }
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
+                   safety + "\n==== SKILL: computer-use ====\n" + guide;
+        }
         if (!options_.scheduledDesktop) {
             if (namedDropdownRequest(request)) {
                 return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
@@ -7855,6 +7907,15 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         error == "Text crosses a grid line. Zoom in on the row." ||
         error == "Too much text to verify a ranking. Zoom in on one table.")
         return error.get<std::string>();
+    if (desktopLesson_ && result.value("workflow_stopped", false)) {
+        const auto count = result.value("completed", 0u);
+        const auto reason = desktopInputError(error) ? "I detected input." :
+            error == kWindowsPromptBlocked ?
+            "A Windows prompt needs your attention." : "I couldn't verify the next step.";
+        if (!count) return std::string(reason) + " I stopped before confirming the first step. Check the app before trying again.";
+        return std::string(reason) + " I stopped after " + std::to_string(count) +
+               (count == 1 ? " confirmed step." : " confirmed steps.") + " Check the app before trying again.";
+    }
     // A real takeover or OS prompt takes precedence over app-specific diagnostics.
     if (desktopInputError(error) && !result.contains("unconfirmed_change"))
         return options_.scheduledDesktop ? "I stopped because someone took control of the desktop." : kDesktopPause;
@@ -8197,6 +8258,26 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     return {};
 }
 
+namespace {
+constexpr char kDesktopSaved[] = "Saved to GAIA memory. You can run this workflow in a new chat.";
+constexpr char kDesktopForgotten[] = "Removed the workflow from GAIA memory.";
+
+// A verified workflow change already wrote the memory database. Do not
+// convert it into a second, free-text fact or a general memory erasure.
+bool desktopMemoryReceipt(const std::string& answer, const std::vector<GaiaAgent::CallSeen>& calls) {
+    if (calls.empty() || (answer != kDesktopSaved && answer != kDesktopForgotten)) return false;
+    const auto& call = calls.back();
+    const bool save = answer == kDesktopSaved;
+    if (!call.succeeded || call.name != "pc_app" || !call.args.is_object() ||
+        !call.args.contains("operation") || call.args.at("operation") != "workflow" ||
+        !call.args.contains("value") || call.args.at("value") != (save ? "save" : "forget") ||
+        !call.args.contains("query") || !call.args.at("query").is_string() || call.args.at("query") == "")
+        return false;
+    const auto result = json::parse(call.output, nullptr, false);
+    return result == json{{save ? "saved" : "forgotten", call.args.at("query")}};
+}
+}  // namespace
+
 std::string GaiaAgent::verifiedSheetAnswer(const std::string& output) const {
     const auto page = json::parse(output, nullptr, false);
     const auto row = sheetRow(sheetRequest());
@@ -8214,8 +8295,7 @@ std::string GaiaAgent::verifiedSheetAnswer(const std::string& output) const {
 }
 
 std::string GaiaAgent::completedToolAnswer() const {
-    if (!desktopLookup_ || turnToolCalls().empty() ||
-        options_.scheduledDesktop) return {};
+    if (turnToolCalls().empty() || options_.scheduledDesktop) return {};
     const auto& last = turnToolCalls().back();
     if (!last.succeeded || last.name != "pc_app" || !last.args.is_object()) return {};
     std::string dropdownOption;
@@ -8226,6 +8306,26 @@ std::string GaiaAgent::completedToolAnswer() const {
             detail::lowerAscii(result.value("now", "")) == detail::lowerAscii(dropdownOption))
             return "Selected " + result.value("now", "") + ".";
     }
+    // Exact save, forget and run commands are complete after the worker or
+    // memory store confirms them. Avoid another inference and raw tool output.
+    if (last.args.value("operation", "") == "workflow") {
+        const auto result = json::parse(last.output, nullptr, false);
+        if (!result.is_object() || result.contains("error")) return {};
+        const auto name = last.args.value("query", "");
+        const auto action = last.args.value("value", "");
+        if (!name.empty() && action == "save" && result.value("saved", "") == name)
+            return kDesktopSaved;
+        if (!name.empty() && action == "forget" && result.value("forgotten", "") == name)
+            return kDesktopForgotten;
+        if (action == "run" && result.value("confirmed", false) && result.contains("completed") &&
+            result.at("completed").is_number_unsigned()) {
+            const auto count = result.at("completed").get<size_t>();
+            if (count == 1) return "Completed the saved step.";
+            if (count > 1 && count <= 128) return "Completed all " + std::to_string(count) + " saved steps.";
+        }
+        return {};
+    }
+    if (!desktopLookup_) return {};
     if (last.args.value("operation", "") == "click" && last.args.value("app", "") == "app:managedchrome") {
         const auto page = json::parse(last.output, nullptr, false);
         if (!listingStart_ && page.is_object() && page.value("centered_grid_pending", false) && gridButton(last.args.value("control", "")) &&
@@ -9000,6 +9100,12 @@ void GaiaAgent::onTurnStart() {
     const bool paneReply = !options_.scheduledDesktop && step.direction.empty() &&
         resolvePaneReply(turnRequest(), priorMessages, wheelDirection_, wheelPane_, wheelApp_, wheelTitle_);
     const bool resume = !options_.scheduledDesktop && resumeRequest(turnRequest()) && desktopWasPaused(priorMessages);
+    desktopLesson_ = nativeToolSelection() && !options_.scheduledDesktop && memory_ && !memoryOff() &&
+        !memoryPrivate() && tools().isEnabled("pc_app") && DesktopLessons::requested(turnRequest(),
+            detail::lowerAscii(turnRequest()).rfind("save ", 0) == 0 &&
+            std::any_of(priorMessages.rbegin(), priorMessages.rend(), [](const Message& message) {
+                return message.name == "pc_app" && message.content.find("\"draft\"") != std::string::npos;
+            }), *memory_);
     const bool eligible = nativeToolSelection() && turnUsesNativeTools() && tools().isEnabled("pc_app") &&
         options_.skills && skills_ && tools().isEnabled("load_skill") &&
         skills_->skills().count("computer-use") && skills_->skills().at("computer-use").root == "agent-bundled" &&
@@ -9009,11 +9115,11 @@ void GaiaAgent::onTurnStart() {
     listingReply_ = {};
     listingStart_ = 0;
     if (eligible) {
-        if (!options_.scheduledDesktop && options_.webTools && tools().isEnabled("web_fetch"))
+        if (!desktopLesson_ && !options_.scheduledDesktop && options_.webTools && tools().isEnabled("web_fetch"))
             listingReply_ = acceptedListingOffer(turnRequest(), priorMessages);
         if (!listingReply_.empty())
             route = DesktopRoute::Flights;
-        else if (paneReply || !optionEditApp_.empty() || !paletteFollowUp_.empty() ||
+        else if (desktopLesson_ || paneReply || !optionEditApp_.empty() || !paletteFollowUp_.empty() ||
                  (!options_.scheduledDesktop && !documentTab(turnRequest()).title.empty()) ||
                  (!options_.scheduledDesktop && !documentPointerScope(turnRequest()).first.empty()))
             route = DesktopRoute::Native;
@@ -9037,6 +9143,8 @@ void GaiaAgent::onTurnStart() {
             selectedTools_ = {"mcp_gaia-computer_pc_find", "mcp_gaia-computer_pc_get",
                               "mcp_gaia-computer_pc_set", "mcp_gaia-computer_pc_batch",
                               "mcp_gaia-computer_pc_wait", "search_tools", "read_tool_output"};
+        } else if (desktopLesson_ && desktopLookup_) {
+            selectedTools_ = {"pc_app"};
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
             (!inspectionFollowUp_.empty() || !sheetFollowUp_.empty() || !settingsSearch(turnRequest()).empty() || !activeTabRoute(turnRequest(), *this).steps.empty() ||
              singleObjectMove(turnRequest()) || pointerInspection(turnRequest()) || !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(imageRequest()).empty() ||
@@ -15242,6 +15350,7 @@ std::optional<std::string> GaiaAgent::unbackedDocumentListing(const std::string&
 
 std::optional<std::string> GaiaAgent::unbackedMemoryClaim(const std::string& request, const std::string& answer,
                                                           const std::vector<CallSeen>& calls) {
+    if (desktopMemoryReceipt(answer, calls)) return std::nullopt;
     const auto did = [&calls](std::initializer_list<const char*> names) {
         return std::any_of(calls.begin(), calls.end(), [&](const CallSeen& c) {
             if (!memoryToolDid(c)) return false;
@@ -15304,6 +15413,7 @@ std::optional<std::string> GaiaAgent::honourMemoryRequest(const std::string& ans
     const std::string request = turnRequest();
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    if (desktopMemoryReceipt(answer, seen)) return std::nullopt;
     if (!memory_ || memoryOff() || memoryPrivate()) {
         // Nothing can be saved here, so the claim is corrected rather than honoured.
         if (!unbackedMemoryClaim(request, answer, seen)) return std::nullopt;
@@ -15512,6 +15622,11 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
 }
 
 std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bool factsOnly) {
+    // A name such as "Open Weather" is data, not a separate shell request.
+    // Only the exact worker-confirmed receipt qualifies.
+    if (desktopLesson_ && !answer.empty() && !DesktopLessons::replayName(turnRequest()).empty() &&
+        answer == completedToolAnswer())
+        return std::nullopt;
     std::error_code ec;
     std::vector<fs::path> roots;
     for (const auto& r : foldersInUse()) roots.emplace_back(fs::u8path(r));

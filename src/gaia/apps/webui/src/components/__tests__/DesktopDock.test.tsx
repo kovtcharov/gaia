@@ -73,6 +73,18 @@ it('keeps the original position on a manual return to chat after a grid read', a
     expect(dock).toHaveBeenLastCalledWith(false);
 });
 
+it('keeps workflow review in chat and moves aside for replay', async () => {
+    const workflow = (value: string) => [{ ...step, detail: JSON.stringify({ operation: 'workflow', value }) }];
+    const { rerender } = render(<DesktopDock {...props} steps={workflow('review')} />);
+    for (const action of ['click', 'save', 'discard', 'forget']) {
+        rerender(<DesktopDock {...props} steps={workflow(action)} />);
+    }
+    expect(dock).not.toHaveBeenCalled();
+    rerender(<DesktopDock {...props} steps={workflow('run')} />);
+    expect((await screen.findByRole('status')).textContent).toContain('Running saved steps');
+    expect(dock).toHaveBeenLastCalledWith(true);
+});
+
 it('names the Settings action without displaying the entered value in the dock', async () => {
     const detail = JSON.stringify({ operation: 'type', app: 'Settings', control: 'Volume [123456abcdef]', value: 'private' });
     render(<DesktopDock {...props} steps={[{ ...step, detail }]} />);

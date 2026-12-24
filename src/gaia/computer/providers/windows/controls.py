@@ -178,6 +178,7 @@ TITLE_CHARS = 60
 MAX_WINDOWS = 4
 WINUI_POPUP = "Microsoft.UI.Content.PopupWindowSiteBridge"
 MAX_CONTROLS_PER_WINDOW = 400
+MAX_WALK_CONTROLS = MAX_CONTROLS_PER_WINDOW * 3
 #: Entries kept per window before its numbering starts a new generation.
 MAX_TABLE_ENTRIES = 4000
 #: How long an action gets to show its effect.
@@ -263,6 +264,8 @@ class Identity:
     has_text: bool = False
     # Verified route, original dates and expected dates for a visual day step.
     date_step: Optional[DayStep] = None
+    # Only present on a one-use learned action, never on normal UIA snapshots.
+    replay: Optional[ReplayBinding] = None
     # A window-local OCR label is not an invokable UIA element.
     canvas: bool = False
     sheet_shape: str = ""
@@ -484,6 +487,13 @@ class WindowInfo:
     app: Optional[str] = None
     title: str = ""
     class_name: str = ""
+
+
+@dataclass(frozen=True)
+class ReplayBinding:
+    window: WindowInfo
+    action: str
+    check_input: Callable[[], None]
 
 
 @dataclass
@@ -985,9 +995,9 @@ class SnapshotTable:
                 own = []
                 # A scroll reference binds both pane and position. A later
                 # lookup of the same runtime element must not rewrite either.
-                if ident.runtime_id and ident.scroll_position is None:
+                if ident.runtime_id and not ident.replay and ident.scroll_position is None:
                     own.append(("rid", ident.runtime_id))
-                if sem_counts[_semantic_key(ident)] == 1:
+                if not ident.replay and sem_counts[_semantic_key(ident)] == 1:
                     own.append(_semantic_key(ident))
                 n = next((table.keys[k] for k in own if k in table.keys), None)
                 if n is None or n in out:
@@ -1020,6 +1030,17 @@ class SnapshotTable:
             table.entries[n] = ident
             if ident.runtime_id:
                 table.keys[("rid", ident.runtime_id)] = n
+
+    def release_replay(self, hwnd: int, gen: int, n: int) -> None:
+        with self._lock:
+            table = self._windows.get(hwnd)
+            if (
+                table
+                and table.gen == gen
+                and n in table.entries
+                and table.entries[n].replay
+            ):
+                del table.entries[n]
 
     def drop(self, hwnd: int) -> None:
         with self._lock:
@@ -2435,7 +2456,7 @@ class _Uia:
             self.req,
         )
         out = []
-        for i in range(min(found.Length, MAX_CONTROLS_PER_WINDOW * 3)):
+        for i in range(min(found.Length, MAX_WALK_CONTROLS)):
             if i % 50 == 0:
                 self.cancel.check()
             el = found.GetElement(i)
@@ -4901,6 +4922,8 @@ class ControlProvider(Provider):
     ):
         """The live element for the control, with its fresh identity and state."""
         ui.cancel.check()
+        if ident.replay:
+            return self._locate_replay(ui, ident)
         if ident.scroll_position is not None:
             from . import scroll
 
@@ -5177,6 +5200,70 @@ class ControlProvider(Provider):
             lambda ui: self._locate(ui, hwnd, gen, n, ident, hit_test=False)
         )
         return hwnd, app, found, state
+
+    def observe_window(self, window: WindowInfo) -> List[Tuple[Identity, bool]]:
+        """Read a complete control set for a freshly selected native window.
+
+        Learn mode must see duplicates, including those beyond the first page.
+        Do not publish partial scans or retain COM elements, values or text input.
+        """
+
+        def read(ui):
+            rows = ui.walk(window.hwnd, listing=False)
+            if len(rows) >= MAX_WALK_CONTROLS:
+                raise Refused("Too many controls to verify a unique target.")
+            return [
+                (
+                    ident,
+                    state.get("enabled") is True and state.get("offscreen") is False,
+                )
+                for ident, state, _ in rows
+            ]
+
+        self._check_observed_window(window)
+        controls = self._com(read)
+        self._check_observed_window(window)
+        return controls
+
+    def _check_observed_window(self, window: WindowInfo) -> None:
+        if not window.app or not window.pid or window.app == "managedchrome":
+            raise Refused("Choose a native app window for this step.")
+        if self._require_visible(window.hwnd) != window.app:
+            raise Refused("The selected window belongs to another app.")
+        if (
+            window.hwnd not in self.win.top_windows(process_id=window.pid)
+            or self._window_info(window.hwnd) != window
+        ):
+            raise Refused("The selected window changed. Select it again.")
+        self._check_window(window.hwnd)
+
+    def _locate_replay(self, ui: _Uia, ident: Identity):
+        """Recheck the entire tree, including after the pointer animation."""
+        binding = ident.replay
+        window = binding.window
+        self._check_observed_window(window)
+        rows = ui.walk(window.hwnd, listing=False)
+        self._check_observed_window(window)
+        if len(rows) >= MAX_WALK_CONTROLS:
+            raise Refused("Cannot verify a unique target in a partial view.")
+        matches = [row for row in rows if _semantic_key(row[0]) == _semantic_key(ident)]
+        if len(matches) != 1:
+            raise Refused("The learned target disappeared or became ambiguous.")
+        item, state, element = matches[0]
+        if (
+            item.runtime_id != ident.runtime_id
+            or item.is_password
+            or VALUE in item.patterns
+            or item.patterns != ident.patterns
+            or state.get("enabled") is not True
+            or state.get("offscreen") is not False
+            or item.rect[2] <= item.rect[0]
+            or item.rect[3] <= item.rect[1]
+            or binding.action not in item.actions
+            or action_risk(item, binding.action) is not Risk.REVERSIBLE
+        ):
+            raise Refused("The learned control changed. Inspect the app again.")
+        return element, item, state
 
     def describe(self, address: str) -> Resource:
         hwnd, app, ident, state = self._current(address)
@@ -5558,6 +5645,20 @@ class ControlProvider(Provider):
     ):
         """The live element, refused if the control became riskier than approved."""
         el, found, state = self._locate(ui, hwnd, gen, n, ident)
+        if ident.replay:
+            window = ident.replay.window
+            # Replay currently selects by app and window class. A second
+            # matching project needs an explicit choice before we can act.
+            if any(
+                other != hwnd
+                and self.win.class_name(other) == window.class_name
+                and self._window_app(other) == window.app
+                for other in self.win.top_windows()
+            ):
+                raise Refused("Several app windows match the learned step.")
+            ident.replay.check_input()
+            if action != ident.replay.action or self.win.foreground() != hwnd:
+                raise Refused("The selected window or learned action changed.")
         why = changed_since_approval(expected, found, action)
         if why:
             raise ComputerError(
@@ -5889,9 +5990,16 @@ class ControlProvider(Provider):
         while True:
             try:
                 now = self._com(lambda ui: self._probe(ui, hwnd, gen, n, ident, action))
-            except (Cancelled, Refused):
+            except (Cancelled, UserInterrupted):
                 raise
             except ComputerError as exc:
+                if ident.replay:
+                    raise ComputerError(
+                        "Learned action sent, but confirmation failed. "
+                        "Check the app. Do not repeat the action."
+                    ) from exc
+                if isinstance(exc, Refused):
+                    raise
                 # Electron can replace the accessibility tree as a menu opens.
                 # Retry only observation, never the input that was already sent.
                 if (
@@ -7344,7 +7452,11 @@ class ControlProvider(Provider):
                 "aware. Use an action that does not need the pointer."
             )
         activation = None
-        if guard and ident.pointer_toggle and ident.control_type == BUTTON:
+        if ident.replay:
+            ident.replay.check_input()
+            if win.foreground() != hwnd:
+                raise Refused("The selected app lost focus before the click.")
+        elif guard and ident.pointer_toggle and ident.control_type == BUTTON:
             # Root.SetFocus can synthesize input. If native activation is
             # denied, let a single verified toolbar click activate the app.
             front, owner = win.foreground(), win.pid(hwnd)
