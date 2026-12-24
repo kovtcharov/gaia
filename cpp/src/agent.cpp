@@ -212,6 +212,8 @@ void Agent::applyFollowups(const std::deque<std::string>& batch, std::vector<Mes
 }
 
 size_t Agent::drainFollowups(std::vector<Message>& messages) {
+    // A fresh turn can select the tools needed for a different request.
+    if (followupReturnedCallback_ && fixedToolSelection()) return 0;
     std::deque<std::string> batch;
     {
         std::lock_guard<std::mutex> lock(followupMutex_);
@@ -223,6 +225,7 @@ size_t Agent::drainFollowups(std::vector<Message>& messages) {
 }
 
 bool Agent::drainFollowupsOrSeal(std::vector<Message>& messages, bool canContinue) {
+    if (followupReturnedCallback_ && fixedToolSelection()) canContinue = false;
     std::deque<std::string> batch;
     {
         std::lock_guard<std::mutex> lock(followupMutex_);
@@ -748,7 +751,9 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     std::string toolsDesc;
     if (!willSendTools) toolsDesc = tools_.formatForPrompt();
     else if (nativeToolSelection()) {
-        oss << "Use search_tools to find and load missing tools before saying you cannot do something.\n";
+        if (!fixedToolSelection()) {
+            oss << "Use search_tools to find and load missing tools before saying you cannot do something.\n";
+        }
     } else if (!cfg.compactFeatures()) toolsDesc = tools_.formatForPrompt(false);
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
@@ -4718,9 +4723,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const std::string userInput = summarizeUserInput(turnMessages);
     turnRequest_ = textForChecks(userInput);
     turnUsesNativeTools_ = cfg.useNativeToolCalls();
-    onTurnStart();
     const std::string material = std::exchange(nextMaterial_, std::string());
     hasTurnMaterial_ = !material.empty();
+    onTurnStart();
     if (hasTurnMaterial_) {
         const int materialWindow = turnWindow(cfg, runsOnHostedProvider(cfg));
         const size_t overhead = historyBytes(messages) + composeSystemPromptFor(cfg).size() +
