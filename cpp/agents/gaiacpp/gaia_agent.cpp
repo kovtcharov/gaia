@@ -1683,7 +1683,8 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     // Only a complete read-only suffix can follow the question. Do not
     // drop an additional request (for example "then edit...") from the turn.
     static const std::regex readOnly(
-        R"([?.!] +(?:just read it[.!]?|(?:just read it, +)?(?:please +)?(?:don't|don’t|do not) (?:edit|change|click) anything[.!]?)$)",
+        R"([?.!] +(?:(?:please +)?just (?:check|read)(?: it)?|(?:please +)?(?:read[- ]only|no (?:changes|edits|clicks))|)"
+        R"((?:just (?:check|read)(?: it)?[,.;]? +)?(?:please +)?(?:don't|don’t|do not) (?:edit|change|click) anything)[.!]?$)",
         std::regex::icase);
     text = std::regex_replace(text, readOnly, "?");
     // Match contractions only at the start of a question. A word such
@@ -1708,7 +1709,7 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     static const std::regex last("^(?:please )?" + question + " in " + file + "( window)?" + end,
                                   std::regex::icase);
     static const std::regex live(
-        R"(\b(?:(?:active|selected|highlighted|focused) (?:cell|tab|tool|layer|button|control|field|menu item|panel|slide|worksheet)|formula bar)\b)",
+        R"(\b(?:(?:active|selected|highlighted|focused) (?:cell|row|column|record|tab|tool|layer|button|control|field|menu item|panel|slide|worksheet)|formula bar)\b)",
         std::regex::icase);
     static const std::regex fileContext(
         R"(\b(saved|uploaded|attached|previous|earlier|file contents|on disk)\b)", std::regex::icase);
@@ -1749,7 +1750,7 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     static const std::regex filename(file, std::regex::icase);
     if (!std::regex_match(title, filename)) return {};
     static const std::regex mixed(
-        R"(\b(app|window|this|that|browser|desktop|then|also|switch|move|create|edit|remove|copy|paste|drag|run|write|print|share|search|folder|click|press|type|delete|send|close|save|select|toggle|change|download|password|token|secret|code)\b)",
+        R"(\b(app|window|this|that|browser|desktop|then|also|switch|move|create|edit|remove|copy|paste|drag|run|write|print|share|search|folder|click|press|type|delete|send|close|save|select|toggle|change|download|password|token|secret|code|rename|replace|insert|export|sort|cut|clear|update)\b)",
         std::regex::icase);
     static const std::regex action(R"(\b(?:and|or|then) +open\b|[,]+ +open\b)", std::regex::icase);
     if (std::regex_search(owner, mixed) || std::regex_search(ask, mixed) ||
@@ -1844,7 +1845,7 @@ std::pair<std::string, std::string> verifiedSelection(
             !args.contains("app") || !args.at("app").is_string() ||
             !page.is_object() || page.contains("error") || !page.contains("source") ||
             (page.at("source") != "local vision" && page.at("source") != "Windows UI Automation" &&
-              page.at("source") != "Windows OCR") ||
+              page.at("source") != "Windows accessibility" && page.at("source") != "Windows OCR") ||
             !page.contains("observation") || !page.at("observation").is_string() ||
             page.at("observation").get_ref<const std::string&>().empty()) return {};
         app = args.at("app").get<std::string>();
@@ -8337,6 +8338,22 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         if (reason.find("Choose a local vision model") == 0 || reason.find("No local image reader") == 0)
             return "I need a local vision model to inspect this window. Choose one in GAIA's model settings.";
         if (reason == "I couldn't verify the formula bar. Show the full formula and try again.") return reason;
+        if (reason == "The selected spreadsheet cell changed." ||
+            reason == "The spreadsheet tab changed." ||
+            reason == "The spreadsheet address changed.")
+            return "The selection changed while I was checking it. Please select the cell again.";
+        if (reason == "The selected spreadsheet row could not be confirmed." ||
+            reason == "Cannot identify a unique spreadsheet address field." ||
+            reason == "Select one cell below the headings.")
+            return "I couldn't verify the selected row. Select one cell below the headings and try again.";
+        if (reason == "Cannot identify a unique column heading." ||
+            reason == "Specify distinct spreadsheet headings.")
+            return "I couldn't match each field to one visible heading in row 1. What are the exact headings?";
+        if (reason == "I couldn't read the selected row clearly. Show the headings and the full cells." ||
+            reason == "The selected row changed while I was reading it." ||
+            reason == "The requested field is not visible in the selected row." ||
+            reason == "Bring the requested workbook to the front." ||
+            reason == "The row is too long. Ask for fewer columns.") return reason;
         if (reason.find("Local vision ") == 0 || reason.find("The local image reader ") == 0 ||
             reason.find("Could not reach the local image reader") == 0)
             return reason;
@@ -8851,7 +8868,7 @@ std::string GaiaAgent::completedToolAnswer() const {
                            page["scope"] != "primary display")) return unknown;
             if (!page.is_object() || page.contains("error") ||
                 (page["source"] != "local vision" && page["source"] != "Windows UI Automation" &&
-                  page["source"] != "Windows OCR") ||
+                  page["source"] != "Windows accessibility" && page["source"] != "Windows OCR") ||
                 !page["observation"].is_string()) return unknown;
             const auto text = detail::trim(page["observation"].get<std::string>());
             if (text.empty() || text.size() > 1200 || text.find_first_of("\r\n<>[]`") != std::string::npos ||

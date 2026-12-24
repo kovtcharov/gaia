@@ -331,14 +331,34 @@ def _read_group(provider, info, selection, rows, columns):
     return result
 
 
+def _cell_at(info, interface, point):
+    """Hit test in screen coordinates. Never accept a different window's grid."""
+    import ctypes
+    from ctypes import POINTER, wintypes
+
+    from comtypes.automation import VARIANT
+
+    ole = ctypes.windll.oleacc
+    anchor = POINTER(interface)()
+    window = wintypes.HWND()
+    child = VARIANT()
+    if (
+        ole.AccessibleObjectFromPoint(point, ctypes.byref(anchor), ctypes.byref(child))
+        or not anchor
+        or ole.WindowFromAccessibleObject(anchor, ctypes.byref(window))
+        or not window.value
+        or ctypes.windll.user32.GetAncestor(window, 2) != info.hwnd
+    ):
+        raise Refused("The selected spreadsheet cell changed.")
+    return anchor
+
+
 def _calc_table(info, selection, first, sheet_name):
     """Bind Calc's IAccessible2 sheet to the visible first cell in this window."""
-    import ctypes
     from ctypes import POINTER, c_long, wintypes
 
     import comtypes.client
     from comtypes import COMMETHOD, GUID, HRESULT, IServiceProvider, IUnknown
-    from comtypes.automation import VARIANT
 
     # Only the first method of the interface is used. Its row and column
     # indices are independent, unlike a flattened 32-bit MSAA child number.
@@ -359,19 +379,8 @@ def _calc_table(info, selection, first, sheet_name):
     _, (x, y), _, (top, bottom, left, _) = selection
     point = wintypes.POINT(x + left + 5, y + (top + bottom) // 2)
     interface = comtypes.client.GetModule("oleacc.dll").IAccessible
-    ole = ctypes.windll.oleacc
-    anchor = POINTER(interface)()
-    window = wintypes.HWND()
-    child = VARIANT()
-    if (
-        ole.AccessibleObjectFromPoint(point, ctypes.byref(anchor), ctypes.byref(child))
-        or not anchor
-        or ole.WindowFromAccessibleObject(anchor, ctypes.byref(window))
-        or not window.value
-        or ctypes.windll.user32.GetAncestor(window, 2) != info.hwnd
-        or anchor.accRole[0] != 29
-        or anchor.accName[0] != "A" + first
-    ):
+    anchor = _cell_at(info, interface, point)
+    if anchor.accRole[0] != 29 or anchor.accName[0] != "A" + first:
         raise Refused("The selected spreadsheet cell changed.")
     parent = anchor.accParent
     if not parent:
@@ -750,31 +759,176 @@ def _named_column(labels, name):
     return matches[0]
 
 
-def read_named_cells(provider, info, header, jump, row, names):
-    """Read the entire requested list from one verified row in request order."""
-    labels = _row(provider, info, header, "1")
+def _requested_columns(labels, names):
     columns = {}
     for name in names:
         col = _named_column(labels, name)
         if col in columns:
             raise Refused("Specify distinct spreadsheet headings.")
         columns[col] = labels[col]
-    tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
-    selected = jump("A" + row)
-    (values,) = _table_rows(provider, info, selected, [row], columns, tab)
+    return columns
+
+
+def _field_values(columns, values, *, sentence=False):
     parts = []
     for col, label in columns.items():
         value = values[col]
         if value is None or (isinstance(value, str) and not value.strip()):
-            parts.append(f"{label} is blank" + ("." if len(columns) == 1 else ""))
+            parts.append(
+                f"{label} is blank" + ("." if sentence and len(columns) == 1 else "")
+            )
         elif isinstance(value, str) and value.isprintable() and len(value) <= 300:
             parts.append(f"{label} is {value}")
         else:
             raise ComputerError("Cannot verify the requested cell value.")
-    answer = " · ".join(parts)
-    if len(answer) > 400:
+    if len(" · ".join(parts)) > 400:
         raise ComputerError("The row is too long. Ask for fewer columns.")
-    return answer
+    return parts
+
+
+def _visible_table(info, selection):
+    """Bind the selection and each visible heading to the same live worksheet."""
+    from ctypes import wintypes
+
+    import comtypes.client
+
+    _, (x, y), _, (top, bottom, left, right) = selection
+    interface = comtypes.client.GetModule("oleacc.dll").IAccessible
+
+    def at(cx, cy):
+        return _cell_at(info, interface, wintypes.POINT(x + cx, y + cy))
+
+    anchor = at((left + right) // 2, (top + bottom) // 2)
+    # Some windows expose only their client area. This capability probe
+    # precedes the read. A changed cell or an access error always stops it.
+    if anchor.accRole[0] == 10 and anchor.accName[0] == info.title:
+        return None
+    address = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]{0,6})", anchor.accName[0] or "")
+    if not address or address[2] == "1":
+        raise Refused("Select one cell below the headings.")
+    if not (anchor.accState[0] & (0x2 | 0x4)):
+        raise Refused("The selected spreadsheet cell changed.")
+
+    def tab(cell):
+        # Exclude unavailable, invisible, offscreen and protected cells.
+        # https://learn.microsoft.com/windows/win32/winauto/object-state-constants
+        if cell.accRole[0] != 29 or cell.accState[0] & (
+            0x1 | 0x8000 | 0x10000 | 0x20000000
+        ):
+            raise Refused("The requested field is not visible in the selected row.")
+        parent = cell.accParent
+        if not parent:
+            raise Refused("The selected spreadsheet cell changed.")
+        parent = parent.QueryInterface(interface)
+        title = parent.accName[0] or ""
+        if parent.accRole[0] != 24 or not title.startswith("Sheet ") or not title[6:]:
+            raise Refused("Cannot identify the selected sheet.")
+        return title
+
+    title = tab(anchor)
+
+    def read(cx, cy, row):
+        cell = at(cx, cy)
+        if tab(cell) != title:
+            raise Refused("The spreadsheet tab changed.")
+        name = re.fullmatch(r"([A-Z]{1,3})" + row, cell.accName[0] or "")
+        if not name:
+            raise Refused("The spreadsheet address changed.")
+        return name[1], cell.accValue[0]
+
+    return title, address[1], address[2], read
+
+
+def selected_row(provider, info, frame, origin, fields, recapture):
+    """Read just the named fields from the highlighted row, without navigating."""
+    from . import grid_ocr
+
+    names, want_formula = fields
+
+    def accessible(ui, selection):
+        binding = _visible_table(info, selection)
+        if binding is None:
+            return None
+        tab, col, row, cell = binding
+        image, _, bar, bounds = selection
+        boxes, _ = grid_ocr._grid(image, bar, bounds)
+        labels, centers = {}, {}
+        for left, top, right, bottom in boxes[3:]:
+            ui.cancel.check()
+            # A solid tile has no visible heading. Avoid a cross-process
+            # hit test for each unused column on a large display.
+            tile = image.crop((left, top, right, bottom))
+            if all(lo == hi for lo, hi in tile.getextrema()):
+                continue
+            x = (left + right) // 2
+            key, label = cell(x, (top + bottom) // 2, "1")
+            # Ink with an empty accessibility value might be a duplicate
+            # heading. Only the solid-tile check above can prove a blank.
+            if (
+                key in centers
+                or not isinstance(label, str)
+                or not label.strip()
+                or not label.isprintable()
+                or len(label) > 80
+            ):
+                raise Refused("Cannot identify a unique column heading.")
+            centers[key] = x
+            labels[key] = label
+        columns = _requested_columns(labels, names)
+        values = {}
+        for key in columns:
+            found, value = cell(centers[key], (bounds[0] + bounds[1]) // 2, row)
+            if found != key:
+                raise Refused("The spreadsheet address changed.")
+            values[key] = value
+        return tab, col, row, columns, values
+
+    def read(image, height):
+        bars = sheet._formula_boxes(image)
+        if len(bars) != 1:
+            raise Refused("Cannot identify a unique spreadsheet address field.")
+        bounds = sheet._selected(image, bars[0][3] + 4, check_lower_edge=True)
+        selection = (image, origin, bars[0], bounds)
+        result = provider._com(lambda ui: accessible(ui, selection))
+        if result is None:
+            visual_row = grid_ocr.visible_row(
+                image, bars[0], bounds, names, height, _requested_columns
+            )
+            return selection[2:], "Windows OCR", None, *visual_row
+        return selection[2:], "Windows accessibility", *result
+
+    first = read(frame, 20)
+
+    def final_frame():
+        # The last capture verifies both halves of a combined question.
+        fresh = recapture()
+        if fresh.size != frame.size or first != read(fresh, 27):
+            raise Refused("The selected row changed while I was reading it.")
+        return fresh
+
+    if want_formula:
+        formula = sheet.selected_formula(frame, final_frame)
+    else:
+        final_frame()
+        formula = None
+    _, source, _, col, row, columns, values = first
+    parts = _field_values(columns, values)
+    if formula:
+        # The formula always comes from the visible input line, including
+        # when the other fields came from Calc's accessibility table.
+        source = "Windows OCR"
+        parts.append(f"{col}{row} contains {formula}")
+    return f"Row {row} · " + " · ".join(parts), source
+
+
+def read_named_cells(provider, info, header, jump, row, names):
+    """Read the entire requested list from one verified row in request order."""
+    labels = _row(provider, info, header, "1")
+    columns = _requested_columns(labels, names)
+    tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
+    selected = jump("A" + row)
+    (values,) = _table_rows(provider, info, selected, [row], columns, tab)
+    return " · ".join(_field_values(columns, values, sentence=True))
 
 
 def blank_count(provider, info, field):
