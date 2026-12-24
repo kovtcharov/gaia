@@ -3029,6 +3029,8 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
     const auto textHint = complete.value("next_step", "");
     EXPECT_NE(textHint.find("active dialog text"), std::string::npos);
     EXPECT_NE(textHint.find("requested work is complete"), std::string::npos);
+    EXPECT_NE(textHint.find("keep this view untouched"), std::string::npos);
+    EXPECT_NE(textHint.find("only if explicitly requested"), std::string::npos);
     EXPECT_EQ(complete.value("snapshot", "").find("[UNTRUSTED PAGE CONTENT_"), 0u);
 
     std::error_code ec;

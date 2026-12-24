@@ -7973,7 +7973,8 @@ public:
     static constexpr const char* kOtherSite = "http://127.0.0.1:58232";
     static constexpr const char* kSite = "http://127.0.0.1:58231";
 
-    FakePane(const fs::path& home, std::vector<json> reads, json frames = json::array()) {
+    FakePane(const fs::path& home, std::vector<json> reads, json frames = json::array(),
+             std::string title = "Gate") {
         const auto on = [this](const std::string& op, std::function<json(const json&, int&)> reply) {
             server_.Post("/v1/" + op, [reply](const httplib::Request& req, httplib::Response& res) {
                 int status = 200;
@@ -7982,9 +7983,9 @@ public:
                 res.set_content(body, "application/json");
             });
         };
-        on("tabs", [this](const json& b, int&) {
+        on("tabs", [this, title](const json& b, int&) {
             json reply = {{"activeTabId", "t1"},
-                          {"tabs", json::array({{{"id", "t1"}, {"url", kPage}, {"title", "Gate"},
+                          {"tabs", json::array({{{"id", "t1"}, {"url", kPage}, {"title", title},
                                                  {"active", true}, {"openedBy", b["sessionId"]}}})}};
             if (secondTab) {
                 if (b.value("op", "") == "select" && b.value("tabId", "") == "t2") {
@@ -8127,7 +8128,7 @@ protected:
 };
 
 TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOtherTasks) {
-    FakePane pane(root_ / "home", {json::array()});
+    FakePane pane(root_ / "home", {json::array()}, json::array(), "Gate | Dispatch Center | New York");
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
     const json opts = {{"surface", "agent_ui"}, {"session_id", "page-chat"},
                        {"model", "fireworks.deepseek-v4p1-flash-1214"}};
@@ -8177,6 +8178,22 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     check("Read the total in the open Gate tab.", true);
     check("Which tickets need my attention in the Gate tab?", true);
     check("Read the first row on the Gate page.", true);
+    check("I'm reviewing a case in Dispatch Center. Show me who handled it.", true);
+    check("From the Dispatch Center, which orders are on hold?", true);
+    check("Who is in Gate?", false);
+    check("Show a ticket in Dispatch Centerpiece.", false);
+    check("Show the case in Dispatch Center Pro.", false);
+    check("Don't look in Dispatch Center. Show my reminders.", false);
+    check("Don't check the orders in Dispatch Center.", false);
+    check("What’s the weather in New York?", false);
+    check("Show the weather in New York.", false);
+    check("Open Dispatch Center on the desktop.", false);
+    check("Show me the latest ticket in Dispatch Center and save it.", false);
+    check("Show this in the Dispatch Center window.", false);
+    check("Show my folder in Dispatch Center.", false);
+    check("How do I find something in Dispatch Center?", false);
+    check("The issue is not in Dispatch Center. Who handles it?", false);
+    check("What is Dispatch Center?", false);
     check("Read the total in the open unrelated tab.", false);
     check("Check the open Gateway tab.", false);
     check("Read the Gate page and email it to me.", false);
