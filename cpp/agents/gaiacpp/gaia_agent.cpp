@@ -9525,7 +9525,14 @@ bool currentPageRequest(const std::string& text, const std::string& tab) {
         // A distinctive full, multiword title after a location preposition.
         // A single common word like "Gate" still needs "page" or "tab".
         static const std::regex inApp(R"(\b(?:in|on|from) (?:the )?$)");
-        const bool endsPhrase = after == q.size() || std::string_view(".,?!;:").find(q[after]) != std::string_view::npos;
+        // "Show orders in <app> and tell me the count" still names the
+        // open page. Do not consume a longer title or a second app.
+        static const std::regex countClause(
+            R"(\s+(and|then)\s+(report|tell me|give me|show me)\s+((the|their|its)\s+)?(total|count|number|how many))"
+            R"(([.?!]\s+(keep|leave)\s+(the |these )?(filters|results|view)( applied| in place| open)?)?[.?!]?\s*)");
+        const bool endsPhrase = after == q.size() ||
+            std::string_view(".,?!;:").find(q[after]) != std::string_view::npos ||
+            std::regex_match(q.substr(after), countClause);
         if (endsPhrase && name.size() >= 6 && name.find(' ') != std::string::npos &&
             std::regex_search(q.substr(0, pos), inApp)) return true;
     }

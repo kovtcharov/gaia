@@ -382,7 +382,7 @@ TEST(BrowserPanePhase1Test, CompactsEarlierSnapshotsKeepingLatestInFull) {
 
 TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAndBatch) {
     const std::string token = "phase1-token-456";
-    std::atomic<bool> refreshed{false}, collision{false};
+    std::atomic<bool> refreshed{false}, collision{false}, populated{false};
     std::mutex reqMu;
     std::vector<std::pair<std::string, gaia::json>> calls;
 
@@ -421,7 +421,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     registerOp("act", [](const gaia::json&) -> gaia::json {
         return {{"ok", true}, {"url", "https://example.com/feed"}};
     });
-    registerOp("evaluate", [&refreshed, &collision](const gaia::json& b) -> gaia::json {
+    registerOp("evaluate", [&refreshed, &collision, &populated](const gaia::json& b) -> gaia::json {
         if (b.value("frames", "") == "main") {
             return {{"tabId", "tab-1"}, {"url", "https://example.com/feed"},
                     {"userInteracted", b.at("args").at(0) == "Interrupted"},
@@ -446,8 +446,10 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                              {{"ref", "g1e6"}, {"role", "button"}, {"name", "Upvote"}},  // 4th identical -> trimmed
                              {{"ref", "g1e9"}, {"role", "link"}, {"name", "Checking on the guys I told to buy bitcoin at $125k"}, {"href", "https://example.com/post/buy-btc"}},
                              {{"ref", "g1e7"}, {"role", "button"}, {"name", "Delete account"}},
-                             {{"ref", "g1e8"}, {"role", "textbox"}, {"name", "Search"}, {"empty", true},
+                             {{"ref", "g1e8"}, {"role", "textbox"}, {"name", "Search"}, {"empty", !populated},
+                              {"emptySearch", !populated}, {"value", populated ? "AMD" : ""},
                               {"within", collision ? "Carton" : ""}},
+                             {{"ref", "g1e11"}, {"role", "textbox"}, {"name", "Notes"}, {"empty", true}},
                              {{"ref", b.at("args").value("formObservation", "") == "edit" ? "g2e10" : "g1e10"},
                               {"role", "select"}, {"name", "Region"}, {"strictField", true}},
                          })},
@@ -509,6 +511,13 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_NE(snap.find("textbox \"Search\" (empty)"), std::string::npos);
     const auto firstHint = openRes.value("next_step", "");
     EXPECT_NE(firstHint.find("browser_batch"), std::string::npos);
+    EXPECT_NE(firstHint.find("earlier sentence"), std::string::npos);
+    const auto* single = reg.findTool("browser_type");
+    const auto* grouped = reg.findTool("browser_batch");
+    ASSERT_NE(single, nullptr);
+    ASSERT_NE(grouped, nullptr);
+    EXPECT_NE(single->description.find("browser_batch"), std::string::npos);
+    EXPECT_NE(grouped->description.find("independent fields"), std::string::npos);
     EXPECT_NE(firstHint.find("No click or Enter"), std::string::npos);
     EXPECT_NE(firstHint.find("dependent fields individually"), std::string::npos);
 
@@ -528,9 +537,9 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     auto typeRes = reg.executeTool("browser_type", {{"ref", "g1e8"}, {"text", "AMD"}});
     EXPECT_EQ(typeRes.value("status", ""), "ok");
     const auto review = typeRes.value("next_step", "");
-    EXPECT_NE(review.find("text field is still empty"), std::string::npos);
-    EXPECT_NE(review.find("requested search words"), std::string::npos);
-    EXPECT_NE(review.find("Submit once only if requested"), std::string::npos);
+    EXPECT_NE(review.find("browser_type in the matching empty search field"), std::string::npos);
+    EXPECT_NE(review.find("leave it blank"), std::string::npos);
+    EXPECT_NE(review.find("Apply once only if requested"), std::string::npos);
     EXPECT_EQ(confirmCalls, 1);
 
     // A read, a click or Enter starts a new observation. Only a
@@ -560,6 +569,15 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_FALSE(stale.value("acted", true));
     EXPECT_TRUE(stale.value("page_changed", false));
     EXPECT_EQ(fillCount(), 1u);
+
+    // An unrelated blank field must not prompt a second search edit.
+    populated = true;
+    const auto filled = reg.executeTool("browser_type", {{"ref", "g1e8"}, {"text", "AMD"}});
+    ASSERT_EQ(filled.value("status", ""), "ok");
+    EXPECT_NE(filled.value("snapshot", "").find("textbox \"Notes\" (empty)"), std::string::npos);
+    EXPECT_EQ(filled.value("next_step", "").find("empty search field"), std::string::npos);
+    EXPECT_NE(filled.value("next_step", "").find("Check every criterion"), std::string::npos);
+    populated = false;
 
     refreshed = true;
     auto enterRes = reg.executeTool("browser_type", {{"ref", "g1e8"}, {"text", "AMD"}, {"press_enter", true}});

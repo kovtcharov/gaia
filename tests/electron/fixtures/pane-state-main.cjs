@@ -419,6 +419,21 @@ app.whenReady().then(async () => {
   assert.equal((await readStatus(55)).refreshed, false, "unchanged count within one live region");
   await run("document.querySelector('form').requestSubmit(); document.querySelector('[role=status]').textContent='0 results'; true");
   assert.equal((await readStatus(56)).refreshed, true, "new zero count");
+
+  // Only an empty, editable search in the filter form is a candidate.
+  await run(`document.body.innerHTML = '<form><input aria-label="Search" type="search" value="answer" id="answer">' +
+    '<input aria-label="Notes"><select aria-label="Team"><option>All</option></select></form>' +
+    '<form><input type="search" aria-label="Global"></form>'; true;`);
+  const emptySearches = async gen =>
+    (await readStatus(gen)).elements.filter(el => el.emptySearch).map(el => el.name);
+  assert.deepEqual(await emptySearches(57), [], "populated search and unrelated blanks");
+  await run("document.querySelector('#answer').value = ''; true");
+  assert.deepEqual(await emptySearches(58), ["Search"]);
+  await run("document.querySelector('#answer').readOnly = true; true");
+  assert.deepEqual(await emptySearches(59), [], "read-only search");
+  await run(`document.querySelector('#answer').readOnly = false;
+    document.querySelector('form').insertAdjacentHTML('beforeend', '<input role="searchbox" aria-label="Another">'); true;`);
+  assert.deepEqual(await emptySearches(60), [], "ambiguous search fields");
   win.destroy();
   console.log("FIXTURE state verified");
   app.quit();

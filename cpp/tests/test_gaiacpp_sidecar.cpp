@@ -8199,6 +8199,15 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     check("Read the first row on the Gate page.", true);
     check("I'm reviewing a case in Dispatch Center. Show me who handled it.", true);
     check("From the Dispatch Center, which orders are on hold?", true);
+    check("Show pending orders in Dispatch Center and tell me the total. Keep the filters.", true);
+    check("Check the open requests on Dispatch Center then report their count.", true);
+    check("Show open tickets in Dispatch Center and give me the count.", true);
+    check("Show open orders in Dispatch Center Pro and give me the count.", false);
+    check("Show open orders in Dispatch Center and email the count.", false);
+    check("Show open orders in Dispatch Center and tell me how many are also in Salesforce.", false);
+    check("Show open orders in Dispatch Center and tell me the total. Compare with Salesforce.", false);
+    check("Show open orders in Dispatch Center and tell me the count from a second service.", false);
+    check("Which orders are in Dispatch Center and the other app?", false);
     check("Who is in Gate?", false);
     check("Show a ticket in Dispatch Centerpiece.", false);
     check("Show the case in Dispatch Center Pro.", false);
