@@ -169,6 +169,7 @@ private:
         std::string role;
         std::string href;
         std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
+        bool inModal = false;
     };
 
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;

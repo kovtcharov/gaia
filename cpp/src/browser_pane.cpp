@@ -119,6 +119,12 @@ constexpr const char* kSnapshotJs = R"JS(
     if (el.closest('[inert]') || el.closest('[aria-hidden="true"]')) return false;
     return true;
   };
+  // A wrapping label's innerText includes every option of a select.
+  const labelText = (label, el) => {
+    const text = label.innerText || '';
+    if (el.tagName !== 'SELECT' || !label.contains(el)) return clean(text);
+    return clean(text.replace(el.innerText, ' '));
+  };
   const nameOf = (el) => {
     const labelledby = el.getAttribute('aria-labelledby');
     if (labelledby) {
@@ -131,19 +137,28 @@ constexpr const char* kSnapshotJs = R"JS(
     if (aria) return aria;
     if (el.id) {
       const lab = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (lab) { const t = clean(lab.innerText); if (t) return t; }
+      if (lab) { const t = labelText(lab, el); if (t) return t; }
     }
     const wrapping = el.closest('label');
-    if (wrapping) { const t = clean(wrapping.innerText); if (t) return t; }
+    if (wrapping) { const t = labelText(wrapping, el); if (t) return t; }
+    if (el.tagName === 'SELECT') return clean(el.title || el.name);
     const text = clean(el.innerText || el.textContent);
     if (text) return text;
-    for (const a of ['placeholder', 'title', 'alt', 'value']) {
+    for (const a of ['placeholder', 'title', 'alt']) {
       const v = clean(el.getAttribute(a));
       if (v) return v;
     }
+    if (el.tagName === 'INPUT' && ['submit', 'button', 'reset'].includes(el.type)) return clean(el.value);
     return '';
   };
-  const roleOf = (el) => {
+  const roleOf = (el, name) => {
+    // Keep the same password hints as the pane input handler. An explicit
+    // ARIA role cannot make a password field an ordinary textbox.
+    if (el.tagName === 'INPUT') {
+      const hints = [el.autocomplete, el.name, el.id, el.placeholder, name].join(' ');
+      if (el.type === 'password' || /\b(pass(word|code|phrase)|current-password|new-password)\b/i.test(hints))
+        return 'password';
+    }
     const explicit = el.getAttribute('role');
     if (explicit) return explicit;
     const tag = el.tagName.toLowerCase();
@@ -156,7 +171,6 @@ constexpr const char* kSnapshotJs = R"JS(
       if (['submit', 'button', 'reset', 'image'].includes(t)) return 'button';
       if (t === 'checkbox') return 'checkbox';
       if (t === 'radio') return 'radio';
-      if (t === 'password') return 'password';
       if (['file', 'range', 'color', 'date', 'time'].includes(t)) return t;
       return 'textbox';
     }
@@ -185,6 +199,11 @@ constexpr const char* kSnapshotJs = R"JS(
     }
   };
   clearRefs(document);
+  // A modal makes the page behind it inert. Its controls and text can be
+  // past the page limits, so observe the active dialog in its own right.
+  const modal = closestDeep(document.activeElement, 'dialog:modal,[role=dialog][aria-modal=true]') ||
+    document.querySelector('dialog:modal');
+  const root = modal || document;
   const INPUT_ROLES = new Set([
     'textbox', 'password', 'checkbox', 'radio', 'select',
     'combobox', 'searchbox', 'switch', 'file', 'range', 'color', 'date', 'time',
@@ -192,12 +211,13 @@ constexpr const char* kSnapshotJs = R"JS(
   const elements = [];
   const buttonLabelCounts = Object.create(null);
   const seenLinkKey = new Map();
+  let optionBudget = 1200;
   let truncated = false;
   let n = 0;
-  for (const el of collect(document, [])) {
+  for (const el of collect(root, [])) {
     if (!visible(el)) continue;
-    const role = roleOf(el);
     const name = nameOf(el);
+    const role = roleOf(el, name);
     const tag = el.tagName.toLowerCase();
     let href = '';
     if (tag === 'a') {
@@ -250,6 +270,26 @@ constexpr const char* kSnapshotJs = R"JS(
     if (href) rec.href = href;
     if (isDisabled(el)) rec.disabled = true;
     if (el.checked) rec.checked = true;
+    if (tag === 'select') {
+      // Labels are what browser_type accepts. Keep the actual selection
+      // separate, including when it lies beyond the bounded list.
+      const labels = (items, budget) => {
+        let text = '';
+        for (let i = 0; i < items.length; ++i) {
+          const next = (items[i].label || '').trim();
+          // Never turn a long option into a different, selectable prefix.
+          if (i >= 20 || text.length + next.length + 2 > budget - 4)
+            return text ? text + ', …' : '…';
+          if (next) text += (text ? ', ' : '') + next;
+        }
+        return text;
+      };
+      rec.value = labels(el.selectedOptions, 240);
+      if (optionBudget > 8) {
+        rec.options = labels(el.options, Math.min(240, optionBudget));
+        optionBudget -= rec.options.length;
+      }
+    }
     if (tag === 'input' || tag === 'textarea') {
       const v = clean(el.value);
       const noisy = rec.role === 'password' || rec.role === 'checkbox' || rec.role === 'radio';
@@ -257,8 +297,21 @@ constexpr const char* kSnapshotJs = R"JS(
     }
     elements.push(rec);
   }
-  const rawText = squash(((document.body && document.body.innerText) || '') + ' ' + shadowText(document));
+  const status = [];
+  for (const el of root.querySelectorAll('[role=status],[role=alert],[aria-live=polite],[aria-live=assertive]')) {
+    if (!visible(el)) continue;
+    const full = squash(el.innerText);
+    const value = full.length > 180 ? full.slice(0, 179) + '…' : full;
+    if (value && !status.includes(value)) status.push(value);
+    if (status.length === 2) break;
+  }
+  const body = modal || document.body;
+  // innerText uses tabs for table cells and newlines for rows.
+  const rawText = (((body && body.innerText) || '') + '\n' + shadowText(root))
+    .replace(/[^\S\n\t]+/g, ' ').replace(/ *\t */g, ' | ').replace(/ *\n[ \n]*/g, '\n').trim();
   return {
+    modal: Boolean(modal),
+    statusText: status.join(' | '),
     url: window.location.href,
     title: document.title || '',
     elements,
@@ -1043,6 +1096,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
     };
 
     json merged = mainFrame["value"];
+    const bool modal = merged.value("modal", false);
     json filteredElements = json::array();
     if (merged.contains("elements") && merged["elements"].is_array()) {
         for (const auto& el : merged["elements"]) {
@@ -1055,13 +1109,16 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     "",
+                    modal,
                 };
             }
             filteredElements.push_back(el);
         }
     }
 
-    for (size_t i = 1; i < res["frames"].size(); ++i) {
+    // The bridge does not establish whether a child frame belongs to a
+    // top-level modal. Do not expose background actions through frame refs.
+    for (size_t i = 1; !modal && i < res["frames"].size(); ++i) {
         const json& sf = res["frames"][i];
         if (!sf.value("ok", false) || !sf.contains("value") || !sf["value"].is_object()) continue;
         const std::string fid = sf.contains("frameId") && sf["frameId"].is_string() ? sf["frameId"].get<std::string>() : "";
@@ -1082,6 +1139,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     frameOrigin,
+                    val.value("modal", false),
                 };
                 filteredElements.push_back(std::move(copy));
             }
@@ -1119,6 +1177,9 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
 
 std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
     std::ostringstream body;
+    if (merged.value("modal", false)) body << "Active dialog (background unavailable)\n";
+    const std::string status = merged.value("statusText", "");
+    if (!status.empty()) body << "Page status: " << status << "\n";
     if (merged.contains("elements") && merged["elements"].is_array() && !merged["elements"].empty()) {
         body << "Interactive elements:\n";
         for (const auto& el : merged["elements"]) {
@@ -1129,6 +1190,8 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
             if (!href.empty()) body << " -> " << href;
             const std::string val = el.value("value", "");
             if (!val.empty()) body << " value=\"" << val << "\"";
+            const std::string choices = el.value("options", "");
+            if (!choices.empty()) body << " options=[" << choices << "]";
             if (el.value("checked", false)) body << " (checked)";
             if (el.value("disabled", false)) body << " (disabled)";
             body << "\n";
@@ -1152,7 +1215,10 @@ std::optional<BrowserPaneSession::RefMeta> BrowserPaneSession::lookupRefMetaLock
 
 std::string BrowserPaneSession::findMatchingRefLocked(const RefMeta& target, bool wasDestructive, bool forTyping) const {
     auto isCandidateAllowed = [&](const RefMeta& cand) -> bool {
-        if (cand.frameId != target.frameId) return false;
+        // A dialog may repeat the exact button that opened it as a
+        // confirmation. A stale ref is never authority to act in a modal.
+        if (cand.inModal || target.inModal || cand.frameId != target.frameId ||
+            cand.frameOrigin != target.frameOrigin) return false;
         if (!wasDestructive && cand.role != "link" && isDestructiveBrowserLabel(cand.label)) {
             return false;
         }
@@ -2284,10 +2350,10 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
     {
         ToolInfo info;
         info.name = "browser_type";
-        info.description = "Type text into an input element in GAIA's side browser pane by its ref and return the updated snapshot.";
+        info.description = "Fill an input or choose a select option by its exact visible label in GAIA Browser. Returns the updated page.";
         info.parameters = {
             {"ref", ToolParamType::STRING, true, "Element ref from browser_snapshot (e.g. g1e5) or a picked element (e.g. p1)."},
-            {"text", ToolParamType::STRING, true, "Text to enter into the element."},
+            {"text", ToolParamType::STRING, true, "Text to enter or the visible option label."},
             {"press_enter", ToolParamType::BOOLEAN, false, "Whether to press Enter after typing (default false)."},
         };
         info.policy = ToolPolicy::CONFIRM;
