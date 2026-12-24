@@ -10953,6 +10953,7 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionScopesContentAcrossEditors) {
         {"In LibreOffice Writer, what is visible in the right sidebar?", "LibreOffice Writer"},
         {"What's in the left side panel of Video Studio?", "Video Studio"},
         {"Which icons are on the top toolbar in Paint? Don't click anything.", "Paint"},
+        {"Read the stopwatch. Dont click anything.", "Clock"},
         {"In Blender, what do you see on the canvas?", "Blender"},
         {"What's in the sidebar of this app?", ""},
         {"In Writer, what is visible in the right sidebar and click it?", ""},
@@ -10962,6 +10963,7 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionScopesContentAcrossEditors) {
         {"In Orders.xlsx, which carrier is on the selected row? No edits.", "Document window"},
         {"In Orders.xlsx, what is the selected row and sort by price?", ""},
         {"In Orders.xlsx, what does the selected row show? Just check, then save it.", ""},
+        {"In Orders.xlsx, what does the selected row show? Dont change it. Then save a copy.", ""},
         {"In the attached Orders.xlsx, what is on the active row?", ""},
         {"In Offers.ods, which item is in the selected row? Don't edit anything. Then export it.", ""},
         {"In Mockup.fig, what is the highlighted layer? Just check, don't click anything.", "Document window"},
@@ -12269,6 +12271,9 @@ TEST_F(GaiacppSidecar, DesktopLookupReadNamedWindowBindsObservationToOriginalDoc
         {"In Orders.xlsx, what’s the formula in the selected cell?", "Orders.xlsx"},
         {"In Inventory West.xlsx, which cell is selected and what are its formula and value? Don’t change it.",
          "Inventory West.xlsx"},
+        {"In Inventory South.xlsx, which cell is selected and what are its formula and value? Dont change it.",
+         "Inventory South.xlsx"},
+        {"In Dont Stop.ods, which row is selected? Please dont click anything.", "Dont Stop.ods"},
         {"I'm checking Inventory East.xlsx. Read the cell address, formula, and value for the current selection. "
          "Leave it as is.", "Inventory East.xlsx"},
         {"Tell me the selected cell, its formula and its value in Inventory.xlsx, the one without North or South. "

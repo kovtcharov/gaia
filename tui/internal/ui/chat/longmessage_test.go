@@ -24,6 +24,65 @@ func numberedWords(n int) string {
 	return strings.TrimSpace(b.String())
 }
 
+// A paste advances the cursor before the composer has grown. Its old
+// scroll offset must not hide the opening instruction above a blank row.
+func TestDraftShowsOpeningAndEndBeforeEnter(t *testing.T) {
+	for _, text := range []string{
+		"I’m checking Dispatch Audit West.xlsx. Read the cell address, formula, and value for the current selection. Leave it as is.",
+		"I’m checking Dispatch Audit West.xlsx. Read the cell address, formula, and value for the current selection.\nLeave it as is.",
+	} {
+		for _, paste := range []bool{false, true} {
+			m := newTestChat(t)
+			m.streaming = false
+			m.width = 112
+			m.resize()
+			_ = m.View()
+			updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text), Paste: paste})
+			after := updated.(ChatModel)
+			got := ansi.Strip(after.input.View())
+			if !strings.Contains(got, "I’m checking Dispatch") || !strings.Contains(got, "as is.") || after.input.Value() != text || len(after.messages) != 0 {
+				t.Errorf("draft before send (paste=%v): %q", paste, got)
+			}
+		}
+	}
+}
+
+func TestDraftFitsBesideMidTurnHint(t *testing.T) {
+	m := newTestChat(t)
+	m.width = 100
+	m.streaming = true
+	m.resize()
+	_ = m.View()
+	// Just fits without the hint. The hint should cause a second row.
+	text := "Start " + strings.Repeat("line ", (m.input.Width()-10)/5) + "end"
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)})
+	after := updated.(ChatModel)
+	got := ansi.Strip(after.View())
+	if after.input.Height() != 2 || !strings.Contains(got, "Start line") || !strings.Contains(got, "end") || !strings.Contains(got, after.midTurnEnterHint()) {
+		t.Errorf("draft beside the mid-turn hint (%d rows):\n%s", after.input.Height(), got)
+	}
+}
+
+func TestDraftClampsAfterWidening(t *testing.T) {
+	text := "First " + strings.Repeat("a short line ", 21) + "last"
+	m := newTestChat(t)
+	m.streaming = false
+	m.width = 30
+	m.resize()
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)})
+	m = updated.(ChatModel)
+	small := ansi.Strip(m.input.View())
+	if m.input.Height() != composerMaxRows || strings.Contains(small, "First") || !strings.Contains(small, "last") {
+		t.Fatalf("narrow draft did not scroll to the cursor: %q", small)
+	}
+	m.width = 112
+	m.resize()
+	wide := ansi.Strip(m.input.View())
+	if !strings.Contains(wide, "First") || !strings.Contains(wide, "last") || m.input.Value() != text {
+		t.Fatalf("draft after widening: %q", wide)
+	}
+}
+
 // A message was cut at 4,096 characters, and at 10,000 lines, without a word.
 func TestLongMessageIsSentWhole(t *testing.T) {
 	texts := map[string]string{

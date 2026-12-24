@@ -2615,20 +2615,24 @@ const composerMaxRows = 6
 // mid-turn Enter hint; below it the hint is dropped rather than the text.
 const composerMinWidth = 16
 
-// A dictated or pasted paragraph is one logical line. Show its soft wraps
-// too, so the user can review the draft before sending.
+// Measure and draw the same draft. A mid-turn hint shares the row.
+func (m ChatModel) draftLayout() (textarea.Model, string) {
+	if m.streaming && strings.TrimSpace(m.input.Value()) != "" {
+		hint := "  " + activityStyle.Render(m.midTurnEnterHint())
+		if n := lipgloss.Width(hint); m.input.Width()-n >= composerMinWidth {
+			return m.input.Narrowed(n), hint
+		}
+	}
+	return m.input, ""
+}
+
+// Leave room to review a typed, dictated or pasted draft before sending.
 func (m ChatModel) composerRows() int {
-	rows := m.input.LineCount()
-	if rows == 1 && m.input.Width() > 0 {
-		rows = m.input.LineInfo().Height
+	if m.input.LineCount() >= composerMaxRows {
+		return composerMaxRows
 	}
-	if rows < 1 {
-		rows = 1
-	}
-	if rows > composerMaxRows {
-		rows = composerMaxRows
-	}
-	return rows
+	draft, _ := m.draftLayout()
+	return max(1, draft.WrappedHeight(composerMaxRows))
 }
 
 // syncComposerHeight grows or shrinks the composer to fit what has been typed,
@@ -3668,7 +3672,8 @@ func (m ChatModel) View() string {
 		vpView = m.renderWarmUpStage(m.viewport.Height)
 	}
 
-	inputView := m.input.View()
+	draft, hint := m.draftLayout()
+	inputView := draft.View()
 	if m.streaming {
 		// This row belongs to the user, not to the agent. It once mirrored the
 		// live region's action and clock, which put one event on screen twice
@@ -3677,15 +3682,8 @@ func (m ChatModel) View() string {
 		// owns that line; here only the user's own text has anything to add.
 		switch {
 		case strings.TrimSpace(m.input.Value()) != "":
-			// The composer already spans the pane, so the hint has to come out
-			// of its width: appended after it, the row overran the terminal and
-			// every row of the frame was padded to match — the terminal wrapped
-			// them all the moment the user typed mid-turn.
-			hint := "  " + activityStyle.Render(m.midTurnEnterHint())
-			if w := m.input.Width() - lipgloss.Width(hint); w >= composerMinWidth {
-				in := m.input
-				in.SetWidth(w)
-				inputView = lipgloss.JoinHorizontal(lipgloss.Top, in.View(), hint)
+			if hint != "" {
+				inputView = lipgloss.JoinHorizontal(lipgloss.Top, inputView, hint)
 			}
 		case len(m.sending) > 0 || len(m.queued) > 0:
 			inputView = m.renderQueuedRow()

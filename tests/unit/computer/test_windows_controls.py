@@ -4035,7 +4035,16 @@ def test_visual_canvas_crop_clips_to_the_window(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "case", ["visible", "offscreen", "secret", "duplicate", "malformed", "wrong_role"]
+    "case",
+    [
+        "visible",
+        "unpunctuated",
+        "offscreen",
+        "secret",
+        "duplicate",
+        "malformed",
+        "wrong_role",
+    ],
 )
 def test_clock_display_is_one_visible_read_only_value(monkeypatch, case):
     from unittest.mock import Mock
@@ -4060,8 +4069,13 @@ def test_clock_display_is_one_visible_read_only_value(monkeypatch, case):
     }
     matches.GetElement.return_value.GetCachedPropertyValue.side_effect = values.get
     provider._com = lambda fn: fn(ui)
-    if case == "visible":
-        (row,) = provider._visual_question(info, "What does the stopwatch read?")
+    if case in {"visible", "unpunctuated"}:
+        question = (
+            "What does the stopwatch read?"
+            if case == "visible"
+            else "Read the stopwatch. Dont click anything."
+        )
+        (row,) = provider._visual_question(info, question)
         assert row.properties["value"] == "The stopwatch reads 00:01:02.03."
         assert row.properties["source"] == "Windows UI Automation"
         assert not row.actions

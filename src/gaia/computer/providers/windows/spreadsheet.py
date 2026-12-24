@@ -381,7 +381,7 @@ _QUESTION_END = (
     rf"(?: in (?:the )?{_WORKBOOK}(?: window)?)?\s*[?.!]?"
     r"(?:\s+(?:please )?(?:just (?:check|read)(?: it)?[.,!]?"
     r"|read[- ]only[.!]?|no (?:edits|changes|clicks)[.!]?))?"
-    r"(?:\s+(?:please )?(?:don't|don’t|do not) (?:edit|change|click) anything[.!]?)?"
+    r"(?:\s+(?:please )?(?:don['’]?t|do not) (?:edit|change|click) anything[.!]?)?"
 )
 _FORMULA = (
     rf"(?:{_WHAT_IS}formula (?:in|of|for) {_SELECTED_CELL}"
@@ -427,7 +427,7 @@ _CELL_FACTS = re.compile(
     r"(?P<ask>(?:which|what(?:['’]?s)?|read|give me|tell me) [\w ,’'-]{1,102}?)"
     rf"(?: in (?:the )?{_WORKBOOK}(?: window)?"
     r"(?:, the one without [\w-]{1,24}(?: or [\w-]{1,24})?)?)?[?.!]?"
-    r"(?: (?:please )?(?:(?:don't|don’t|do not) (?:change|edit) (?:it|anything)"
+    r"(?: (?:please )?(?:(?:don['’]?t|do not) (?:change|edit) (?:it|anything)"
     r"|leave (?:it|the (?:workbook|file|sheet)) (?:as is|alone|unchanged)"
     r"|read[- ]only|no (?:edits|changes|clicks))[.!]?)?",
     re.I,

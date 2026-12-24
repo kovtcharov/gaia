@@ -456,6 +456,38 @@ func (m *Model) LineCount() int {
 	return len(m.value)
 }
 
+// Narrowed reserves columns for an adjacent hint. Keep the live input's
+// viewport intact when measuring or drawing the narrower copy. GAIA patch.
+func (m Model) Narrowed(columns int) Model {
+	if columns <= 0 || columns >= m.width {
+		return m
+	}
+	viewport := *m.viewport
+	viewport.Width -= columns
+	m.viewport = &viewport
+	m.width -= columns
+	return m
+}
+
+// WrappedHeight counts visible rows up to limit. A short draft may
+// include both hard line breaks and soft wraps. GAIA patch.
+func (m Model) WrappedHeight(limit int) int {
+	if limit <= 0 || len(m.value) >= limit {
+		return max(0, limit)
+	}
+	if m.width <= 0 {
+		return len(m.value)
+	}
+	rows := 0
+	for _, line := range m.value {
+		rows += len(m.memoizedWrap(line, m.width))
+		if rows >= limit {
+			return limit
+		}
+	}
+	return rows
+}
+
 // Line returns the line position.
 func (m Model) Line() int {
 	return m.row
@@ -1076,17 +1108,24 @@ func (m Model) View() string {
 	// GAIA patch: only the rows on screen are styled. A second pass is needed
 	// when the new content moves the view to keep the cursor in it.
 	top := m.viewport.YOffset
-	m.viewport.SetContent(m.renderRows(top))
+	content, rows := m.renderRows(top)
+	m.viewport.SetContent(content)
+	// An edit may have scrolled the old, shorter viewport. Never let
+	// padding hide text after the composer grows or the draft shrinks.
+	if top+m.viewport.Height > rows {
+		m.viewport.SetYOffset(max(0, rows-m.viewport.Height))
+	}
 	m.repositionView()
 	if m.viewport.YOffset != top {
-		m.viewport.SetContent(m.renderRows(m.viewport.YOffset))
+		content, _ = m.renderRows(m.viewport.YOffset)
+		m.viewport.SetContent(content)
 	}
 	return m.style.Base.Render(m.viewport.View())
 }
 
 // renderRows draws the rows the viewport shows from top, and leaves the others
 // blank so every row keeps its place. GAIA patch: split out of View.
-func (m Model) renderRows(top int) string {
+func (m Model) renderRows(top int) (string, int) {
 	var (
 		s                strings.Builder
 		style            lipgloss.Style
@@ -1175,6 +1214,7 @@ func (m Model) renderRows(top int) string {
 		}
 	}
 
+	rows := displayLine
 	// Always show at least `m.Height` lines at all times.
 	// To do this we can simply pad out a few extra new lines in the view.
 	for i := 0; i < m.height; i++ {
@@ -1191,7 +1231,7 @@ func (m Model) renderRows(top int) string {
 		s.WriteRune('\n')
 	}
 
-	return s.String()
+	return s.String(), rows
 }
 
 // formatLineNumber formats the line number for display dynamically based on
