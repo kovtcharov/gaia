@@ -3980,8 +3980,11 @@ class ControlProvider(Provider):
         from gaia.computer.providers.windows import spreadsheet
 
         fields = spreadsheet.selected_fields(question) if info.app == "scalc" else None
-        if fields or (
-            info.app == "scalc" and spreadsheet.asks_for_selected_formula(question)
+        cell = info.app == "scalc" and spreadsheet.asks_for_cell_facts(question)
+        if (
+            cell
+            or fields
+            or (info.app == "scalc" and spreadsheet.asks_for_selected_formula(question))
         ):
             check_input = self.input_guard.watch() if self.input_guard else None
             focus_marker = None
@@ -4035,12 +4038,17 @@ class ControlProvider(Provider):
                     frame = recapture()
                     if spreadsheet._formula_crop(frame):
                         break
-            if fields:
+            if cell or fields:
                 from . import sheet_summary
 
-                observation, source = sheet_summary.selected_row(
-                    self, info, frame, (x, y), fields, recapture
-                )
+                if cell:
+                    observation, source = sheet_summary.selected_cell(
+                        self, info, frame, (x, y), recapture
+                    )
+                else:
+                    observation, source = sheet_summary.selected_row(
+                        self, info, frame, (x, y), fields, recapture
+                    )
             else:
                 formula = spreadsheet.selected_formula(frame, recapture)
                 observation = f"The formula is {formula}."

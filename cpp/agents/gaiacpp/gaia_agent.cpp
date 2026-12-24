@@ -1736,7 +1736,7 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     // drop an additional request (for example "then edit...") from the turn.
     static const std::regex readOnly(
         R"([?.!] +(?:(?:please +)?just (?:check|read)(?: it)?|(?:please +)?(?:read[- ]only|no (?:changes|edits|clicks))|)"
-        R"((?:just (?:check|read)(?: it)?[,.;]? +)?(?:please +)?(?:don't|don’t|do not) (?:edit|change|click) anything)[.!]?$)",
+        R"((?:just (?:check|read)(?: it)?[,.;]? +)?(?:please +)?(?:don't|don’t|do not) (?:(?:edit|change) (?:anything|it)|click anything))[.!]?$)",
         std::regex::icase);
     text = std::regex_replace(text, readOnly, "?");
     // Match contractions only at the start of a question. A word such
@@ -1744,9 +1744,9 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     static const std::string file = R"(([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}))";
     static const std::string app = R"(([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?))";
     static const std::string question =
-        R"(((?:what(?:(?:'|’)?s)?|which|who|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100}))";
+        R"(((?:what(?:(?:'|’)?s)?|which|who|how many|where|is|are|describe|read|tell me|give me) [a-z0-9 ,’'-]{1,100}))";
     static const std::string end =
-        R"([?.!]?(?: +leave (?:it|the [a-z0-9-]{2,24}) (?:alone|unchanged)[.!]?)?$)";
+        R"([?.!]?(?: +leave (?:it|the [a-z0-9-]{2,24}) (?:alone|unchanged|as is)[.!]?)?$)";
     static const std::regex appFirst(
         "^(?:please )?in " + app + ", +" + question + " in " + file + end, std::regex::icase);
     static const std::regex titled(
@@ -1760,8 +1760,16 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     static const std::regex first("^(?:please )?in " + file + ", +" + question + end, std::regex::icase);
     static const std::regex last("^(?:please )?" + question + " in " + file + "( window)?" + end,
                                   std::regex::icase);
+    static const std::regex checking(
+        "^(?:i(?:'|’)?m|i am) (?:checking|reviewing|looking at) " + file + "[.,] +" + question + end,
+        std::regex::icase);
+    // A user may distinguish the plain filename from similarly named
+    // copies. Never trim a word from the filename or choose by exclusion.
+    static const std::regex distinct(
+        "^(?:please )?" + question + " in " + file +
+        ", +the one without ([a-z0-9_-]{1,24})(?: or ([a-z0-9_-]{1,24}))?" + end, std::regex::icase);
     static const std::regex live(
-        R"(\b(?:(?:active|selected|highlighted|focused) (?:cell|row|column|record|tab|tool|layer|button|control|field|menu item|panel|slide|worksheet)|formula bar)\b)",
+        R"(\b(?:(?:active|selected|highlighted|focused) (?:cell|row|column|record|tab|tool|layer|button|control|field|menu item|panel|slide|worksheet)|formula bar|current selection|(?:cell|row|column|tab|item|tool|layer|field) is (?:currently )?(?:selected|active|highlighted))\b)",
         std::regex::icase);
     static const std::regex fileContext(
         R"(\b(saved|uploaded|attached|previous|earlier|file contents|on disk)\b)", std::regex::icase);
@@ -1788,9 +1796,16 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     } else {
         // A filename alone might describe a file task. Only infer a live
         // document if the question itself asks for its current UI state.
-        if (std::regex_match(text, m, first)) {
+        if (std::regex_match(text, m, first) || std::regex_match(text, m, checking)) {
             title = m.str(1);
             ask = m.str(2);
+        } else if (std::regex_match(text, m, distinct)) {
+            title = m.str(2);
+            ask = m.str(1);
+            const auto lower = detail::lowerAscii(title);
+            for (int i : {3, 4}) {
+                if (m[i].matched && lower.find(detail::lowerAscii(m.str(i))) != std::string::npos) return {};
+            }
         } else if (std::regex_match(text, m, last)) {
             ask = m.str(1);
             title = m[3].matched ? windowName(m.str(2)) : m.str(2);
@@ -1807,6 +1822,17 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     static const std::regex action(R"(\b(?:and|or|then) +open\b|[,]+ +open\b)", std::regex::icase);
     if (std::regex_search(owner, mixed) || std::regex_search(ask, mixed) ||
         std::regex_search(ask, action)) return {};
+    // A reduced observation turn cannot satisfy a later action. Admit
+    // imperative reads only for a closed vocabulary of selection details.
+    static const std::regex imperative(R"(^(?:read|tell me|give me) )", std::regex::icase);
+    static const std::regex detailWord(
+        R"(read|tell|give|me|the|of|in|for|back|is|are|its|and|what|which|currently|current|selection|selected|active|highlighted|focused|cell(?:(?:'|’)s)?|address|formula|bar|displayed|value|row|column|record|tab|tool|layer|button|control|field|menu|item|panel|slide|worksheet|name|label|text)",
+        std::regex::icase);
+    if (std::regex_search(ask, imperative)) {
+        static const std::regex word(R"([^ ,]+)");
+        for (std::sregex_iterator it(ask.begin(), ask.end(), word), endIt; it != endIt; ++it)
+            if (!std::regex_match(it->str(), detailWord)) return {};
+    }
     static const std::regex workbook(R"(\.(?:xlsx?|ods|csv)$)", std::regex::icase);
     // The worker resolves the exact caption to a unique HWND and app.
     // Inferring the editor from the extension could select a different app.

@@ -388,3 +388,239 @@ def test_last_capture_checks_both_address_and_formula_when_row_fields_unchanged(
     with pytest.raises(ComputerError, match="formula bar"):
         ask(formula=True, recapture=capture)
     capture.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "In Dispatch East.xlsx, which cell is selected and what are its formula and value? Don’t change it.",
+        "I’m checking Revenue.ods. Read the cell address, formula, and value for the current selection. Leave it as is.",
+        "Tell me the selected cell, its formula and its value in Orders.xlsx, the one without Old or New. Leave the workbook unchanged.",
+        "In the Orders.xlsx window, what is the selected cell address, formula and value?",
+        "Read the active cell's formula and displayed value.",
+        "What are the formula and value of the currently selected cell?",
+    ],
+)
+def test_formula_and_value_are_one_cell_read(question):
+    assert spreadsheet.asks_for_cell_facts(question)
+    assert not spreadsheet.asks_for_selected_formula(question)
+    assert spreadsheet.selected_fields(question) is None
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What formula is in the selected cell?",
+        "Tell me the formula and value in the selected row.",
+        "What are the selected cell formula, value and color?",
+        "Read the current selection, give me the formula and value and click Data.",
+        "What are the formula and value of the selected cell? Change it.",
+        "What are the formula and value of the selected cell? Then open the Data menu.",
+        "Compare the selected cell, formula, value to yesterday.",
+        "Read the value and formula for C78.",
+        "What is the selected cell, formula and value in ../Orders.xlsx?",
+        "What is the selected cell, formula and value in Orders.xlsx and Sales.xlsx?",
+        "Read the selected cell, formula and value." + (" " * 260),
+    ],
+)
+def test_cell_facts_cannot_answer_partial_or_mixed_requests(question):
+    assert not spreadsheet.asks_for_cell_facts(question)
+
+
+def _selected_detail(monkeypatch, *, changed="", accessible=True):
+    image = Image.new("RGB", (560, 200), "white")
+    ui = SimpleNamespace(cancel=Mock())
+    origin = (-400, 56)
+    info = SimpleNamespace(hwnd=917)
+    fresh = image.copy()
+    source = (image, fresh)
+    seen = []
+
+    def table(target, selection):
+        assert target == info and selection[1] == origin
+        if not accessible:
+            return None
+        second = selection[0] is fresh
+
+        def read(x, y, row):
+            assert (x, y, row) == (230, 120, "16")
+            seen.append(row)
+            value = {
+                "value": "370",
+                "blank": "",
+                "hash": "###",
+                "formula": "=A16+B16",
+                "malformed": None,
+            }
+            return (
+                "G" if changed == "col" else "H",
+                value.get(changed, "369") if second else "369",
+            )
+
+        return ("Other" if changed == "tab" and second else "Sheet 1", "H", "16", read)
+
+    def formula(frame, recapture):
+        assert frame is image
+        assert recapture() is fresh
+        return "=A16+B16"
+
+    bounds = (105, 135, 170, 290)
+    monkeypatch.setattr(sheet_summary, "_visible_table", table)
+    monkeypatch.setattr(spreadsheet, "_formula_boxes", lambda im: [(199, 24, 501, 51)])
+    monkeypatch.setattr(spreadsheet, "_selected", lambda *a, **k: bounds)
+    monkeypatch.setattr(spreadsheet, "selected_formula", formula)
+    monkeypatch.setattr(
+        grid_ocr, "cell_boxes", lambda *a: ["row", "column", (173, 108, 287, 132)]
+    )
+
+    def ocr(frame, areas, height):
+        assert areas == ["row", "column", (173, 108, 287, 132)]
+        seen.append(height)
+        return ["16", "h", "370" if changed and frame is fresh else "369"]
+
+    monkeypatch.setattr(grid_ocr, "read_cell", ocr)
+    provider = SimpleNamespace(_com=lambda fn: fn(ui))
+    answer = sheet_summary.selected_cell(
+        provider, info, source[0], origin, lambda: source[1]
+    )
+    return answer, seen
+
+
+@pytest.mark.parametrize("accessible", [True, False])
+def test_cell_facts_check_the_selected_cell_and_formula_together(
+    monkeypatch, accessible
+):
+    answer, seen = _selected_detail(monkeypatch, accessible=accessible)
+    assert answer == ("H16 · Formula =A16+B16 · Value 369", "Windows OCR")
+    assert seen == (["16", "16"] if accessible else [27, 34])
+
+
+@pytest.mark.parametrize(
+    "changed", ["value", "blank", "hash", "formula", "malformed", "col", "tab"]
+)
+def test_cell_facts_refuse_inconsistent_or_invalid_reads(monkeypatch, changed):
+    with pytest.raises(Refused):
+        _selected_detail(monkeypatch, changed=changed)
+
+
+def test_cell_facts_cannot_trust_a_single_ocr_scale(monkeypatch):
+    with pytest.raises(Refused):
+        _selected_detail(monkeypatch, changed="value", accessible=False)
+
+
+@pytest.mark.parametrize("accessible", [True, False])
+def test_first_row_cell_does_not_require_a_heading(monkeypatch, accessible):
+    import sys
+
+    # H1 touches the column letter band. There is no intervening heading.
+    info = SimpleNamespace(hwnd=55, title="Budget.ods — LibreOffice Calc")
+    frame = Image.new("RGB", (430, 200), "white")
+    draw = ImageDraw.Draw(frame)
+    draw.rectangle((170, 65, 289, 84), fill="blue")
+    draw.rectangle((10, 85, 49, 114), fill="blue")
+    draw.rectangle((170, 85, 289, 114), outline="blue")
+    bar = (199, 24, 421, 51)
+    bounds = (85, 115, 170, 290)
+    monkeypatch.setattr(spreadsheet, "_formula_boxes", lambda im: [bar])
+    monkeypatch.setattr(spreadsheet, "_selected", lambda *a, **k: bounds)
+
+    def formula(image, recapture):
+        assert recapture().size == image.size
+        return "=F1+G1"
+
+    monkeypatch.setattr(spreadsheet, "selected_formula", formula)
+    # Exercise _visible_table with an actual MSAA-shaped object, mocking
+    # only the COM boundary rather than the selection or address binding.
+    client = SimpleNamespace(GetModule=lambda _: SimpleNamespace(IAccessible=object))
+    monkeypatch.setitem(sys.modules, "comtypes", SimpleNamespace(client=client))
+    monkeypatch.setitem(sys.modules, "comtypes.client", client)
+    tab = SimpleNamespace(accRole=[24], accName=["Sheet Costs"])
+    value = SimpleNamespace(
+        accRole=[29],
+        accState=[2],
+        accName=["H1"],
+        accValue=["369"],
+        accParent=SimpleNamespace(QueryInterface=lambda iface: tab),
+    )
+    window = SimpleNamespace(accRole=[10], accName=[info.title])
+
+    def at(target, interface, point):
+        assert target == info and (point.x, point.y) == (-170, 156)
+        return value if accessible else window
+
+    monkeypatch.setattr(sheet_summary, "_cell_at", at)
+    heights = []
+
+    def read(image, boxes, height):
+        assert boxes == [(12, 88, 47, 112), (177, 67, 283, 83), (173, 88, 287, 112)]
+        heights.append(height)
+        return ["1", "H", "369"]
+
+    monkeypatch.setattr(grid_ocr, "read_cell", read)
+    ui = SimpleNamespace(cancel=Mock())
+    provider = SimpleNamespace(_com=lambda fn: fn(ui))
+    args = (provider, info, frame, (-400, 56))
+    answer = sheet_summary.selected_cell(*args, frame.copy)
+    assert answer[0] == "H1 · Formula =F1+G1 · Value 369"
+    assert heights == ([] if accessible else [27, 34])
+    # Row summaries still need distinct headers.
+    with pytest.raises(ComputerError):
+        sheet_summary.selected_row(*args, (("price",), False), frame.copy)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "one_address",
+        "joined",
+        "address",
+        "short",
+        "missing",
+        "clipped",
+        "letter_in_row",
+        "short_row",
+        "skipped_value",
+    ],
+)
+def test_single_cell_ocr_separates_the_address_and_keeps_every_digit(monkeypatch, case):
+    frame = Image.new("RGB", (160, 30), "white")
+    draw = ImageDraw.Draw(frame)
+    # Equal-size row and column labels plus a longer, signed amount.
+    for x, width in ((4, 12), (34, 12), (62, 45)):
+        draw.rectangle((x, 3, x + width - 1, 22), fill="black")
+    boxes = [(0, 0, 29, 30), (30, 0, 59, 30), (60, 0, 130, 30)]
+    if case == "clipped":
+        draw.point((60, 9), fill="black")
+
+    def lines(image):
+        # Recognition returns scaled coordinates.
+        def hit(text, start, end):
+            return text, SimpleNamespace(x=start * 2, width=(end - start) * 2)
+
+        address = [hit("b", 20, 32), hit("9", 43, 55)]
+        amount = [hit("-108", 67, 112)]
+        if case == "one_address":
+            address = [hit("B9", 20, 55)]
+        elif case == "letter_in_row":
+            address = [hit("B", 20, 32), hit("I2", 43, 55)]
+        elif case == "short_row":
+            address = [hit("B", 20, 32), hit("9", 49, 55)]
+        elif case == "skipped_value":
+            amount = [hit("-1", 67, 81), hit("8", 99, 112)]
+        elif case == "joined":
+            address, amount = [hit("B9-108", 20, 103)], []
+        elif case == "address":
+            address = [hit("BS", 20, 32), hit("S", 43, 55)]
+        elif case == "short":
+            amount = [hit("108", 75, 112)]
+        elif case == "missing":
+            amount = []
+        return [address + amount], (image.width * 2, image.height * 2)
+
+    monkeypatch.setattr(grid_ocr.visual, "_lines", lines)
+    if case == "valid":
+        assert grid_ocr.read_cell(frame, boxes, 20) == ("9", "B", "-108")
+    else:
+        with pytest.raises(ComputerError):
+            grid_ocr.read_cell(frame, boxes, 20)

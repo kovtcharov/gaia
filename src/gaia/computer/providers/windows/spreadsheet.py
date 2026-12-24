@@ -422,6 +422,75 @@ def selected_fields(question: str) -> tuple[tuple[str, ...], bool] | None:
     return names, bool(match["first"] or match["last"])
 
 
+_CELL_FACTS = re.compile(
+    rf"(?:(?:i(?:['’]?m| am) (?:checking|reviewing|looking at)|for) {_WORKBOOK}[.,] +|{_QUESTION_PREFIX})"
+    r"(?P<ask>(?:which|what(?:['’]?s)?|read|give me|tell me) [\w ,’'-]{1,102}?)"
+    rf"(?: in (?:the )?{_WORKBOOK}(?: window)?"
+    r"(?:, the one without [\w-]{1,24}(?: or [\w-]{1,24})?)?)?[?.!]?"
+    r"(?: (?:please )?(?:(?:don't|don’t|do not) (?:change|edit) (?:it|anything)"
+    r"|leave (?:it|the (?:workbook|file|sheet)) (?:as is|alone|unchanged)"
+    r"|read[- ]only|no (?:edits|changes|clicks))[.!]?)?",
+    re.I,
+)
+
+
+def asks_for_cell_facts(question: str) -> bool:
+    """One selected cell's address, formula and displayed value, in any order."""
+    if len(question) > 260:
+        return False
+    match = _CELL_FACTS.fullmatch(question.strip())
+    if not match:
+        return False
+    ask = re.sub(r"\bcell['’]s\b", "cell", match["ask"].casefold())
+    # A request for another field, a computed answer or a second action
+    # must not be answered from the selected cell alone.
+    words = set(re.findall(r"[\w’']+", ask))
+    return (
+        {"formula", "value"} <= words
+        and words
+        <= {
+            "which",
+            "what",
+            "what's",
+            "what’s",
+            "whats",
+            "is",
+            "are",
+            "its",
+            "and",
+            "the",
+            "give",
+            "tell",
+            "me",
+            "read",
+            "back",
+            "cell",
+            "address",
+            "currently",
+            "current",
+            "selection",
+            "selected",
+            "active",
+            "highlighted",
+            "formula",
+            "displayed",
+            "value",
+            "of",
+            "for",
+            "in",
+            "that",
+            "this",
+        }
+        and bool(
+            re.search(
+                r"\b(?:(?:selected|active|highlighted) cell|current selection"
+                r"|cell is (?:currently )?(?:selected|active|highlighted))\b",
+                ask,
+            )
+        )
+    )
+
+
 def asks_for_selected_formula(question: str) -> bool:
     """Only use the formula bar if a single formula answers the question."""
     return bool(_FORMULA_QUESTION.fullmatch(question.strip()))
