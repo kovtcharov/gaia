@@ -1311,8 +1311,9 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                std::any_of(merged["elements"].begin(), merged["elements"].end(), [](const json& el) {
                    return el.value("role", "") == "select";
                })) {
-        out["next_step"] = "Match the requested criteria to current field values. Finish any remaining "
-                           "edits first. If a submission is needed and requested, submit once. Use the latest refs.";
+        out["next_step"] = "Check every criterion before submitting. Have you entered the requested search "
+                           "words as well as the dropdown values? Finish any missing edits first. Use the latest "
+                           "refs. Submit once only if requested and needed.";
     } else if (modal && !userInteracted) {
         out["next_step"] = "This dialog is already open. If the requested information or view is here, "
                            "leave it visible and report it now. Otherwise use only the controls needed "

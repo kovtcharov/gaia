@@ -8150,6 +8150,9 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
         const std::string system = body.at("messages").front().at("content");
         EXPECT_NE(system.find("## Safety and honesty"), std::string::npos);
         EXPECT_EQ(system.find("## Current browser page") != std::string::npos, focused);
+        EXPECT_EQ(system.find("Enter search words first") != std::string::npos, focused);
+        EXPECT_EQ(system.find("including search text before applying once") != std::string::npos, focused);
+        EXPECT_EQ(system.find("For dependent fields wait") != std::string::npos, focused);
         if (focused) {
             EXPECT_EQ(system.find("STAGES (required)"), std::string::npos);
             EXPECT_EQ(system.find("update_plan"), std::string::npos);
@@ -8256,7 +8259,8 @@ TEST_F(GaiacppBrowserCards, CurrentPageChecksTheEditedDialogBeforeReportingItsRe
     }
     ASSERT_EQ(views.size(), 3u);
     EXPECT_NE(views[0].value("next_step", "").find("already open"), std::string::npos);
-    EXPECT_NE(views[1].value("next_step", "").find("current field values"), std::string::npos);
+    EXPECT_NE(views[1].value("next_step", "").find("Check every criterion"), std::string::npos);
+    EXPECT_NE(views[1].value("next_step", "").find("search words as well as the dropdown values"), std::string::npos);
     EXPECT_NE(views[1].value("snapshot", "").find("value=\"Returns\""), std::string::npos);
     EXPECT_NE(views[2].value("snapshot", "").find("Page status: 0 matches"), std::string::npos);
     EXPECT_EQ(views[2].dump().find("Returns"), std::string::npos);
@@ -8362,7 +8366,8 @@ TEST_F(GaiacppBrowserCards, CurrentPageSwitchesBeforeAskingForTheNamedSite) {
     const auto requests = modelRequests();
     ASSERT_GE(requests.size(), 3u);
     const auto prompt = requests.front().at("messages").dump();
-    EXPECT_NE(prompt.find("switch to the unique requested tab first"), std::string::npos);
+    EXPECT_NE(prompt.find("Only use browser_tabs for a different tab"), std::string::npos);
+    EXPECT_NE(prompt.find("Switch to a unique match or ask if ambiguous"), std::string::npos);
     EXPECT_NE(prompt.find("Active GAIA Browser tab: Gate"), std::string::npos);
     EXPECT_EQ(pane.evaluations, 0);
     EXPECT_EQ(pane.acts, 0);

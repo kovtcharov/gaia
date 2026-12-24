@@ -515,6 +515,9 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
 
     auto typeRes = reg.executeTool("browser_type", {{"ref", "g1e8"}, {"text", "AMD"}});
     EXPECT_EQ(typeRes.value("status", ""), "ok");
+    const auto review = typeRes.value("next_step", "");
+    EXPECT_NE(review.find("requested search words"), std::string::npos);
+    EXPECT_NE(review.find("Submit once only if requested"), std::string::npos);
     EXPECT_EQ(confirmCalls, 1);
 
     // A read, a click or Enter starts a new observation. Only a
