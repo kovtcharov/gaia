@@ -38,6 +38,239 @@ def test_managed_flights_disabled_by_default(monkeypatch, flag):
         session.pc.close()
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "selected",
+        "switch",
+        "redraw",
+        "missing",
+        "ambiguous",
+        "partial",
+        "disabled",
+        "unconfirmed",
+        "deselected",
+        "changed",
+        "wrong source",
+        "wrong app",
+        "empty",
+    ],
+)
+def test_document_tab_verifies_selection_before_and_after_read(case):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    session = Mock()
+    session.pc.app_for.return_value = "editor"
+    session._tab_frame.side_effect = lambda tab: SimpleNamespace(
+        hwnd=9, pid=11, app="editor", title=tab["properties"]["window"]
+    )
+    provider = Mock()
+    provider.window_targets = {}
+    session.pc._providers_for.return_value = [provider]
+    selected = case == "selected"
+    captured = False
+    clicks = 0
+
+    def dispatch(request, approval, **kwargs):
+        nonlocal selected, captured, clicks
+        if request["operation"] == "click":
+            clicks += 1
+            assert not selected and request["control"] == "ref"
+            selected = True
+            if case == "redraw":
+                from gaia.computer.errors import NotConfirmed
+
+                raise NotConfirmed(
+                    "ref",
+                    "click",
+                    "done",
+                    "Click sent. Selection not verified. Do not click again.",
+                )
+            return {
+                "confirmed": case != "unconfirmed",
+                "address": "ref",
+                "now": "selected",
+            }
+        assert request["operation"] == "controls"
+        if request["query"].startswith("visual question "):
+            assert selected and not captured
+            captured = True
+            assert request["query"].endswith("brief.txt. Who owns this?")
+            return {
+                "app": "app:else" if case == "wrong app" else "app:editor",
+                "source": "text" if case == "wrong source" else "local vision",
+                "observation": "" if case == "empty" else "Alex",
+            }
+        assert request["query"] == "brief.txt"
+        tab = {
+            "name": "Brief.txt. Unmodified." if case == "redraw" else "Brief.txt",
+            "actions": ["click"],
+            "address": "ref",
+            "properties": {
+                "window": "Other" if captured and case == "changed" else "Editor",
+                "app": "editor",
+                "role": "tab",
+                "enabled": case != "disabled",
+                "selected": selected and not (captured and case == "deselected"),
+            },
+        }
+        rows = [{"name": "Brief.txt", "properties": {"role": "field"}}]
+        if case != "missing":
+            rows.append(tab)
+        if case == "ambiguous":
+            rows.append({**tab, "name": "BRIEF.txt", "address": "other"})
+        return {
+            "app": "app:editor",
+            "results": rows,
+            "total": len(rows),
+            "more": case == "partial",
+        }
+
+    session._dispatch.side_effect = dispatch
+    args = (session, "Editor", "brief.txt", "Who owns this?", None)
+    if case in ("switch", "selected", "redraw"):
+        answer = AppSession._read_document_tab(*args)
+        assert answer["observation"] == "Alex" and answer["confirmed"]
+        assert answer["already_selected"] == (case == "selected")
+    else:
+        with pytest.raises(ComputerError):
+            AppSession._read_document_tab(*args)
+    early = case in ("missing", "ambiguous", "partial", "disabled")
+    assert clicks == (0 if early or case == "selected" else 1)
+    assert captured == (not early and case != "unconfirmed")
+    assert provider.window_targets == {}
+
+
+@pytest.mark.parametrize(
+    "case", ["both", "duplicate", "path", "changed", "moved", "interrupted", "failure"]
+)
+def test_document_pair_checks_same_window_before_second_click(case):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from gaia.computer.errors import Refused, UserInterrupted
+
+    session = Mock()
+    session.pc.app_for.return_value = "editor"
+    session._read_document_tab.side_effect = (
+        lambda *a, **kw: AppSession._read_document_tab(session, *a, **kw)
+    )
+    provider = Mock()
+    provider.window_targets = {}
+    session.pc._providers_for.return_value = [provider]
+    if case == "interrupted":
+        provider.input_guard.watch.return_value.side_effect = UserInterrupted("user")
+    selected = "Old.txt"
+    events = []
+
+    def frame(tab):
+        moved = (case == "changed" or (case == "moved" and events)) and (
+            tab["name"] == "New.txt"
+        )
+        return SimpleNamespace(
+            hwnd=2 if moved else 1, pid=3, app="editor", title=selected
+        )
+
+    session._tab_frame.side_effect = frame
+
+    def dispatch(request, approval, **kwargs):
+        nonlocal selected
+        if request["operation"] == "click":
+            selected = request["control"]
+            events.append("click " + selected)
+            return {"confirmed": True, "now": "selected", "address": selected}
+        query = request["query"]
+        if query.startswith("visual question "):
+            assert provider.window_targets["editor"].title == selected
+            events.append("read " + selected)
+            if case == "failure":
+                raise Refused("lost focus")
+            return {"source": "local vision", "observation": selected}
+        tab = {
+            "name": query,
+            "properties": {
+                "role": "tab",
+                "window": selected,
+                "enabled": True,
+                "selected": query == selected,
+                "app": "editor",
+            },
+            "actions": ["click"],
+            "address": query,
+        }
+        return {"results": [tab], "total": 1, "app": "app:editor"}
+
+    session._dispatch.side_effect = dispatch
+    second = {"duplicate": "OLD.txt", "path": "../New.txt"}.get(case, "New.txt")
+    args = ("Editor", "Old.txt", "Who owns this?", None)
+    if case == "both":
+        page = session._read_document_tab(*args, second=second)
+        assert page["observation"] == "Old.txt"
+        assert page["second"]["observation"] == "New.txt"
+        assert events == ["read Old.txt", "click New.txt", "read New.txt"]
+    else:
+        with pytest.raises(ComputerError):
+            session._read_document_tab(*args, second=second)
+        assert events == (
+            [] if case in ("duplicate", "path", "changed") else ["read Old.txt"]
+        )
+    assert provider.window_targets == {}
+
+
+@pytest.mark.parametrize(
+    "case", ["unique", "two", "partial", "incomplete", "open", "ordinary"]
+)
+def test_suite_shorthand_only_for_unique_visual_question(app, monkeypatch, case):
+    rows = [{"name": "Acme Studio", "address": "app:settings"}]
+    if case == "two":
+        rows.append({"name": "Other Studio", "address": "app:other"})
+    page = {"results": rows}
+    if case == "incomplete":
+        page["more"] = True
+    monkeypatch.setattr(Computer, "find", lambda *_: page)
+    name = "udio" if case == "partial" else "Studio"
+    # The simulator rejects image capture after a successful app resolution.
+    expected = "visible Windows desktop app" if case == "unique" else "unique exact"
+    with pytest.raises(ComputerError, match=expected):
+        if case == "open":
+            app("open", query=name)
+        else:
+            query = "" if case == "ordinary" else "visual question What is visible?"
+            app("controls", target=name, query=query)
+
+
+@pytest.mark.parametrize("case", ["exact", "split", "partial", "duplicate", "ordinary"])
+def test_visual_lookup_preserves_installed_name_and_address(app, monkeypatch, case):
+    calls = []
+
+    def find(self, kind, query, **kwargs):
+        if kind != "app":
+            return {"results": [], "total": 0}
+        calls.append(query)
+        row = {"name": "Editor Pro", "address": "app:settings"}
+        if case == "duplicate":
+            return {"results": [row, row]}
+        if case == "partial":
+            return {"results": [], "more": True}
+        if case in ("split", "ordinary"):
+            row["name"] = "EditorPro"
+            if query == "Editor Pro":
+                return {"results": []}
+        return {"results": [row]}
+
+    monkeypatch.setattr(Computer, "find", find)
+    query = "Search" if case == "ordinary" else "visual label Search"
+    if case in ("partial", "duplicate", "ordinary"):
+        with pytest.raises(ComputerError, match="unique exact"):
+            app("controls", target="Editor Pro", query=query)
+        assert calls == ["Editor Pro"]
+        return
+    page = app("controls", target="Editor Pro", query=query)
+    assert calls == (["Editor Pro"] if case == "exact" else ["Editor Pro", "EditorPro"])
+    assert page["resolved_app"] == {"name": calls[-1], "address": "app:settings"}
+
+
 @pytest.fixture
 def app(monkeypatch):
     monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
@@ -282,6 +515,23 @@ def test_desktop_layout_only_reports_open_app_names_and_displays(monkeypatch):
             session.dispatch(request, approval)
     finally:
         session.pc.close()
+
+
+@pytest.mark.parametrize("state", [True, False, None])
+def test_visual_checkbox_note_requires_known_state(app, monkeypatch, state):
+    app("open", query="Settings")
+    original = Computer.find
+
+    def find(pc, *args, **kwargs):
+        page = original(pc, *args, **kwargs)
+        row = page["results"][0]
+        row["properties"].update(source="window image", checked=state)
+        row["actions"] = ["click"]
+        return page
+
+    monkeypatch.setattr(Computer, "find", find)
+    page = app("controls", query="night light")
+    assert ("Click once" in page.get("note", "")) == (state is not None)
 
 
 @pytest.mark.parametrize("source", ["window image", None])

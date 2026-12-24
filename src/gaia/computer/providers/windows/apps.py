@@ -326,6 +326,29 @@ class AppEntry:
     windows: int = 0
 
 
+# Use the same display name for live windows even without a Start menu entry.
+_WINDOW_NAMES = {
+    "calculatorapp": "Calculator",
+    "mspaint": "Paint",
+    "chatgpt": "ChatGPT",
+    "skydive": "Skydive",
+    "microsoft.msn.weather": "Weather",
+    "chrome": "Chrome",
+    "msedge": "Edge",
+    "explorer": "File Explorer",
+    "notepad": "Notepad",
+    "slack": "Slack",
+    "claude": "Claude",
+    "code": "Visual Studio Code",
+    "ms-clock": "Clock",
+    "time": "Clock",
+    "systemsettings": "Settings",
+    "outlook": "Outlook",
+    "olk": "Outlook",
+    "blender": "Blender",
+}
+
+
 def merge(
     index: Sequence[Dict[str, Any]],
     running: Collection[str],
@@ -359,7 +382,7 @@ def merge(
         key = exe if exe not in out else f"{exe}-running"
         out[key] = AppEntry(
             key=key,
-            name=exe,
+            name=_WINDOW_NAMES.get(exe, exe),
             launch_id=None,
             exe=exe,
             category=category_of(exe, exe),
@@ -901,26 +924,6 @@ class AppProvider(Provider):
 
     def desktop_layout(self) -> Dict[str, Any]:
         """A fresh front-to-back snapshot, without titles, handles or content."""
-        names = {
-            "calculatorapp": "Calculator",
-            "mspaint": "Paint",
-            "chatgpt": "ChatGPT",
-            "skydive": "Skydive",
-            "microsoft.msn.weather": "Weather",
-            "chrome": "Chrome",
-            "msedge": "Edge",
-            "explorer": "File Explorer",
-            "notepad": "Notepad",
-            "slack": "Slack",
-            "claude": "Claude",
-            "code": "Visual Studio Code",
-            "ms-clock": "Clock",
-            "time": "Clock",
-            "systemsettings": "Settings",
-            "outlook": "Outlook",
-            "olk": "Outlook",
-            "blender": "Blender",
-        }
         layout = []
         partial = False
         for window in self._windows():
@@ -935,7 +938,9 @@ class AppProvider(Provider):
             ):
                 partial = True
                 continue
-            layout.append({"display": window.monitor, "app": names.get(key, key)})
+            layout.append(
+                {"display": window.monitor, "app": _WINDOW_NAMES.get(key, key)}
+            )
         return {"layout": layout, "partial": partial}
 
     def _entries(self, fresh: bool = False) -> Dict[str, AppEntry]:

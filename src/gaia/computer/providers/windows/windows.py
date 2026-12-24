@@ -1253,7 +1253,14 @@ class WindowProvider(Provider):
             bmp = api.CreateCompatibleBitmap(hdc, width, height)
             try:
                 old = api.SelectObject(mem, bmp)
-                ok = api.PrintWindow(hwnd, mem, PW_RENDERFULLCONTENT)
+                # On classic Win32 dialogs PW_RENDERFULLCONTENT can return
+                # success mid-repaint with whole child controls missing.
+                # Use standard WM_PRINT for those dialogs. Composited windows
+                # still need full-content rendering.
+                cls = ctypes.create_unicode_buffer(64)
+                api.GetClassNameW(hwnd, cls, len(cls))
+                flags = 0 if cls.value == "#32770" else PW_RENDERFULLCONTENT
+                ok = api.PrintWindow(hwnd, mem, flags)
                 api.SelectObject(mem, old)
                 if not ok:
                     raise ComputerError(

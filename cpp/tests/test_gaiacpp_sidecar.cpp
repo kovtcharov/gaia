@@ -256,6 +256,8 @@ void expectSingleTerminal(const std::vector<json>& events, const std::string& ty
 
 class GaiacppSidecar : public ::testing::Test {
 protected:
+    void checkSheetFailure(const std::string& task, const std::string& error, const std::string& expected);
+
     struct Hold {
         std::promise<void> promise;
         bool released = false;
@@ -8005,6 +8007,12 @@ TEST_F(GaiacppSidecar, DesktopLookupNarrowsNamedAppMouseClicksOnly) {
              {"Explain how to click with the mouse in Slack.", false},
              {"Use the mouse to select that option.", false},
              {"In Paint, use the mouse to select the brush and save the file.", false},
+             {"Click the play triangle in Trackdeck and check that the track starts playing.", true},
+             {"Please click the curved arrow in Motion Lab.", true},
+             {"In Mixbench, click the crossed speaker.", true},
+             {"Click the curved arrow in Motion Lab and save the file.", false},
+             {"Click a link on the website.", false},
+             {"Explain how to click the triangle in Trackdeck.", false},
              {"Hit play in Cutroom. Does it say Playing now?", true},
              {"Press the pause button in Video Editor.", true},
              {"Click play in Cutroom and save a file.", false},
@@ -8028,6 +8036,12 @@ TEST_F(GaiacppSidecar, DesktopLookupNarrowsNamedAppMouseClicksOnly) {
              {"Draw an oval in Paint and email a copy. Do not save it.", false},
              {"In Paint, draw an oval and save the file.", false},
              {"Draw a rectangle on a web page.", false},
+             {"Draw a centered rectangle in Sketch Studio.", true},
+             {"Move the green ellipse to the right in Sketch Studio.", true},
+             {"In Studio, drag the blue block left.", true},
+             {"In Studio, drag the blue block left and save the file.", false},
+             {"In Studio, draw an oval on the canvas.", true},
+             {"In Studio, draw a straight line and save the file.", false},
              {"Select the Rectangle shape in Paint and save a file.", false},
              {"Choose a brush for painting a wall.", false},
              {"Click Home with the mouse.", false},
@@ -8229,6 +8243,137 @@ TEST_F(GaiacppSidecar, DesktopLookupDistinguishesMissedPhrasesFromSingleLabels) 
         EXPECT_EQ(last.find("Keep quoted labels exact") != std::string::npos, hint) << query;
         EXPECT_NE(last.find("No match"), std::string::npos);
     }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupImageIconBindsUserRegionAndApp) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "region"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int i = 0;
+    for (const auto& prompt : {
+        "Click the magnifying glass icon in the top toolbar of Paint.",
+        "Click the search icon in the left sidebar of Visual Studio Code.",
+        "In VS Code, click the search icon on the left sidebar.",
+        "Can you click on the search icon in the left sidebar of Visual Studio Code?",
+        "Click the magnifying glass icon in the top toolbar of Paint twice.",
+        "Click the magnifying glass icon in the top toolbar of Paint and save.",
+        "Click the magnifying glass icon in the top toolbar of Paint only if active.",
+        "Click the magnifying glass icon in the top toolbar of Paint or Clock."}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("region-" + std::to_string(++i), prompt, opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto tools = modelRequests().back().at("tools");
+        const auto app = std::find_if(tools.begin(), tools.end(), [](const json& tool) {
+            return tool.at("function").at("name") == "pc_app";
+        });
+        if (i <= 4) {
+            ASSERT_NE(app, tools.end()) << prompt;
+            const auto& props = app->at("function").at("parameters").at("properties");
+            EXPECT_EQ(props.at("operation").at("enum"), json::array({"click"}));
+            EXPECT_EQ(props.at("app").at("enum"), json::array({i == 1 ? "Paint" : "Visual Studio Code"}));
+            EXPECT_EQ(props.at("query").at("enum"), json::array({i == 1 ?
+                "visual icon top toolbar magnifying glass" : "visual icon left sidebar search"}));
+        } else {
+            EXPECT_EQ(tools.dump().find("visual icon top toolbar magnifying glass"), std::string::npos);
+        }
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupImageDocumentTabReadsOnce) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"tab":"Brief.txt","source":"local vision","observation":"Due Tuesday."})"}
+    }));
+    size_t count = 0;
+    for (const char* question : {
+            "In VS Code, switch to the Brief.txt tab. When is the report due?",
+            "Can you check the Brief.txt tab in VS Code, and tell me\r\n when the report is due?",
+            "When is the report due in the Brief.txt tab in VS Code?"}) {
+        SCOPED_TRACE(question);
+        const auto session = "doc-tab-" + std::to_string(++count);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", session}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Visual Studio Code"},
+                                                       {"query", "document tab Brief.txt"}}));
+        Turn run(port_, queryBody(session, question, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(session, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_EQ(final->value("answer", ""), "Due Tuesday.") << run.describe();
+        ASSERT_EQ(modelRequests().size(), count);
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupImageDocumentTabPair) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"tab":"Brief.txt","source":"local vision","observation":"Due Tuesday.","second":{"confirmed":true,"tab":"Plan.txt","source":"local vision","observation":"Due Friday."}})"}
+    }));
+    size_t count = 0;
+    for (const char* question : {
+            "In VS Code, check the Brief.txt and Plan.txt tabs and tell me when the report is due in each.",
+            "Can you check the Brief.txt and Plan.txt tabs in VS Code, and tell me\r\n when the report is due?",
+            "When is the report due in the Brief.txt and Plan.txt tabs in VS Code?"}) {
+        SCOPED_TRACE(question);
+        const auto session = "doc-tab-" + std::to_string(++count);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", session}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Visual Studio Code"},
+                                                       {"query", "document tabs Brief.txt and Plan.txt"}}));
+        Turn run(port_, queryBody(session, question, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(session, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_EQ(final->value("answer", ""), "**Brief.txt** — Due Tuesday.\n\n**Plan.txt** — Due Friday.") << run.describe();
+        ASSERT_EQ(modelRequests().size(), count);
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupImageDocumentPairRejectsDifferentWindows) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"status":"error","error":"The other tab is not in the same window."})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "split-tabs"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Editor"},
+                                                   {"query", "document tabs A.txt and B.txt"}}));
+    Turn run(port_, queryBody("split-tabs", "In Editor, check the A.txt and B.txt tabs. Who owns this?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("split-tabs", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("both tabs in the same window"), std::string::npos) << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupImageUnconfirmedIconStopsAfterOneAttempt) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"error":"The closer view did not confirm the icon. Did not click.","status":"error"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "icon-veto"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Paint"},
+                                                   {"query", "visual icon settings gear"}}));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("icon-veto",
+        "Use the Paint window image to find the settings gear icon and click it once.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("icon-veto", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("I didn't click"), std::string::npos) << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
@@ -8585,12 +8730,60 @@ TEST_F(GaiacppSidecar, DesktopLookupTabSequenceAcceptsSpokenVisibilityChecks) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageCheckboxPreservesDisplayName) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:widget","total":1,
+            "resolved_app":{"name":"Widget Lab","address":"app:widget"},
+            "results":[{"name":"Grid","address":"Grid [abcdef123456]","actions":["click"],
+            "properties":{"app":"widget","role":"visible text","enabled":true,"source":"window image"}}],
+            "address":"Grid [abcdef123456]","confirmed":true,"action":"click","now":"off"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "image-toggle"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","click"}, {"app","Widget Lab"},
+                                                  {"query","visual label Grid"}}));
+    Turn run(port_, queryBody("image-toggle", "Use the Widget Lab window screenshot to click the Grid label with the mouse.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("image-toggle", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "I turned Grid off in Widget Lab.");
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupImageCheckboxSkipsRequestedState) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:widget","total":1,
+            "resolved_app":{"name":"Widget Lab","address":"app:widget"},
+            "results":[{"name":"Grid","address":"Grid [abcdef123456]","actions":["click"],
+            "properties":{"app":"widget","role":"visible text","enabled":true,"checked":true,"source":"window image"}}],
+            "address":"Grid [abcdef123456]","confirmed":true,"action":"click","now":"off"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "image-same"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","click"}, {"app","Widget Lab"},
+                                                  {"query","visual label Grid"}}));
+    Turn run(port_, queryBody("image-same", "Turn on Grid in Widget Lab. Use the mouse.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("image-same", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "Grid is already on in Widget Lab. I didn't click.");
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupNamedMouseOutcomeRequiresMatchingEvidence) {
     // Simulate a click receipt that confirms a different label. Never echo
     // this as proof of the user's requested destination.
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
-        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:studio","total":1,
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:studio","resolved_app":{"name":"Studio","address":"app:studio"},"total":1,
             "results":[{"name":"Preview","address":"Preview [abcdef123456]","actions":["click"],
             "properties":{"app":"studio","role":"visible text","enabled":true,"source":"window image"}}],
             "address":"Preview [abcdef123456]","confirmed":true,"action":"click","visible_label":"Waiting"})"}
@@ -8606,7 +8799,7 @@ TEST_F(GaiacppSidecar, DesktopLookupNamedMouseOutcomeRequiresMatchingEvidence) {
     ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
     auto result = run.waitType("final");
     ASSERT_TRUE(result);
-    EXPECT_EQ(result->value("answer", ""), "I couldn't confirm that Ready was visible in Studio.");
+    EXPECT_EQ(result->value("answer", ""), "I couldn't confirm that Ready was visible in Stu dio.");
     ASSERT_EQ(modelRequests().size(), 1u);
     EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
 }
@@ -8859,12 +9052,152 @@ TEST_F(GaiacppSidecar, DesktopLookupStopwatchValueUsesOneRead) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualOptionEditAfterInspection) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int index = 0;
+    for (const auto* task : {"In Widget Lab, show the grid.", "In Other App, show the grid.",
+                             "In Widget Lab, enable Grid and save the file.", "In Widget Lab, enable Grid."}) {
+        const auto id = "option-read-" + std::to_string(++index);
+        json opts = {{"surface","agent_ui"}, {"session_id",id}, {"model","Qwen4-35B-A3B-GGUF"}};
+        // The sidecar gets complete history from Agent UI on every request.
+        if (index != 4) {
+            opts["turns_complete"] = true;
+            opts["turns"] = json::array({json::array({
+                {{"role","user"}, {"content","In Widget Lab, which checkboxes are checked? Just look."}},
+                {{"role","assistant"}, {"tool_calls",json::array({{
+                    {"id","old-read"}, {"type","function"}, {"function",{
+                        {"name","pc_app"}, {"arguments",R"({"operation":"controls","app":"Widget Lab"})"}}}
+                }})}},
+                {{"role","tool"}, {"name","pc_app"}, {"tool_call_id","old-read"},
+                 {"content",R"({"app":"app:widget","lookup_only":true,"results":[{"name":"Grid","properties":{"role":"checkbox","checked":false,"source":"window image"}}]})"}},
+                {{"role","assistant"}, {"content","Grid is off."}}})});
+        }
+        const auto before = modelRequests().size();
+        mock().pushResponse(answerReply("Grid is already on."));
+        if (index == 1) mock().pushResponse(answerReply("Grid is already on."));
+        Turn edit(port_, queryBody(id + "-edit", task, opts));
+        ASSERT_TRUE(edit.waitDone(seconds(20))) << edit.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), before);
+        const auto& tools = requests.at(before).at("tools");
+        const bool scoped = tools.size() == 1 && tools.front().at("function").at("name") == "pc_app" &&
+            tools.front().at("function").at("parameters").at("properties").at("app").contains("enum");
+        EXPECT_EQ(scoped, index == 1) << task;
+        if (!scoped) continue;
+        EXPECT_EQ(requests.size(), before + 2);
+        const auto final = edit.waitType("final");
+        ASSERT_TRUE(final) << edit.describe();
+        EXPECT_EQ(final->value("answer", "").find("Grid is already on"), std::string::npos);
+        const auto& props = tools.front().at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("app").at("enum"), json::array({"app:widget"}));
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
+        EXPECT_FALSE(props.contains("control"));
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualOptionsInUnfamiliarWindows) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int n = 0;
+    for (const auto* task : {"What layout options are available in Studio and which are enabled? Just look, don't change anything.",
+                             "In Wave Editor, which checkboxes are checked? Just look.",
+                             "Which options are enabled in the project config? Just look.",
+                             "Which settings are enabled in Studio? Turn off snapping.",
+                             "Which settings are enabled in the YAML file? Just look.",
+                             "In Studio, which radio buttons are selected? Just look."}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("option-inventory-" + std::to_string(++n), task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_FALSE(requests.empty()) << task;
+        const auto& tools = requests.back().at("tools");
+        const bool narrowed = tools.size() == 1 &&
+            tools.front().at("function").at("description").get<std::string>().find("List visible options") == 0;
+        EXPECT_EQ(narrowed, n <= 2 || n == 6) << task;
+        if (!narrowed) continue;
+        const auto& fn = tools.front().at("function");
+        EXPECT_EQ(fn.at("name"), "pc_app");
+        const auto& props = fn.at("parameters").at("properties");
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
+        EXPECT_FALSE(props.contains("query"));
+        EXPECT_FALSE(props.contains("control"));
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionChangesOnlyTheNamedAppAfterAVerifiedRead) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    for (const std::string mode : {"tool", "tab", "chain", "wrong-id", "error", "wrong-app", "mixed", "unrelated"}) {
+        const bool valid = mode == "tool" || mode == "tab" || mode == "chain";
+        auto read = [&](std::string prompt, std::string app, std::string id) {
+            const json args = {{"operation", "controls"}, {"app", app}, {"query", "visual question"}};
+            const json fn = {{"name", "pc_app"}, {"arguments", args.dump()}};
+            const json call = {{"id", id}, {"type", "function"}, {"function", fn}};
+            json result = {{"source", "local vision"}, {"observation", "Previous selection"}};
+            if (mode == "error") result["error"] = "No image.";
+            return json::array({
+                {{"role", "user"}, {"content", prompt}},
+                {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+                {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "wrong-id" ? "other" : id},
+                 {"content", result.dump()}},
+                {{"role", "assistant"}, {"content", "Previous selection"}}
+            });
+        };
+        json turns = json::array({read(mode == "tab" ? "Which tab is active in Studio?" :
+            "What tool is active in Studio?", mode == "wrong-app" ? "Other" : "Studio", "first")});
+        if (mode == "chain") turns.push_back(read("And in Draw?", "Draw", "second"));
+        if (mode == "unrelated") turns.push_back(json::array({{{"role","user"},{"content","Thanks"}}}));
+        json opts = {{"session_id", mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                     {"turns_complete", true}, {"turns", turns}};
+        const auto index = modelRequests().size();
+        mock().pushResponse(answerReply("I cannot confirm."));
+        if (valid) mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody(mode, mode == "mixed" ? "And in Paint? Click File." : "And in Paint?", opts));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), index);
+        const auto& req = requests[index];
+        EXPECT_EQ(req.at("tools").dump().find("\"enum\":[\"visual question\"]") != std::string::npos, valid) << mode;
+        if (valid) {
+            const auto& props = req.at("tools").front().at("function").at("parameters").at("properties");
+            EXPECT_EQ(props.at("app").at("enum"), json::array({"Paint"}));
+            EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
+        }
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionBindsOnlyOneNamedToolbar) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int n = 0;
+    for (const auto& [task, app] : std::vector<std::pair<std::string, std::string>>{
+             {"In Blender, which tool is currently selected in the left toolbar? Just look, don't click anything.", "Blender"},
+             {"Which button is highlighted on the main toolbar in LibreOffice Draw?", "LibreOffice Draw"},
+             {"What tool is active in Paint?", "Paint"},
+             {"Which icon is selected on the left toolbar?", ""},
+             {"In Studio, which tool is selected in Paint?", ""},
+             {"Which tool is active in this window?", ""},
+             {"In Blender, which tool is active? Then click Rotate.", ""}}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("toolbar-state-" + std::to_string(++n), task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto tools = modelRequests().back().at("tools");
+        if (app.empty()) {
+            EXPECT_EQ(tools.dump().find("\"enum\":[\"visual question\"]"), std::string::npos) << task;
+            continue;
+        }
+        ASSERT_EQ(tools.size(), 1u) << task;
+        const auto& props = tools.front().at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"})) << task;
+        EXPECT_EQ(props.at("app").at("enum"), json::array({app})) << task;
+        EXPECT_EQ(props.at("query").at("enum"), json::array({"visual question"})) << task;
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionRecognizesWindowFirstAndPreservesMixedActions) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     int n = 0;
     for (const auto& task : {"Look at the Paint window and tell me what's on the canvas. Don't change anything.",
                              "In the Studio window, how many shapes are visible?",
                              "Inspect the Paint window and describe the drawing. Do not click anything.",
+                             "In the LibreOffice Draw window, which drawing tool is highlighted? Check the window image without clicking.",
                              "Look at the Paint window and describe the canvas and draw a circle.",
                              "In the Studio window, what shapes are visible? Save a copy.",
                              "Look at the Paint window and tell me what's on the canvas without a screenshot."}) {
@@ -8873,16 +9206,533 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionRecognizesWindowFirstAndPreser
         ASSERT_TRUE(run.waitDone()) << run.describe();
         const auto req = modelRequests().back();
         const auto& tools = req.at("tools");
-        if (n > 3) {
+        if (n > 4) {
             EXPECT_EQ(tools.dump().find("\"enum\":[\"visual question\"]"), std::string::npos) << task;
             continue;
         }
         ASSERT_EQ(tools.size(), 1u) << task;
         const auto& props = tools.front().at("function").at("parameters").at("properties");
         EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
-        EXPECT_EQ(props.at("app").at("enum"), json::array({n == 2 ? "Studio" : "Paint"}));
+        EXPECT_EQ(props.at("app").at("enum"), json::array({n == 2 ? "Studio" : n == 4 ? "LibreOffice Draw" : "Paint"}));
         EXPECT_EQ(props.at("query").at("enum"), json::array({"visual question"}));
     }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionScopesContentAcrossEditors) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"Look at my slide in Impress. Which of the two red dots is closer to the bottom edge? Just tell me, leave the slide alone.", "Impress"},
+        {"Inspect the timeline in Video Studio, how many tracks are visible?", "Video Studio"},
+        {"Look at my document in LibreOffice Draw. Where is the legend? Leave it alone.", "LibreOffice Draw"},
+        {"Look at Tickets.xlsx in LibreOffice Calc. Which team has the most open tickets, and how many? Leave the sheet alone.", "LibreOffice Calc"},
+        {"Inspect Project 42.svg in Inkscape. Where is the logo?", "Inkscape"},
+        {"In Counts.xlsx in LibreOffice Calc, which owner has the most assigned cases? Leave the sheet unchanged.", "LibreOffice Calc"},
+        {"In Backlog.xlsx in LibreOffice Calc, which team has the most open tickets and how many? Leave the sheet unchanged.", "LibreOffice Calc"},
+        {"In diagram.svg in Inkscape, where is the legend? Leave it unchanged.", "Inkscape"},
+        {"In draft.ods in Studio, which row is first and open it?", ""},
+        {"In ../notes.txt in Editor, what is visible?", ""},
+        {"Inspect draft.ods in Studio. Which row is first and open it?", ""},
+        {"Look at ../notes.txt in Editor. What is visible?", ""},
+        {"Look at my project in Studio. Is the clip visible and then move it?", ""},
+        {"Inspect the artwork in this app. What is visible?", ""},
+        {"Look at the chart in Studio. What is visible? Save a copy.", ""}};
+    int n = 0;
+    for (const auto& [task, app] : cases) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("scoped-" + std::to_string(++n), task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto tools = modelRequests().back().at("tools");
+        if (app.empty()) {
+            EXPECT_EQ(tools.dump().find(R"("enum":["visual question"])"), std::string::npos) << task;
+            continue;
+        }
+        ASSERT_EQ(tools.size(), 1u) << task;
+        const auto& props = tools.front().at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
+        EXPECT_EQ(props.at("app").at("enum"), json::array({app}));
+        EXPECT_EQ(props.at("query").at("enum"), json::array({"visual question"}));
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualDocumentPointerUsesOnlyScopedControls) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int n = 0;
+    for (const std::string task : {
+             "In the open Tickets.xlsx window in LibreOffice Calc, sort by tickets descending. Leave it open.",
+             "In poster.svg window in Vector Studio, select the blue theme.",
+             "In LibreOffice Calc, the ticket counts are already selected. Click Sort Descending and check the order.",
+             "In Finance Desk, sort by revenue descending.",
+             "In Finance Desk, sort the rows and export the results.",
+             "In Finance Desk, sort then open another report.",
+             "In poster.svg window in Vector Studio, click File and export an image.",
+             "In the open Tickets.xlsx window in LibreOffice Calc, type a title."}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("doc-pointer-" + std::to_string(++n), task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto request = modelRequests().back();
+        const auto tools = request.at("tools");
+        const bool compact = tools.size() == 1 && tools.dump().find("requested document window") != std::string::npos;
+        EXPECT_EQ(compact,n <= 4) << task;
+        if (compact) {
+            EXPECT_NE(request.at("messages").dump().find("List visible row pairs in order"), std::string::npos);
+            EXPECT_EQ(request.at("messages").dump().find("## Named desktop workflows"), std::string::npos);
+        }
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetRowUsesOneBoundOperation) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"712","observation":"18 units"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "row-navigation"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("row-navigation",
+        "What is the quantity in row 712 of Inventory.xlsx in LibreOffice Calc?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("row-navigation", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("18 units"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetKeyRequestsOneBoundLookup) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"","key":"C472","observation":"18 units"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "key-navigation"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("key-navigation",
+        "In LibreOffice Calc, find invoice C472 in the open Inventory.xlsx workbook. What are the description and quantity?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("key-navigation", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("18 units"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetNamedHeader) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"","key":"C472","observation":"Pending"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "key-navigation"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("key-navigation",
+        "In LibreOffice Calc, look up case_id C472 in Work.xlsx. What are the department, status and priority?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("key-navigation", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("Pending"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetGroupedCount) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"","key":"Pending","statistic":"most_rows","observation":"West 11"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "key-navigation"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("key-navigation",
+        "Look at Work.xlsx in LibreOffice Calc. Which team has the most cases with status Pending across the entire sheet, and how many? Leave the sheet alone.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("key-navigation", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("West 11"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetNaturalStatus) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"","key":"in progress","statistic":"most_status","observation":"West 11"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "key-navigation"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("key-navigation",
+        "In Calc, which team had the most in progress cases in Work.xlsx?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("key-navigation", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("West 11"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetPrefixMinimum) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"","key":"X","statistic":"prefix_min","observation":"Score -12"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "key-navigation"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("key-navigation",
+        "In Calc, find the lowest Score where Team starts with X in Work.xlsx?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("key-navigation", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("Score -12"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+void GaiacppSidecar::checkSheetFailure(const std::string& task, const std::string& error, const std::string& expected) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", json({{"status", "error"}, {"error", error}}).dump()}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "key-navigation"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("key-navigation",
+        task, opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("key-navigation", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find(expected), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetBlockedFocus) {
+    checkSheetFailure("In LibreOffice Calc, look up case_id C472 in Work.xlsx. What are the department, status and priority?",
+                      "Could not focus the spreadsheet.", "open dialog");
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetUnboundProfile) {
+    checkSheetFailure("In Cases.xlsx in Calc, which team has the most cases with status \"In Progress\"?",
+                      "Calc automation cannot identify this workbook window.", "LibreOffice profile");
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetPoliteStatus) {
+    checkSheetFailure("Can you check Work.xlsx in LibreOffice Calc and tell me which team had the most open cases?",
+                      "Could not focus the spreadsheet.", "open dialog");
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetStatusFirst) {
+    checkSheetFailure("Which team has the most assigned cases in Work.xlsx in Calc?",
+                      "Could not focus the spreadsheet.", "open dialog");
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetMissingResults) {
+    checkSheetFailure("In Cases.xlsx in Calc, which team has the most cases with status Closed?",
+                      "Calc did not show verified search results.", "Search Results dialog");
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetSummaryUsesOnlyRequestedStatistic) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"","statistic":"max","observation":"18 units"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "sheet-extreme"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("sheet-extreme",
+        "In Calc, which row has the highest quantity in Inventory.xlsx?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("sheet-extreme", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("18 units"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetNetQuantityUsesVerifiedMatchingRows) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"","statistic":"sum","key":"XY42","observation":"Net Quantity 0"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "sheet-total"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("sheet-total",
+        "In Calc, what's the net quantity for StockCode XY42 in Inventory.xlsx?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("sheet-total", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("Net Quantity 0"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetQuestionWithWorkbookFirst) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"row":"","statistic":"sum","key":"XY42","observation":"Net Quantity 0"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "sheet-first"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("sheet-first",
+        "Can you check inventory.xlsx in calc, and tell me how many units are on invoice XY42?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("sheet-first", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("Net Quantity 0"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFollowUpRequiresVerifiedMatchingKeyAndColumn) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
+    const json call = {{"id", "lookup"}, {"type", "function"}, {"function", fn}};
+    for (const std::string mode : {"match", "wrong-id", "unconfirmed", "other-key", "other-column", "mixed", "bad-clock"}) {
+        const std::string original = "What's the net quantity for stock code XY42 in Inventory.xlsx in Calc?"
+            "\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, whose message ends above]\n"
+            "Current time: 2026-12-21T20:20:12-0800 (Monday), Pacific Standard Time\n[End GAIA Memory Context]";
+        const json result = {{"confirmed", mode != "unconfirmed"}, {"key", mode == "other-key" ? "XX" : "XY42"},
+                             {"statistic", "sum"}, {"observation", "Total 8"}};
+        const json prior = json::array({
+            {{"role", "user"}, {"content", original + (mode == "bad-clock" ? " and save" : "")}},
+            {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+            {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "wrong-id" ? "other" : "lookup"},
+             {"content", result.dump()}},
+            {{"role", "assistant"}, {"content", "Total 8"}}
+        });
+        json chat = {{"session_id", "sheet-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                     {"turns_complete", true}, {"turns", json::array({prior})}};
+        const auto before = modelRequests().size();
+        mock().pushResponse(answerReply("Ready."));
+        if (mode == "match") mock().pushResponse(answerReply("No action taken."));
+        Turn run(port_, queryBody("sheet-" + mode, mode == "other-column" ? "How about invoice X21?" :
+            mode == "mixed" ? "How about stock code X21 and save it?" : "How about stock code X21?", chat));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), before);
+        EXPECT_EQ(requests[before].at("tools").dump().find("go_to_row") != std::string::npos, mode == "match") << mode;
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetOtherTieRequiresPairedVerifiedResult) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"go_to_row"})"}};
+    const json call = {{"id", "lookup"}, {"type", "function"}, {"function", fn}};
+    for (const std::string mode : {"match", "wrong-id", "unconfirmed", "other-key", "malformed", "mixed", "wrong-stat"}) {
+        const std::string original = "In Calc, find the highest Score where Team starts with X in Work.xlsx.";
+        const json result = {{"confirmed", mode != "unconfirmed"}, {"key", mode == "other-key" ? "A" : "X"},
+                             {"statistic", mode == "wrong-stat" ? "prefix_min" : "prefix_max"},
+                             {"tie_id", mode == "malformed" ? "bad" : "0123456789abcdef0123456789abcdef"}};
+        const json prior = json::array({
+            {{"role", "user"}, {"content", original}},
+            {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+            {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "wrong-id" ? "other" : "lookup"},
+             {"content", result.dump()}},
+            {{"role", "assistant"}, {"content", "Two tied rows."}}
+        });
+        json chat = {{"session_id", "sheet-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                     {"turns_complete", true}, {"turns", json::array({prior})}};
+        const auto before = modelRequests().size();
+        mock().pushResponse(answerReply("Ready."));
+        if (mode == "match") mock().pushResponse(answerReply("No action taken."));
+        Turn run(port_, queryBody("sheet-" + mode, mode == "mixed" ?
+            "Show me the other tied row and save it." : "Can you show me the other tied row?", chat));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), before);
+        EXPECT_EQ(requests[before].at("tools").dump().find("go_to_row") != std::string::npos, mode == "match") << mode;
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetIncompleteResultsNeverClaimATotal) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"error":"Could not verify every search result.","status":"error"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "sheet-partial"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("sheet-partial",
+        "In Calc, what's the net quantity for StockCode XY42 in Inventory.xlsx?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("sheet-partial", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("left out the total"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetMissingWindowKeepsActionableError) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"error":"No unique visible window matches that title. Check the title or bring the document into view.","status":"error"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "sheet-absent"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "go_to_row"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("sheet-absent",
+        "In Calc, which row has the highest quantity in Inventory.xlsx?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("sheet-absent", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("one visible window"), std::string::npos) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().at("tools").dump().find("go_to_row"), std::string::npos);
+    EXPECT_EQ(calls.front().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualQuantizedAliasUsesShortDecision) {
+    mock().setModelsList(
+        R"({"data":[{"id":"localq.Qwen4-35B-A3B-UD-Q4_K_XL","labels":["tool-calling"]}]})");
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    mock().pushResponse(answerReply("No selection."));
+    mock().pushResponse(answerReply("No selection."));
+    Turn run(port_, queryBody("key-quant", "In Calc, look up invoice R72 in Records.xlsx.",
+                              {{"surface", "agent_ui"}, {"session_id", "key-quant"},
+                               {"model", "localq.Qwen4-35B-A3B-UD-Q4_K_XL"}}));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    const auto calls = modelRequests();
+    ASSERT_FALSE(calls.empty());
+    ASSERT_TRUE(calls.back().contains("chat_template_kwargs")) << calls.back().dump().substr(0, 600);
+    EXPECT_EQ(calls.back().at("chat_template_kwargs").at("enable_thinking"), false);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualRejectsAmbiguousSpreadsheetRowInput) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int n = 0;
+    for (const std::string text : {"In Calc, find the highest =SUM(A1) in Orders.xlsx.",
+                                   "Which team has the most assigned cases in ../Work.xlsx in Calc?",
+                                   "In Work.xlsx in Calc, which team had the most open cases and then save?",
+                                   "Which team has the most pending cases with status Closed in Work.xlsx in Calc?",
+                                   "In Calc, sum quantity for invoice X27 in Data.xlsx then delete it.",
+                                   "In Calc, sum quantity for invoice =X27 in Data.xlsx.",
+                                   "In Calc, find the lowest price in Data.xlsx then save.",
+                                   "In Calc, find invoice X27 in Data.xlsx and delete it.",
+                                   "In Calc, find invoice =A1 in Data.xlsx.",
+                                   "In Calc, go to row 9.", "In Data.xlsx in Calc, go to row 1048577.",
+                                   "In Data.xlsx in Calc, go to row 9 and delete the record.",
+                                   "In Data.xlsx in Calc, go to row 9 and read row 17."}) {
+        mock().pushResponse(answerReply("No selection."));
+        Turn run(port_, queryBody("no-row-" + std::to_string(++n), text, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        EXPECT_EQ(modelRequests().back().at("tools").dump().find("go_to_row"), std::string::npos);
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualStopsRepeatedEmptyControlSearch) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:finance","results":[],"total":0})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "repeat-check"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    for (const auto* query : {"Name Box", "Cell reference", "name box", "Name Box"})
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Finance Desk"},
+                                                       {"query", query}}));
+    mock().pushResponse(answerReply("Unexpected guess."));
+    Turn run(port_, queryBody("repeat-check", "In Finance Desk, sort by revenue descending.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("repeat-check", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("stopped the repeated search"), std::string::npos);
+    EXPECT_EQ(modelRequests().size(), 4u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupVisualTableDoesNotGuessAfterFailedVerification) {
+    const std::string error = "I couldn't verify the visible rows. Zoom in on one complete table and try again.";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", json({{"status", "error"}, {"error", error}}).dump()}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "row-check"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Finance Desk"},
+                                                   {"query", "visual question List visible row pairs in order"}}));
+    mock().pushResponse(answerReply("Guessed an order."));
+    Turn run(port_, queryBody("row-check", "In Finance Desk, sort by revenue descending.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("row-check", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->value("answer", ""), error);
+    EXPECT_EQ(modelRequests().size(), 1u);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionUsesLocalObservationWithoutSecondCall) {
@@ -9566,6 +10416,146 @@ TEST_F(GaiacppSidecar, DesktopLookupScrollTargetsOnePane) {
     const auto& props = tools.at(0).at("function").at("parameters").at("properties");
     EXPECT_EQ(props.at("operation").at("enum"), json::array({"scroll"}));
     EXPECT_EQ(props.at("value").at("enum"), json::array({"down"}));
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupReportsOnlyBoundMeasuredMoves) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_operation":{
+            "controls":{"app":"app:studio","results":[{"address":"Move green ellipse [abcdef123456]","actions":["drag"]}]},
+            "drag":{"action":"drag","address":"Move green ellipse [abcdef123456]","confirmed":true,"direction":"left","displacement_pixels":108}
+        }})"}
+    }));
+    int n = 0;
+    for (const auto& prompt : {"In Studio, drag the green ellipse a little to the left.",
+                               "Move the green ellipse left in Studio and check the canvas."}) {
+        const auto id = "move-" + std::to_string(++n);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "visual object green"}}));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "drag"}, {"app", "app:studio"},
+                                                      {"control", "Move green ellipse [abcdef123456]"}, {"value","left"}}));
+        if (n == 2) mock().pushResponse(answerReply("I couldn't check the canvas."));
+        Turn run(port_, queryBody(id, prompt, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto result = run.waitType("final");
+        ASSERT_TRUE(result) << run.describe();
+        EXPECT_EQ(result->value("answer", ""), n == 1 ? "Moved the green ellipse left by 108 pixels." :
+                  "I couldn't check the canvas.") << run.describe();
+    }
+    const auto moves = modelRequests();
+    ASSERT_EQ(moves.size(), 5u);
+    const auto exact = moves[0].at("tools");
+    ASSERT_EQ(exact.size(), 1u);
+    const auto& properties = exact[0].at("function").at("parameters").at("properties");
+    EXPECT_EQ(properties.at("operation").at("enum"), json::array({"controls", "drag"}));
+    EXPECT_FALSE(properties.contains("offset"));
+    EXPECT_NE(moves[2].at("tools").dump().find("offset"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupPreservesExplicitObjectPosition) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_target":{
+            "visual object red circle leftmost":{"app":"app:studio","results":[{"address":"Move leftmost red circle [abcdef123456]","actions":["drag"]}]},
+            "Move leftmost red circle [abcdef123456]":{"action":"drag","address":"Move leftmost red circle [abcdef123456]","confirmed":true,"direction":"up","displacement_pixels":56}
+        }})"}
+    }));
+    // A repeated instruction is a new turn. A stale summary must not bypass
+    // the fresh lookup, and the correction must never replay a gesture.
+    mock().pushResponse(answerReply("I just moved it. Did you want another move?"));
+    const std::string id = "positioned-object";
+    const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "visual object red"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "drag"}, {"app", "app:studio"},
+                                                  {"control", "Move leftmost red circle [abcdef123456]"}, {"value","up"}}));
+    Turn run(port_, queryBody(id, "In Studio, move the leftmost red circle up.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "Moved the leftmost red circle up by 56 pixels.") << run.describe();
+    EXPECT_EQ(modelRequests().size(), 3u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupKeepsRequestedShapeAndStopsOnMissingObject) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_target":{"visual object red ellipse":{"status":"error","error":"No matching canvas object."}}})"}
+    }));
+    const std::string id = "missing-object";
+    const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "red ellipse"}}));
+    Turn run(port_, queryBody(id, "Move the red ellipse right in Studio.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "I couldn't identify the requested object. I didn't drag anything.") << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupKeepsConfirmedClickWhenVisionFails) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_target":{
+            "Undo":{"app":"app:studio","results":[{"address":"Undo [abcdef123456]","actions":["click"]}]},
+            "Undo [abcdef123456]":{"action":"click","address":"Undo [abcdef123456]","confirmed":true},
+            "visual question Is the page blank?":{"status":"error","error":"The local image reader took too long."}
+        }})"}
+    }));
+    const std::string id = "click-read-failure";
+    const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "Undo"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:studio"},
+                                                  {"control", "Undo [abcdef123456]"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"},
+                                                  {"query", "visual question Is the page blank?"}}));
+    Turn run(port_, queryBody(id, "In Studio, click Undo and check the canvas.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->at("answer"), "I clicked, but the local image reader couldn't verify the result.") << run.describe();
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupEndsOnlyAnExactVerifiedToolbarRequest) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:studio","results":[{"address":"Line [abcdef123456]","actions":["click"]}],"action":"click","address":"Line [abcdef123456]","confirmed":true,"toolbar_highlighted":true})"}
+    }));
+    int n = 0;
+    for (const auto& prompt : {"Click the Line tool in Studio.", "In Studio, click the Line tool.",
+                               "Click the Line tool in Studio and check the canvas."}) {
+        const auto id = "toolbar-" + std::to_string(++n);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "Line"}}));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", n == 2 ? "Studio" : "app:studio"},
+                                                      {"control", "Line [abcdef123456]"}}));
+        if (n == 3) mock().pushResponse(answerReply("I couldn't verify the canvas."));
+        Turn run(port_, queryBody(id, prompt, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto result = run.waitType("final");
+        ASSERT_TRUE(result) << run.describe();
+        EXPECT_EQ(result->value("answer", ""), n < 3 ? "Line is highlighted." : "I couldn't verify the canvas.") << run.describe();
+    }
+    EXPECT_EQ(modelRequests().size(), 7u);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupStopsOnVerifiedPhysicalMenuClick) {

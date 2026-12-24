@@ -1015,9 +1015,8 @@ textarea:focus-visible {
 }
 /* The collapsed rail widens to hold the traffic lights, with the same 16px
    margin on each side, and its top row moves below them. */
-:root[data-titlebar="mac"]:not([dir="rtl"]) .sb.is-collapsed {
-    width: 84px;
-    min-width: 84px;
+:root[data-titlebar="mac"]:not([dir="rtl"]) .sb {
+    --sb-rail-width: 84px;
 }
 :root[data-titlebar="mac"]:not([dir="rtl"]) .sb.is-collapsed .sb-top {
     padding-inline: 10px;

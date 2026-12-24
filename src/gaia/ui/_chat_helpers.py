@@ -4255,6 +4255,12 @@ def _desktop_observation(event: dict) -> Optional[str]:
         return None
     if data.get("confirmed") is True:
         if (
+            data.get("action") == "controls"
+            and data.get("already_selected") is True
+            and data.get("now") in ("on", "off")
+        ):
+            return "unchanged_toggle"
+        if (
             data.get("action") == "click"
             and data.get("now") == "selected"
             and data.get("already_selected", False) is False

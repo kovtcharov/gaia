@@ -2153,6 +2153,68 @@ def _running_index_ids(request: Request) -> List[str]:
     return ids
 
 
+class RestoredWindow(BaseModel):
+    hwnd: int = Field(strict=True, gt=0, le=0xFFFFFFFF)
+
+
+def _yield_to_foreground(gui, owner, hwnd: int, pid: int) -> bool:
+    """Lower only this desktop app's unpinned chat, never activate another app."""
+    front = gui.GetForegroundWindow()
+    if not front or not gui.IsWindow(hwnd) or owner(front)[1] == pid:
+        return False
+    # Moving a window already below the target would raise it over other apps.
+    # Walk upwards from the foreground window, bounding work during churn.
+    above = front
+    for _ in range(256):
+        above = gui.GetWindow(above, 3)  # GW_HWNDPREV
+        if not above:
+            return False
+        if above == hwnd:
+            break
+    else:
+        return False
+    if (
+        not gui.IsWindowVisible(hwnd)
+        or gui.IsIconic(hwnd)
+        or gui.GetWindowLong(hwnd, -20) & 8  # GWL_EXSTYLE, WS_EX_TOPMOST
+        or gui.GetClassName(hwnd) != "Chrome_WidgetWin_1"
+        or gui.GetWindow(hwnd, 4)  # GW_OWNER: never move dialogs
+        or owner(hwnd)[1] != pid
+        or gui.GetForegroundWindow() != front
+    ):
+        return False
+    # NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER | ASYNCWINDOWPOS
+    gui.SetWindowPos(hwnd, front, 0, 0, 0, 0, 0x4213)
+    return True
+
+
+@router.post(
+    "/api/system/restore-window-order",
+    dependencies=[
+        Depends(security.require_ui_header),
+        Depends(security.require_local_pc),
+    ],
+)
+def restore_window_order(request: Request, body: RestoredWindow) -> Dict[str, bool]:
+    """Undo the compact dock's topmost placement after a desktop action."""
+    pid = request.app.state.desktop_pid
+    if sys.platform != "win32" or not pid:
+        return {"lowered": False}
+    import win32gui
+    import win32process
+
+    try:
+        lowered = _yield_to_foreground(
+            win32gui, win32process.GetWindowThreadProcessId, body.hwnd, pid
+        )
+    except win32gui.error as exc:
+        logger.warning("Could not restore desktop window order: %s", exc)
+        raise HTTPException(
+            status_code=409, detail="Window changed during restore."
+        ) from exc
+    return {"lowered": lowered}
+
+
 class WindowVisibility(BaseModel):
     """Whether the desktop app's window is out of sight."""
 

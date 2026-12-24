@@ -675,7 +675,18 @@ export interface AgentStepResponse {
   decision?: string | null;
   declined?: boolean | null;
   desktopObservation?:
-    ("prices" | "pending" | "search" | "unconfirmed" | "expanded" | "collapsed" | "transferred" | "clicked_tab") | null;
+    | (
+        | "prices"
+        | "pending"
+        | "search"
+        | "unconfirmed"
+        | "expanded"
+        | "collapsed"
+        | "transferred"
+        | "clicked_tab"
+        | "unchanged_toggle"
+      )
+    | null;
   detail?: string | null;
   fileList?: FileListResponse | null;
   id: number;

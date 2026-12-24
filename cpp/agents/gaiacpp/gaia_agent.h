@@ -684,6 +684,16 @@ private:
     std::atomic<bool> desktopLookup_{false};
     // Recomputed from this chat at each turn. No prior control reference is reused.
     std::string wheelDirection_, wheelPane_, wheelApp_, wheelTitle_;
+    std::string optionEditApp_;
+    std::string selectionFollowUp_;
+    const std::string& inspectionRequest() const {
+        return selectionFollowUp_.empty() ? turnRequest() : selectionFollowUp_;
+    }
+    std::string sheetFollowUp_;
+    std::string sheetTie_;
+    const std::string& sheetRequest() const {
+        return sheetFollowUp_.empty() ? inspectionRequest() : sheetFollowUp_;
+    }
     std::string wheelQuery() const {
         return wheelPane_.empty() ? "scroll area" : "scroll area " + wheelPane_;
     }
@@ -790,6 +800,7 @@ private:
     void syncComputerUseStatusTool();
     bool computerUseOffered() const;
     std::function<void()> resetDesktopWorker_;
+    std::function<void()> releaseDesktopPointer_;
     bool computerUseStarted_ = false;
     std::string computerUseTierNotice_;  // set while the model is too small for computer use
     std::future<ComputerUseOpened> computerUseOpening_;

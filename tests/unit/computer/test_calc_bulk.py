@@ -1,0 +1,316 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Check bounded live Calc reads without any desktop or file access."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from gaia.computer.errors import ComputerError, Refused
+from gaia.computer.providers.windows import calc_bulk as bulk
+from gaia.computer.providers.windows import sheet_summary as summary
+
+
+@pytest.mark.parametrize("exposed", [False, True])
+def test_grouped_query_uses_direct_scan_only_for_bound_window(monkeypatch, exposed):
+    provider = Mock()
+    provider._com.side_effect = lambda fn: fn(None)
+    info = SimpleNamespace(hwnd=42)
+    monkeypatch.setattr(summary.sheet, "_jump", Mock(return_value="header"))
+    monkeypatch.setattr(summary, "_row", Mock(return_value={"C": "State", "D": "Team"}))
+    monkeypatch.setattr(summary, "_calc_table", Mock(return_value="Sheet1"))
+    probe = Mock(return_value=exposed)
+    monkeypatch.setattr(bulk, "exposes_window", probe)
+    find = Mock(return_value=("C", ["7"], "Sheet1"))
+    monkeypatch.setattr(summary.sheet, "_find_rows", find)
+    result = summary._matching_fields(
+        provider, info, ["state", "team"], "Active", bulk=True
+    )
+    probe.assert_called_once_with(provider, 42)
+    assert result[2:] == (None if exposed else ["7"], "Sheet1")
+    assert find.call_count == int(not exposed)
+
+
+def test_bulk_status_normalizes_case_only_for_conversational_queries(monkeypatch):
+    monkeypatch.setattr(bulk, "_last_row", lambda _: 4)
+    tab = Mock()
+    data = [
+        ["Status", "In Progress", "IN PROGRESS", "In Progress Later", "in progress"],
+        ["Team", "East", "West", "South", "East"],
+    ]
+
+    def read(col, start, right, end):
+        values = data[col][start : end + 1]
+        return SimpleNamespace(getDataArray=lambda: [(v,) for v in values])
+
+    tab.getCellRangeByPosition.side_effect = read
+    args = (tab, {"A": "Status", "B": "Team"}, "in progress", Mock())
+    assert bulk._read(*args) == {"East": 1}
+    assert bulk._read(*args, fold_status=True) == {"East": 2, "West": 1}
+
+
+def frame(handle):
+    window = Mock()
+    window.getWindowHandle.return_value = handle
+    item = Mock()
+    item.getContainerWindow.return_value = window
+    return item
+
+
+@pytest.mark.parametrize("handles", [[5], [6, 6], [5, 6], [-1]])
+def test_frame_requires_exact_unique_handle(handles):
+    from decimal import Decimal
+
+    desktop = Mock()
+    frames = desktop.getFrames.return_value
+    frames.getCount.return_value = len(handles)
+    items = [frame(Decimal(h)) for h in handles]
+    frames.getByIndex.side_effect = items.__getitem__
+    if handles == [5]:
+        assert bulk._frame(desktop, 6, probe=True) is None
+    if handles == [6, 6]:
+        with pytest.raises(Refused):
+            bulk._frame(desktop, 6, probe=True)
+    if handles == [-1]:
+        assert bulk._frame(desktop, 0xFFFFFFFF) is items[0]
+    elif handles == [5, 6]:
+        assert bulk._frame(desktop, 6) is items[1]
+    else:
+        with pytest.raises(Refused):
+            bulk._frame(desktop, 6)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "complete",
+        "short",
+        "wide",
+        "number",
+        "missing",
+        "wrong_header",
+        "resized",
+        "interrupt",
+        "absent",
+    ],
+)
+def test_bulk_only_reads_bound_columns(monkeypatch, case):
+    tab = Mock()
+    last = 16385
+    monkeypatch.setattr(
+        bulk, "_last_row", Mock(side_effect=[last, last, last + (case == "resized")])
+    )
+    seen = []
+
+    def block(col, start, right, end):
+        assert col == right and col in (0, 26)
+        assert 0 <= start <= end <= last and end - start < 16384
+        seen.append((col, start, end))
+        if start == 0:
+            title = "Phase" if col == 26 else "Team"
+            data = [(title if case != "wrong_header" else "Other",)]
+        elif col == 26:
+            data = [("active",)] * (end - start + 1)
+            if case == "number":
+                data[0] = (42.0,)
+            if case != "absent":
+                data[-1] = ("Active",)
+        else:
+            data = [("North",)] * (end - start + 1)
+            if case == "missing":
+                data[-1] = (None,)
+            if case == "short":
+                data.pop()
+            if case == "wide":
+                data.append(("extra", "data"))
+        return SimpleNamespace(getDataArray=lambda: data)
+
+    tab.getCellRangeByPosition.side_effect = block
+
+    def guard():
+        if case == "interrupt" and len(seen) == 3:
+            raise Refused("interrupted")
+
+    args = (tab, {"AA": "Phase", "A": "Team"}, "Active", guard)
+    if case != "complete":
+        with pytest.raises(ComputerError):
+            bulk._read(*args)
+        if case == "interrupt":
+            assert len(seen) == 3
+        return
+    assert bulk._read(*args) == {"North": 2}
+    assert seen[-4:] == [(26, last, last), (0, last, last), (26, 0, 0), (0, 0, 0)]
+
+
+def test_broad_search_counts_the_whole_column(monkeypatch):
+    columns = {"C": "Status", "B": "Team"}
+    monkeypatch.setattr(
+        summary, "_matching_fields", Mock(return_value=(columns, "C", None, "Calls"))
+    )
+    read = Mock(return_value={"West": 32000, "East": 9001})
+    monkeypatch.setattr(bulk, "scan_columns", read)
+    result = summary.most_rows(None, None, "team,status", "Closed")
+    read.assert_called_once_with(
+        None, None, "Calls", columns, "Closed", fold_status=False
+    )
+    assert result == "West leads with 32,000 of 41,001 rows with Status Closed."
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "wrong_tab", "changed_window", "changed_counts", "lost_focus"]
+)
+def test_scan_rechecks_desktop_and_editable_counts(case, monkeypatch):
+    import sys
+
+    item = frame(11)
+    ctrl = item.getController.return_value
+    item.getTitle.return_value = "Book"
+    ctrl.getModel.return_value.isReadonly.return_value = False
+    ctrl.getActiveSheet.return_value.getName.return_value = (
+        "Other" if case == "wrong_tab" else "Records"
+    )
+    if case == "changed_window":
+        item.getContainerWindow.return_value.getWindowHandle.side_effect = [11, 12]
+    mock_client = Mock()
+    monkeypatch.setitem(sys.modules, "comtypes.client", mock_client)
+    monkeypatch.setattr(bulk, "_frame", Mock(return_value=item))
+    scan = Mock(side_effect=[{"A": 10}, {"A": 12 if case == "changed_counts" else 10}])
+    monkeypatch.setattr(bulk, "_read", scan)
+    provider = Mock()
+    info = SimpleNamespace(hwnd=11, title="Book", app="scalc")
+    provider.win.foreground.return_value = 10 if case == "lost_focus" else 11
+    provider._target_now.return_value = info
+    provider._com.side_effect = lambda f, timeout: f(Mock())
+    args = (provider, info, "Records", {"C": "State", "A": "Area"}, "Active")
+    if case != "valid":
+        with pytest.raises(Refused):
+            bulk.scan_columns(*args)
+        if case in ("wrong_tab", "lost_focus"):
+            scan.assert_not_called()
+    else:
+        assert bulk.scan_columns(*args) == {"A": 10}
+        assert scan.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "metric,expected",
+    [
+        ("cancellation", (-14, 4, "C49", 2, (5, "C30"))),
+        ("prefix_min", (-14, 4, "C49", 2, (5, "C30"))),
+        ("prefix_max", (-1, 3, "C41", 1, None)),
+    ],
+)
+def test_prefix_scan_filters_before_ranking(metric, expected, monkeypatch):
+    data = [
+        ["Number", 352.0, "C41", "C49", "C30", "XC", "c49"],
+        ["Score", -880, -1, -14, -14, 99, -100],
+    ]
+    tab = Mock()
+
+    def block(col, start, right, end):
+        assert col == right
+        return Mock(getDataArray=lambda: [(x,) for x in data[col][start : end + 1]])
+
+    tab.getCellRangeByPosition.side_effect = block
+    monkeypatch.setattr(bulk, "_last_row", lambda tab: 6)
+    args = (tab, {"A": "Number", "B": "Score"}, "C", Mock())
+    assert bulk._read(*args, metric=metric) == expected
+    for invalid in ("", None, True, 1.5, 2**53, float("nan"), float("inf")):
+        data[1][2] = invalid
+        with pytest.raises(ComputerError):
+            bulk._read(*args, metric=metric)
+    data[1][2] = -1
+    data[0][2] = "Customer"
+    with pytest.raises(ComputerError):
+        bulk._read(*args, metric="cancellation")
+    assert bulk._read(tab, args[1], "ZZ", Mock(), metric=metric) is None
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "stale", "renamed", "duplicate", "nonnegative", "empty"]
+)
+def test_prefix_rechecks_selected_row(monkeypatch, case):
+    provider = Mock()
+    provider._com.side_effect = lambda f: f(Mock())
+    labels = {"A": "Quantity", "B": "Description", "C": "InvoiceNo"}
+    if case == "duplicate":
+        labels["D"] = "quantity"
+    monkeypatch.setattr(summary.sheet, "_jump", Mock())
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    monkeypatch.setattr(summary, "_calc_table", Mock(return_value="Active"))
+    value = 1 if case == "nonnegative" else -45
+    scan = Mock(return_value=(value, 89, "C20", 2, (93, "C21")))
+    monkeypatch.setattr(bulk, "scan_columns", scan)
+    record = {
+        "A": str(value) if case != "stale" else "-9",
+        "B": "Item",
+        "C": "C20" if case != "renamed" else "C21",
+    }
+    monkeypatch.setattr(summary, "_table_rows", Mock(return_value=[record]))
+    info = SimpleNamespace(pid=8, hwnd=13, title="Work.xlsx")
+    args = (provider, info, "cancellation", "Quantity,InvoiceNo", "C")
+    if case == "empty":
+        scan.return_value = None
+        assert (
+            summary.prefix_extreme(*args)
+            == "No rows in the active sheet have InvoiceNo starting with “C”."
+        )
+        summary._table_rows.assert_not_called()
+    elif case in ("valid", "nonnegative"):
+        result = summary.prefix_extreme(*args)
+        if case == "valid":
+            assert (
+                "45 units" in result["observation"]
+                and "C20" in result["observation"]
+                and "2 tied rows" in result["observation"]
+            )
+            token = result["tie_id"]
+            record["C"] = "C21"
+            other = summary.prefix_extreme(*args, tie_id=token)
+            assert other["selected_tie"] == token
+            assert "row 93, C21" in other["observation"]
+            before = summary._table_rows.call_count
+            for changed in [
+                None,
+                (value, 89, "C20", 1, None),
+                (value, 89, "C20", 2, (94, "C21")),
+                (value, 89, "C20", 3, None),
+            ]:
+                scan.return_value = changed
+                with pytest.raises(Refused, match="tied rows changed"):
+                    summary.prefix_extreme(*args, tie_id=token)
+            scan.return_value = (value, 89, "C20", 2, (93, "C21"))
+            info.hwnd += 1
+            with pytest.raises(Refused, match="tied rows changed"):
+                summary.prefix_extreme(*args, tie_id=token)
+            assert summary._table_rows.call_count == before
+        else:
+            assert "couldn't verify" in result
+    else:
+        with pytest.raises((ComputerError, Refused)):
+            summary.prefix_extreme(*args)
+
+
+def test_tie_across_blocks_is_reset_by_a_better_result(monkeypatch):
+    tab = Mock()
+    codes = ["Code"] + ["A"] * 16383 + ["A1", "A2"]
+    scores = ["Score"] + [0] * 16383 + [2, 2]
+
+    def block(col, start, right, end):
+        assert col == right and end - start < 16384
+        values = (codes, scores)[col]
+        return Mock(getDataArray=lambda: [(x,) for x in values[start : end + 1]])
+
+    tab.getCellRangeByPosition.side_effect = block
+    monkeypatch.setattr(bulk, "_last_row", lambda tab: len(codes) - 1)
+    args = (tab, {"A": "Code", "B": "Score"}, "A", Mock())
+    assert bulk._read(*args, metric="prefix_max") == (2, 16385, "A1", 2, (16386, "A2"))
+    for code, score, expected in [
+        ("A3", 2, (2, 16385, "A1", 3, None)),
+        ("A4", 3, (3, 16388, "A4", 1, None)),
+        ("A5", 3, (3, 16388, "A4", 2, (16389, "A5"))),
+    ]:
+        codes.append(code)
+        scores.append(score)
+        assert bulk._read(*args, metric="prefix_max") == expected

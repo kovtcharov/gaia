@@ -71,10 +71,27 @@ function slideInsertion(detail = ''): boolean {
         && typeof args.control === 'string' && /^New Slide(?: Ctrl\+M)? \[[0-9a-f]{12}\]$/i.test(args.control);
 }
 
+function welcomeDismissal(detail = ''): boolean {
+    const args = desktopArgs(detail);
+    return args.operation === 'dismiss' && typeof args.control === 'string'
+        && /^Welcome to [\w][\w .&-]{0,48}!? \[[0-9a-f]{12}\]$/i.test(args.control);
+}
+
 function templateDismissal(detail = ''): boolean {
     const args = desktopArgs(detail);
     return args.operation === 'dismiss' && knownApp(args.app) === 'LibreOffice Impress'
         && typeof args.control === 'string' && /^Select a Template \[[0-9a-f]{12}\]$/.test(args.control);
+}
+
+function documentTabPair(args: Record<string, unknown>) {
+    return args.operation === 'click' && !args.control && typeof args.query === 'string'
+        && /^document tabs [a-z0-9][a-z0-9 _-]{0,54}\.[a-z0-9]{1,8} and [a-z0-9][a-z0-9 _-]{0,54}\.[a-z0-9]{1,8}$/i.test(args.query);
+}
+
+function documentTabRead(args: Record<string, unknown>) {
+    if (documentTabPair(args)) return true;
+    return args.operation === 'click' && !args.control && typeof args.query === 'string'
+        && /^document tab [a-z0-9][a-z0-9 _-]{0,54}\.[a-z0-9]{1,8}$/i.test(args.query);
 }
 
 export function desktopVisualRead(detail = ''): boolean {
@@ -153,6 +170,8 @@ function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined
         || step.skipped || step.declined || step.refused || step.timedOut || step.autoDeclined) return;
     const text = step.result?.trim().replace(/^error: /, '');
     const op = desktopOperation(step.detail);
+    if (op === '_controls' && text === 'Multiple matching canvas objects.')
+        return t('activity.desktopObjectAmbiguous');
     if (text === "I couldn't verify an active dialog in this window.") {
         const app = desktopAppName(step.detail ?? '');
         if (app) return t('activity.desktopDialogUnconfirmed', { app });
@@ -221,6 +240,19 @@ const desktopApps = new Map(Object.entries({
 function knownApp(target: unknown) {
     return typeof target === 'string'
         ? desktopApps.get(target.toLowerCase().replace(/^app:/, '').replace(/ /g, '')) : undefined;
+}
+
+// Only show a direction for the worker's bounded object references. Do
+// not echo control labels, app contents or raw gesture coordinates.
+function objectMotion(args: Record<string, unknown>) {
+    if (args.operation !== 'drag' || typeof args.control !== 'string'
+        || !/^Move (?:(?:leftmost|rightmost|topmost|bottommost) )?(?:red|orange|yellow|green|blue|purple|pink|cyan) (?:object|shape|block|tile|card|ellipse|oval|circle|rectangle|square) \[[0-9a-f]{12}\]$/.test(args.control)) return;
+    const direction = args.value;
+    if (direction !== 'left' && direction !== 'right' && direction !== 'up' && direction !== 'down') return;
+    return {
+        label: ref(`activity.objectMove.${direction}.done`),
+        activeLabel: ref(`activity.objectMove.${direction}.active`),
+    };
 }
 
 function desktopAppName(detail: string) {
@@ -384,12 +416,20 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     const urgent = waiting || paused || last.success === false;
     if (waiting) return { label: t('activity.desktopPermission'), urgent };
     if (urgent) return { label: toolRowText(last, t), urgent };
+    if (!last.active && last.success && last.desktopObservation === 'unchanged_toggle')
+        return { label: t('activity.desktopNoChange'), urgent };
+    if (last.active && documentTabRead(desktopArgs(last.detail))) {
+        const app = knownApp(desktopArgs(last.detail).app);
+        return { label: t(documentTabPair(desktopArgs(last.detail)) ? 'activity.readingTabs' : 'activity.readingTab') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
+    }
     if (last.active && desktopVisualRead(last.detail)) {
         if (primaryScreen(desktopArgs(last.detail)))
             return { label: t('activity.primaryScreen'), urgent, readingSince: last.timestamp };
         const app = desktopAppName(last.detail ?? '');
         return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
     }
+    if (desktopArgs(last.detail).operation === 'go_to_row')
+        return { label: last.active ? t('activity.checkingSheet') : toolRowText(last, t), urgent };
     if (desktopArgs(last.detail).operation === 'compose_slide')
         return { label: last.active ? t('activity.composingSlide') : toolRowText(last, t), urgent };
     const field = slideField(last.detail);
@@ -397,6 +437,7 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         label: t(field === 'title' ? 'activity.settingSlideTitle' : 'activity.settingSlideBody'), urgent,
     };
     if (last.active && slideInsertion(last.detail)) return { label: t('activity.addingSlide'), urgent };
+    if (last.active && welcomeDismissal(last.detail)) return { label: t('activity.closingWelcome'), urgent };
     if (last.active && templateDismissal(last.detail)) return { label: t('activity.closingTemplatePicker'), urgent };
     const op = desktopOperation(last.detail);
     const route = desktopRoute(last.detail);
@@ -513,6 +554,15 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
     // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
     if (toolName === 'pc_app') {
         const args = desktopArgs(mcp?.detail);
+        if (documentTabPair(args)) return {
+            label: ref('activity.readTabs'), activeLabel: ref('activity.readingTabs'),
+        };
+        if (documentTabRead(args)) return {
+            label: ref('activity.readTab'), activeLabel: ref('activity.readingTab'),
+        };
+        if (args.operation === 'go_to_row') return {
+            label: ref('activity.checkedSheet'), activeLabel: ref('activity.checkingSheet'),
+        };
         if (args.operation === 'compose_slide') return {
             label: ref('activity.composedSlide'), activeLabel: ref('activity.composingSlide'),
         };
@@ -526,6 +576,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         if (slideInsertion(mcp?.detail)) return {
             label: ref('activity.addedSlide'), activeLabel: ref('activity.addingSlide'),
         };
+        if (welcomeDismissal(mcp?.detail)) return {
+            label: ref('activity.closedWelcome'), activeLabel: ref('activity.closingWelcome'),
+        };
         if (templateDismissal(mcp?.detail)) return {
             label: ref('activity.closedTemplatePicker'), activeLabel: ref('activity.closingTemplatePicker'),
         };
@@ -535,7 +588,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             };
             const app = knownApp(args.app);
             return {
-                label: app ? ref('activity.desktopChecked', { app }) : ref('activity.desktop_controls.done'),
+                label: app ? ref('activity.desktopChecked', { app })
+                    : /^visual (?:overview|question)(?:\s|$)/i.test(windowQuery(args.query))
+                        ? ref('activity.windowRead') : ref('activity.desktop_controls.done'),
                 activeLabel: ref('activity.desktopScreen'),
             };
         }
@@ -562,6 +617,8 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             label: ref('activity.desktopTransferred'),
             activeLabel: ref('activity.desktop_reorder.active'),
         };
+        const motion = objectMotion(args);
+        if (motion) return motion;
         if (op === '_drag' && knownApp(args.app) !== 'Paint') return {
             label: ref('activity.desktopPointerDrag.done'),
             activeLabel: ref('activity.desktopPointerDrag.active'),
@@ -715,6 +772,7 @@ function desktopRoute(detail?: string): string | undefined {
 }
 
 export function desktopRouteLabel(args: Record<string, unknown>): string | undefined {
+    if (documentTabRead(args)) return knownApp(args.app);
     if (args.operation === 'settings_search') return 'Windows Settings · Search';
     if (args.operation !== 'navigate' || typeof args.query !== 'string') return;
     const steps = args.query.split(' > ');
@@ -734,6 +792,12 @@ function desktopSection(detail?: string): { app: string; label: string } | undef
 }
 
 export function desktopPermissionTarget(args: Record<string, unknown>): string | undefined {
+    // Show only the fixed region. The icon description may contain private text.
+    if (args.operation === 'click' && !args.control && typeof args.query === 'string') {
+        const area = /^visual icon (top toolbar|bottom toolbar|bottom status bar|left sidebar|right sidebar) [a-z0-9][a-z0-9 -]{0,39}$/.exec(args.query);
+        const app = knownApp(args.app);
+        if (area && app) return app + ' · ' + area[1][0].toUpperCase() + area[1].slice(1);
+    }
     const section = knownSection(args);
     if (args.operation === 'click' && !args.control && typeof args.query === 'string'
         && /^visual icon [a-z0-9 -]{1,48}$/i.test(args.query)) {
@@ -762,6 +826,14 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         ? t('activity.desktopClickUnconfirmed') : t('activity.desktopUnconfirmed');
     if (desktopPaused(step)) return t('activity.desktopPaused');
     if (step.tool === 'pc_app') {
+        if (documentTabRead(desktopArgs(step.detail)) && !step.active && !step.skipped
+            && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
+            return t(step.success
+                ? (documentTabPair(desktopArgs(step.detail)) ? 'activity.readTabs' : 'activity.readTab')
+                : 'activity.desktopStepsUnconfirmed');
+        if (desktopArgs(step.detail).operation === 'go_to_row' && !step.active && !step.skipped
+            && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
+            return t(step.success ? 'activity.checkedSheet' : 'activity.sheetUnconfirmed');
         if (desktopArgs(step.detail).operation === 'compose_slide' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success ? 'activity.composedSlide' : 'activity.desktopStepsUnconfirmed');
@@ -771,6 +843,7 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         // A single completed tool row bypasses the grouped summary.
         if (step.success === true && !step.active && !step.skipped && !step.declined
             && !step.refused && !step.timedOut && !step.autoDeclined) {
+            if (step.desktopObservation === 'unchanged_toggle') return t('activity.desktopNoChange');
             const route = desktopRoute(step.detail);
             if (route) return t('activity.desktopChecked', { app: route });
             const section = desktopSection(step.detail);
@@ -784,9 +857,9 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
                 if (opened) return t('activity.desktop_open.done') + ' · ' + opened;
             }
             const imageApp = knownApp(argsForImage.app);
-            if (imageApp && argsForImage.operation === 'controls' &&
+            if (!primaryScreen(argsForImage) && argsForImage.operation === 'controls' &&
                 /^visual (?:overview$|question(?:\s|$))/i.test(windowQuery(argsForImage.query)))
-                return t('activity.desktopChecked', { app: imageApp });
+                return imageApp ? t('activity.desktopChecked', { app: imageApp }) : t('activity.windowRead');
             const match = visualMatchLabel(step, t);
             if (!match && step.windowRegion == null) {
                 const args = desktopArgs(step.detail);
@@ -1230,6 +1303,11 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
         }
         if (dragRejected && args.operation !== 'controls' && args.operation !== 'drag') return;
         if (dragRejected && args.operation === 'controls' && row.success) located = true;
+        const motion = objectMotion(args);
+        if (motion && row === rows[rows.length - 1] && located && !performed && !typed
+            && !rejected && !failures && !dragRejected && !imageRequired && !launched
+            && row.success === true && row.desktopObservation !== 'unconfirmed' && (row.count ?? 1) === 1)
+            return t(motion.label.ref);
         if (args.operation === 'drag' && row === rows[rows.length - 1] && app === 'Paint'
             && located && !rejected && !failures && row.success === true
             && (!performed || (performed === 'click' && clicks === 1 && checked))) {
@@ -1349,11 +1427,13 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         break;
     }
     if (pausedDesktopRun(rows)) return t('activity.desktopPaused');
+    if (rows.length === 1 && rows[0].tool === 'pc_app' && rows[0].desktopObservation === 'unchanged_toggle')
+        return toolRowText(rows[0], t);
     if (rows.length === 1 && rows[0].tool === 'pc_app' && desktopOperation(rows[0].detail) === '_click'
         && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);
     if (rows.length === 1 && rows[0].tool === 'pc_app'
-        && (desktopArgs(rows[0].detail).operation === 'compose_slide' || desktopOperation(rows[0].detail) === '_open'
+        && (['go_to_row', 'compose_slide'].includes(String(desktopArgs(rows[0].detail).operation ?? '')) || desktopOperation(rows[0].detail) === '_open'
             || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail)))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);

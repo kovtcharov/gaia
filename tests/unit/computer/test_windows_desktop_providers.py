@@ -20,6 +20,38 @@ from gaia.utils import file_lock
 # -- windows: text and bounds -------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "name, flags", [("#32770", 0), ("Chrome_WidgetWin_1", W.PW_RENDERFULLCONTENT)]
+)
+def test_capture_uses_standard_print_only_for_classic_dialogs(monkeypatch, name, flags):
+    import ctypes
+    from unittest.mock import Mock
+
+    class Header(ctypes.Structure):
+        _fields_ = [("biSize", ctypes.c_uint32)]
+
+    def pixels(mem, bmp, start, height, buf, info, usage):
+        buf[0] = b"\xff"
+        return height
+
+    api = Mock()
+    api.IsIconic.return_value = False
+    api.GetClassNameW.side_effect = lambda h, buf, n: setattr(buf, "value", name)
+    api.BITMAPINFOHEADER = Header
+    api.GetDIBits.side_effect = pixels
+    monkeypatch.setattr(W, "_api", lambda: api)
+    monkeypatch.setattr(W, "_bounded", lambda grab, *args: grab())
+    provider = W.WindowProvider()
+    monkeypatch.setattr(provider._desk, "rect", lambda h: (-16, 24, 16, 44))
+    frame, origin = provider.capture_frame("window:42")
+    assert frame.size == (32, 20)
+    assert origin == (-16, 24)
+    api.PrintWindow.assert_called_once_with(
+        42, api.CreateCompatibleDC.return_value, flags
+    )
+    api.DeleteDC.assert_called_once()
+
+
 def test_enumeration_never_queries_title_of_own_pointer_overlay(monkeypatch):
     from unittest.mock import Mock
 
@@ -692,6 +724,15 @@ INDEX = [
     },
     {"key": "help", "name": "Help", "id": "H", "exe": None, "category": None},
 ]
+
+
+def test_running_apps_share_names_with_desktop_layout():
+    entries = A.merge([], {"code", "mspaint"}, {"code": 1, "mspaint": 1})
+    for key, name in [("code", "Visual Studio Code"), ("mspaint", "Paint")]:
+        assert entries[key].name == name
+        assert entries[key].launch_id is None
+        assert A.rank_matches(entries.values(), name) == [entries[key]]
+        assert A.rank_matches(entries.values(), key) == [entries[key]]
 
 
 def test_merge_marks_running_and_counts_windows():
