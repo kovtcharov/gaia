@@ -191,6 +191,7 @@ constexpr const char* kSnapshotJs = R"JS(
     if (tag === 'input') {
       const t = (el.getAttribute('type') || 'text').toLowerCase();
       if (['submit', 'button', 'reset', 'image'].includes(t)) return 'button';
+      if (t === 'search' && !el.hasAttribute('list')) return 'searchbox';
       if (t === 'checkbox') return 'checkbox';
       if (t === 'radio') return 'radio';
       if (['file', 'range', 'color', 'date', 'time'].includes(t)) return t;

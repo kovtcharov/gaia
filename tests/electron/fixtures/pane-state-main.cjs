@@ -64,6 +64,8 @@ app.whenReady().then(async () => {
   assert.doesNotMatch(JSON.stringify(page), /NOT VISIBLE|NEVER SHOW/);
   assert.equal(page.elements.filter(el => el.role === "password").length, 4);
   assert.deepEqual(page.elements.filter(el => el.empty).map(el => el.name), ["Empty search", "Blank"]);
+  assert.equal(page.elements.find(el => el.name === "Empty search").role, "searchbox");
+  assert.equal(page.elements.find(el => el.name === "Blank").role, "textbox");
   assert.ok(page.elements.filter(el => el.role === "password").every(el => !el.namedControl));
   assert.equal(page.elements.find(el => el.name === "Original notes").namedControl, undefined);
   assert.equal(page.elements.find(el => el.name === "Query").namedControl, true);
@@ -434,6 +436,20 @@ app.whenReady().then(async () => {
   await run(`document.querySelector('#answer').readOnly = false;
     document.querySelector('form').insertAdjacentHTML('beforeend', '<input role="searchbox" aria-label="Another">'); true;`);
   assert.deepEqual(await emptySearches(60), [], "ambiguous search fields");
+
+  // Use the native role for standalone search fields without reclassifying
+  // explicit roles, password-like inputs or fields with suggestions.
+  await run(`document.body.innerHTML = '<input type="SEARCH" aria-label="Find an item">' +
+    '<input type="search" aria-label="Pick an item" list="items"><datalist id="items"><option>Pen</option></datalist>' +
+    '<input type="search" role="textbox" aria-label="Alias">' +
+    '<input type="search" autocomplete="current-password" aria-label="Secret" value="NEVER SHOW">'; true;`);
+  const inputs = await readStatus(64);
+  const role = name => inputs.elements.find(el => el.name === name).role;
+  assert.equal(role("Find an item"), "searchbox");
+  assert.notEqual(role("Pick an item"), "searchbox");
+  assert.equal(role("Alias"), "textbox");
+  assert.equal(role("Secret"), "password");
+  assert.doesNotMatch(JSON.stringify(inputs), /NEVER SHOW/);
   win.destroy();
   console.log("FIXTURE state verified");
   app.quit();
