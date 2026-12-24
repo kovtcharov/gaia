@@ -338,6 +338,20 @@ def _cell_at(info, interface, point):
 
     from comtypes.automation import VARIANT
 
+    # A window capture can show an unobscured grid while a floating window
+    # owns this screen point. Do not ask the overlay for an accessible object.
+    unavailable = "I couldn't verify the cell on screen. Make sure the sheet is visible and try again."
+    user = ctypes.windll.user32
+    hit = user.WindowFromPoint(point)
+    root = user.GetAncestor(hit, 2) if hit else None  # GA_ROOT
+    if not root:
+        raise Refused(unavailable)
+    if root != info.hwnd:
+        raise Refused(
+            "Another window is covering part of the sheet. Move it aside and try again."
+        )
+
+    # The point can change owners during the cross-process accessibility call.
     ole = ctypes.windll.oleacc
     anchor = POINTER(interface)()
     window = wintypes.HWND()
@@ -347,9 +361,9 @@ def _cell_at(info, interface, point):
         or not anchor
         or ole.WindowFromAccessibleObject(anchor, ctypes.byref(window))
         or not window.value
-        or ctypes.windll.user32.GetAncestor(window, 2) != info.hwnd
+        or user.GetAncestor(window, 2) != info.hwnd
     ):
-        raise Refused("The selected spreadsheet cell changed.")
+        raise Refused(unavailable)
     return anchor
 
 

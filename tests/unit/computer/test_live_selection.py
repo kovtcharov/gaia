@@ -13,6 +13,60 @@ from gaia.computer.providers.windows import grid_ocr, sheet_summary, spreadsheet
 
 
 @pytest.mark.parametrize(
+    "case",
+    ["same", "covered", "no hit", "no cell", "no owner", "different owner"],
+)
+def test_cell_hit_never_reads_an_overlay_or_claims_a_selection_change(
+    monkeypatch, case
+):
+    import ctypes
+    import sys
+    from ctypes import wintypes
+
+    monkeypatch.setitem(
+        sys.modules, "comtypes.automation", SimpleNamespace(VARIANT=ctypes.c_int)
+    )
+    ole, user = Mock(), Mock()
+    monkeypatch.setattr(
+        ctypes, "windll", SimpleNamespace(oleacc=ole, user32=user), raising=False
+    )
+    info = SimpleNamespace(hwnd=42)
+    point = wintypes.POINT(-670, 160)
+    user.WindowFromPoint.return_value = {
+        "covered": 9,
+        "no hit": 0,
+    }.get(case, 8)
+    user.GetAncestor.side_effect = lambda handle, mode: {
+        8: 42,
+        9: 51,
+    }.get(getattr(handle, "value", handle), 0)
+
+    def accessible(at, anchor, child):
+        if case == "no cell":
+            return 1
+        anchor._obj.contents = ctypes.c_int(123)
+        return 0
+
+    def owner(anchor, window):
+        if case == "no owner":
+            return 1
+        window._obj.value = 9 if case == "different owner" else 8
+        return 0
+
+    ole.AccessibleObjectFromPoint.side_effect = accessible
+    ole.WindowFromAccessibleObject.side_effect = owner
+    if case == "same":
+        assert sheet_summary._cell_at(info, ctypes.c_int, point).contents.value == 123
+    else:
+        message = "covering" if case == "covered" else "couldn't verify the cell"
+        with pytest.raises(Refused, match=message):
+            sheet_summary._cell_at(info, ctypes.c_int, point)
+    if case in ("covered", "no hit"):
+        ole.AccessibleObjectFromPoint.assert_not_called()
+    user.WindowFromPoint.assert_called_once_with(point)
+
+
+@pytest.mark.parametrize(
     "prompt,fields,formula",
     [
         (

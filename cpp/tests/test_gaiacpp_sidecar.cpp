@@ -11601,6 +11601,37 @@ TEST_F(GaiacppSidecar, DesktopLookupDocumentMissingHeadingAnswersOnceWithoutRetr
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupCoveredSheetExplainsObstructionOnce) {
+    const std::string message = "Another window is covering part of the sheet. Move it aside and try again.";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", json{{"error", message}, {"status", "error"}}.dump()}
+    }));
+    size_t calls = 0;
+    for (const auto* question : {
+        "In Contacts.ods, which carrier is on the selected row?",
+        "In LibreOffice Calc, look up case_id C472 in Work.xlsx. What are the department, status and priority?",
+        "In Calc, what's the net quantity for StockCode XY42 in Inventory.xlsx?",
+    }) {
+        SCOPED_TRACE(question);
+        const auto session = "covered-row-" + std::to_string(calls);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", session}, {"model", "fireworks.deepseek-v4p1-flash-1214"}};
+        const json args = calls == 0 ? json{{"operation", "controls"}, {"app", "Document window"}, {"query", "visual question"}}
+                                     : json{{"operation", "go_to_row"}};
+        mock().pushResponse(nativeToolReply("pc_app", args));
+        Turn run(port_, queryBody(session, question, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(session, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_EQ(final->value("answer", ""), message) << run.describe();
+        ASSERT_EQ(modelRequests().size(), ++calls);
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupReadNamedWindowBindsObservationToOriginalDocument) {
     const auto log = root_ / "document-reads.log";
     ASSERT_NO_FATAL_FAILURE(startSidecar({
