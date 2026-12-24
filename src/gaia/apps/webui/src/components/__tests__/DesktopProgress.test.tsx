@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest';
 import { DesktopProgress } from '../DesktopProgress';
 import { AgentActivity, stepsSummary as transcriptSummary, type ActivityRow } from '../AgentActivity';
-import { consolidateSteps, desktopProgress, stepsSummary, toolRowText as desktopToolText } from '../../utils/agentActivity.core';
+import { consolidateSteps, desktopMenuReceipt, desktopProgress, stepsSummary, toolRowText as desktopToolText } from '../../utils/agentActivity.core';
 import { toolResultUpdates } from '../../utils/toolEvents';
 import type { StreamEvent } from '../../types/stream';
 
@@ -28,14 +28,104 @@ it('keeps a completed menu check free of the original running narration', () => 
     expect(screen.queryByText(/Private Insert/)).toBeNull();
 });
 
+it('uses a public menu title beside the answer and keeps the outcome when read alone', () => {
+    const row = {
+        ...reads[0], autoApproved: 'full_access' as const, desktopObservation: 'expanded' as const,
+        detail: 'app: Private Sales.xlsx\noperation: click\nquery: format',
+        narration: 'Opening Private Sales.xlsx', modelTitle: true,
+        result: 'Result with keys: action, address, confirmed, detail, menu_click, now',
+    };
+    const thought: ActivityRow = { id: 24, type: 'thinking', timestamp: 0, label: 'Thinking', active: false };
+    const view = render(<AgentActivity steps={[thought, row]} isActive={false} answer="The menu is open." />);
+    const button = screen.getByText('Spreadsheet · Format').closest('button');
+    expect(button?.getAttribute('aria-expanded')).toBe('false');
+    expect(button?.getAttribute('title')).toBeNull();
+    expect(button?.textContent).not.toMatch(/Private|Opened the menu/);
+    expect(screen.queryByText('Opened the menu')).toBeNull();
+    fireEvent.click(button!);
+    expect(button?.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Private Sales.xlsx')).toBeTruthy();
+    expect(view.container.textContent).toContain('Opened the menu');
+    expect(view.container.textContent).not.toMatch(/operation: click|Result with keys/);
+    fireEvent.click(screen.getByText('Details'));
+    expect(screen.getByText(row.result)).toBeTruthy();
+    expect(view.container.textContent).toContain('click');
+    fireEvent.click(button!);
+    view.rerender(<AgentActivity steps={[row]} isActive={false} answer="  " />);
+    expect(screen.getByText('Opened the menu')).toBeTruthy();
+    expect(desktopProgress([row], false)?.label).toBe('Opened the menu');
+});
+
+it('does not reveal a model-titled desktop request on hover while the menu is checked', () => {
+    const step = {
+        ...reads[0], active: true, success: undefined, modelTitle: true,
+        narration: 'Opening Private Sales.xlsx',
+        detail: 'app: Private Sales.xlsx\noperation: click\nquery: Insert',
+    };
+    const view = render(<AgentActivity steps={[step]} isActive running />);
+    const button = screen.getByText('Checking the menu · Insert').closest('button');
+    expect(button).toBeTruthy();
+    expect(button?.getAttribute('title')).toBeNull();
+    expect(view.container.textContent).not.toContain('Private');
+    view.rerender(<AgentActivity steps={[step]} isActive running awaitingUser />);
+    expect(view.container.textContent).not.toContain('Private');
+    expect(view.container.querySelector('[title*="Private"]')).toBeNull();
+});
+
+it('keeps unknown labels private and preserves failures, permission and incomplete outcomes', () => {
+    const item = (app: string, query: string) => ({
+        ...reads[0], detail: JSON.stringify({ operation: 'click', app, query }),
+    });
+    const row = item('Private.pptx', 'Slide Show');
+    expect(desktopMenuReceipt(row)).toMatchObject({ kind: 'Presentation', menu: 'Slide Show' });
+    expect(desktopMenuReceipt(item('Private.odt', 'Table'))).toMatchObject({ kind: 'Document', menu: 'Table' });
+    expect(desktopMenuReceipt(item('Private.xyz', 'File'))).toBeUndefined();
+    expect(desktopMenuReceipt(item('Private.xlsx', 'Secret'))).toBeUndefined();
+    expect(desktopMenuReceipt({ ...row, count: 2 })).toBeUndefined();
+    const pending = { ...row, active: true, success: undefined };
+    expect(desktopProgress([pending], true)?.urgent).toBe(true);
+    expect(desktopProgress([pending], true)?.label).not.toMatch(/Private|Slide Show/);
+    for (const step of [
+        { ...row, success: false, result: 'Cannot verify the named menu.' },
+        { ...row, desktopObservation: 'unconfirmed' as const },
+        { ...row, desktopObservation: 'pending' as const },
+        { ...row, skipped: true }, { ...row, timedOut: true }, { ...row, refused: true },
+        { ...row, declined: true }, { ...row, autoDeclined: true },
+    ]) {
+        expect(desktopMenuReceipt(step)).toBeUndefined();
+        expect(desktopToolText(step)).not.toContain('Private');
+    }
+});
+
+it('keeps a no-op honest and moves only successful desktop metadata to Details', () => {
+    const row = {
+        ...reads[0], result: 'Found 1 result(s)',
+        detail: 'app: Private Sales.xlsx\noperation: click\nquery: Format',
+    };
+    const view = render(<AgentActivity steps={[row]} isActive={false} answer="The menu is already closed." />);
+    fireEvent.click(screen.getByText('Spreadsheet · Format'));
+    expect(view.container.textContent).toContain('Checked the menu');
+    expect(view.container.textContent).not.toMatch(/Opened the menu|Closed the menu|Found 1 result/);
+    const result = 'Result with keys: action, confirmed';
+    view.rerender(<AgentActivity steps={[{ ...reads[0], result }]} isActive={false} />);
+    expect(screen.queryByText(result)).toBeNull();
+    fireEvent.click(screen.getByText('Details'));
+    expect(screen.getByText(result)).toBeTruthy();
+    fireEvent.click(screen.getByText('Details'));
+    view.rerender(<AgentActivity steps={[{ ...reads[0], success: false, result }]} isActive={false} />);
+    expect(screen.getByText(result)).toBeTruthy();
+    view.rerender(<AgentActivity steps={[{ ...reads[0], result: 'Visible data' }]} isActive={false} />);
+    expect(screen.getByText('Visible data')).toBeTruthy();
+});
+
 it('only claims a document menu changed when the worker verified its state', () => {
-    for (const detail of [
-        'app: Private Sales.xlsx\noperation: click\nquery: Insert',
-        JSON.stringify({ operation: 'click', app: 'Notes.txt', query: 'View' }),
+    for (const [detail, menu] of [
+        ['app: Private Sales.xlsx\noperation: click\nquery: Insert', 'Insert'],
+        [JSON.stringify({ operation: 'click', app: 'Notes.txt', query: 'View' }), 'View'],
     ]) {
         const row = { ...reads[0], detail };
         expect(desktopProgress([{ ...row, active: true, success: undefined }], false)?.label)
-            .toBe('Checking the menu');
+            .toBe('Checking the menu · ' + menu);
         expect(transcriptSummary([row])).toBe('Checked the menu');
         expect(desktopProgress([row], false)?.label).toBe('Checked the menu');
         expect(transcriptSummary([{ ...row, desktopObservation: 'expanded' }])).toBe('Opened the menu');

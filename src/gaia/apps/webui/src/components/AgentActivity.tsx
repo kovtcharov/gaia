@@ -50,7 +50,7 @@ import {
     formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
     skillName, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
-    desktopConnectorFailure, desktopPaused, desktopProgress, desktopVisualRead, desktopSetup, pausedDesktopRun, toolRowText as desktopRowText, stepsSummary as desktopSummary,
+    desktopConnectorFailure, desktopMenuReceipt, desktopPaused, desktopProgress, desktopVisualRead, desktopSetup, pausedDesktopRun, toolRowText as desktopRowText, stepsSummary as desktopSummary,
 } from '../utils/agentActivity.core';
 import { plainTranslator, tEn, useT, type Translate } from '../i18n/useT';
 import { TOOL_ACTION_ALIASES, localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
@@ -1218,6 +1218,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
     const [statusFilter, setStatusFilter] = useState<'all' | 'success' | 'error'>('all');
 
     const displaySteps = useMemo(() => consolidateSteps(steps, running), [steps, running]);
+    const singleAnsweredTool = !running && !!answer?.trim() && displaySteps.filter(row => row.type === 'tool').length === 1;
     const timeline = useMemo(() => toTimeline(displaySteps, answer), [displaySteps, answer]);
     const durations = useMemo(() => thoughtDurations(steps), [steps]);
     const now = useNow(running);
@@ -1261,6 +1262,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
                 <FlowToolCard
                     key={step.id}
                     step={step}
+                    alongsideAnswer={singleAnsweredTool}
                     isExpanded={expandedTools.has(step.id)}
                     thoughtMs={step.thought ? durations.get(step.thought.id) : undefined}
                     now={now}
@@ -1578,8 +1580,8 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
     const ms = from != null ? now - from : 0;
     const Icon = current?.type === 'tool' ? getToolMeta(current.tool, current).icon : undefined;
     const call = !between && current?.type === 'tool' ? current : undefined;
-    // A title the model wrote is one hover away from the command it stands for.
-    const ran = call?.modelTitle ? stepInput(call) : undefined;
+    // Keep desktop inputs behind the explicit disclosure, including model-titled calls.
+    const ran = call?.modelTitle && call.tool !== 'pc_app' ? stepInput(call) : undefined;
     const rowText = call ? toolRowText(call, t, false) : '';
     return (
         <div className="flow-live">
@@ -1721,6 +1723,7 @@ function FlowThought({ step, live, durationMs, now, host = false, settled = 'bra
 
 interface FlowToolCardProps {
     step: ActivityRow;
+    alongsideAnswer: boolean;
     isExpanded: boolean;
     onToggle: () => void;
     /** Wall-clock ms, for a running call's timer. */
@@ -1752,7 +1755,7 @@ function RowLine({ text }: { text: string }) {
     );
 }
 
-function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, status = null, thoughtMs, host = false, autoNote }: FlowToolCardProps) {
+function FlowToolCard({ step, alongsideAnswer, isExpanded, onToggle, now, awaitingUser = false, status = null, thoughtMs, host = false, autoNote }: FlowToolCardProps) {
     const t = useT();
     const Icon = getToolMeta(step.tool, step).icon;
     const onLine = useContext(EyesOnLine);
@@ -1760,13 +1763,17 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
     const waiting = !!step.active && awaitingUser;
     const paused = desktopPaused(step);
     const live = !waiting && step.tool !== 'pc_app' && !!step.active && status ? localizeLiveStatus(t, status) : '';
-    const line = waiting ? t('activity.waiting') : live || toolRowText(step, t);
+    // The answer supplies the outcome. A standalone row must still say what happened.
+    const menu = alongsideAnswer ? desktopMenuReceipt(step, t) : undefined;
+    const line = waiting ? t('activity.waiting')
+        : menu ? menu.kind + ' · ' + menu.menu
+        : live || toolRowText(step, t);
     const count = step.count ?? 1;
     const notRun = (!!step.declined || !!step.timedOut || !!step.refused || !!step.autoDeclined || !!step.skipped) && !step.active;
     // A missing vision model is said by the offer under the row, not by a failure mark.
     const failed = !paused && step.success === false && !notRun && !step.needsModel;
-    // A title the model wrote can say anything; what really ran is one hover away.
-    const ran = step.modelTitle ? stepInput(step) : undefined;
+    // Desktop arguments may include private text. Only reveal them on expansion.
+    const ran = step.modelTitle && step.tool !== 'pc_app' ? stepInput(step) : undefined;
 
     return (
         <div className={`flow-tool ${step.active ? 'active' : ''} ${paused ? 'desktop-paused' : failed ? 'error' : ''} ${notRun ? 'declined' : ''} ${SKILL_USE_TOOLS.has(step.tool ?? '') ? 'skill' : ''}`}>
@@ -1831,7 +1838,7 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
 
             {step.needsModel === 'vision' && !step.active && <VisionOffer />}
 
-            {isExpanded && <StepBody step={step} thoughtMs={thoughtMs} failed={failed} reason={failed && step.result ? failureText(step, t) : ''} autoNote={autoNote} />}
+            {isExpanded && <StepBody step={step} menu={menu} thoughtMs={thoughtMs} failed={failed} reason={failed && step.result ? failureText(step, t) : ''} autoNote={autoNote} />}
         </div>
     );
 }
@@ -1870,13 +1877,28 @@ function stepInput(step: ActivityRow): string | undefined {
 }
 
 /** An opened step: what it was asked, then what came back, and a quiet toggle for the rest. */
-function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: ActivityRow; thoughtMs?: number; failed: boolean; reason: string; autoNote?: ActivityRow }) {
+function StepBody({ step, menu, thoughtMs, failed, reason, autoNote }: {
+    step: ActivityRow;
+    menu?: ReturnType<typeof desktopMenuReceipt>;
+    thoughtMs?: number;
+    failed: boolean;
+    reason: string;
+    autoNote?: ActivityRow;
+}) {
     const t = useT();
     const [details, setDetails] = useState(false);
     const [thoughtOpen, setThoughtOpen] = useState(false);
     const input = stepInput(step);
     const region = 'activity.desktopRegion' + step.windowRegion;
     const output = step.commandOutput;
+    // A list of response keys is diagnostic data. Keep it behind Details.
+    // Failures and useful output stay visible on the first expansion.
+    const diagnostic = step.tool === 'pc_app' && !step.active && step.success === true
+        && step.desktopObservation !== 'unconfirmed' && step.desktopObservation !== 'pending'
+        && !output && !step.mcpOutput && step.result && (
+            /^Result with keys: [\w.-]+(?:, [\w.-]+)*$/.test(step.result)
+            || (menu && step.result === 'Found 1 result(s)')
+        );
     return (
         <div className="flow-tool-detail">
             {step.tool === 'pc_app' && !step.active && step.latencyMs != null && (step.count ?? 1) === 1 && (
@@ -1910,7 +1932,11 @@ function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: Activit
             {/* Why it failed, in plain words, before the raw output. */}
             {reason && reason !== step.result && <p className="flow-io-reason" dir="auto">{reason}</p>}
             {/* A command reads left to right even inside an Arabic answer. */}
-            {input && <pre className="flow-io flow-io-in" dir="ltr">{markStrayDirection(input)}</pre>}
+            {menu ? (
+                <p className="flow-io-reason">
+                    {toolRowText(step, t)} · <bdi>{menu.name}</bdi>
+                </p>
+            ) : input && <pre className="flow-io flow-io-in" dir="ltr">{markStrayDirection(input)}</pre>}
             {output && <CommandOutputView output={output} />}
             {step.mcpOutput && (
                 <div className="flow-io-out">
@@ -1918,7 +1944,7 @@ function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: Activit
                     {step.mcpOutput.truncated && <div className="cmd-truncated">{t('activity.truncated')}</div>}
                 </div>
             )}
-            {step.result && !output && !step.mcpOutput && (
+            {step.result && !diagnostic && !output && !step.mcpOutput && (
                 <div className={`flow-io flow-io-out ${failed ? 'is-error' : ''}`}>
                     <StepResult text={step.result} renderShort={(text) => linkifyPaths(text, t)} />
                 </div>
@@ -1937,6 +1963,7 @@ function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: Activit
                         {step.mcpServer && <span className="flow-tool-mcp-server">{t('activity.detail.via', { server: step.mcpServer })}</span>}
                     </div>
                     {step.detail && !output && <div className="detail-args-content">{formatArgsDisplay(step.detail)}</div>}
+                    {diagnostic && <pre className="flow-io flow-io-out" dir="ltr">{step.result}</pre>}
                     {output && (
                         <div className="flow-tool-raw" dir="ltr">
                             {output.cwd && <span className="cmd-cwd">{output.cwd}</span>}
