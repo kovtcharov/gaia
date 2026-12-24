@@ -131,6 +131,23 @@ const STOPPED_FOR_DIALOG = "A box opened on the page, so GAIA stopped this step 
 // so 12 stays near 1 to 2 GB while holding a QA chat's tabs and a few chats besides.
 const LIVE_VIEW_CAP = 12;
 
+// Input dispatch uses exactly one renderer. Both renderers share the same
+// ownership changes, regardless of which one performed the preview.
+function hideCursor(tab, immediate = false) {
+  const cursor = tab.cursor ?? tab.cdp?.pointer;
+  if (cursor) void cursor.hide({ immediate });
+}
+
+function disposeCursor(tab) {
+  clearTimeout(tab.busyTimer);
+  clearTimeout(tab.actTimer);
+  tab.state.agentBusy = false;
+  tab.state.agentActing = false;
+  const cursor = tab.cursor ?? tab.cdp?.pointer;
+  if (cursor) void cursor.dispose();
+  tab.cursor = null;
+}
+
 /** True when an agent op may read or land on `url`: an origin the user approved, or one of the chat's dev servers (the bridge adds those). */
 function inScope(url, allowedOrigins) {
   let parsed;
@@ -841,9 +858,7 @@ class PaneHost {
     tab.state.loginReason = null;
     // Resume means go now, not after the last click's pause runs out.
     if (control === "shared") tab.userInputAt = 0;
-    if ((control === "user" || control === "private") && tab.cursor) {
-      tab.cursor.hide({ immediate: true }).catch(() => {});
-    }
+    if (control !== "shared") hideCursor(tab, true);
     this.publish();
   }
 
@@ -1335,7 +1350,7 @@ class PaneHost {
     if (!tab) return;
     if (inFlight) tab.authNavInFlight = true;
     if (tab.cdp && typeof tab.cdp.suspendForAuth === "function") tab.cdp.suspendForAuth();
-    if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
+    hideCursor(tab, true);
   }
 
   /** Keep CDP auth suspension aligned with a committed main-frame URL. */
@@ -1376,7 +1391,7 @@ class PaneHost {
           if (tab.busy !== 0 || !this.tabs.has(tab.state.id)) return;
           this.setAwake(tab, false);
           tab.state.agentBusy = false;
-          if (!tab.state.agentActing && tab.cursor) tab.cursor.hide().catch(() => {});
+          if (!tab.state.agentActing) hideCursor(tab);
           this.publish();
         }, BUSY_LINGER_MS);
         tab.busyTimer.unref?.();
@@ -1385,7 +1400,7 @@ class PaneHost {
         tab.actTimer = setTimeout(() => {
           if (!this.tabs.has(tab.state.id)) return;
           tab.state.agentActing = false;
-          if (!tab.state.agentBusy && tab.cursor) tab.cursor.hide({ immediate: false }).catch(() => {});
+          if (!tab.state.agentBusy) hideCursor(tab);
           this.publish();
         }, ACT_LINGER_MS);
         tab.actTimer.unref?.();
@@ -1447,7 +1462,7 @@ class PaneHost {
     if (this.activeByChat.get(sessionId) !== tab.state.id) {
       this.activate(tab);
     }
-    if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
+    hideCursor(tab, true);
     clearTimeout(tab.busyTimer);
     clearTimeout(tab.actTimer);
     tab.busyTimer = null;
@@ -2040,7 +2055,7 @@ class PaneHost {
   releaseDialogs(sessionId) {
     let dismissed = 0;
     for (const tab of this.chatTabs(sessionId)) {
-      if (tab.cursor) tab.cursor.hide().catch(() => {});
+      hideCursor(tab);
       const d = tab.state.dialog;
       if (!d || d.openedBy !== "agent" || tab.state.control !== "shared") continue;
       this.answerDialog(tab, false, null);
@@ -2147,12 +2162,9 @@ class PaneHost {
 
   /** Record user input for brief yielding and evaluate reporting, hiding the agent cursor while active. */
   noteUserInput(tab) {
-    if (tab.cdp?.pointer) void tab.cdp.pointer.command("hide");
     tab.userInputAt = Date.now();
     tab.userTouchedSinceEval = true;
-    if (tab.state.agentActing && tab.cursor) {
-      tab.cursor.hide({ immediate: true }).catch(() => {});
-    }
+    if (tab.previewing || tab.cdp?.pointer?.visible || (tab.state.agentActing && tab.cursor)) hideCursor(tab, true);
   }
 
   flushSignedInSitesChanged() {
@@ -2199,10 +2211,7 @@ class PaneHost {
       else if (typeof cookiesApi.removeListener === "function") cookiesApi.removeListener("changed", this._onCookieChanged);
     }
     for (const tab of this.tabs.values()) {
-      if (tab.cursor) {
-        tab.cursor.dispose().catch(() => {});
-        tab.cursor = null;
-      }
+      disposeCursor(tab);
       this.destroyView(tab.view);
     }
     this.tabs.clear();
@@ -2289,10 +2298,7 @@ class PaneHost {
   /** Close a tab's page and forget the tab. The caller picks the chat's next active tab. */
   dropTab(tab) {
     if (this.picker && this.picker.tabId === tab.state.id) this.stopPicking();
-    if (tab.cursor) {
-      tab.cursor.dispose().catch(() => {});
-      tab.cursor = null;
-    }
+    disposeCursor(tab);
     this.destroyView(tab.view);
     this.tabs.delete(tab.state.id);
   }
@@ -2328,10 +2334,7 @@ class PaneHost {
     const entries = nav.getAllEntries();
     // A page that never finished its first load has no entry yet; its address is all there is.
     tab.saved = entries.length > 0 ? { entries, index: nav.getActiveIndex() } : { entries: [{ url: tab.state.url, title: tab.state.title }], index: 0 };
-    if (tab.cursor) {
-      tab.cursor.dispose().catch(() => {});
-      tab.cursor = null;
-    }
+    disposeCursor(tab);
     this.destroyView(tab.view);
     tab.view = null;
     tab.cdp = null;
@@ -2582,7 +2585,15 @@ class PaneHost {
     wc.on("devtools-opened", update(() => { s.devToolsOpen = true; }));
     wc.on("devtools-closed", update(() => { s.devToolsOpen = false; }));
     wc.on("input-event", (_event, event) => {
-      if (tab.previewing && (USER_INPUT.has(event.type) || event.type === "mouseMove")) {
+      const motion = event.type === "mouseWheel" ||
+        (event.type === "mouseMove" && (event.movementX || event.movementY));
+      if (tab.previewing && (USER_INPUT.has(event.type) || event.type === "mouseMove" || motion)) {
+        this.noteUserInput(tab);
+        return;
+      }
+      // Between previews a real movement yields the tab, but a stationary
+      // hover event or the browser echo of our own click does not.
+      if (motion && tab.state.agentActing && !tab.dispatching && Date.now() >= tab.agentEchoUntil && live()) {
         this.noteUserInput(tab);
         return;
       }

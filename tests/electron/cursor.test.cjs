@@ -13,6 +13,7 @@ const { EventEmitter } = require("events");
 const { BrowserWindow } = require("electron");
 
 const PANE = path.resolve(__dirname, "..", "..", "src", "gaia", "apps", "webui", "services", "browser-pane");
+const { PanePointer } = require(path.join(PANE, "pointer.cjs"));
 const { AgentCursor, WORLD_SOURCE } = require(path.join(PANE, "cursor.cjs"));
 const { ACT_LINGER_MS, PaneHost } = require(path.join(PANE, "pane-host.cjs"));
 const { devServerOrigins } = require(path.join(PANE, "bridge-server.cjs"));
@@ -112,6 +113,195 @@ describe("AgentCursor", () => {
     const afterErr = evalCalls(cdp).map((p) => p.expression);
     expect(afterErr[0]).toContain("setVisible(false)");
     expect(afterErr[1]).toContain("setVisible(true)");
+  });
+
+  test.each(["setStatus", "move"])("a late %s reply cannot hide the next turn", async kind => {
+    const cdp = fakeCdp();
+    const cursor = new AgentCursor(cdp, { glideMs: 0 });
+    const send = cdp.send.getMockImplementation();
+    let release, started;
+    const pending = new Promise(resolve => { started = resolve; });
+    cdp.send.mockImplementation((method, params) => {
+      if (method === "Runtime.evaluate" && params.expression.includes("Old turn")) {
+        return new Promise(resolve => {
+          release = () => resolve({ result: { value: true } });
+          started();
+        });
+      }
+      return send(method, params);
+    });
+    const old = kind === "move" ? cursor.moveTo(9, 12, { label: "Old turn" }) : cursor.setStatus("Old turn");
+    await pending;
+    await cursor.hide({ immediate: true });
+    await cursor.moveTo(25, 45, { label: "Next turn" });
+    release();
+    await old;
+    expect(cursor.visible).toBe(true);
+    expect(cursor.lastPos).toEqual({ x: 25, y: 45 });
+    const requests = evalCalls(cdp).map(c => c.expression);
+    expect(requests.at(-1)).toContain("Next turn");
+  });
+
+  test("overlapping screenshots keep the cursor hidden until the last capture ends", async () => {
+    const cdp = fakeCdp();
+    const cursor = new AgentCursor(cdp);
+    await cursor.setStatus("Reading");
+    cdp.send.mockClear();
+    await cursor.withHidden(async () => {
+      await cursor.withHidden(async () => {});
+      expect(evalCalls(cdp).some(c => c.expression.includes("setVisible(true)"))).toBe(false);
+    });
+    expect(evalCalls(cdp).filter(c => c.expression.includes("setVisible(true)"))).toHaveLength(1);
+  });
+
+  test("a failed overlay hide cannot silently pass a screenshot with a cursor", async () => {
+    const cdp = fakeCdp();
+    const cursor = new AgentCursor(cdp);
+    await cursor.setStatus("Reading");
+    const capture = jest.fn(async () => "clean");
+    cdp.send.mockRejectedValueOnce(new Error("Context unavailable"));
+    await expect(cursor.withHidden(capture)).rejects.toThrow("Context unavailable");
+    expect(capture).not.toHaveBeenCalled();
+    await expect(cursor.withHidden(capture)).resolves.toBe("clean");
+  });
+
+  test.each([false, true])("a failed restore respects the current capture (overlap = %s)", async overlap => {
+    const cdp = fakeCdp();
+    const cursor = new AgentCursor(cdp, { glideMs: 0 });
+    await cursor.moveTo(20, 12);
+    let reject, began;
+    const pending = new Promise(resolve => { began = resolve; });
+    const capture = cursor.withHidden(async () => {
+      cdp.send.mockImplementationOnce(() => new Promise((_, fail) => {
+        reject = fail;
+        began();
+      }));
+      return "clean screenshot";
+    });
+    await pending;
+    await cursor.moveTo(45, 22);
+    const releases = () => evalCalls(cdp).filter(c => c.expression.includes("setVisible(true)"));
+    if (overlap) {
+      await cursor.withHidden(async () => {
+        reject(new Error("Restore failed"));
+        await expect(capture).rejects.toThrow("Restore failed");
+        expect(releases()).toHaveLength(1);
+      });
+    } else {
+      reject(new Error("Restore failed"));
+      await expect(capture).resolves.toBe("clean screenshot");
+    }
+    expect(releases()).toHaveLength(2);
+    expect(cursor.contextId).toBe(101);
+    expect(cursor.visible).toBe(true);
+  });
+
+  test("a lost capture restore cannot leave the next action permanently hidden", async () => {
+    const cdp = fakeCdp();
+    const cursor = new AgentCursor(cdp);
+    await cursor.setStatus("Reading");
+    await expect(cursor.withHidden(async () => {
+      cdp.send.mockRejectedValueOnce(new Error("Temporary error")).mockRejectedValueOnce(new Error("Lost context"));
+    })).rejects.toThrow("Lost context");
+    await cursor.setStatus("Following link");
+    expect(cursor.contextId).toBe(102);
+    expect(cursor.visible).toBe(true);
+  });
+
+  test("a cursor injected during a screenshot starts hidden and returns after capture", async () => {
+    const cdp = fakeCdp();
+    const cursor = new AgentCursor(cdp);
+    await cursor.withHidden(async () => {
+      await cursor.setStatus("Reading");
+      expect(evalCalls(cdp)[0].expression).toContain('"capturing":true');
+    });
+    expect(evalCalls(cdp).at(-1).expression).toContain("setVisible(true)");
+  });
+
+  test.each(["close", "navigate"])("an old frame cannot install a cursor after %s", async action => {
+    const cdp = fakeCdp();
+    const cursor = new AgentCursor(cdp);
+    let release;
+    cdp.send.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ frameTree: { frame: { id: "old" } } });
+    }));
+    const old = cursor.setStatus("Leaving");
+    if (action === "close") await cursor.dispose();
+    else cursor.onNavigationStarted();
+    const next = action === "navigate" ? cursor.setStatus("Next page") : null;
+    release();
+    await Promise.all([old, next]);
+    const frames = cdp.send.mock.calls.filter(([m]) => m === "Page.createIsolatedWorld").map(([, p]) => p.frameId);
+    expect(frames).toEqual(action === "close" ? [] : ["frame-main"]);
+    if (action === "close") expect(cursor.contextId).toBeNull();
+    else expect(evalCalls(cdp).at(-1).expression).toContain("Next page");
+  });
+
+  test("a failed hide from an old tab cannot discard the current page's cursor", async () => {
+    const cdp = fakeCdp();
+    const cursor = new AgentCursor(cdp);
+    await cursor.setStatus("Old page");
+    let release;
+    cdp.send.mockImplementationOnce(() => new Promise((_, reject) => {
+      release = () => reject(new Error("Old context destroyed"));
+    }));
+    const previous = cursor.hide();
+    cursor.onNavigationStarted();
+    await cursor.setStatus("New page");
+    release();
+    await previous;
+    expect(cursor.contextId).toBe(102);
+    expect(cursor.visible).toBe(true);
+  });
+
+  test("a failed hide leaves the old world guarded until a clean capture is possible", async () => {
+    const cdp = fakeCdp();
+    const cursor = new AgentCursor(cdp);
+    await cursor.setStatus("Reading");
+    cdp.send.mockRejectedValueOnce(new Error("Failed hide")).mockRejectedValueOnce(new Error("Failed removal"));
+    await cursor.hide({ immediate: true });
+    cdp.send.mockClear();
+    const take = jest.fn();
+    await cursor.withHidden(() => {
+      expect(evalCalls(cdp).at(-1).expression).toContain("setVisible(false)");
+      take();
+    });
+    expect(take).toHaveBeenCalledTimes(1);
+  });
+
+  test("navigation that never commits retires the old overlay", async () => {
+    const cdp = fakeCdp();
+    const cursor = new AgentCursor(cdp);
+    await cursor.setStatus("Reading");
+    cdp.send.mockClear();
+    cursor.onNavigationStarted();
+    await cursor.withHidden(() => {
+      expect(evalCalls(cdp)[0]).toMatchObject({ contextId: 101, expression: expect.stringContaining(".destroy()") });
+    });
+  });
+
+  test.each(["move", "hide"])("a late failed %s cannot invalidate or replay over a newer action", async op => {
+    const cdp = fakeCdp();
+    const cursor = new AgentCursor(cdp, { glideMs: 0 });
+    await cursor.moveTo(10, 20);
+    let reject;
+    cdp.send.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+    const previous = op === "hide" ? cursor.hide() : cursor.moveTo(23, 34, { label: "Old" });
+    await cursor.moveTo(50, 60, { label: "Latest" });
+    reject(new Error("Late failure"));
+    await previous;
+    expect(cursor.contextId).toBe(101);
+    expect(cursor.visible).toBe(true);
+    expect(evalCalls(cdp).at(-1).expression).toContain("Latest");
+  });
+
+  test("the pane pointer sends only fixed intents to its isolated world", async () => {
+    const cdp = fakeCdp();
+    const pointer = new PanePointer(cdp);
+    await pointer.command("move", 51, 32, "Fill field");
+    expect(evalCalls(cdp).at(-1).expression).toContain("Fill field");
+    await pointer.command("move", 90, 40, "customer@example.invalid");
+    expect(evalCalls(cdp).at(-1).expression).not.toContain("customer@");
   });
 
   test("fails gracefully when CDP is unavailable or rejects mid-animation", async () => {
@@ -260,7 +450,13 @@ describe("AgentCursor", () => {
     expect(dotEl.classList.has("thinking")).toBe(true);
     expect(cursorEl.classList.has("visible")).toBe(true);
 
+    api.setVisible(false);
+    api.setStatus({ label: "Still reading" });
+    expect(host.style.display).toBe("none");
+    api.move({ x: 120, y: 150 });
+    expect(host.style.display).toBe("none");
     api.hide({ immediate: true });
+    api.setVisible(true);
     expect(cursorEl.classList.has("visible")).toBe(false);
     expect(ring.classList.has("visible")).toBe(false);
     expect(host.style.display).toBe("none");
@@ -448,6 +644,64 @@ describe("PaneHost cursor lifecycle", () => {
     );
     return { host, tab, wc, cdp: cdps[0], cursor: cursors[0] };
   }
+
+  test("the active pane pointer yields immediately and fades at the end of an action", async () => {
+    jest.useFakeTimers();
+    try {
+      const { host, tab, cdp } = makeHost({ cdpOverride: () => {
+        const client = fakeCdp();
+        client.pointer = new PanePointer(client);
+        return client;
+      } });
+      expect(tab.cursor).toBeNull();
+      await host.withAgent(tab, APP, () => cdp.pointer.command("move", 45, 56, "Click"), { acting: true });
+      jest.advanceTimersByTime(ACT_LINGER_MS - 1);
+      expect(cdp.pointer.visible).toBe(true);
+      jest.advanceTimersByTime(1);
+      expect(cdp.pointer.visible).toBe(false);
+      expect(evalCalls(cdp).at(-1).expression).toContain('.hide({"immediate":false})');
+      for (const control of ["user", "private"]) {
+        host.setControl(tab.state.id, "shared");
+        await cdp.pointer.command("move", 45, 56, "Click");
+        host.setControl(tab.state.id, control);
+        expect(evalCalls(cdp).at(-1).expression).toContain('.hide({"immediate":true})');
+      }
+      host.dispose();
+      expect(cdp.pointer.disposed).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("human movement between actions yields once and keeps extending the pause", async () => {
+    jest.useFakeTimers();
+    try {
+      const { host, tab, wc, cdp } = makeHost({ cdpOverride: () => {
+        const client = fakeCdp();
+        client.pointer = new PanePointer(client);
+        return client;
+      } });
+      await host.withAgent(tab, APP, () => cdp.pointer.command("move", 39, 48, "Click"), { acting: true });
+      const hide = jest.spyOn(cdp.pointer, "hide");
+      const move = () => wc.emit("input-event", {}, { type: "mouseMove", movementX: 5, movementY: -3 });
+      tab.dispatching = true;
+      move();
+      tab.dispatching = false;
+      wc.emit("input-event", {}, { type: "mouseMove", movementX: 0, movementY: 0 });
+      expect(hide).not.toHaveBeenCalled();
+      move();
+      const first = tab.userInputAt;
+      expect(first).toBeGreaterThan(0);
+      expect(hide).toHaveBeenCalledWith({ immediate: true });
+      jest.advanceTimersByTime(150);
+      move();
+      expect(tab.userInputAt).toBeGreaterThan(first);
+      expect(hide).toHaveBeenCalledTimes(1);
+      host.dispose();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   test("agentAct glides and pulses before clicking, lingers between steps, then fades cursor after ACT_LINGER_MS", async () => {
     jest.useFakeTimers();
