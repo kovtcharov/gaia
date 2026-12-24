@@ -858,15 +858,25 @@ struct DocumentMenu {
 };
 
 DocumentMenu documentMenu(const std::string& text) {
-    if (text.size() > 512) return {};
+    if (text.size() > 512 || detail::lowerAscii(text).find("menu") == std::string::npos) return {};
+    // A follow-up can put the window first or last. Normalize only the
+    // boundaries of one complete request. Never infer a title from history
+    // or strip a word inside a filename such as "This Time.docx".
+    static const std::regex lead(R"(^(?:now|this +time),? +)", std::regex::icase);
+    static const std::regex tail(
+        R"((?: +for +me)?(?:,? +(?:this +time|now|instead))?(?:,? +please)?[.!?]?$)", std::regex::icase);
+    static const std::regex first(R"(^(?:in|on) +([^,\r\n]+), +(.+ +menu)$)", std::regex::icase);
+    auto request = std::regex_replace(std::regex_replace(text, lead, ""), tail, "");
+    std::smatch m;
+    if (std::regex_match(request, m, first)) request = m.str(2) + " in " + m.str(1);
+
     // A document name is not an application name. Match the full command
     // before resolving its live owner for the image-backed menu lookup.
     static const std::regex command(
-        R"(^(?:(?:can|could|would) +you +)?(?:please +)?(open|expand|close|collapse) +(?:the +)?)"
-        R"(([a-z0-9-]+(?: +[a-z0-9-]+){0,2}) +menu +(?:in|on) +(?:(?:the +)?(.+?) +window|(.+?)))"
-        R"((?: +for +me)?(?:,? +please)?[.!?]?$)", std::regex::icase);
-    std::smatch m;
-    if (!std::regex_match(text, m, command)) return {};
+        R"(^(?:(?:can|could|would) +you +)?(?:please +)?(open|expand|show(?: +me)?|close|collapse) +(?:the +)?)"
+        R"(([a-z0-9-]+(?: +[a-z0-9-]+){0,2}) +menu +(?:in|on) +(?:(?:the +)?(.+?) +window|(.+?))$)",
+        std::regex::icase);
+    if (!std::regex_match(request, m, command)) return {};
     // Without "window", a leading "The" can be part of the filename.
     // Require the entire target to be one valid document title.
     auto title = m[3].matched ? m.str(3) : m.str(4);
