@@ -305,8 +305,9 @@ class Identity:
     visual_gutter: Optional[int] = field(default=None, repr=False, compare=False)
     pixel_checkbox: tuple[int, ...] = ()
     radio_group: tuple = ()
-    # OCR supplies the point. The menu peer supplies a checkable state.
+    # OCR supplies the point. A peer or a visible owned popup proves state.
     menu_open: Optional[bool] = None
+    menu_popup: Optional[int] = None
     scroll_position: Optional[float] = None
     scroll_pane: str = ""
     scroll_peers: Tuple[Tuple[Tuple[int, ...], float], ...] = ()
@@ -948,6 +949,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.slide_placeholder,
             ident.slide_bullet,
             ident.menu_open,
+            ident.menu_popup,
             ident.runtime_id,
         )
     return ("sem", ident.control_type, ident.automation_id, ident.name)
@@ -1544,7 +1546,10 @@ class _Win32:
                 out.append(int(h))
             return True
 
-        self.user32.EnumWindows(self.enum_proc(cb), 0)
+        # An empty result is used to confirm that a dropdown has closed.
+        # The callback never stops early, so zero is an enumeration failure.
+        if not self.user32.EnumWindows(self.enum_proc(cb), 0):
+            raise ComputerError("Windows could not enumerate open windows.")
         return out
 
     def children(self, hwnd: int) -> List[int]:
@@ -3448,12 +3453,22 @@ class ControlProvider(Provider):
         return item.runtime_id
 
     @staticmethod
-    def _menu_peer(ui, hwnd, query):
+    def _menu_peer(ui, hwnd, query, *, allow_image=False):
+        # The listing filter hides disabled and offscreen peers. Include them
+        # when deciding whether the application exposes menu items at all.
+        items = [
+            (item, state, el)
+            for item, state, el in ui.walk(hwnd, listing=False, control_type=MENUITEM)
+            if item.control_type == MENUITEM
+        ]
+        # Only the title bar's system menu is exposed in some windows.
+        # Never substitute pixels for a hidden, disabled or ambiguous peer.
+        if allow_image and not any(item.name != "System" for item, _, _ in items):
+            return None
         matches = [
             (item, state, el)
-            for item, state, el in ui.walk(hwnd, listing=True, control_type=MENUITEM)
-            if item.control_type == MENUITEM
-            and item.name.casefold() == query.casefold()
+            for item, state, el in items
+            if item.name.casefold() == query.casefold()
             and state.get("offscreen") is False
         ]
         if len(matches) != 1:
@@ -4324,7 +4339,33 @@ class ControlProvider(Provider):
         if menu or menu_root:
 
             def match_menu(reader):
-                item, expanded, el = self._menu_peer(reader, info.hwnd, query)
+                peer = self._menu_peer(reader, info.hwnd, query, allow_image=menu)
+                if peer is None:
+                    from . import menu_bar
+
+                    rect = menu_bar.label(frame, origin, query)
+                    if not rect:
+                        raise Refused("No unique visible menu matches that label.")
+                    popup = menu_bar.popup(self.win, info.hwnd, rect)
+                    point = Identity(
+                        name=query,
+                        rect=rect,
+                        automation_id="visual menu bar",
+                        visual_frame=(*origin, *frame.size),
+                        visual=True,
+                        menu_open=bool(popup),
+                        menu_popup=popup,
+                        window_region=self._window_region(rect, origin, frame.size),
+                    )
+                    if action_risk(point, "click") is not Risk.REVERSIBLE:
+                        raise Refused("Cannot verify this menu's state.")
+                    if hit_test:
+                        win = self.win
+                        hit = win.user32.WindowFromPoint(win.wt.POINT(*point.centre()))
+                        if not hit or win.root(hit) != info.hwnd:
+                            raise Refused("The menu is covered or moved.")
+                    return point
+                item, expanded, el = peer
                 found = visual.read_small_label(frame, origin, item.rect, query)
                 if not found:
                     return None
@@ -6618,8 +6659,7 @@ class ControlProvider(Provider):
 
     def _menu_frame(self, hwnd, point, existing, parent_frame):
         """Read the original surface or one new popup anchored to this click."""
-        from gaia.computer.providers.windows import visual
-        from gaia.computer.providers.windows.windows import BlankWindowFrame
+        from gaia.computer.providers.windows import menu_bar, visual
 
         win = self.win
         pid = win.pid(hwnd)
@@ -6654,17 +6694,7 @@ class ControlProvider(Provider):
             ):
                 raise ComputerError("The menu window changed while reading it.")
 
-        for attempt in range(3):
-            verify()
-            try:
-                image, origin = visual.capture(target)
-                break
-            except BlankWindowFrame:
-                # An owned popup can exist before its first paint. Give the
-                # same window a chance to draw without replaying any input.
-                if target == hwnd or attempt == 2:
-                    raise
-                time.sleep(0.12 * (attempt + 1))
+        image, origin = menu_bar.capture_surface(target, verify, popup=target != hwnd)
         if (*origin, *image.size) != expected_frame:
             raise ComputerError("The menu moved while reading it.")
         rows = visual.nearby_labels(image, origin, point, popup=target != hwnd)
@@ -7226,7 +7256,32 @@ class ControlProvider(Provider):
                         return receipt
                     previous = (expected, found.rect)
                     continue
-                if ident.menu_open is not None:
+                if ident.menu_open is not None and guard:
+                    if type(release) is not int:
+                        break
+                    self.input_guard.check_since(release)
+                if ident.menu_popup is not None:
+                    from . import menu_bar
+
+                    image, origin = visual.capture(hwnd)
+                    if (*origin, *image.size) != ident.visual_frame:
+                        break
+                    rect = menu_bar.label(image, origin, ident.name)
+                    if (
+                        not rect
+                        or max(abs(a - b) for a, b in zip(rect, ident.rect)) > 3
+                    ):
+                        break
+                    popup = menu_bar.popup(self.win, hwnd, rect)
+                    if (
+                        self.win.foreground() != hwnd
+                        or self.win.window_frame(hwnd) != ident.visual_frame
+                        or self._table.owner(hwnd)
+                        != (self.win.pid(hwnd), self.win.class_name(hwnd))
+                    ):
+                        break
+                    effect = (popup,) if bool(popup) != ident.menu_open else None
+                elif ident.menu_open is not None:
 
                     def observe_menu(ui):
                         item, expanded, _ = self._menu_peer(ui, hwnd, ident.name)
@@ -7391,6 +7446,10 @@ class ControlProvider(Provider):
                     if not effect:
                         found = visual.read(frame, origin, ident.name, verify=True)
                         effect = True if found is None else None
+                # A person can close a menu with Escape during OCR. Even
+                # two matching frames must still belong to our own click.
+                if ident.menu_open is not None and guard:
+                    self.input_guard.check_since(release)
                 if effect is None or previous != effect:
                     previous = effect
                     continue
