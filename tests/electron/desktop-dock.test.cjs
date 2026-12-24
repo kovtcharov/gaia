@@ -31,7 +31,7 @@ test.each(["stale", "restored", "redocked"])("preload checks the viewport once a
 
 function fixture() {
   const normal = { x: -1234, y: 129, width: 920, height: 620 };
-  const win = {
+  const win = Object.assign(new EventEmitter(), {
     webContents: Object.assign(new EventEmitter(), {
       getBackgroundThrottling: jest.fn(() => true),
       setBackgroundThrottling: jest.fn(),
@@ -41,7 +41,7 @@ function fixture() {
     isMaximized: () => true, isFullScreen: () => false, isAlwaysOnTop: () => false,
     getMinimumSize: () => [800, 520], setMinimumSize: jest.fn(), setBounds: jest.fn(),
     setAlwaysOnTop: jest.fn(), maximize: jest.fn(), unmaximize: jest.fn(),
-  };
+  });
   const workArea = { x: -1440, y: 40, width: 1440, height: 860 };
   return { win, normal, dock: desktopDock(win, { getDisplayMatching: () => ({ workArea }) }) };
 }
@@ -163,6 +163,55 @@ describe("Windows chat repaint after yielding to the target", () => {
     const dock = desktopDock(win, { getDisplayMatching: () => ({ workArea: area }) }, lower);
     return { win, contents: win.webContents, dock, lower };
   }
+
+  test("keeps Stop above ordinary windows inside the work area without stealing focus", () => {
+    const { win, dock } = windows();
+    win.focus = jest.fn();
+    dock(true);
+    expect(win.setBounds).toHaveBeenCalledWith({ x: 1544, y: 936, width: 360, height: 128 });
+    expect(win.setAlwaysOnTop).toHaveBeenCalledWith(true, "pop-up-menu");
+    expect(win.focus).not.toHaveBeenCalled();
+    dock(false);
+    expect(win.setAlwaysOnTop).toHaveBeenLastCalledWith(false);
+    expect(win.focus).not.toHaveBeenCalled();
+  });
+
+  test("leaves a previously pinned window at its original level", () => {
+    const { win, dock } = windows();
+    win.isAlwaysOnTop = () => true;
+    dock(true);
+    dock(false);
+    expect(win.setAlwaysOnTop).not.toHaveBeenCalled();
+  });
+
+  test("repaints once on returning to a covered chat after the resize timer has ended", () => {
+    const { win, contents, dock } = windows();
+    win.emit("focus");
+    expect(contents.invalidate).not.toHaveBeenCalled();
+    dock(true);
+    dock(false);
+    jest.advanceTimersByTime(1000);
+    contents.invalidate.mockClear();
+    contents.setBackgroundThrottling.mockClear();
+    win.emit("focus");
+    win.emit("focus");
+    expect(contents.invalidate).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(1000);
+    expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test("a second desktop task cancels the earlier focus repaint", () => {
+    const { win, contents, dock } = windows();
+    dock(true);
+    dock(false);
+    dock(true);
+    jest.advanceTimersByTime(1000);
+    contents.invalidate.mockClear();
+    win.emit("focus");
+    expect(contents.invalidate).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
+  });
 
   test("repaints the chat even if Windows covers the renderer before its next frame", () => {
     const { dock, contents, lower } = windows();
