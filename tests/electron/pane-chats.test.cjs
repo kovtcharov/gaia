@@ -273,6 +273,42 @@ describe("an agent only reaches its own chat's tabs", () => {
     return handlers[op](req);
   };
 
+  test("the agent can select one visible tab by title or a complete title component", async () => {
+    const { host, handlers } = await twoChats();
+    const mine = host.state().activeTabId;
+    host.tabs.get(mine).state.title = "Service requests · Support Desk";
+    const other = host.openTab(null);
+    host.tabs.get(other).state.title = "Support Desk Pro";
+    const select = tabId => call(handlers, "tabs", { op: "select", tabId });
+    await expect(select("support   DESK")).resolves.toMatchObject({ activeTabId: mine });
+    await expect(select("Support Desk Pro")).resolves.toMatchObject({ activeTabId: other });
+    await expect(select("Support")).rejects.toMatchObject({ code: "no_such_tab" });
+    await expect(select("Service requests · Support Desk")).resolves.toMatchObject({ activeTabId: mine });
+  });
+
+  test("ambiguous titles, private tabs, other chats and ID-shaped titles never select a page", async () => {
+    const { host, handlers, theirs } = await twoChats();
+    const first = host.state().activeTabId;
+    host.tabs.get(first).state.title = "Q1 | Invoices";
+    const second = host.openTab(null);
+    host.tabs.get(second).state.title = "Invoices";
+    const hidden = host.openTab(null);
+    host.tabs.get(hidden).state.title = "Personal";
+    host.tabs.get(hidden).state.control = "private";
+    host.tabs.get(theirs).state.title = "Notes";
+    const current = host.openTab(null);
+    const select = tabId => call(handlers, "tabs", { op: "select", tabId });
+    await expect(select("Invoices")).rejects.toMatchObject({ code: "ambiguous_tab" });
+    await expect(select("Personal")).rejects.toMatchObject({ code: "no_such_tab" });
+    await expect(select("Notes")).rejects.toMatchObject({ code: "no_such_tab" });
+    host.tabs.get(second).state.title = theirs;
+    await expect(select(theirs)).rejects.toMatchObject({ code: "no_such_tab" });
+    host.tabs.get(second).state.title = "tab-99999";
+    await expect(select("tab-99999")).rejects.toMatchObject({ code: "no_such_tab" });
+    expect(host.state().activeTabId).toBe(current);
+    await expect(select(first)).resolves.toMatchObject({ activeTabId: first });
+  });
+
   test("its tab list and attach show only its own chat's tabs", async () => {
     const { host, handlers } = await twoChats();
     const mine = host.state().activeTabId;
