@@ -14,13 +14,14 @@ import { useUndoEvents } from '../../utils/undoEvents';
 import { previewBlocks } from '../../utils/documentPreview';
 import { visibleName } from '../CalendarApproval';
 import { useT } from '../../i18n/useT';
+import { useDraftApproval } from './useDraftApproval';
 
 /** A burst of finished files is read once. */
 const LOAD_DELAY_MS = 250;
 /** As much of a draft as a page can show; past it, more text redraws nothing. */
 const DRAFT_CHARS = 1500;
 
-export type DocumentStatus = TurnDocument['status'] | 'gone';
+export type DocumentStatus = TurnDocument['status'] | 'pending' | 'gone';
 
 export interface ShownDocument {
     path: string;
@@ -34,6 +35,7 @@ export interface ShownDocument {
 
 const META = {
     writing: 'docPane.card.writing',
+    pending: 'docPane.pending',
     ready: 'docPane.card.ready',
     stopped: 'docPane.card.stopped',
     declined: 'docPane.card.declined',
@@ -70,6 +72,7 @@ export function useShownDocuments(chat: string, cards: readonly TurnDocument[], 
     const near = useNearScreen(ref);
     const previews = useDocumentGroupStore((s) => (s.chat === chat ? s.previews : null));
     const draft = useArtifactStore((s) => s.live[chat]);
+    const waiting = useDraftApproval(chat, draft);
     const refresh = useArtifactStore((s) => s.refresh);
     const [undone, setUndone] = useState(0);
     useUndoEvents(chat, () => setUndone((n) => n + 1));
@@ -91,7 +94,8 @@ export function useShownDocuments(chat: string, cards: readonly TurnDocument[], 
         return {
             path,
             name: visibleName(documentName(path)),
-            status: status === 'ready' && preview?.status === 'gone' ? 'gone' : status,
+            status: status === 'writing' && drafted !== null && waiting ? 'pending'
+                : status === 'ready' && preview?.status === 'gone' ? 'gone' : status,
             current: shown !== null && samePath(shown, path),
             text: drafted ?? (preview ? (preview.status === 'ok' ? preview.text : undefined) : null),
         };

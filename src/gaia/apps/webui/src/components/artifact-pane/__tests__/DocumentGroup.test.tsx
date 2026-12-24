@@ -10,6 +10,8 @@ import { DocumentCards } from '../DocumentCards';
 import { beginDocumentTurn, followDocumentEvent, settleDocumentTurn, useArtifactStore } from '../../../stores/artifactStore';
 import { useDocumentGroupStore } from '../../../stores/documentGroupStore';
 import { useChatStore } from '../../../stores/chatStore';
+import { useNotificationStore } from '../../../stores/notificationStore';
+import { showPermissionRequest } from '../../../utils/toolEvents';
 import { useSessionPanelStore } from '../../../stores/sessionPanelStore';
 import { stripIsolates } from '../../../i18n/registry';
 import { announceUndo } from '../../../utils/undoEvents';
@@ -34,6 +36,7 @@ const wrote = (success = true, more = {}) => event({ type: 'tool_result', tool: 
 
 beforeEach(() => {
     vi.clearAllMocks();
+    useNotificationStore.setState({ notifications: [] });
     window.localStorage.clear();
     onDisk = {};
     useChatStore.setState({ currentSessionId: CHAT, isStreaming: false });
@@ -162,6 +165,27 @@ describe('DocumentGroup while GAIA writes', () => {
         wrote();
         write('b.md');
         expect(cards().map((c) => c.querySelector('.doc-card-name')!.textContent)).toEqual(['a.md', 'b.md', 'c.md', 'd.md']);
+    });
+
+    it('counts only completed documents while a grouped write needs approval', () => {
+        render(<DocumentCards live />);
+        for (const name of ['a.md', 'b.md', 'c.md']) { write(name); wrote(); }
+        write('d.md', '# Fourth');
+        const button = head();
+        act(() => {
+            showPermissionRequest({
+                type: 'permission_request', tool: 'write_files', confirm_id: 'group',
+                args: { folder: '/home/me/notes', files: [{ path: path('d.md'), content: '# Fourth' }, { path: path('e.md'), content: '# Fifth' }] },
+            } as StreamEvent, CHAT);
+        });
+        expect(head()).toBe(button);
+        expect(said()).toContain('d.md needs approval');
+        expect(said()).toContain('3 ready');
+        fireEvent.click(button);
+        expect(cards()[3].textContent).toContain('Unsaved draft');
+        expect(cards()[3].classList.contains('is-writing')).toBe(false);
+        act(() => useNotificationStore.getState().dismissSessionPrompts(CHAT));
+        expect(said()).toContain('Writing d.md');
     });
 
     it('says which writes did not finish or were declined without being opened', () => {

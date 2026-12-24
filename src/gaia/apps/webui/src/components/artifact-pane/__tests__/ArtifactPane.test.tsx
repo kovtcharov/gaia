@@ -9,6 +9,8 @@ import { ArtifactPane, AUTOSAVE_MS } from '../ArtifactPane';
 import { DocumentCards } from '../DocumentCards';
 import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocumentTurn, useArtifactStore } from '../../../stores/artifactStore';
 import { useChatStore } from '../../../stores/chatStore';
+import { useNotificationStore } from '../../../stores/notificationStore';
+import { showPermissionRequest } from '../../../utils/toolEvents';
 import { useSessionPanelStore } from '../../../stores/sessionPanelStore';
 import { stripIsolates, translate } from '../../../i18n/registry';
 import * as documents from '../../../services/artifactApi';
@@ -35,6 +37,7 @@ const refusal = (status: number, reason: string, body: Record<string, unknown> =
 
 beforeEach(() => {
     vi.clearAllMocks();
+    useNotificationStore.setState({ notifications: [] });
     window.localStorage.clear();
     useChatStore.setState({ currentSessionId: CHAT, isStreaming: false });
     act(() => useChatStore.getState().setLocale('en'));
@@ -226,6 +229,48 @@ describe('ArtifactPane', () => {
         expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
         expect(screen.getByText('GAIA is writing plan.md')).toBeTruthy();
         expect(read).not.toHaveBeenCalled();
+    });
+
+    it('keeps an unsaved draft still and read-only while its own write awaits approval', async () => {
+        const { container } = render(<ArtifactPane />);
+        const target = 'C:\\Notes\\Totals.txt';
+        act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'file_write', target, text: '888' } as StreamEvent); });
+        expect(await screen.findByText('888')).toBeTruthy();
+        const ask = (sessionId: string, id: string, tool: string, file_path: string) => act(() => {
+            showPermissionRequest({ type: 'permission_request', tool, confirm_id: id, args: { file_path } } as StreamEvent, sessionId);
+        });
+        ask('other', 'p1', 'write_file', target);
+        ask(CHAT, 'p2', 'write_file', 'D:/notes/totals.txt');
+        expect(screen.getByText('GAIA is writing')).toBeTruthy();
+        ask(CHAT, 'archive', 'file_write', 'c:/archive/totals.txt');
+        expect(screen.queryByText('Unsaved draft')).toBeNull();
+        ask(CHAT, 'p3', 'read_file', target);
+        expect(container.querySelector('.dp-plain .cursor')).toBeTruthy();
+        ask(CHAT, 'p4', 'write_file', 'c:/notes/totals.txt');
+        expect(screen.getByText('Unsaved draft')).toBeTruthy();
+        expect(screen.getByText('Totals.txt needs approval')).toBeTruthy();
+        expect(screen.queryByText(/GAIA is writing|^Saved$/)).toBeNull();
+        expect(container.querySelector('.dp-plain .cursor')).toBeNull();
+        expect((screen.getByRole('button', { name: 'Edit' }) as HTMLButtonElement).disabled).toBe(true);
+        expect(read).not.toHaveBeenCalled();
+        act(() => useNotificationStore.getState().dismissSessionPrompts(CHAT));
+        expect(screen.getByText('GAIA is writing')).toBeTruthy();
+        expect(screen.queryByText('Unsaved draft')).toBeNull();
+        expect(screen.queryByText('Saved')).toBeNull();
+        expect(container.querySelector('.dp-plain .cursor')).toBeTruthy();
+    });
+
+    it('shows a declined append without leaving a waiting or saved announcement', async () => {
+        read.mockRejectedValue(refusal(404, 'not_in_chat'));
+        render(<ArtifactPane />);
+        act(() => {
+            followDocumentEvent(CHAT, { type: 'draft', tool: 'file_write', text: 'New line', target: PLAN, append: true } as StreamEvent);
+            showPermissionRequest({ type: 'permission_request', tool: 'file_write', confirm_id: 'append', args: { path: PLAN } } as StreamEvent, CHAT);
+        });
+        expect(await screen.findByText('Unsaved draft')).toBeTruthy();
+        act(() => { followDocumentEvent(CHAT, { type: 'tool_result', tool: 'file_write', success: false, status: 'denied' } as StreamEvent); });
+        expect(await screen.findByText('Declined')).toBeTruthy();
+        expect(screen.queryByText(/needs approval|Unsaved draft|^Saved$/)).toBeNull();
     });
 
     it('says an appending draft is being added to the end, not that the file is rewritten', async () => {

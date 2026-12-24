@@ -134,6 +134,7 @@ public:
 
     /// What the host is being asked about while its confirm callback runs for a file write.
     struct FileCard {
+        bool active = false;   // the original grant is authoritative even when the resolved display path differs
         bool outside = false;  // the card also opens a place outside the folders, so a person must answer it
         std::string grant;     // what "always" covers; "" when it isn't offered
         std::string changes;   // the wider "always", changes to files in the folder, when `grant` is new files only

@@ -31,6 +31,7 @@
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
+#include "gaia/workspace.h"
 #include "text_util.h"
 #include "user_folders.h"
 #include "utf8_encode.h"
@@ -1779,8 +1780,14 @@ std::string FileIOTools::offerableFolder(const std::string& path) {
 std::string FileIOTools::changeScope(const std::string& path) {
     if (path.empty()) return "";
     std::error_code ec;
-    const fs::path target = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
+    const fs::path original = fs::absolute(fs::u8path(paths::expandUser(path)), ec);
+    const fs::path target = original.lexically_normal();
     if (ec || !target.has_filename()) return "";
+    // A parent traversal through a link can land outside the named folder.
+    if (original != target) {
+        const std::string at = resolveWriteTarget(original.u8string());
+        if (at.empty() || pathKey(fs::u8path(at)) != pathKey(target)) return "";
+    }
     const fs::path parent = target.parent_path();
     if (parent.empty() || parent == parent.root_path()) return "";
     const fs::path realTarget = fs::weakly_canonical(target, ec);
@@ -1878,7 +1885,9 @@ ToolInfo FileIOTools::fileWrite() {
     info.draftArgument = "content";
     info.draftTarget = [](const json& written) {
         const std::string path = paths::expandUser(written.value("path", ""));
-        return path.empty() ? path : absoluteResultPath(path);
+        // Match the approval card even for a parent traversal after a
+        // directory link. Leave the preview unnamed if resolution fails.
+        return resolveWriteTarget(path);
     };
     return info;
 }
@@ -1998,7 +2007,7 @@ json FileIOTools::doFileWrite(const json& args) {
 
         json result{
             {"success", true},
-            {"path", absoluteResultPath(path)},
+            {"path", resolveWriteTarget(path)},
             {"bytes_written", static_cast<int>(lineBreak.size() + content.size())},
             {"content_hash", shortHash(FileStateTracker::hashContent(whole))},
         };

@@ -5827,6 +5827,8 @@ const messages: Messages = {
     'docPane.conflict.message': 'Este arquivo mudou no disco enquanto você editava.',
     'docPane.conflict.keepMine': 'Manter a minha',
     'docPane.conflict.useTheirs': 'Usar a nova versão',
+    'docPane.pending': 'Rascunho não salvo',
+    'docPane.pendingName': '{name} precisa de aprovação',
     'docPane.status.writing': 'O GAIA está escrevendo',
     'docPane.status.appending': 'Adicionando ao final do arquivo',
     'docPane.status.stopped': 'Não terminado',

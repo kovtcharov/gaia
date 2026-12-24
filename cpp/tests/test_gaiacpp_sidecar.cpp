@@ -957,21 +957,25 @@ TEST_F(GaiacppSidecar, StreamedReasoningReachesATurnThatAsksForIt) {
 }
 
 // The Agent UI's document pane fills from these while the model is still writing the call.
-TEST_F(GaiacppSidecar, AFileBeingWrittenStreamsAsADraftNamingItsFile) {
-    const fs::path target = work_ / "plan.md";
+static void streamPlan(bench::MockLlmServer& model, const fs::path& target) {
     std::string head = json{{"path", target.string()}}.dump();
     head.pop_back();
     const auto chunk = [](const json& delta) {
         return "data: " + json{{"choices", json::array({{{"index", 0}, {"delta", delta}}})}}.dump() + "\n\n";
     };
-    mock().enableSseStreaming(true);
-    mock().pushSseStream(
+    model.enableSseStreaming(true);
+    model.pushSseStream(
         chunk({{"tool_calls", json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
                                             {"function", {{"name", "file_write"}, {"arguments", head}}}}})}}) +
         chunk({{"tool_calls", json::array({{{"index", 0}, {"function", {{"arguments", R"(,"content":"# Plan\n\nFir)"}}}}})}}) +
         chunk({{"tool_calls", json::array({{{"index", 0}, {"function", {{"arguments", R"(st stop.\n"})"}}}}})}}) +
         "data: [DONE]\n\n");
-    mock().pushSseStream(chunk({{"content", "Saved the plan."}}) + "data: [DONE]\n\n");
+    model.pushSseStream(chunk({{"content", "Saved the plan."}}) + "data: [DONE]\n\n");
+}
+
+TEST_F(GaiacppSidecar, AFileBeingWrittenStreamsAsADraftNamingItsFile) {
+    const fs::path target = work_ / "plan.md";
+    streamPlan(mock(), target);
     // Gemma is a native tool caller, so its call arrives as tool_calls deltas.
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")}}));
 
@@ -3416,6 +3420,40 @@ void makeFolderLink(const fs::path& target, const fs::path& link) {
 #endif
 }
 
+TEST_F(GaiacppSidecar, DraftAndApprovalFollowTheSameParentAfterADirectoryLink) {
+    const auto records = work_ / "records";
+    fs::create_directories(records / "subdir");
+    ASSERT_NO_FATAL_FAILURE(makeFolderLink(records / "subdir", work_ / "link"));
+    streamPlan(mock(), fs::path("link") / ".." / "plan.md");
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")}}));
+    Turn t(port_, queryBody("link-draft", "write the plan",
+                            {{"session_id", "link-chat"}, {"working_directory", work_.string()},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    const auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << t.describe();
+    const int draftAt = indexOf(t.events(), "draft");
+    ASSERT_GE(draftAt, 0) << t.describe();
+    const auto draft = t.events()[static_cast<size_t>(draftAt)];
+    const auto shown = card->at("args").at("path").get<std::string>();
+    EXPECT_EQ(draft.value("target", ""), shown);
+    EXPECT_FALSE(fs::exists(records / "plan.md") || fs::exists(work_ / "plan.md"));
+    const auto decision = decideFor("link-draft", "allow", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    // Windows walks up from the link's parent. POSIX walks up from its target.
+    const auto posix = records / "plan.md", windows = work_ / "plan.md";
+    ASSERT_NE(fs::exists(posix), fs::exists(windows)) << t.describe();
+    const auto actual = fs::exists(posix) ? posix : windows;
+    EXPECT_EQ(shown, actual.string());
+    EXPECT_EQ(readFile(actual), "# Plan\n\nFirst stop.\n");
+    const auto events = t.events();
+    const int receipt = indexOf(events, "tool_result");
+    ASSERT_GE(receipt, 0) << t.describe();
+    EXPECT_EQ(events[static_cast<size_t>(receipt)]["data"].value("path", ""), shown);
+    if (actual == posix) EXPECT_FALSE(card->contains("always_scope"));
+    fs::remove(work_ / "link");
+}
+
 class FewerCards : public GaiacppSidecar {
 protected:
     void SetUp() override {
@@ -3456,6 +3494,62 @@ protected:
     fs::path outside_, tabs_;
     json allowed_;
 };
+
+TEST_F(FewerCards, RelativeWriteApprovalIdentifiesTheDraftInThisChatFolder) {
+    const auto records = work_ / "records";
+    const auto other = work_ / "archive";
+    fs::create_directories(records);
+    fs::create_directories(other);
+    std::ofstream(other / "plan.md") << "Keep me";
+    oneByOne({{"file_write", writeArgs("plan.md", "One draft")}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json options = {{"surface", "agent_ui"}, {"session_id", "relative-write"},
+                          {"working_directory", records.string()}, {"allowed_paths", allowed_}};
+    Turn t(port_, queryBody("relative-card", "Save a plan in plan.md", options));
+    const auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << t.describe();
+    EXPECT_EQ(card->at("action"), "file_write");
+    EXPECT_EQ(card->at("args").at("path"), (records / "plan.md").string());
+    EXPECT_EQ(card->at("args").at("content"), "One draft");
+    EXPECT_FALSE(fs::exists(records / "plan.md"));
+    const auto decision = decideFor("relative-card", "allow", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(readFile(records / "plan.md"), "One draft");
+    EXPECT_EQ(readFile(other / "plan.md"), "Keep me");
+}
+
+TEST_F(FewerCards, ResolvingAHiddenFolderDoesNotInventAStandingGrant) {
+    const auto folder = work_ / "records";
+    const auto alias = work_ / ".link";
+    fs::create_directories(folder);
+    ASSERT_NO_FATAL_FAILURE(makeFolderLink(folder, alias));
+    oneByOne({{"file_write", writeArgs(alias / "plan.md", "Draft")}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto cards = run("hidden-alias", kDeny);
+    ASSERT_EQ(cards.size(), 1u) << cardList(cards);
+    EXPECT_EQ(cards[0]["args"]["path"], (folder / "plan.md").string());
+    EXPECT_FALSE(cards[0].contains("always_scope")) << cardList(cards);
+    EXPECT_FALSE(fs::exists(folder / "plan.md"));
+    fs::remove(alias);
+}
+
+#ifndef _WIN32
+TEST_F(FewerCards, CrossFolderFileLinkNeverOffersTheDestinationFolderAsAGrant) {
+    const auto folder = work_ / "records";
+    const auto alias = work_ / "plan.md";
+    fs::create_directories(folder);
+    std::ofstream(folder / "plan.md") << "Unchanged";
+    fs::create_symlink(folder / "plan.md", alias);
+    oneByOne({{"file_write", writeArgs(alias, "Proposed")}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto cards = run("file-alias", kDeny);
+    ASSERT_EQ(cards.size(), 1u) << cardList(cards);
+    EXPECT_EQ(cards[0]["args"]["path"], (folder / "plan.md").string());
+    EXPECT_FALSE(cards[0].contains("always_scope")) << cardList(cards);
+    EXPECT_EQ(readFile(folder / "plan.md"), "Unchanged");
+}
+#endif
 
 TEST_F(FewerCards, EightNewFilesOneByOneAreOneCardOnceTheirFolderIsAllowed) {
     oneByOne(writes(tabs_, 8));

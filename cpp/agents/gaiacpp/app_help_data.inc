@@ -1901,9 +1901,11 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The document pane \342\200\272 Writing, editing and reopening a document",
-     "- **It fills in as GAIA writes.** On a local model the text appears while the\n"
-         "  model is still writing it, with either agent. Otherwise the pane opens as\n"
-         "  soon as the file is saved.\n"
+     "- **It fills in as GAIA writes.** When your model streams a preview, you can\n"
+         "  read along. Otherwise the pane opens when the file is saved.\n"
+         "- **Unsaved draft** means GAIA is waiting for permission to save that file.\n"
+         "  Check the destination in the chat. Choose **Allow once** to save this change\n"
+         "  or **Deny** to leave the file as it was.\n"
          "- **A page under the answer reopens it.** Each document an answer wrote gets a\n"
          "  small page with its first lines. The document button in the chat's title bar\n"
          "  and **Open here** under **Outputs** in the session panel do the same.\n"
