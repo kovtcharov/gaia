@@ -185,12 +185,13 @@ private:
         bool strictField = false;  // A field from the host's identity-aware snapshot.
         int filterOrder = 0;  // Search first, then stable dropdowns in document order.
         std::vector<std::string> filterChoices = {};  // Enabled labels from bounded selects.
+        std::string filterValue = {};  // Visible label in the same snapshot.
     };
 
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
     std::string requireSessionId() const;
     std::vector<std::string> filterRefsLocked() const;
-    enum class Observation { Read, Activate, Edit };
+    enum class Observation { Read, Activate, Edit, FilterEdit };
     json takeSnapshot(const std::string& cursorLabel = "", Observation cause = Observation::Read);
     std::string formatSnapshot(const json& merged) const;
     std::optional<RefMeta> lookupRefMetaLocked(const std::string& ref) const;

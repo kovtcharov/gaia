@@ -1268,6 +1268,7 @@ json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
 }
 
 json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observation cause) {
+    const bool editing = cause == Observation::Edit || cause == Observation::FilterEdit;
     const std::string sid = sessionId_;
     int gen = 0;
     std::vector<std::string> origins;
@@ -1284,7 +1285,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
         {"tabId", nullptr},
         {"script", kSnapshotJs},
         {"args", {{"attr", kRefAttr}, {"gen", gen}, {"maxElements", 120}, {"maxNameChars", 120}, {"maxTextChars", 4000},
-                  {"formObservation", cause == Observation::Edit ? "edit" : "read"}}},
+                  {"formObservation", editing ? "edit" : "read"}}},
         {"frames", "all"},
         {"allowedOrigins", originsJson},
     };
@@ -1337,6 +1338,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                     el.value("strictField", false),
                     el.value("disabled", false) ? 0 : el.value("filterOrder", 0),
                     el.value("filterChoices", std::vector<std::string>{}),
+                    el.value("filterOrder", 0) > 1 ? el.value("value", "") : "",
                 };
             }
             filteredElements.push_back(el);
@@ -1390,7 +1392,8 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
         refMeta_ = std::move(nextMeta);
         filterObservation_.reset();
         if (gen == generation_ && !url.empty() && !closedDialog && !modal && !merged.value("truncated", false) &&
-            cause != Observation::Activate && !res.value("userInteracted", false)) {
+            (cause == Observation::Read || (cause == Observation::FilterEdit && lastSnapshotUrl_ == url)) &&
+            !res.value("userInteracted", false)) {
             filterObservation_ = cause;
         }
         if (!url.empty() && url != lastSnapshotUrl_) {
@@ -1424,13 +1427,14 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                            "organization or category is listed. 'Leave open' means keep this view untouched. "
                            "Pinning, saving or closing is a separate action. Do it only if explicitly "
                            "requested. Once the requested work is complete, answer without another click.";
-    } else if (cause == Observation::Edit && !closedDialog && dropdown) {
+    } else if (editing && !closedDialog && dropdown) {
         const bool blankSearch = std::any_of(fields.begin(), fields.end(), [](const json& el) {
             return el.value("emptySearch", false);
         });
         std::string hint = "The fields were edited. Check every criterion against the visible values, including the "
                            "opening topic. The count may not refresh until you apply. Keep any category the user asks "
-                           "to count. Do not reset or repeat matching values. ";
+                           "to count. Do not reset or repeat matching values. For remaining fields use "
+                           "browser_type. A filter map is valid only where shown. ";
         if (blankSearch)
             hint += "For a missing keyword or ID use browser_type in the matching empty search field. "
                     "If every criterion is selected, leave it blank. ";
@@ -1817,7 +1821,8 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
 
     try {
         performFill(ref, frameId, origins);
-        return takeSnapshot("Observing page...", activates ? Observation::Activate : Observation::Edit);
+        const auto edit = targetMeta && targetMeta->filterOrder > 0 ? Observation::FilterEdit : Observation::Edit;
+        return takeSnapshot("Observing page...", activates ? Observation::Activate : edit);
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
 
@@ -2259,14 +2264,19 @@ std::vector<std::string> BrowserPaneSession::filterRefsLocked() const {
 std::string BrowserPaneSession::filterHint(const std::string& user, const std::string& url) const {
     std::vector<std::string> refs;
     std::vector<std::vector<std::string>> choices;
+    std::vector<std::string> selected;
     bool review = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
         if (!filterObservation_ || url.empty() || url != lastSnapshotUrl_) return {};
         refs = filterRefsLocked();
         if (refs.empty()) return {};
-        review = *filterObservation_ == Observation::Edit;
-        for (const auto& ref : refs) choices.push_back(refMeta_.at(ref).filterChoices);
+        review = *filterObservation_ == Observation::FilterEdit;
+        for (const auto& ref : refs) {
+            const auto& meta = refMeta_.at(ref);
+            choices.push_back(meta.filterChoices);
+            if (review) selected.push_back(detail::lowerAscii(meta.filterValue));
+        }
     }
     json guide = json::object();
     guide[refs.front()] = "specific topic or ID only, empty for the whole record type";
@@ -2303,13 +2313,20 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
     // Never assign one mention to multiple fields (e.g. origin and destination)
     // or choose between competing values. Leave those words for the model.
     std::string remaining = user;
+    json matches = json::object();
     for (const auto& hit : mentions) {
         if (std::any_of(mentions.begin(), mentions.end(), [&](const auto& other) {
                 return &other != &hit && (hit.field == other.field ||
                     (hit.begin < other.end && other.begin < hit.end));
             })) continue;
         const auto len = hit.end - hit.begin;
-        if (hit.exact) guide[refs[hit.field]] = "match " + user.substr(hit.begin, len);
+        if (hit.exact) {
+            guide[refs[hit.field]] = "match " + user.substr(hit.begin, len);
+            // A valid option may not be selected. Quote only the user's
+            // original words when the latest visible value agrees too.
+            if (review && selected[hit.field] == request.substr(hit.begin, len))
+                matches[refs[hit.field]] = user.substr(hit.begin, len);
+        }
         remaining.replace(hit.begin, len, len, ' ');
     }
     // Draw attention to an explicit research topic without treating an
@@ -2331,7 +2348,13 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
                  " if it narrows the request beyond the selected options. ";
         guide[refs.front()] = "search topic";
     }
-    if (review) return {};
+    if (review) {
+        if (matches.empty()) return {};
+        return "Current choices matching words in the request: " + matches.dump() +
+               ". Keep these if they match the user's intent. All within a category still needs that category. "
+               "Check the search text, including any opening topic. For missing criteria use browser_type. "
+               "Click Apply once only if requested and needed. The count may not refresh until then.";
+    }
     std::string hint = prefix + "Filter map: " + guide.dump() +
         ". For filters on an approved site, use ONE browser_batch with fields. Include every ref. "
         "Map each user criterion, including the subject. Verify edits before applying. Edit dependent fields individually.";
@@ -2954,7 +2977,8 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
             }
             throw std::invalid_argument("No edits made. Include every current filter ref. Use exact option "
                                         "labels and the requested search text. Use an empty string only "
-                                        "for an unrequested field. Inspect again if the form changed.");
+                                        "for an unrequested field. After an edit use browser_type for remaining "
+                                        "fields. Inspect again if the form changed.");
         };
         info.policy = ToolPolicy::ALLOW;
         info.callback = [session, isOriginApproved](const json& args) -> json {

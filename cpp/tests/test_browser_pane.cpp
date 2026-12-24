@@ -453,7 +453,8 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                              {{"ref", "g1e11"}, {"role", "textbox"}, {"name", "Notes"}, {"empty", true}},
                              {{"ref", b.at("args").value("formObservation", "") == "edit" ? "g2e10" : "g1e10"},
                               {"role", "select"}, {"name", "Region"}, {"strictField", true},
-                              {"filterOrder", filters ? 2 : 0}, {"filterChoices", gaia::json::array({"North", "East", "Redirect"})}},
+                              {"filterOrder", filters ? 2 : 0}, {"value", filters ? "North" : ""},
+                              {"filterChoices", gaia::json::array({"North", "East", "Redirect"})}},
                          })},
                          {"truncated", false},
                          {"statusText", "0 results"},
@@ -579,6 +580,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_NE(filled.value("snapshot", "").find("textbox \"Notes\" (empty)"), std::string::npos);
     EXPECT_EQ(filled.value("next_step", "").find("empty search field"), std::string::npos);
     EXPECT_NE(filled.value("next_step", "").find("Check every criterion"), std::string::npos);
+    EXPECT_NE(filled.value("next_step", "").find("For remaining fields use browser_type"), std::string::npos);
     populated = false;
 
     refreshed = true;
@@ -676,7 +678,18 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_FALSE(session->filterSteps(form));
     EXPECT_NE(session->filterHint("I'm reviewing parcels. Select North.", "https://example.com/feed")
                   .find("search field is empty"), std::string::npos);
-    EXPECT_EQ(reg.executeTool("browser_batch", {{"fields", form}}).value("status", ""), "error");
+    // Quoted matches must be live, literal, unambiguous and on the same page.
+    const auto reviewUrl = "https://example.com/feed";
+    const auto checked = session->filterHint("Show all orders in NORTH", reviewUrl);
+    EXPECT_NE(checked.find(R"("g2e10":"NORTH")"), std::string::npos);
+    EXPECT_EQ(checked.find("Redirect"), std::string::npos);
+    EXPECT_TRUE(session->filterHint("Show orders in East", reviewUrl).empty());
+    EXPECT_TRUE(session->filterHint("Show orders except North", reviewUrl).empty());
+    EXPECT_TRUE(session->filterHint("Show North or East", reviewUrl).empty());
+    EXPECT_TRUE(session->filterHint("Show orders in North", "https://example.com/other").empty());
+    const auto oldMap = reg.executeTool("browser_batch", {{"fields", form}});
+    EXPECT_EQ(oldMap.value("status", ""), "error");
+    EXPECT_NE(oldMap.dump().find("use browser_type"), std::string::npos);
     EXPECT_EQ(fillCount(), countBefore + 1);
     filters = false;
     ASSERT_EQ(reg.executeTool("browser_snapshot", {}).value("status", ""), "ok");
