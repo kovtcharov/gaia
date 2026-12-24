@@ -2485,7 +2485,13 @@ class _Uia:
         )
 
     def walk(
-        self, hwnd: int, *, listing: bool, document=False, include_groups=False
+        self,
+        hwnd: int,
+        *,
+        listing: bool,
+        document=False,
+        include_groups=False,
+        control_type=None,
     ) -> List[Tuple[Identity, Dict, Any]]:
         self.cancel.check()
         root = (
@@ -2508,11 +2514,15 @@ class _Uia:
                         prop, self.U.UIA_GroupControlTypeId
                     ),
                 )
+        if control_type is not None:
+            condition = self._of_type(condition, control_type)
         found = root.FindAllBuildCache(
             self.U.TreeScope_Descendants,
             condition,
             self.req,
         )
+        if control_type is not None and found.Length > MAX_WALK_CONTROLS:
+            raise Refused("Too many matching controls to identify a unique target.")
         out = []
         for i in range(min(found.Length, MAX_WALK_CONTROLS)):
             if i % 50 == 0:
@@ -2522,13 +2532,25 @@ class _Uia:
             out.append((ident, state, el))
         return out
 
-    def fingerprint(self, hwnd: int, *, visible_text=None) -> List[FpRow]:
+    def _of_type(self, condition, control_type):
+        """Filter at the provider before copying cached properties across COM."""
+        return self.auto.CreateAndCondition(
+            condition,
+            self.auto.CreatePropertyCondition(
+                self.U.UIA_ControlTypePropertyId, control_type
+            ),
+        )
+
+    def fingerprint(
+        self, hwnd: int, *, visible_text=None, text_only=False
+    ) -> List[FpRow]:
         U = self.U
         self.cancel.check()
         root = self.auto.ElementFromHandle(hwnd)
-        found = root.FindAllBuildCache(
-            U.TreeScope_Descendants, self.auto.ControlViewCondition, self.fp_req
-        )
+        condition = self.auto.ControlViewCondition
+        if text_only:
+            condition = self._of_type(condition, TEXT)
+        found = root.FindAllBuildCache(U.TreeScope_Descendants, condition, self.fp_req)
         out = []
         for i in range(found.Length):
             c = found.GetElement(i).GetCachedPropertyValue
@@ -3429,7 +3451,7 @@ class ControlProvider(Provider):
     def _menu_peer(ui, hwnd, query):
         matches = [
             (item, state, el)
-            for item, state, el in ui.walk(hwnd, listing=True)
+            for item, state, el in ui.walk(hwnd, listing=True, control_type=MENUITEM)
             if item.control_type == MENUITEM
             and item.name.casefold() == query.casefold()
             and state.get("offscreen") is False
@@ -6078,6 +6100,16 @@ class ControlProvider(Provider):
             self._pointer.pulse(marker)
         return ""
 
+    def _click_fingerprint(self, ui, hwnd, *, visible_text=None):
+        # A planned Calculator step requires the expression or display text.
+        # Its button focus alone cannot prove a digit landed. Keep the same
+        # full observation for ordinary clicks, replay and other applications.
+        if self._button_step is not None and self._button_step.app == "calculatorapp":
+            return ui.fingerprint(hwnd, visible_text=visible_text, text_only=True)
+        if visible_text is None:
+            return ui.fingerprint(hwnd)
+        return ui.fingerprint(hwnd, visible_text=visible_text)
+
     def _probe(
         self, ui: _Uia, hwnd: int, gen: int, n: int, ident: Identity, action: str
     ):
@@ -6089,7 +6121,9 @@ class ControlProvider(Provider):
         if action in ("press", "select", "click"):
             # Collect display labels in the same UIA snapshot as the action receipt.
             out["visible_text"] = set()
-            out["fingerprint"] = ui.fingerprint(hwnd, visible_text=out["visible_text"])
+            out["fingerprint"] = self._click_fingerprint(
+                ui, hwnd, visible_text=out["visible_text"]
+            )
         try:
             out["state"] = self._locate(ui, hwnd, gen, n, ident)[2]
         except NotFound:
@@ -7936,7 +7970,9 @@ class ControlProvider(Provider):
             # The overlay animates on its own thread without moving the
             # OS cursor. Sample the window while that animation runs.
             samples = _click_samples(
-                lambda: self._com(lambda ui: ui.fingerprint(hwnd)), previous, scope
+                lambda: self._com(lambda ui: self._click_fingerprint(ui, hwnd)),
+                previous,
+                scope,
             )
             before.update(
                 state=state, windows=self._pid_windows(hwnd), baseline=samples

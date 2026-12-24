@@ -9568,6 +9568,7 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenAppNavigationBindsOnlySingleTab) {
             {"Can you use a screenshot of Clock to click Stopwatch and check if Reset is visible?", "Stopwatch"},
             {"Use the Windows Clock screenshot to click the Timer label and verify that Add timer is visible.", "Timer"},
             {"Please use a screenshot of the Clock app to click on Alarm.", "Alarm"},
+            {"Use a screenshot of Clock to click Stopwatch.", "Stopwatch"},
             {"Use a screenshot of Clock to click Timer and start it.", ""},
             {"Use a saved screenshot of Clock to click Stopwatch and check if Reset is visible.", ""},
             {"Use a screenshot of Clock to click Stopwatch and check if Reset is visible then click Reset.", ""},
@@ -12478,7 +12479,10 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsOnVerifiedPhysicalMenuClick) {
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
         {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:notepad","results":[{"address":"View [abcdef123456]","properties":{"source":"window image"},"actions":["click"]}],"action":"click","confirmed":true,"menu_click":true,"now":"expanded"})"}
     }));
-    const json opts = {{"surface", "agent_ui"}, {"session_id", "menu-click"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    const json prior = json::array({{{"role", "user"}, {"content", "Look in the old window."}},
+                                    {{"role", "assistant"}, {"content", "Expired menu reference deadbeef0001."}}});
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "menu-click"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                       {"turns_complete", true}, {"turns", json::array({prior})}};
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Notepad"}}));
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:notepad"},
                                                   {"control", "View [abcdef123456]"}}));
@@ -12493,6 +12497,13 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsOnVerifiedPhysicalMenuClick) {
     EXPECT_EQ(result->value("answer", ""), "The menu is open.") << run.describe();
     const auto requests = modelRequests();
     ASSERT_EQ(requests.size(), 2u);
+    for (const auto& request : requests) {
+        const auto& messages = request.at("messages");
+        EXPECT_EQ(messages.at(0).at("role"), "system");
+        EXPECT_EQ(messages.dump().find("deadbeef0001"), std::string::npos);
+        EXPECT_NE(messages.dump().find("GAIA-Review.txt"), std::string::npos);
+    }
+    EXPECT_NE(requests[1].at("messages").dump().find("abcdef123456"), std::string::npos);
     const auto& props = requests[1].at("tools")[0].at("function").at("parameters").at("properties");
     EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls", "click"}));
     EXPECT_TRUE(props.contains("control"));
@@ -12514,6 +12525,79 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsOnVerifiedPhysicalMenuClick) {
     ASSERT_TRUE(done) << next.describe();
     EXPECT_EQ(done->value("answer", ""), "The menu is open.") << next.describe();
     EXPECT_EQ(modelRequests().size(), 4u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuStopsWhenTheRequestedStateIsAlreadyVisible) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:editor","results":[{"name":"View","address":"View [abcdef123456]","properties":{"source":"window image","expanded":false},"actions":["click"]}]})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "menu-closed"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Orders.xlsx"}, {"query", "View"}}));
+    mock().pushResponse(answerReply("Unexpected second decision."));
+    Turn run(port_, queryBody("menu-closed", "Close the View menu in the Orders.xlsx window.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("menu-closed", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "The menu is already closed.") << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuRejectsAToggleWithUnknownState) {
+    // The click proposal copies the correct reference. The read did not
+    // establish a state, so even that proposal cannot justify a toggle.
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:editor","results":[{"name":"View","address":"View [abcdef123456]","properties":{"source":"window image"},"actions":["click"]}],"action":"click","confirmed":true,"menu_click":true,"now":"collapsed"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "menu-unknown"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Orders.xlsx"}, {"query", "View"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:editor"},
+                                                  {"control", "View [abcdef123456]"}}));
+    mock().pushResponse(answerReply("The menu state could not be verified."));
+    Turn run(port_, queryBody("menu-unknown", "Close the View menu in the Orders.xlsx window.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("menu-unknown", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_NE(result->value("answer", ""), "The menu is closed.") << run.describe();
+    const auto requests = modelRequests();
+    ASSERT_GE(requests.size(), 2u);
+    const auto messages = requests.at(1).at("messages").dump();
+    EXPECT_EQ(messages.find("available_action"), std::string::npos);
+    EXPECT_NE(messages.find("Do not click."), std::string::npos);
+    EXPECT_NE(run.describe().find("Read the named menu again"), std::string::npos) << run.describe();
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuClosesByClickingTheFreshLabelExactlyOnce) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:editor","results":[{"name":"Tools","address":"Tools [abcdef123456]","properties":{"source":"window image","expanded":true},"actions":["click"]}],"action":"click","confirmed":true,"menu_click":true,"now":"collapsed"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "menu-close"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Audit East.xlsx"}, {"query", "Tools"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:editor"},
+                                                  {"control", "Tools [abcdef123456]"}}));
+    mock().pushResponse(answerReply("Unexpected third decision."));
+    Turn run(port_, queryBody("menu-close", "Close the Tools menu in the Audit East.xlsx window.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("menu-close", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "The menu is closed.") << run.describe();
+    const auto trace = modelRequests();
+    ASSERT_EQ(trace.size(), 2u);
+    EXPECT_NE(trace.back().at("messages").dump().find("Tools [abcdef123456]"), std::string::npos);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupReadsMenusBeforeOfferingActions) {
@@ -12823,6 +12907,31 @@ TEST_F(GaiacppSidecar, DesktopLookupTabSequenceResumeRechecksOnlyInterruptedTab)
     const auto tools = modelRequests().back().at("tools");
     ASSERT_EQ(tools.size(), 1u);
     EXPECT_EQ(tools[0]["function"]["parameters"]["properties"]["operation"]["enum"], json::array({"navigate"}));
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupChecksAnOpenStopwatchWithOneDecisionAndNoRelaunch) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:time","navigation_open":false,"section":"Stopwatch","stopwatch_running":true})"}
+    }));
+    const json prior = json::array({{{"role", "user"}, {"content", "Open Windows Clock."}},
+                                    {{"role", "assistant"}, {"content", "Old stopwatch state was idle."}}});
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "clock-status"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                       {"turns_complete", true}, {"turns", json::array({prior})}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Clock"}, {"query", "Stopwatch"}}));
+    mock().pushResponse(answerReply("Unexpected second call."));
+    Turn run(port_, queryBody("clock-status", "Switch to the stopwatch in Clock. Is it running? Leave it as it is.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("clock-status", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "The stopwatch is running.") << run.describe();
+    auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    EXPECT_EQ(requests.front().at("messages").dump().find("Old stopwatch"), std::string::npos);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupResumeChecksInterruptedStopwatchWithoutReplayingClick) {

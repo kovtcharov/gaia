@@ -76,9 +76,10 @@ std::string calculatorExpression(const std::string& request) {
     static const std::regex envelope(
         R"(^(?:please )?(?:(?:open|launch|start|use|in) (?:the )?(?:windows )?calculator(?: app)?)"
         R"((?:'s)?[,.]? +(?:and |then |to |(?:on-screen )?buttons to )?)?)"
-        R"((?:click clear[,.]? +(?:then )?)?(?:use (?:the |its )?(?:on-screen )?buttons to )?)"
+        R"((?:click clear[,.]? +(?:then )?)?(?:use (?:the |its )?(?:on-screen )?buttons )"
+        R"((?:(?:in|on) (?:the )?(?:windows )?calculator(?: app)? )?to )?)"
         R"(([^.!?]+?)(?: (?:in|using|with) (?:the |its )?(?:windows )?(?:calculator(?: app)?(?: buttons)?|buttons))?)"
-        R"([.!?]?(?: (?:leave|keep) the result visible[.!]?)?$)");
+        R"((?:[,.!?]? +(?:and +)?(?:leave|keep) the (?:result|answer) (?:visible|on (?:the )?(?:screen|display)))?[.!?]?$)");
     std::smatch m;
     if (!std::regex_match(text, m, envelope)) return {};
     const auto task = m.str(1);
@@ -2978,17 +2979,37 @@ json clickWindowLabel(const std::string& app, const std::string& label,
     return result;
 }
 
-std::string openClockSection(const std::string& request) {
-    if (request.size() > 180) return {};
+std::string clockClickText(const std::string& request) {
+    auto text = detail::lowerAscii(detail::trim(request));
+    if (text.find("screenshot") == std::string::npos) return text;
+    static const std::regex prefix(
+        R"(^(?:please |can you |could you )?use (?:a |the )?(?:screenshot of (?:the )?(?:windows )?clock(?: app| window)?|(?:windows )?clock(?: app| window)? screenshot) to click (?:on )?)");
+    return std::regex_replace(text, prefix, "in clock, click ", std::regex_constants::format_first_only);
+}
+
+ClockRequest clockRequest(const std::string& request) {
+    if (request.size() > 180 || detail::lowerAscii(request).find("clock") == std::string::npos) return {};
     static const std::regex apostrophe(R"(\xE2\x80\x99)");
-    const auto text = std::regex_replace(detail::lowerAscii(detail::trim(request)), apostrophe, "'");
-    static const std::regex open(
-        R"(^(?:please |can you |could you )?open (?:the )?(?:windows )?clock(?: app)?(?: and |, )(?:show me|go to|switch to|select|open) (?:the )?(world clock|timer|alarm|stopwatch)(?: tab| section)?([.?!]?|[.,]? (?:and )?(?:tell me|check|see) (?:if|whether) (?:it's|it is|the stopwatch is) running[.?]?(?: (?:don't|do not) start or reset it[.]?)?)$)");
+    auto text = std::regex_replace(clockClickText(request), apostrophe, "'");
+    // An explicit question about the running state can be answered from
+    // the final selection read. Never consume a second action or a question
+    // about a different section. Navigation does not imply launching an app.
+    static const std::regex question(
+        R"([.,]? (?:and )?(?:(?:tell me|check|see) (?:if|whether) (?:it's|it is|the stopwatch is)|is (?:it|the stopwatch)) running[.?]?)"
+        R"((?: (?:(?:don't|do not) start or reset it|leave it as it is|leave it alone|don't change anything)[.!]?)?$)");
     std::smatch match;
-    if (!std::regex_match(text, match, open) || (match[2].length() > 1 && match[1] != "stopwatch")) return {};
-    auto section = match[1].str();
+    const bool asksRunning = std::regex_search(text, match, question);
+    if (asksRunning) text.resize(static_cast<size_t>(match.position()));
+    static const std::regex open(
+        R"(^(?:please |can you |could you )?open (?:the )?(?:windows )?clock(?: app)?(?: and |, )(?:show me|go to|switch to|select|open) (?:the )?(world clock|timer|alarm|stopwatch)(?: tab| section)?[.?!]?$)");
+    static const std::regex action(
+        R"(^(?:please |can you |could you )?(in (?:the )?(?:windows )?clock(?: app)?,? )?(?:click(?: on)?|select|go to|switch to|open|show me) (?:the )?(navigation menu|world clock|timer|alarm|stopwatch)(?: tab| section)?( in (?:the )?(?:windows )?clock(?: app)?)?(?: (?:with|using) (?:the |your )?mouse)?[.?!]?$)");
+    const bool openFirst = std::regex_match(text, match, open);
+    if (!openFirst && (!std::regex_match(text, match, action) || match[1].matched == match[3].matched)) return {};
+    auto section = match[openFirst ? 1 : 2].str();
+    if (asksRunning && section != "stopwatch") return {};
     section[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(section[0])));
-    return section;
+    return {section, openFirst, section == "Stopwatch" && (openFirst || asksRunning)};
 }
 
 json navigateClock(const std::string& section, const std::function<json(const json&)>& dispatch,
