@@ -193,6 +193,26 @@ it('prepares recognition once after speech without waiting for it to finish', as
     expect(onCommand).toHaveBeenCalledExactlyOnceWith('Open Calculator.');
 });
 
+it('explains a long local transcription and drops a late command after cancellation', async () => {
+    const { begin, tick, onCommand, onText } = voiceSetup();
+    let finish!: (text: string) => void;
+    vi.mocked(dictate).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await begin();
+    await tick(400, 0.1);
+    await tick(1700);
+    expect(screen.getByRole('status')).toHaveTextContent('Transcribing locally');
+    await tick(4200);
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for local speech');
+    expect(dictate).toHaveBeenCalledTimes(1);
+    const signal = vi.mocked(dictate).mock.calls[0][1];
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel dictation' }));
+    expect(signal.aborted).toBe(true);
+    await act(async () => { finish('Open Calculator.'); });
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(onText).not.toHaveBeenCalled();
+});
+
 it('allows an early send only after hearing speech and sends only once', async () => {
     const { begin, tick, onCommand } = voiceSetup();
     await begin();

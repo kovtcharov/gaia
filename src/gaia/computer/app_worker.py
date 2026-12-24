@@ -8,11 +8,13 @@ import re
 import secrets
 import sys
 import time
+from contextlib import nullcontext
 from datetime import date, timedelta
 
 from gaia.computer.errors import (
     Cancelled,
     ComputerError,
+    DocumentRecovery,
     NotConfirmed,
     NotFound,
     Refused,
@@ -618,6 +620,16 @@ class AppSession:
             result = self._dispatch(
                 request, approval, grid_click=grid_click, fresh_window=fresh_window
             )
+        except DocumentRecovery:
+            # Never copy titles or potentially private filenames into a model turn.
+            self.listed.clear()
+            return {
+                "status": "error",
+                "confirmed": False,
+                "unconfirmed_change": True,
+                "needs_attention": "document_recovery",
+                "error": "The app is waiting for Document Recovery.",
+            }
         except NotConfirmed:
             # The operation was delivered. A fresh lookup must not make it
             # retryable in the same turn or expose typed values in the error.
@@ -1213,15 +1225,15 @@ class AppSession:
             address = "app:managedchrome"
         document = None
         if op == "controls" and address == "Document window":
+            title, _, read = query[7:].partition("|")
             if (
                 sys.platform != "win32"
                 or simulated()
                 or not query.startswith("window ")
-                or " | visual menu " not in query
+                or not re.fullmatch(r"visual (?:menu|question) [^|\r\n]+", read.strip())
             ):
-                raise Refused("Choose a visible document menu on Windows.")
-            title = query[7:].partition("|")[0].strip()
-            document = self.pc._enter("control")[0].document_window(title)
+                raise Refused("Choose a visible document window on Windows.")
+            document = self.pc._enter("control")[0].document_window(title.strip())
             address = "app:" + document.app
             if self.pc.app_for(address) != document.app:
                 raise Refused("The document owner could not be verified.")
@@ -1591,6 +1603,11 @@ class AppSession:
                     and sys.platform == "win32"
                 ):
                     provider = self.pc._providers_for("control")[0]
+                    if request.get("_checkpoint") is True:
+                        return {
+                            "app": address,
+                            "resume_state": provider.calculator_checkpoint(),
+                        }
                     return {
                         "app": address,
                         "results": [],
@@ -1598,6 +1615,23 @@ class AppSession:
                         **provider.calculator_state(),
                         "note": "Live Calculator read. On resume continue from the displayed digits. Do not clear or repeat them. Stop if they differ from the confirmed steps.",
                     }
+                # Native multi-button plans can inspect one scoped control tree.
+                # The same grant, visibility filter and per-click checks still apply.
+                exact = request.get("_exact_names")
+                if exact is not None and (
+                    query
+                    or offset
+                    or not isinstance(exact, list)
+                    or not 1 <= len(exact) <= 25
+                    or not all(
+                        isinstance(name, str) and 0 < len(name) <= 80 for name in exact
+                    )
+                ):
+                    raise Refused("Use one list of exact control names in this app.")
+                if exact and not simulated() and sys.platform == "win32":
+                    self.pc._providers_for("control")[0].begin_button_sequence(
+                        self.turn, owner
+                    )
                 term = query if simulated() else f"{owner} {query}"
                 managed = owner == "managedchrome"
                 # Retry only reads while a newly opened document is populating.
@@ -1697,7 +1731,8 @@ class AppSession:
                                 "control",
                                 term,
                                 offset=offset,
-                                limit=25 if managed else 10,
+                                limit=25 if managed or exact else 10,
+                                **({"exact_names": exact} if exact else {}),
                                 # Word-by-word retries drop the app prefix and
                                 # may search an unrelated foreground window.
                                 closest_matches=False,
@@ -2051,7 +2086,7 @@ class AppSession:
                     observation = props.get("value")
                     if (
                         props.get("source")
-                        not in ("local vision", "Windows UI Automation")
+                        not in ("local vision", "Windows UI Automation", "Windows OCR")
                         or props.get("app") != owner
                         or not isinstance(observation, str)
                         or not observation
@@ -2386,14 +2421,22 @@ class AppSession:
                 provider.require_submenu = request.get("_menu_category") is True
                 provider.menu_selection = request.get("_menu_selection") is True
             try:
-                result = self.pc.act(
-                    raw,
-                    op,
-                    args,
-                    expected_toggle=(
-                        previous[4] if op == "toggle" or toggle_click else None
-                    ),
-                )
+                step = nullcontext()
+                if request.get("_planned_button") is True and not simulated():
+                    if op != "click" or sys.platform != "win32":
+                        raise Refused("This action needs a verified Windows button.")
+                    step = self.pc._providers_for("control")[0].planned_button(
+                        self.turn, owner, request.get("_before_clear")
+                    )
+                with step:
+                    result = self.pc.act(
+                        raw,
+                        op,
+                        args,
+                        expected_toggle=(
+                            previous[4] if op == "toggle" or toggle_click else None
+                        ),
+                    )
             finally:
                 if number is not None:
                     provider.number_target = None

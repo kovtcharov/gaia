@@ -927,6 +927,47 @@ def test_preview_wait_is_bounded_and_specific_to_each_target(monkeypatch):
     pointer.close()
 
 
+@pytest.mark.parametrize("change", ["none", "takeover", "target"])
+def test_settled_glide_keeps_one_final_hit_test_and_input_check(monkeypatch, change):
+    from gaia.computer.providers.windows import controls
+
+    now = [1.0]
+    monkeypatch.setattr(controls.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(controls.time, "sleep", lambda _: pytest.fail("extra dwell"))
+    arrival = controls.PointerArrival()
+    arrival.shown()
+    hits = []
+
+    def sample():
+        now[0] += 0.1
+
+    def hit():
+        hits.append(1)
+        return (8 if change == "target" else 10, 20)
+
+    def check():
+        if change == "takeover" and hits:
+            raise controls.ComputerError("User intervened")
+
+    def run():
+        return controls._preview_click(
+            hit,
+            lambda *args: arrival,
+            check,
+            lambda: False,
+            initial=(10, 20),
+            during_preview=sample,
+        )
+
+    if change == "none":
+        assert run() == (10, 20)
+    else:
+        message = "Did not click" if change == "target" else "User intervened"
+        with pytest.raises(controls.ComputerError, match=message):
+            run()
+    assert hits == [1]
+
+
 def test_pointer_overlaps_baseline_but_rechecks_input_and_target(monkeypatch):
     from gaia.computer.providers.windows import controls
 

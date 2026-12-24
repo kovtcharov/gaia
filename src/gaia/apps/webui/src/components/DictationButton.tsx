@@ -122,6 +122,12 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
     const [status, setStatus] = useState<'idle'|'waiting'|'listening'|'recognizing'>('idle');
     const [error, setError] = useState('');
     const [heardSpeech, setHeardSpeech] = useState(false);
+    const [slowRecognition, setSlowRecognition] = useState(false);
+    useEffect(() => {
+        if (status !== 'recognizing') return;
+        const timer = setTimeout(() => setSlowRecognition(true), 4000);
+        return () => clearTimeout(timer);
+    }, [status]);
     const [remaining, setRemaining] = useState(dictationSeconds);
     useEffect(() => () => {
         const job = current.current;
@@ -147,6 +153,7 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
             return;
         }
         setHeardSpeech(false);
+        setSlowRecognition(false);
         setCommand(voice);
         const job: Capture = { controller: new AbortController(), command: voice };
         current.current = job;
@@ -277,7 +284,8 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
             <AudioLines size={17} />
         </button>}
         {status !== 'idle' && <span role="status" className="dictation-status">
-            {status === 'listening' ? t(command ? 'composer.commandListening' : 'composer.listening') : status === 'waiting' ? t('composer.waitingMic') : t('composer.recognizing')}
+            {status === 'listening' ? t(command ? 'composer.commandListening' : 'composer.listening') : status === 'waiting' ? t('composer.waitingMic')
+                : t(slowRecognition ? 'composer.slowRecognition' : 'composer.recognizing')}
             {command && status === 'listening' && onCommand && !picked &&
                 <button type="button" disabled={!heardSpeech} className="voice-send-now" onClick={sendNow}>{t('composer.sendVoiceNow')}</button>}
         </span>}

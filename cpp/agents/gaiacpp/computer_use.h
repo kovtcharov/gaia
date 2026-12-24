@@ -35,9 +35,11 @@ std::string desktopWindowTitle(const std::string& request);
 std::string calculatorAmount(const std::string& request);
 bool validCalculatorPlan(const std::string& expression);
 std::string calculatorMoneyAnswer(const std::string& expression, const std::string& display);
+bool matchesCalculatorPlan(const std::string& value, const std::string& expected, bool clear);
+bool validCalculatorCheckpoint(const json& value);
 json clickCalculatorButtons(const std::string& expression, bool launch, bool clear,
                             const std::function<json(const json&)>& dispatch,
-                            const json& priorClicks = nullptr);
+                            const json& priorClicks = nullptr, const std::string& beforeClear = {});
 
 /// The server's name: its tools are `mcp_gaia-computer_<tool>`.
 inline constexpr char kComputerUseServer[] = "gaia-computer";

@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Collection, Dict, Iterable, List, Optional, Sequence
 
-from gaia.computer.errors import ComputerError, NotFound, NotSupported
+from gaia.computer.errors import ComputerError, DocumentRecovery, NotFound, NotSupported
 from gaia.computer.gate import (
     GAIA_APPS,
     TIER_CLICK,
@@ -812,6 +812,28 @@ def _mine(procs: Iterable[Any]) -> List[Any]:
     return out
 
 
+def recovery_pending(
+    exe: Optional[str], windows: Sequence[Any], *, shared_office: bool = False
+) -> bool:
+    """A recovery dialog belongs to the program, never the requested document."""
+    if not exe:
+        return False
+    for window in windows:
+        title = getattr(window, "title", "")
+        if window.app == exe and title == "Document Recovery":
+            return True
+        # A suite may host multiple applications in a shared process.
+        if (
+            shared_office
+            and window.app == "soffice.bin"
+            and re.fullmatch(
+                r"LibreOffice(?: [0-9]+(?:\.[0-9]+){1,3})? Document Recovery", title
+            )
+        ):
+            return True
+    return False
+
+
 def launched_window(
     exe: Optional[str],
     before: Collection[int],
@@ -1209,6 +1231,8 @@ class AppProvider(Provider):
         if not target:
             raise NotSupported(f"app:{entry.key} has no way to be launched.")
         windows = self._windows()
+        if recovery_pending(entry.exe, windows, shared_office=bool(component)):
+            raise DocumentRecovery("Review Document Recovery before opening the app.")
         before = {w.hwnd for w in windows}
         front_before = next((w.hwnd for w in windows if w.focused), 0)
         pids_before = {p.pid for p in _running_processes().get(entry.exe or "", [])}
@@ -1241,6 +1265,10 @@ class AppProvider(Provider):
         while True:
             time.sleep(0.15)
             windows = self._windows()
+            if recovery_pending(entry.exe, windows, shared_office=bool(component)):
+                raise DocumentRecovery(
+                    "Review Document Recovery before opening the app."
+                )
             new = launched_window(entry.exe, before, front_before, windows)
             if new is not None:
                 out = {

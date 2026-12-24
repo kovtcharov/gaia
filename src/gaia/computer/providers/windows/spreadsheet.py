@@ -272,6 +272,190 @@ def _column(frame, selection, fields, label="description", *, identifier=False):
     return chr(ord("B") + len(edges))
 
 
+def _formula_boxes(frame):
+    """Locate single-line Calc input bars next to a shorter name box."""
+    from itertools import groupby
+
+    w = frame.width
+    gray = frame.crop((0, 0, w, min(frame.height, 560))).convert("L")
+    pixels = gray.load()
+    x = w * 4 // 5
+    # Scan only one column for high-contrast rules. Inspect the full
+    # horizontal span on those rows to avoid walking every pixel in Python.
+    rules = []
+    for y in range(3, gray.height - 3):
+        val = pixels[x, y]
+        if abs(pixels[x, y - 3] - val) < 32 or abs(pixels[x, y + 3] - val) < 32:
+            continue
+        left = 0
+        for shade, chunk in groupby(gray.crop((0, y, w, y + 1)).tobytes()):
+            right = left + sum(1 for _ in chunk)
+            if shade == val and 0 < left < x and right >= w * 0.85:
+                rule = (left, y, right)
+                if rules and y - rules[-1][1] <= 2 and abs(left - rules[-1][0]) <= 4:
+                    if abs(val - pixels[x, y + 3]) > abs(
+                        pixels[x, rules[-1][1]] - pixels[x, y + 3]
+                    ):
+                        rules[-1] = rule
+                else:
+                    rules.append(rule)
+                break
+            left = right
+    boxes = []
+    for (left, top, right), (next_left, bottom, next_right) in zip(rules, rules[1:]):
+        h = bottom - top
+        if not (
+            14 <= h <= 74
+            and 6 * h <= left <= 24 * h
+            and abs(left - next_left) <= 4
+            and abs(right - next_right) <= 4
+        ):
+            continue
+        # An unbroken strip above and below the text distinguishes a
+        # single input field from worksheet columns with vertical rules.
+        if right - left < 13 * h:
+            continue
+
+        def uniform(y):
+            low, high = gray.crop((left + 4, y, right - 4, y + 1)).getextrema()
+            return high - low <= 18
+
+        if not all(uniform(v) for v in (top + max(3, h // 7), bottom - max(3, h // 7))):
+            continue
+
+        # The name box may be inset by a couple of pixels.
+        def framed(y):
+            return any(
+                abs(pixels[h * 2, v] - pixels[h * 2, (top + bottom) // 2]) >= 25
+                and abs(pixels[h * 2, v] - pixels[h * 4, v]) <= 5
+                for v in range(y - 2, y + 3)
+            )
+
+        if framed(top) and framed(bottom):
+            boxes.append((min(left, next_left), top, min(right, next_right), bottom))
+    return boxes
+
+
+_SELECTED_CELL = r"(?:the )?(?:currently )?(?:selected|active) cell"
+_WHAT_IS = r"what(?:['’]?s| is) (?:the )?"
+_WORKBOOK = r"[a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}"
+_CALC = r"(?:libreoffice )?calc"
+_FORMULA_QUESTION = re.compile(
+    # Match a complete read. A formula alone cannot answer a second request.
+    r"(?:please )?(?:(?:in|look at|inspect) (?:the (?:open )?)?"
+    rf"(?:{_CALC}|{_WORKBOOK}(?: window| in {_CALC})?|window titled {_WORKBOOK} - {_CALC})[.,] +)?"
+    rf"(?:{_WHAT_IS}formula (?:in|of|for) {_SELECTED_CELL}"
+    rf"|(?:which|what) formula (?:is|appears) in {_SELECTED_CELL}"
+    rf"|what(?:['’]?s| is) {_SELECTED_CELL}(?:['’]s)? formula"
+    rf"|what formula does {_SELECTED_CELL} (?:use|contain)"
+    r"|what does (?:the )?formula bar (?:show|say|read))"
+    rf"(?: in (?:the )?{_WORKBOOK}(?: window)?)?\s*[?.!]?"
+    r"(?:\s+just read it[.,!]?)?"
+    r"(?:\s+(?:please )?(?:don't|don’t|do not) (?:edit|change|click) anything[.!]?)?$",
+    re.I,
+)
+
+
+def asks_for_selected_formula(question: str) -> bool:
+    """Only use the formula bar if a single formula answers the question."""
+    return bool(_FORMULA_QUESTION.fullmatch(question.strip()))
+
+
+def _formula_crop(frame):
+    """Isolate a single line with clear margins, never a clipped prefix."""
+    from PIL import ImageOps
+
+    boxes = _formula_boxes(frame)
+    if len(boxes) != 1:
+        return None
+    left, top, right, bottom = boxes[0]
+    height = bottom - top
+    strip = frame.crop((left + 3, top + 3, right - 4, bottom - 2)).convert("L")
+    if strip.getpixel((strip.width - 2, 3)) < 128:
+        strip = ImageOps.invert(strip)
+    low, high = strip.getextrema()
+    if high - low < 60:
+        return None
+    strip = ImageOps.autocontrast(strip)
+    mask = strip.point(lambda v: 255 if v < 168 else 0)
+    bounds = mask.getbbox()
+    if not bounds or not (
+        0 < bounds[0] < height
+        and bounds[2] < 11 * height
+        and 0 < bounds[1] < bounds[3] < strip.height
+        and bounds[3] - bounds[1] >= 7
+    ):
+        return None
+    return strip.crop(bounds), mask.crop(bounds), (left, top - 1, right, bottom + 1)
+
+
+def _equals_glyph(mask):
+    """Some OCR engines omit the leading =. Require two aligned strokes."""
+    w, h = mask.size
+    end = next(
+        (x for x in range(min(w, h + 1)) if not mask.crop((x, 0, x + 1, h)).getbbox()),
+        0,
+    )
+    if end < h / 2:
+        return False
+    hits = [mask.crop((0, y, end, y + 1)).getbbox() for y in range(h)]
+    rows = list(_runs(hits))
+    return len(rows) == 2 and all(
+        0 < bottom - top <= max(2, h // 5)
+        and any(hits[y][0] <= 1 and hits[y][2] >= end - 1 for y in range(top, bottom))
+        for top, bottom in rows
+    )
+
+
+def selected_formula(frame, recapture):
+    """Require agreeing reads at two scales and a fresh identical input line."""
+    from PIL import ImageOps
+
+    from . import visual
+
+    error = "I couldn't verify the formula bar. Show the full formula and try again."
+    view = _formula_crop(frame)
+    if not view:
+        raise ComputerError(error)
+    ink, mask, bar = view
+    equals = _equals_glyph(mask)
+    value = None
+    for height in (32, 40, 25, 48):
+        word = ink.resize((round(ink.width * height / ink.height), height))
+        crop = ImageOps.expand(word, border=round(0.65 * height), fill=255).convert(
+            "RGB"
+        )
+        lines, _ = visual._lines(crop)
+        text = " ".join(word for line in lines for word, _ in line).strip().upper()
+        if not text:
+            continue
+        if equals and not text.startswith("="):
+            text = "=" + text
+        if not re.fullmatch(
+            r"= *\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6}[-+*/](?:\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6}|[0-9]{1,7})",
+            text,
+        ):
+            raise ComputerError(error)
+        text = text.replace(" ", "")
+        if value is None:
+            value = text
+            continue
+        if value != text:
+            raise ComputerError(error)
+        fresh = recapture()
+        # Check both text fields, excluding the animated function buttons
+        # between them. A one-level change in a toolbar icon is common.
+        left, top, _, bottom = bar
+        name = (0, top, min(left, 7 * (bottom - top)), bottom)
+        if fresh.size != frame.size or any(
+            fresh.crop(rect).tobytes() != frame.crop(rect).tobytes()
+            for rect in (name, bar)
+        ):
+            raise ComputerError(error)
+        return value
+    raise ComputerError(error)
+
+
 def _formula_token(frame, rect, origin):
     """Read an unclipped label or identifier, checking two crop boundaries."""
     from . import visual

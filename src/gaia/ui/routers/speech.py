@@ -13,6 +13,7 @@ import asyncio
 import io
 import logging
 import threading
+import time
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
@@ -197,9 +198,11 @@ async def speak(body: SpeakRequest) -> Response:
     except GaiaConfigError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     try:
+        started = time.monotonic()
         audio = await asyncio.to_thread(
             _speak, body.text, voice or DEFAULT_VOICE, speed
         )
+        logger.info("Local speech generated in %.2fs", time.monotonic() - started)
     except ConnectionError as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
     except SpeechUnavailableError as e:
@@ -217,10 +220,17 @@ def _dictate(pcm: bytes) -> str:
     from pathlib import Path
     from urllib.parse import urlsplit
 
-    from gaia.audio.lemonade_asr import LemonadeASRClient, LemonadeASRError
+    from gaia.audio.lemonade_asr import (
+        DICTATION_STARTUP_TIMEOUT,
+        LemonadeASRClient,
+        LemonadeASRError,
+    )
 
+    started = time.monotonic()
     try:
-        client = LemonadeASRClient(timeout=30)
+        # A short recording can reach a cold recognizer before speculation
+        # starts. Keep that first request intact and never replay the audio.
+        client = LemonadeASRClient(timeout=DICTATION_STARTUP_TIMEOUT)
         if urlsplit(client.base_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise HTTPException(403, "Dictation requires a local speech server.")
         if client.model not in client.available_models():
@@ -230,8 +240,15 @@ def _dictate(pcm: bytes) -> str:
             with wave.Wave_write(str(path)) as writer:
                 writer.setparams((1, 2, 16000, 0, "NONE", ""))
                 writer.writeframes(pcm)
-            return client.transcribe(path, language="en", require_timestamps=False).text
+            text = client.transcribe(path, language="en", require_timestamps=False).text
+        logger.info("Local dictation completed in %.2fs", time.monotonic() - started)
+        return text
     except (LemonadeASRError, ConnectionError, OSError, ValueError) as exc:
+        logger.warning(
+            "Local dictation failed after %.2fs (%s)",
+            time.monotonic() - started,
+            type(exc.__cause__ or exc).__name__,
+        )
         raise HTTPException(
             503, "Local speech recognition failed. Check Lemonade."
         ) from exc
@@ -253,8 +270,9 @@ def _prepare_spoken_reply(spoken_reply: bool = False) -> None:
             return
         from gaia.audio.lemonade_tts import LemonadeTTSClient
 
-        if LemonadeTTSClient(timeout=12).prepare_installed_voice():
-            logger.info("Prepared the local voice after dictation")
+        started = time.monotonic()
+        if LemonadeTTSClient(timeout=45).prepare_installed_voice():
+            logger.info("Prepared the local voice in %.2fs", time.monotonic() - started)
     except (OSError, RuntimeError, ValueError, GaiaConfigError) as exc:
         # Playback has its own error reporting. A failed speculative load
         # must not invalidate an already transcribed recording.
@@ -274,9 +292,12 @@ def prepare_dictation() -> Dict[str, bool]:
     if not _recognizer_lock.acquire(blocking=False):
         return {"prepared": False}
     try:
+        started = time.monotonic()
         prepared = LemonadeASRClient(timeout=3).prepare_installed_recognizer()
         if prepared:
-            logger.info("Prepared the local recognizer during recording")
+            logger.info(
+                "Prepared the local recognizer in %.2fs", time.monotonic() - started
+            )
         return {"prepared": prepared}
     except (OSError, RuntimeError, ValueError) as exc:
         logger.warning("Dictation preparation failed: %s", exc)

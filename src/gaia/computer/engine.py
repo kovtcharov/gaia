@@ -574,12 +574,22 @@ class Computer:
         offset: Any = 0,
         *,
         closest_matches: bool = True,
+        exact_names: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         """Search resources of one kind.
 
         Returns at most *limit* results and says how many there are in all, so
-        a long list is paged on purpose and never cut silently.
+        a long list is paged on purpose and never cut silently. Pass
+        *exact_names* to select several labels from one observation. Matching
+        runs on authorized, visible names before pagination. Duplicate labels
+        stay distinct so a caller can reject ambiguous targets.
         """
+        if exact_names is not None and (
+            isinstance(exact_names, str)
+            or not isinstance(exact_names, Sequence)
+            or not all(isinstance(name, str) for name in exact_names)
+        ):
+            raise ValueError("exact_names must be a sequence of names.")
         kind = str(kind or "").strip().lower()
         query = str(query or "").strip()
         limit = int(_number(limit, "limit", DEFAULT_LIMIT)) or DEFAULT_LIMIT
@@ -597,6 +607,9 @@ class Computer:
         if closest_matches and not found and not ungranted and len(words) > 1:
             found, ungranted = self._closest(providers, kind, words)
             closest = bool(found)
+        if exact_names is not None:
+            names = set(exact_names)
+            found = [item for item in found if item.name in names]
         page = found[offset : offset + limit]
         out: Dict[str, Any] = {
             "results": [r.to_dict() for r in page],

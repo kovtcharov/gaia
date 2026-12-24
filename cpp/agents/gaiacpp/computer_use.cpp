@@ -70,13 +70,34 @@ std::string calculatorExpression(const std::string& request) {
     if (request.size() > 256) return {};
     const auto text = detail::lowerAscii(detail::trim(request));
     if (text.find("calculator") == std::string::npos) return {};
-    // Keep mixed requests and non-arithmetic uses on the ordinary tool path.
-    static const std::regex simple(
-        R"(^(?:please )?(?:(?:open|launch|start|use|in) (?:the )?(?:windows )?calculator(?: app)?[, ]+(?:and )?)?(?:click clear,? (?:then )?)?(?:use (?:the |its )?buttons to )?(?:calculate|compute|enter|work out) +([1-9][0-9]{0,5}) *(times|multiplied by|plus|minus|divided by|[*/+-]|×|÷) *([1-9][0-9]{0,5})(?: (?:in|using) (?:the |its )?(?:windows )?(?:calculator(?: app)?(?: buttons)?|buttons))?[.!]?(?: (?:leave|keep) the result visible[.!]?)?$)");
+    // Dictation inserts sentence boundaries between the app, gesture and
+    // operation. Bind only a complete request, preserving any extra clauses
+    // for the general agent. The model still supplies and executes the plan.
+    static const std::regex envelope(
+        R"(^(?:please )?(?:(?:open|launch|start|use|in) (?:the )?(?:windows )?calculator(?: app)?)"
+        R"((?:'s)?[,.]? +(?:and |then |to |(?:on-screen )?buttons to )?)?)"
+        R"((?:click clear[,.]? +(?:then )?)?(?:use (?:the |its )?(?:on-screen )?buttons to )?)"
+        R"(([^.!?]+?)(?: (?:in|using|with) (?:the |its )?(?:windows )?(?:calculator(?: app)?(?: buttons)?|buttons))?)"
+        R"([.!?]?(?: (?:leave|keep) the result visible[.!]?)?$)");
     std::smatch m;
-    if (!std::regex_match(text, m, simple)) return {};
+    if (!std::regex_match(text, m, envelope)) return {};
+    const auto task = m.str(1);
+    static const std::regex spoken(
+        R"(^(multiply|divide|add|subtract) +([1-9][0-9]{0,5}) +(by|and|to|from) +([1-9][0-9]{0,5})$)");
+    if (std::regex_match(task, m, spoken)) {
+        const auto verb = m.str(1), a = m.str(2), link = m.str(3), b = m.str(4);
+        if (verb == "multiply" && (link == "by" || link == "and")) return a + "*" + b;
+        if (verb == "divide" && link == "by") return a + "/" + b;
+        if (verb == "add" && (link == "and" || link == "to")) return a + "+" + b;
+        if (verb == "subtract" && link == "from") return b + "-" + a;
+        return {};
+    }
+    static const std::regex simple(
+        R"(^(?:calculate|compute|enter|work out|what is|what's) +([1-9][0-9]{0,5}) *)"
+        R"((times|multiplied by|plus|minus|divided by|[x*/+-]|×|÷) *([1-9][0-9]{0,5})$)");
+    if (!std::regex_match(task, m, simple)) return {};
     auto op = m.str(2);
-    if (op == "times" || op == "multiplied by" || op == "×") op = "*";
+    if (op == "x" || op == "times" || op == "multiplied by" || op == "×") op = "*";
     if (op == "divided by" || op == "÷") op = "/";
     if (op == "plus") op = "+";
     if (op == "minus") op = "-";
@@ -130,10 +151,35 @@ std::string calculatorMoneyAnswer(const std::string& expression, const std::stri
     return "**$" + amount + "**\n\n" + equation + " = " + display;
 }
 
+bool matchesCalculatorPlan(const std::string& value, const std::string& expected, bool clear) {
+    if (expected.empty()) return false;
+    if (value == expected) return true;
+    if (value.size() > 64) return false;
+    // Clear belongs to the actual button sequence. Some models also put
+    // it in the expression. Never infer permission to clear from tool args.
+    static const std::regex simple(
+        R"(^(clear[ ,:]*)?([0-9]{1,6}) *(x|×|÷|−|[+*/-]) *([0-9]{1,6})$)");
+    const auto text = detail::lowerAscii(detail::trim(value));
+    std::smatch m;
+    if (!std::regex_match(text, m, simple) || (m[1].matched && !clear)) return false;
+    auto op = m.str(3);
+    if (op == "x" || op == "×") op = "*";
+    if (op == "÷") op = "/";
+    if (op == "−") op = "-";
+    return m.str(2) + op + m.str(4) == expected;
+}
+
+bool validCalculatorCheckpoint(const json& value) {
+    if (!value.is_string()) return false;
+    const auto& text = value.get_ref<const std::string&>();
+    return text.size() == 64 && text.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
 json clickCalculatorButtons(const std::string& expression, bool launch, bool clear,
                             const std::function<json(const json&)>& dispatch,
-                            const json& priorClicks) {
+                            const json& priorClicks, const std::string& beforeClear) {
     json clicked = json::array();
+    std::string checkpoint = beforeClear;
     auto stop = [&](const std::string& why) {
         return json{{"status", "error"}, {"error", why + " Check Calculator before continuing. Do not replay."},
                     {"confirmed_clicks", clicked}};
@@ -143,8 +189,13 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
     auto interrupted = [&](const json& reply) -> json {
         for (const char* field : {"error", "observation_error"}) {
             if (reply.contains(field) &&
-                (desktopInputError(reply.at(field)) || reply.at(field) == kWindowsPromptBlocked))
-                return {{"status", "error"}, {"error", reply.at(field)}, {"confirmed_clicks", clicked}};
+                (desktopInputError(reply.at(field)) || reply.at(field) == kWindowsPromptBlocked)) {
+                json pause = {{"status", "error"}, {"error", reply.at(field)}, {"confirmed_clicks", clicked}};
+                if (clicked.empty() && !checkpoint.empty() && !reply.contains("observation_error") &&
+                    !reply.value("confirmed", false) && desktopInputError(reply.at(field)))
+                    pause["resume_state"] = checkpoint;
+                return pause;
+            }
         }
         return nullptr;
     };
@@ -179,7 +230,9 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
     std::string operand;
     size_t key = 0;
     if (!priorClicks.is_null()) {
-        if (!priorClicks.is_array() || priorClicks.empty() || priorClicks.size() >= labels.size())
+        if (!priorClicks.is_array() || priorClicks.size() >= labels.size() ||
+            (priorClicks.empty() && (!clear || !validCalculatorCheckpoint(beforeClear))) ||
+            (!priorClicks.empty() && !beforeClear.empty()))
             return stop("Invalid Calculator checkpoint.");
         for (size_t i = 0; i < priorClicks.size(); ++i)
             if (priorClicks.at(i) != labels[i]) return stop("Inconsistent Calculator checkpoint.");
@@ -188,29 +241,43 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
     }
     // Resolve every distinct button before the first click. The worker
     // independently rechecks window identity, hit target and user input.
+    const std::set<std::string> names(labels.begin(), labels.end());
+    const auto page = dispatch({{"operation", "controls"}, {"app", "Calculator"}, {"_exact_names", names}});
+    if (auto pause = interrupted(page); !pause.is_null()) return pause;
+    if (page.value("app", "") != app || page.contains("more") || page.contains("error") ||
+        !page.contains("results") || !page.at("results").is_array()) return stop("Cannot inspect Calculator buttons.");
     std::map<std::string, std::string> refs;
-    for (const auto& label : labels) {
-        if (refs.count(label)) continue;
-        const auto page = dispatch({{"operation", "controls"}, {"app", "Calculator"}, {"query", label}});
-        if (auto pause = interrupted(page); !pause.is_null()) return pause;
-        if (page.value("app", "") != app || page.contains("more") || page.contains("error") ||
-            !page.contains("results") || !page.at("results").is_array()) return stop("Cannot inspect " + label + ".");
-        for (const auto& row : page.at("results")) {
-            if (row.value("name", "") != label) continue;
-            const auto ref = row.value("address", "");
-            const auto properties = row.value("properties", json::object());
-            if (refs.count(label) || properties.value("role", "") != "button" ||
-                !properties.value("enabled", false) || !row.contains("actions") ||
-                std::find(row.at("actions").begin(), row.at("actions").end(), "click") == row.at("actions").end() ||
-                !std::regex_match(ref, std::regex(label + R"( \[[a-f0-9]{12}\])")))
-                return stop("No unique clickable " + label + " button.");
-            refs[label] = ref;
-        }
+    for (const auto& row : page.at("results")) {
+        const auto label = row.value("name", "");
+        if (!names.count(label)) continue;
+        const auto ref = row.value("address", "");
+        const auto properties = row.value("properties", json::object());
+        if (refs.count(label) || properties.value("role", "") != "button" ||
+            !properties.value("enabled", false) || !row.contains("actions") || !row.at("actions").is_array() ||
+            std::find(row.at("actions").begin(), row.at("actions").end(), "click") == row.at("actions").end() ||
+            !std::regex_match(ref, std::regex(label + R"( \[[a-f0-9]{12}\])")))
+            return stop("No unique clickable " + label + " button.");
+        refs[label] = ref;
+    }
+    for (const auto& label : names)
         if (!refs.count(label)) return stop("Missing " + label + " button.");
+    if (clear && !extended && clicked.empty()) {
+        // Even a pause before the first Clear must not retarget a new
+        // calculation. Only a digest of the original display leaves the worker.
+        const auto live = dispatch({{"operation", "controls"}, {"app", "Calculator"},
+                                    {"query", "Display"}, {"_checkpoint", true}});
+        if (auto pause = interrupted(live); !pause.is_null()) return pause;
+        if (live.contains("error") || live.value("app", "") != app || !live.contains("resume_state") ||
+            !validCalculatorCheckpoint(live.at("resume_state")) ||
+            (!priorClicks.is_null() && live.at("resume_state") != beforeClear)) {
+            if (priorClicks.is_null()) return stop("Cannot verify the display before Clear.");
+            return {{"status", "error"}, {"error", kCalculatorCheckpointMismatch}, {"confirmed_clicks", clicked}};
+        }
+        checkpoint = live.at("resume_state").get<std::string>();
     }
     // Resolve the remaining references first. Compare the live expression
     // as late as possible, immediately before the first resumed click.
-    if (!priorClicks.is_null()) {
+    if (!clicked.empty()) {
         key = clicked.size() - (clear ? 1 : 0);
         const auto prefix = expression.substr(0, key);
         const auto split = prefix.find_first_of("*/+-");
@@ -239,7 +306,9 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
     std::string display, pending;
     for (const auto& label : labels) {
         const auto& ref = refs.at(label);
-        const auto result = dispatch({{"operation", "click"}, {"app", app}, {"control", ref}});
+        json step = {{"operation", "click"}, {"app", app}, {"control", ref}, {"_planned_button", true}};
+        if (label == "Clear" && !checkpoint.empty()) step["_before_clear"] = checkpoint;
+        const auto result = dispatch(step);
         if (auto pause = interrupted(result); !pause.is_null()) return pause;
         if (!result.value("confirmed", false) || result.value("address", "") != ref || result.contains("error"))
             return stop("Unconfirmed " + label + " click.");

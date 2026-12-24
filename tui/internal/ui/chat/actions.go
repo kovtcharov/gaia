@@ -203,6 +203,8 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Derived = "Check the screen"
 			if target == "primary display" {
 				info.Derived = "Read the primary screen locally"
+			} else if target == "document window" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(argValue(args, "query"))), "visual question") {
+				info.Derived = "Read the document window"
 			} else if app != "the app" {
 				info.Derived = "Check the window image in " + app
 			}

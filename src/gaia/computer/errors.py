@@ -74,6 +74,10 @@ class NotSupported(ComputerError):
     """The resource exists but cannot do what was asked."""
 
 
+class DocumentRecovery(ComputerError):
+    """An app cannot open a document until its recovery dialog is resolved."""
+
+
 class NotConfirmed(ComputerError):
     """A change was sent but reading it back did not show the new value."""
 

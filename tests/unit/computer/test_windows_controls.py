@@ -1208,14 +1208,21 @@ def test_open_only_accepts_exact_local_focus_marker(monkeypatch, case):
         events.side_effect = c.UserInterrupted("physical input")
     monitor = Mock(return_value=nullcontext(events))
     monkeypatch.setattr(device_activity, "activity", monitor)
+    verified = []
     if case == "focus":
-        assert provider.focus_window(23, check, activation_only=True)
+        assert provider.focus_window(
+            23, check, activation_only=True, on_focus_input=verified.append
+        )
+        assert verified == [93]
         # Even this exception for activation cannot authorize a future click.
         with pytest.raises(c.UserInterrupted):
             check()
     else:
         with pytest.raises(c.Cancelled if case == "cancelled" else c.UserInterrupted):
-            provider.focus_window(23, check, activation_only=True)
+            provider.focus_window(
+                23, check, activation_only=True, on_focus_input=verified.append
+            )
+        assert verified == []
     if case in ("native", "remote"):
         monitor.assert_not_called()
     else:
@@ -1319,6 +1326,180 @@ def test_grid_cancel_observes_replacement_instead_of_probing_gone_button(
     provider._win.click.assert_called_once_with(30, 40, 10)
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "marker",
+        "owner",
+        "generation",
+        "window",
+        "stale",
+        "early",
+        "tree",
+        "empty",
+        "no guard",
+        "slow",
+    ],
+)
+def test_only_an_identical_immediate_verified_button_receipt_can_save_one_scan(
+    monkeypatch, change
+):
+    from types import SimpleNamespace
+
+    now = [1.1]
+    prior = (10, 1, (123, "App"), 7)
+    scope = {
+        "marker": (10, 1, (123, "App"), 8),
+        "owner": (10, 1, (999, "App"), 7),
+        "generation": (10, 2, (123, "App"), 7),
+        "window": (12, 1, (123, "App"), 7),
+        "no guard": None,
+    }.get(change, prior)
+    if change == "early":
+        now[0] = 1.02
+    if change == "stale":
+        now[0] = 1.36
+    reads = []
+    waits = []
+    rows = [(c.TEXT, "output", "Receipt", None, None, None, False)]
+    previous = c._ClickReceipt(prior, 1.0, c._tree_digest(rows))
+    assert "Receipt" not in repr(previous.digest)
+
+    def read():
+        if change == "slow":
+            now[0] += 0.3
+        result = (
+            []
+            if change == "empty"
+            else (rows + [(1, "x", "new")] if change == "tree" else rows)
+        )
+        reads.append(list(result))
+        return reads[-1]
+
+    monkeypatch.setattr(
+        c, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=waits.append)
+    )
+    first, last = c._click_samples(read, previous, scope)
+    assert first is reads[0] and last is reads[-1]
+    assert len(reads) == (1 if change == "none" else 2)
+    assert waits == ([] if change == "none" else [c.BASELINE_GAP])
+
+
+@pytest.mark.parametrize(
+    "moment", ["after scan", "idle wait", "after release", "between calls"]
+)
+def test_button_sequence_keeps_takeover_after_idle(moment):
+    from gaia.computer.providers.windows.input_guard import InputGuard
+
+    p = ControlProvider()
+    marker = 1
+    p.input_guard = InputGuard(lambda: False, sample=lambda: (marker, 3.0))
+    p.begin_button_sequence("a", "editor")
+    deliveries = []
+    if moment == "after scan":
+        marker += 1
+    with pytest.raises(c.UserInterrupted):
+        with p.planned_button("a", "editor"):
+            if moment == "idle wait":
+                marker += 1
+            # A standard idle wait now accepts this marker. The plan must
+            # still know that the user took over since the previous read.
+            p.input_guard.begin()()
+            p._check_button_step("click", ident("Apply"))
+            deliveries.append("Apply")
+            marker = 8
+            p._button_step.release = marker
+            if moment == "after release":
+                marker += 1
+        if moment == "between calls":
+            marker += 1
+        with p.planned_button("a", "editor"):
+            pytest.fail("a new click must not follow a takeover")
+    assert deliveries == ([] if moment in {"after scan", "idle wait"} else ["Apply"])
+    assert p._button_step is None and p._button_sequence is None
+
+
+@pytest.mark.parametrize(
+    "change", ["app", "turn", "no release", "not a button", "normal"]
+)
+def test_button_sequence_is_scoped_and_requires_live_releases(change):
+    from gaia.computer.providers.windows.input_guard import InputGuard
+
+    p = ControlProvider()
+    marker = 1
+    p.input_guard = InputGuard(lambda: False, sample=lambda: (marker, 2.0))
+    p.begin_button_sequence(1, "editor")
+    if change == "normal":
+        for n in range(2, 12):
+            with p.planned_button(1, "editor"):
+                p._check_button_step("click", ident("Next"))
+                marker = n
+                p._button_step.release = marker
+        return
+    with pytest.raises(c.NotConfirmed if change == "no release" else c.Refused):
+        with p.planned_button(
+            2 if change == "turn" else 1, "other" if change == "app" else "editor"
+        ):
+            p._check_button_step(
+                "click", ident("Next", c.TEXT if change == "not a button" else c.BUTTON)
+            )
+    assert p._button_step is None and p._button_sequence is None
+
+
+@pytest.mark.parametrize("change", ["display", "user", "target"])
+def test_clear_rechecks_state_after_glide_before_delivery(monkeypatch, change):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows.input_guard import InputGuard
+
+    p = ControlProvider()
+    p._win = Mock()
+    p._pointer = Mock()
+    marker = 1
+    p.input_guard = InputGuard(lambda: False, sample=lambda: (marker, 2.0))
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    monkeypatch.setattr(p, "_pid_windows", lambda _: [])
+    aim = (30, 40, {})
+    p._com = Mock(side_effect=[aim, "a", "a", aim, aim, (31, 40, {})])
+    p.begin_button_sequence(1, "calculatorapp")
+
+    def refresh():
+        nonlocal marker
+        if change == "user":
+            marker += 1
+        return "b" * 64 if change == "display" else "a" * 64
+
+    monkeypatch.setattr(p, "calculator_checkpoint", refresh)
+    with pytest.raises(c.UserInterrupted if change == "user" else c.Refused):
+        with p.planned_button(1, "calculatorapp", "a" * 64):
+            p._click(
+                10, 1, 1, ident("Clear"), Risk.REVERSIBLE, p.input_guard.checkpoint()
+            )
+    p._win.click.assert_not_called()
+    assert p._button_sequence is None
+
+
+def test_calculator_checkpoint_tracks_window_and_expression_without_echoing_it():
+    p = ControlProvider()
+    p._win = FakeWin(image="C:/x/CalculatorApp.exe")
+    p._win.top_windows = lambda: [10]
+    rows = [(0, "", "Display is 5816"), (0, "", "Expression is 5816 ×")]
+    p._com = lambda fn: rows
+    with pytest.raises(c.AppNotGranted):
+        p.calculator_checkpoint()
+    p.visible_to = lambda app: app == "calculatorapp"
+    old = p.calculator_checkpoint()
+    assert len(old) == 64 and "Display" not in old and old == p.calculator_checkpoint()
+    rows.pop()
+    empty = p.calculator_checkpoint()
+    rows[0] = (0, "", "Display is 5")
+    digit = p.calculator_checkpoint()
+    p._win.images[6] = p._win.images[5]
+    p._win.pids[10] = 6
+    assert len({old, empty, digit, p.calculator_checkpoint()}) == 4
+
+
 def test_calculator_state_reads_only_one_granted_unchanged_window():
     p = ControlProvider()
     p._win = FakeWin(image="C:/x/CalculatorApp.exe")
@@ -1334,6 +1515,12 @@ def test_calculator_state_reads_only_one_granted_unchanged_window():
     }
     rows.pop()
     assert p.calculator_state()["calculator_expression"] == ""
+    rows.append((0, "", "Expression is 63 Minus ("))
+    assert p.calculator_state()["calculator_expression"] == "Expression is 63 −"
+    rows[-1] = (0, "", "Expression is 63 Minus ( 19=")
+    assert p.calculator_state()["calculator_expression"] == "Expression is 63 − 19="
+    assert p.calculator_checkpoint()
+    rows.pop()
     rows.append((0, "", "Expression is untrusted text"))
     with pytest.raises(c.ComputerError, match="Cannot verify"):
         p.calculator_state()
@@ -2544,6 +2731,87 @@ def _window_ocr(monkeypatch):
     result = visual.Label("Timer", (40, 40, 60, 60), True)
     monkeypatch.setattr(visual, "read", lambda *a, **kw: result)
     return provider, result, seen
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "ambiguous",
+        "renamed",
+        "stolen",
+        "takeover",
+        "not_activated",
+        "focus_event",
+        "after_focus",
+    ],
+)
+def test_formula_activation_stays_on_the_requested_document(monkeypatch, case):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import spreadsheet
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    info = c.WindowInfo(10, 5, "scalc", "Audit.xlsx", "Win")
+    win = provider._win
+    win.text = lambda hwnd: "West.xlsx" if case == "renamed" else info.title
+    front = [11]
+    win.foreground = lambda: front[0]
+    provider._require_visible = lambda hwnd: "scalc"
+    provider.window_targets["scalc"] = None if case == "ambiguous" else info
+    provider._outline = Mock()
+    provider.input_guard = Mock()
+
+    def guard():
+        if case in ("takeover", "focus_event", "after_focus") and front[0] == 10:
+            raise ComputerError("Interrupted")
+
+    provider.input_guard.watch.return_value = guard
+    if case == "after_focus":
+        provider.input_guard.check_since.side_effect = ComputerError("Interrupted")
+
+    def activate(hwnd, check, *, activation_only, on_focus_input):
+        check()
+        assert hwnd == 10 and activation_only
+        if case != "not_activated":
+            front[0] = hwnd
+        if case in ("focus_event", "after_focus"):
+            on_focus_input(73)
+        return True
+
+    provider.focus_window = Mock(side_effect=activate)
+    monkeypatch.setattr(spreadsheet, "_formula_crop", lambda image: True)
+
+    def read(frame, recapture):
+        if case == "stolen":
+            win.text = lambda hwnd: "East.xlsx"
+        recapture()
+        return "=D8-C8"
+
+    reader = Mock(side_effect=read)
+    monkeypatch.setattr(spreadsheet, "selected_formula", reader)
+    query = {
+        "valid": "In Audit.xlsx, what’s the formula in the selected cell?",
+        "focus_event": "What's the selected cell formula in Audit.xlsx?",
+        "stolen": "In Audit.xlsx, whats the formula in the selected cell?",
+    }.get(
+        case, "In the Audit.xlsx window, what does the formula bar show? Just read it."
+    )
+    if case in ("valid", "focus_event"):
+        (row,) = provider._visual_question(info, query)
+        if case == "focus_event":
+            provider.input_guard.check_since.assert_called_with(73)
+        assert row.properties["value"] == "The formula is =D8-C8."
+        assert row.properties["source"] == "Windows OCR"
+        provider._outline.mark.assert_called_once_with(10)
+    else:
+        with pytest.raises(ComputerError, match="Bring|changed|Interrupted"):
+            provider._visual_question(info, query)
+        if case in ("ambiguous", "renamed"):
+            provider.focus_window.assert_not_called()
+        if case != "stolen":
+            reader.assert_not_called()
+            provider._outline.mark.assert_not_called()
 
 
 @pytest.mark.parametrize(

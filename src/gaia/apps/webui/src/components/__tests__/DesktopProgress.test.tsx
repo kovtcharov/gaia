@@ -364,6 +364,18 @@ it.each(['visual overview', 'visual question', 'visual question Private', 'windo
     expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Paint');
 });
 
+it('distinguishes a named document read from a full desktop capture', () => {
+    const row = { ...reads[0], result: 'Private', detail: JSON.stringify({
+        operation: 'controls', app: 'Document window', query: 'visual question',
+    }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading the document window');
+    expect(transcriptSummary([row])).toBe('Read the document window');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Read the document window');
+    const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(container.querySelector('.lucide-eye')).toBeTruthy();
+    expect(container.textContent).not.toContain('Private');
+});
+
 it('uses the eye for a literal dialog question and hides its contents', () => {
     const row = { ...reads[0], detail: JSON.stringify({
         operation: 'controls', app: 'LibreOffice Impress', query: 'What dialog is open in private?',
@@ -1173,6 +1185,22 @@ it('keeps a click and an earlier failed launch visible in long desktop turns', (
     expect(stepsSummary(rows)).not.toContain('navigation menu');
 });
 
+it('names distinct successful app launches without leaking arbitrary titles or hiding failures', () => {
+    const launched = (id: number, query: string) => ({
+        ...reads[id], detail: JSON.stringify({ operation: 'open', query }),
+    });
+    const editor = launched(0, 'Notepad');
+    const settings = launched(1, 'Settings');
+    const pair = [editor, settings];
+    expect(transcriptSummary(pair)).toBe('Opened Notepad and Settings');
+    expect(stepsSummary(consolidateSteps(pair, false))).toBe('Opened Notepad and Settings');
+    expect(transcriptSummary([...pair, launched(2, 'app:slack')])).toBe('Opened Notepad, Settings, and Slack');
+    expect(stepsSummary([editor, launched(1, 'Client planning notes')])).not.toContain('Client planning notes');
+    expect(stepsSummary([editor, { ...settings, success: false }])).toMatch(/failed/i);
+    expect(stepsSummary([editor, { ...settings, reusedWindow: true }])).not.toBe('Opened Notepad and Settings');
+    expect(stepsSummary([editor, { ...settings, count: 2 }])).not.toBe('Opened Notepad and Settings');
+});
+
 it('distinguishes confirmed window reuse from launch without displaying arbitrary window names', () => {
     const open = (query: string, reused: unknown) => ({
         ...reads[0], detail: 'operation: open, query: ' + query,
@@ -1183,8 +1211,8 @@ it('distinguishes confirmed window reuse from launch without displaying arbitrar
     expect(desktopProgress([row], false)?.label).toBe('Used the existing Clock window');
     expect(transcriptSummary([JSON.parse(JSON.stringify(row))])).toContain('Used the existing Clock window');
     expect(stepsSummary([open('private project', true)])).toBe('Used an existing window');
-    expect(stepsSummary([open('Clock', 'false')])).toBe('Opened app · Clock');
-    expect(stepsSummary([open('LibreOffice Calc', false)])).toBe('Opened app · LibreOffice Calc');
+    expect(stepsSummary([open('Clock', 'false')])).toBe('Opened Clock');
+    expect(stepsSummary([open('LibreOffice Calc', false)])).toBe('Opened LibreOffice Calc');
     expect(stepsSummary([open('LibreOffice Impress', true)])).toBe('Used the existing LibreOffice Impress window');
     expect(stepsSummary([open('LibreOffice Impress - Private', true)])).toBe('Used an existing window');
     expect(stepsSummary([open('private project', false)])).toBe('Opened app');
