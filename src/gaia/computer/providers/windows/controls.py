@@ -1338,6 +1338,7 @@ class _Win32:
         from ctypes import wintypes
 
         self.ctypes, self.wt = ctypes, wintypes
+        self._dock_owner = None
         u = self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         k = self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         a = self.advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -1635,14 +1636,56 @@ class _Win32:
         under = self.root(self.user32.WindowFromPoint(self.wt.POINT(*point)))
         if not under or under == hwnd or self.foreground() != hwnd:
             return
-        image = self.image(self.pid(under))
+        owner = self.pid(under)
+        image = self.image(owner)
         if not image or app_key(image) != "gaia-ui":
             return
+        # A topmost panel cannot be uncovered by raising an ordinary app.
+        # Ask only our own Agent UI, never a second instance or a lookalike.
+        topmost = self.user32.GetWindowLongW(under, -20) & 8  # WS_EX_TOPMOST
+        if topmost:
+            import psutil
+
+            try:
+                # Parent discovery is costly on Windows. Retain the Process,
+                # not a bare PID, so is_running also detects PID reuse.
+                if self._dock_owner is None:
+                    parent = psutil.Process().parent()
+                    while parent is not None and parent.pid != owner:
+                        parent = parent.parent()
+                    self._dock_owner = parent
+                ours = (
+                    self._dock_owner is not None
+                    and self._dock_owner.pid == owner
+                    and self._dock_owner.is_running()
+                )
+            except psutil.Error as exc:
+                raise ComputerError(
+                    "Cannot verify the GAIA window. Did not click."
+                ) from exc
+            x, y = point
+            blocked = "GAIA covers the target. Move it aside and try again."
+            if not ours or not (-32768 <= x <= 32767 and -32768 <= y <= 32767):
+                raise ComputerError(blocked)
         check()
         if (
             self.foreground() != hwnd
             or self.root(self.user32.WindowFromPoint(self.wt.POINT(*point))) != under
         ):
+            return
+        if topmost:
+            # Match desktop-dock.cjs. Signed screen pixels, no pointers.
+            # SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT.
+            packed = (x & 0xFFFF) | ((y & 0xFFFF) << 16)
+            if self.pid(under) != owner or not self.user32.SendMessageTimeoutW(
+                under, 0xA741, 0x47414941, packed, 0x23, 250, None
+            ):
+                raise ComputerError(blocked)
+            check()
+            if self.foreground() != hwnd:
+                raise ComputerError("The active window changed. Did not click.")
+            if self.root(self.user32.WindowFromPoint(self.wt.POINT(*point))) == under:
+                raise ComputerError(blocked)
             return
         # HWND_TOP, SWP_NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER.
         # The normal UIA and native hit tests still run before input.

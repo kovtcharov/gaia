@@ -15,13 +15,14 @@ function restoredBounds(bounds, area) {
 }
 
 function desktopDock(win, screen, yieldToForeground) {
+  const width = 360, height = 128, gap = 16;
   let saved;
   let repaintTimer;
   let repaintOnFocus = false;
   let rounded;
   const axes = ["x", "y", "width", "height"];
 
-  // At fractional scaling Electron can read back one extra DIP. Reuse the
+  // Windows can round outward at both edges at fractional scale. Reuse the
   // requested rectangle only while that exact readback is unchanged.
   function normalBounds() {
     const bounds = win.getNormalBounds();
@@ -32,7 +33,7 @@ function desktopDock(win, screen, yieldToForeground) {
   function restoreBounds(requested) {
     win.setBounds(requested);
     const actual = win.getNormalBounds();
-    rounded = axes.every(k => Math.abs(actual[k] - requested[k]) <= 1)
+    rounded = axes.every(k => Math.abs(actual[k] - requested[k]) <= 2)
       ? { actual, requested } : undefined;
   }
 
@@ -60,6 +61,44 @@ function desktopDock(win, screen, yieldToForeground) {
     if (!repaintOnFocus || saved || win.isDestroyed()) return;
     repaintOnFocus = false;
     if (win.isVisible() && !win.isMinimized()) repaintAfterResize();
+  });
+
+  function placePanel(x, y) {
+    // setPosition can reuse a rounded size and grow the window every time.
+    win.setBounds({ x, y, width, height });
+    saved.panel = win.getBounds();
+  }
+
+  // The Windows worker can ask only the compact panel to move. A point
+  // never specifies a destination. Keep Stop on this display and recheck
+  // the actual overlap in case the chat was moved or restored in transit.
+  if (yieldToForeground) win.hookWindowMessage(0xa741, (tag, point) => {
+    if (tag.readUInt32LE(0) !== 0x47414941 || !saved?.panel || win.isDestroyed() ||
+        win.isMinimized() || !win.isVisible()) return;
+    const target = screen.screenToDipPoint({
+      x: point.readInt16LE(0), y: point.readInt16LE(2),
+    });
+    const bounds = win.getBounds();
+    // A manual resize takes precedence over automatic placement.
+    if (bounds.width !== saved.panel.width || bounds.height !== saved.panel.height) return;
+    const overlaps = (x, y, margin) =>
+      target.x >= x - margin && target.x < x + width + margin &&
+      target.y >= y - margin && target.y < y + height + margin;
+    if (!overlaps(bounds.x, bounds.y, 2)) return;
+    const area = screen.getDisplayMatching(bounds).workArea;
+    const left = area.x + gap, right = area.x + area.width - width - gap;
+    const top = area.y + gap, bottom = area.y + area.height - height - gap;
+    if (right < left || bottom < top) return;
+    // Prefer the same edge on the opposite end. Short screens may only
+    // have room horizontally. Never change the window size or focus.
+    const near = Math.abs(bounds.x - left) < Math.abs(bounds.x - right) ? left : right;
+    const far = near === left ? right : left;
+    for (const [x, y] of [[near, top], [near, bottom], [far, bottom], [far, top]]) {
+      if (!overlaps(x, y, gap)) {
+        placePanel(x, y);
+        return;
+      }
+    }
   });
 
   function restore(beside = false, automatic = false) {
@@ -105,7 +144,6 @@ function desktopDock(win, screen, yieldToForeground) {
     if (saved) return true;
     if (!win.isVisible() || win.isMinimized() || win.isFullScreen()) return false;
     const area = screen.getDisplayMatching(win.getBounds()).workArea;
-    const width = 360, height = 128, gap = 16;
     if (area.width < width + 2 * gap || area.height < height + 2 * gap) return false;
     repaintOnFocus = false;
     saved = { bounds: normalBounds(), minimum: win.getMinimumSize(),
@@ -113,8 +151,7 @@ function desktopDock(win, screen, yieldToForeground) {
     try {
       if (saved.maximized) win.unmaximize();
       win.setMinimumSize(width, height);
-      win.setBounds({ width, height, x: area.x + area.width - width - gap,
-        y: area.y + area.height - height - gap });
+      placePanel(area.x + area.width - width - gap, area.y + area.height - height - gap);
       // Electron's default Windows level puts the window behind the taskbar.
       // When the taskbar loses topmost status, ordinary apps can then cover
       // Stop. The popup level avoids that reorder. Stay inside the work area.
