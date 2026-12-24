@@ -32,7 +32,11 @@ test.each(["stale", "restored", "redocked"])("preload checks the viewport once a
 function fixture() {
   const normal = { x: -1234, y: 129, width: 920, height: 620 };
   const win = {
-    webContents: new EventEmitter(), getNormalBounds: () => normal, getBounds: () => normal,
+    webContents: Object.assign(new EventEmitter(), {
+      getBackgroundThrottling: jest.fn(() => true),
+      setBackgroundThrottling: jest.fn(),
+      invalidate: jest.fn(),
+    }), getNormalBounds: () => normal, getBounds: () => normal,
     isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
     isMaximized: () => true, isFullScreen: () => false, isAlwaysOnTop: () => false,
     getMinimumSize: () => [800, 520], setMinimumSize: jest.fn(), setBounds: jest.fn(),
@@ -145,3 +149,122 @@ test.each(["automatic", "focused", "hidden", "minimized", "pinned", "crash", "na
     }
   }
 );
+
+describe("Windows chat repaint after yielding to the target", () => {
+  beforeEach(() => { jest.useFakeTimers(); });
+  afterEach(() => { jest.useRealTimers(); });
+
+  function windows() {
+    const { win } = fixture();
+    win.isMaximized = () => false;
+    win.getNativeWindowHandle = () => Buffer.alloc(8);
+    const lower = jest.fn();
+    const area = { x: 0, y: 0, width: 1920, height: 1080 };
+    const dock = desktopDock(win, { getDisplayMatching: () => ({ workArea: area }) }, lower);
+    return { win, contents: win.webContents, dock, lower };
+  }
+
+  test("repaints the chat even if Windows covers the renderer before its next frame", () => {
+    const { dock, contents, lower } = windows();
+    dock(true);
+    expect(contents.setBackgroundThrottling).toHaveBeenCalledWith(false);
+    expect(contents.invalidate).toHaveBeenCalledTimes(1);
+    dock(false);
+    expect(contents.setBackgroundThrottling).toHaveBeenCalledWith(false);
+    expect(contents.setBackgroundThrottling.mock.invocationCallOrder[0])
+      .toBeLessThan(lower.mock.invocationCallOrder[0]);
+    expect(contents.invalidate).toHaveBeenCalledTimes(2);
+    jest.advanceTimersByTime(1000);
+    expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test("two close finishes share one bounded repaint window", () => {
+    const { dock, contents } = windows();
+    dock(true);
+    dock(false);
+    jest.advanceTimersByTime(400);
+    dock(true);
+    dock(false);
+    jest.advanceTimersByTime(400);
+    expect(contents.setBackgroundThrottling).not.toHaveBeenCalledWith(true);
+    expect(contents.invalidate).toHaveBeenCalledTimes(4);
+    jest.advanceTimersByTime(1000);
+    expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
+  });
+
+  test.each(["disabled", "gone", "minimized", "hidden"])("respects an already %s window", mode => {
+    const { win, contents, dock } = windows();
+    if (mode === "disabled") contents.getBackgroundThrottling.mockReturnValue(false);
+    dock(true);
+    jest.advanceTimersByTime(1000);
+    if (mode === "disabled") expect(contents.setBackgroundThrottling).not.toHaveBeenCalled();
+    contents.setBackgroundThrottling.mockClear();
+    if (mode === "minimized") win.isMinimized = () => true;
+    if (mode === "hidden") win.isVisible = () => false;
+    if (mode === "gone") win.isDestroyed = () => true;
+    dock(false);
+    jest.advanceTimersByTime(1000);
+    expect(contents.setBackgroundThrottling).not.toHaveBeenCalled();
+  });
+
+  test("the compact controller can paint immediately without staying awake for the whole job", () => {
+    const { contents, dock } = windows();
+    dock(true);
+    expect(contents.invalidate).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(1000);
+    expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
+    dock(false);
+    jest.advanceTimersByTime(1000);
+    expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false], [true], [false], [true]]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test("a close during repaint leaves no work for a destroyed window", () => {
+    const { win, contents, dock } = windows();
+    dock(true);
+    dock(false);
+    win.isDestroyed = () => true;
+    jest.advanceTimersByTime(1000);
+    expect(contents.setBackgroundThrottling.mock.calls).toEqual([[false]]);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+});
+
+test("DPI rounding never accumulates over 50 turns or undoes a manual move or resize", () => {
+  const { win, normal, dock } = fixture();
+  let actual = { ...normal };
+  win.isMaximized = () => false;
+  win.getNormalBounds = () => ({ ...actual });
+  win.setBounds.mockImplementation(bounds => {
+    actual = { ...bounds, x: bounds.x - 1, width: bounds.width + 1, height: bounds.height + 1 };
+  });
+  for (let i = 0; i < 50; i++) {
+    dock(true);
+    dock(false);
+    expect(win.setBounds).toHaveBeenLastCalledWith(normal);
+  }
+  actual = { ...actual, width: 1077, x: -1392 };
+  const manual = { ...actual };
+  dock(true);
+  dock(false);
+  expect(win.setBounds).toHaveBeenLastCalledWith(manual);
+  dock(true);
+  dock(false);
+  expect(win.setBounds).toHaveBeenLastCalledWith(manual);
+});
+
+test("keeps a larger OS correction instead of reapplying out-of-bounds coordinates", () => {
+  const { win, normal, dock } = fixture();
+  let actual = { ...normal };
+  win.isMaximized = () => false;
+  win.getNormalBounds = () => ({ ...actual });
+  win.setBounds.mockImplementation(bounds => {
+    actual = { ...bounds, x: Math.max(0, bounds.x) };
+  });
+  dock(true);
+  dock(false);
+  dock(true);
+  dock(false);
+  expect(win.setBounds).toHaveBeenLastCalledWith({ ...normal, x: 0 });
+});
