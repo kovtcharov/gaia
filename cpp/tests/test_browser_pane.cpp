@@ -382,7 +382,7 @@ TEST(BrowserPanePhase1Test, CompactsEarlierSnapshotsKeepingLatestInFull) {
 
 TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAndBatch) {
     const std::string token = "phase1-token-456";
-    std::atomic<bool> refreshed{false}, collision{false}, populated{false};
+    std::atomic<bool> refreshed{false}, collision{false}, populated{false}, filters{false};
     std::mutex reqMu;
     std::vector<std::pair<std::string, gaia::json>> calls;
 
@@ -421,7 +421,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     registerOp("act", [](const gaia::json&) -> gaia::json {
         return {{"ok", true}, {"url", "https://example.com/feed"}};
     });
-    registerOp("evaluate", [&refreshed, &collision, &populated](const gaia::json& b) -> gaia::json {
+    registerOp("evaluate", [&refreshed, &collision, &populated, &filters](const gaia::json& b) -> gaia::json {
         if (b.value("frames", "") == "main") {
             return {{"tabId", "tab-1"}, {"url", "https://example.com/feed"},
                     {"userInteracted", b.at("args").at(0) == "Interrupted"},
@@ -446,12 +446,14 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                              {{"ref", "g1e6"}, {"role", "button"}, {"name", "Upvote"}},  // 4th identical -> trimmed
                              {{"ref", "g1e9"}, {"role", "link"}, {"name", "Checking on the guys I told to buy bitcoin at $125k"}, {"href", "https://example.com/post/buy-btc"}},
                              {{"ref", "g1e7"}, {"role", "button"}, {"name", "Delete account"}},
-                             {{"ref", "g1e8"}, {"role", "textbox"}, {"name", "Search"}, {"empty", !populated},
+                             {{"ref", "g1e8"}, {"role", filters ? "searchbox" : "textbox"}, {"name", "Search"},
+                              {"empty", !populated}, {"strictField", filters.load()}, {"filterOrder", filters ? 1 : 0},
                               {"emptySearch", !populated}, {"value", populated ? "AMD" : ""},
                               {"within", collision ? "Carton" : ""}},
                              {{"ref", "g1e11"}, {"role", "textbox"}, {"name", "Notes"}, {"empty", true}},
                              {{"ref", b.at("args").value("formObservation", "") == "edit" ? "g2e10" : "g1e10"},
-                              {"role", "select"}, {"name", "Region"}, {"strictField", true}},
+                              {"role", "select"}, {"name", "Region"}, {"strictField", true},
+                              {"filterOrder", filters ? 2 : 0}, {"filterChoices", gaia::json::array({"North", "East", "Redirect"})}},
                          })},
                          {"truncated", false},
                          {"statusText", "0 results"},
@@ -604,6 +606,81 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_NE(ambiguous.value("snapshot", "").find("Carton"), std::string::npos);
     collision = false;
     refreshed = false;
+
+    // Only a complete map from the latest read may enter the batch path.
+    // Even a valid first field must be untouched if another entry is bad.
+    filters = true;
+    ASSERT_EQ(reg.executeTool("browser_snapshot", {}).value("status", ""), "ok");
+    const gaia::json form = {{"g1e8", "Parcel"}, {"g1e10", "North"}};
+    const auto countBefore = fillCount();
+    for (const auto& bad : std::vector<gaia::json>{
+             {{"fields", {{"g1e10", "North"}}}},
+             {{"fields", {{"g1e8", "Parcel"}, {"g1e10", "Missing"}}}},
+             {{"fields", {{"g1e8", "Parcel"}, {"g1e10", "Hidden team"}}}},
+             {{"fields", {{"g1e8", "Parcel"}, {"g1e11", "Hidden"}}}},
+             {{"fields", {{"g1e8", ""}, {"g1e10", ""}}}},
+             {{"fields", {{"g1e8", "Parcel\n"}, {"g1e10", "North"}}}},
+             {{"fields", {{"g1e8", 12}, {"g1e10", "North"}}}},
+             {{"fields", {{"g1e8", "Parcel"}, {"g1e10", "North"}, {"g1e7", "Delete"}}}},
+             {{"fields", form}, {"steps", gaia::json::array()}},
+             {{"fields", form}, {"press_enter", true}},
+         }) {
+        const auto rejected = reg.executeTool("browser_batch", bad);
+        EXPECT_EQ(rejected.value("status", ""), "error") << bad << rejected;
+        EXPECT_EQ(fillCount(), countBefore);
+    }
+    auto noTopic = session->filterSteps({{"g1e8", ""}, {"g1e10", "North"}});
+    ASSERT_TRUE(noTopic);
+    ASSERT_EQ(noTopic->size(), 1u);
+    EXPECT_EQ(noTopic->front().at("args").at("ref"), "g1e10");
+    const auto hint = session->filterHint("I'm reviewing parcels. Find all orders in North.", "https://example.com/feed");
+    EXPECT_NE(hint.find("parcels"), std::string::npos);
+    EXPECT_NE(hint.find("match North"), std::string::npos);
+    EXPECT_EQ(hint.find("Redirect"), std::string::npos);
+    EXPECT_EQ(session->filterHint("North", "https://other.example/"), "");
+    for (const auto* request : {"Northern", "Exclude North", "Everyone except North", "all but not North",
+                                "Don't select North", "Don’t include North", "Avoid North", "No North",
+                                "Show anything but North", "Show all but North", "Skip North", "I dont want North"}) {
+        EXPECT_EQ(session->filterHint(request, "https://example.com/feed").find("match North"), std::string::npos);
+    }
+    // A word used twice in different senses must not erase the field map.
+    const auto two = session->filterHint("Show North or East.", "https://example.com/feed");
+    EXPECT_NE(two.find("Filter map"), std::string::npos);
+    EXPECT_EQ(two.find("match North"), std::string::npos);
+    EXPECT_EQ(two.find("match East"), std::string::npos);
+    for (const auto* preface : {"I'm following up.", "I'm covering for my manager.", "I'm writing a report.",
+                                "I'm checking our numbers.", "I'm checking a hunch.", "I'm getting ready."}) {
+        EXPECT_EQ(session->filterHint(std::string(preface) + " Show all.", "https://example.com/feed")
+                      .find("opening topic"), std::string::npos) << preface;
+    }
+    auto editsInOrder = session->filterSteps(form);
+    ASSERT_TRUE(editsInOrder);
+    ASSERT_EQ(editsInOrder->size(), 2u);
+    EXPECT_EQ(editsInOrder->front().at("args").at("ref"), "g1e8");
+    EXPECT_EQ(editsInOrder->back().at("args").at("ref"), "g1e10");
+
+    // Find consumes the bridge's input flag too. Do not apply the old map
+    // over user edits just because the form still has the same refs.
+    auto interruptedFind = reg.executeTool("browser_find", {{"text", "Interrupted"}});
+    ASSERT_TRUE(interruptedFind.value("user_interacted", false));
+    EXPECT_FALSE(session->filterSteps(form));
+    EXPECT_TRUE(session->filterHint("Select North", "https://example.com/feed").empty());
+    EXPECT_EQ(reg.executeTool("browser_batch", {{"fields", form}}).value("status", ""), "error");
+    EXPECT_EQ(fillCount(), countBefore);
+    ASSERT_EQ(reg.executeTool("browser_snapshot", {}).value("status", ""), "ok");
+    EXPECT_TRUE(session->filterSteps(form));
+
+    // A refresh after a field edit changed the select ref. Re-resolve it
+    // before applying another field. Never target the old one.
+    ASSERT_EQ(reg.executeTool("browser_type", {{"ref", "g1e8"}, {"text", "Parcel"}}).value("status", ""), "ok");
+    EXPECT_FALSE(session->filterSteps(form));
+    EXPECT_NE(session->filterHint("I'm reviewing parcels. Select North.", "https://example.com/feed")
+                  .find("search field is empty"), std::string::npos);
+    EXPECT_EQ(reg.executeTool("browser_batch", {{"fields", form}}).value("status", ""), "error");
+    EXPECT_EQ(fillCount(), countBefore + 1);
+    filters = false;
+    ASSERT_EQ(reg.executeTool("browser_snapshot", {}).value("status", ""), "ok");
+    EXPECT_FALSE(session->filterSteps(form));
 
     // 2. Destructive-click confirmation guard: even with standing browser_site grant, "Delete account" asks fresh!
     const gaia::ToolInfo* clickTool = reg.findTool("browser_click");
@@ -3113,7 +3190,7 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
     httplib::Server bridge;
     bridge.Post("/v1/evaluate", [&](const httplib::Request&, httplib::Response& res) {
         const int n = ++evalCount;
-        const bool userInteracted = (n == 2);
+        const bool userInteracted = n == 2 || n == 7;
         gaia::json val = {
             {"url", "https://example.com/feed"},
             {"title", "Feed"},
@@ -3121,8 +3198,12 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
             {"dialogTextComplete", n == 2 || n == 5},
             {"statusText", n <= 2 ? "" : "0 results"},
             {"elements", gaia::json::array({
-                {{"ref", "g" + std::to_string(n) + "e2"}, {"role", "searchbox"}, {"name", "Lookup"}},
-                {{"ref", "g" + std::to_string(n) + "e3"}, {"role", "select"}, {"name", "Zone"}, {"disabled", n == 4}},
+                {{"ref", "g" + std::to_string(n) + "e2"}, {"role", "searchbox"}, {"name", "Lookup"},
+                 {"strictField", true}, {"filterOrder", 1}, {"emptySearch", true}},
+                {{"ref", "g" + std::to_string(n) + "e3"}, {"role", "select"}, {"name", "Origin"}, {"disabled", n == 4},
+                 {"strictField", true}, {"filterOrder", 2}, {"filterChoices", gaia::json::array({"North", "West"})}},
+                {{"ref", "g" + std::to_string(n) + "e4"}, {"role", "select"}, {"name", "Destination"}, {"disabled", n == 4},
+                 {"strictField", true}, {"filterOrder", 3}, {"filterChoices", gaia::json::array({"North", "North West"})}},
                 {{"ref", "g" + std::to_string(n) + "e1"}, {"role", "link"}, {"name", "Story"},
                  {"href", "https://example.com/story/1"}},
             })},
@@ -3183,6 +3264,13 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
     const auto check = after.value("next_step", "");
     EXPECT_NE(check.find("matches the requested filters"), std::string::npos);
     EXPECT_NE(check.find("do not claim success"), std::string::npos);
+    const auto form = [](int n) {
+        const auto key = "g" + std::to_string(n) + "e";
+        return gaia::json{{key + "2", ""}, {key + "3", "West"}, {key + "4", ""}};
+    };
+    const std::string url = "https://example.com/feed";
+    EXPECT_TRUE(session->filterHint("Show West", url).empty());
+    EXPECT_FALSE(session->filterSteps(form(3)));
     EXPECT_FALSE(session->snapshot().contains("next_step"));
     const auto complete = session->snapshot();
     const auto textHint = complete.value("next_step", "");
@@ -3191,6 +3279,22 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
     EXPECT_NE(textHint.find("keep this view untouched"), std::string::npos);
     EXPECT_NE(textHint.find("only if explicitly requested"), std::string::npos);
     EXPECT_EQ(complete.value("snapshot", "").find("[UNTRUSTED PAGE CONTENT_"), 0u);
+
+    session->snapshot();  // Dialog just closed.
+    const auto touched = session->snapshot();
+    EXPECT_TRUE(touched.value("user_interacted", false));
+    EXPECT_TRUE(session->filterHint("Show West", url).empty());
+    EXPECT_FALSE(session->filterSteps(form(7)));
+    session->snapshot();
+    EXPECT_TRUE(session->filterSteps(form(8)));
+    EXPECT_NE(session->filterHint("Show West", url).find("match West"), std::string::npos);
+    for (const auto* request : {"Show departures from North", "Show arrivals in North West"}) {
+        const auto guidance = session->filterHint(request, url);
+        EXPECT_NE(guidance.find("Filter map"), std::string::npos);
+        EXPECT_EQ(guidance.find("match North"), std::string::npos);
+        EXPECT_EQ(guidance.find("match West"), std::string::npos);
+        EXPECT_EQ(guidance.find("After direct option matches"), std::string::npos);
+    }
 
     std::error_code ec;
     fs::remove(discFile, ec);

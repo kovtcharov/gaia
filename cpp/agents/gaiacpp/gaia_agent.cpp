@@ -6225,7 +6225,7 @@ std::string GaiaAgent::getSystemPrompt() const {
 ## Current browser page
 If the active GAIA Browser title matches, start with browser_snapshot. Only use browser_tabs for a different tab. Switch to a unique match or ask if ambiguous.
 - Each action returns the updated page. Use its latest refs, Page status, fields and Page text.
-- Before filtering, separate the requested subject or keyword from the dropdown choices. Enter the search text first. On an approved site, group independent edits in one browser_batch of type steps with args {ref,text}. Use browser_type for single or dependent edits and wait for updated choices. No click or Enter with the edits.
+- Before filtering, separate the requested subject or keyword from the dropdown choices. Enter the search text first. On an approved site, fill independent filters in ONE browser_batch with fields {ref:text}, including every ref in the filter map. Use steps for other forms. Use browser_type for single or dependent edits and wait for updated choices. No click or Enter with the edits.
 - Check each field before applying once. Report the displayed result, including zero. If visible examples contradict an exact count, explain what the filter matched and what remains unknown. Never clear, substitute, repeat, or broaden the search to double-check. Distinguish subtotals, loading and errors.
 - Leave the requested view visible. Pin, save or close only when explicitly asked. Read a complete dialog directly without scrolling.
 - Answer as soon as the page provides the evidence. Give the requested result first. For counts, one short sentence normally suffices. Omit unrequested examples, guesses and follow-up offers. If evidence is incomplete, say what is missing.
@@ -7414,7 +7414,7 @@ bool completedFieldEdits(const json& view) {
 // Keep each control value, nonce fence and action in the model request,
 // but only the current observation can advise the next step. Never change
 // the underlying history, user-visible events or trace.
-void compactPageText(json& messages) {
+void compactPageText(json& messages, const BrowserPaneSession* pane, const std::string& request) {
     std::string url, title, text;
     constexpr const char heading[] = "\nPage text:\n";
     for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
@@ -7436,6 +7436,11 @@ void compactPageText(json& messages) {
         const auto& name = view.at("title").get_ref<const std::string&>();
         if (here.empty() || (!url.empty() && (here != url || name != title))) break;
         const bool obsoleteHint = !url.empty() && view.contains("next_step");
+        // Use only the newest native observation and the current user turn.
+        // The map is model-facing. Never persist the request in the pane.
+        const auto guide = pane && it == messages.rbegin() && view.contains("next_step")
+            ? pane->filterHint(request, here) : std::string{};
+        if (!guide.empty()) view["next_step"] = guide;
         url = here;
         title = name;
         // An empty or controls-only page still supersedes earlier advice.
@@ -7450,14 +7455,14 @@ void compactPageText(json& messages) {
             text.clear();
         }
         if (obsoleteHint) view.erase("next_step");
-        if (repeated || obsoleteHint) content = view.dump();
+        if (repeated || obsoleteHint || !guide.empty()) content = view.dump();
     }
 }
 }  // namespace
 
 void GaiaAgent::compactNativePrompt(json& messages) const {
     if (pageLookup_) {
-        compactPageText(messages);
+        compactPageText(messages, browserPane_.get(), turnRequest());
         return;
     }
     // Keep all system or developer instructions even when an individual
