@@ -61,7 +61,7 @@ from gaia.computer.errors import (
     Refused,
     UserInterrupted,
 )
-from gaia.computer.gate import app_key
+from gaia.computer.gate import TIER_NEVER, app_key, tier_of
 from gaia.computer.labels import looks_irreversible
 from gaia.computer.model import (
     ActionSpec,
@@ -274,6 +274,10 @@ class Identity:
     visual: bool = False
     standalone: bool = False
     icon_pixels: bytes = field(default=b"", repr=False)
+    toolbar_group: tuple = ()
+    toolbar_button: tuple = ()
+    needs_tooltip: bool = False
+    palette_selection: bool = False
     # Physical screen origin and pixel dimensions of the captured window.
     visual_frame: tuple[int, ...] = ()
     dismissible: bool = False
@@ -287,6 +291,10 @@ class Identity:
     visual_selected: bool = False
     label_evidence: tuple = field(default=(), repr=False, compare=False)
     visual_toggle: Optional[int] = None
+    menu_root: bool = False
+    number_field: bool = False
+    # A negative checkbox probe is reusable only on this exact label gutter.
+    visual_gutter: Optional[int] = field(default=None, repr=False, compare=False)
     pixel_checkbox: tuple[int, ...] = ()
     radio_group: tuple = ()
     # OCR supplies the point. The menu peer supplies a checkable state.
@@ -382,6 +390,18 @@ class Identity:
             if self.control_type == CHECKBOX and "press" in actions:
                 actions.remove("press")
             actions.insert(len(actions) - int(self.focusable), "click")
+        if (
+            self.control_type == COMBOBOX
+            and (
+                (self.class_name == "ComboBox" and {VALUE, EXPAND} <= self.patterns)
+                or (not self.class_name and self.patterns == {VALUE, INVOKE})
+            )
+            and not self.read_only
+            and not self.is_password
+            and not looks_secret(self.name, self.automation_id)
+            and "select" not in actions
+        ):
+            actions.append("select")
         if self.dismissible and self.control_type == COMBOBOX and not self.is_password:
             actions.append("dismiss")
         # Keep native actions first. Electron sidebar buttons may expose only
@@ -895,6 +915,10 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.rect,
             ident.standalone,
             ident.icon_pixels,
+            ident.toolbar_group,
+            ident.toolbar_button,
+            ident.needs_tooltip,
+            ident.palette_selection,
             ident.visual_frame,
             ident.visual_peer,
             ident.object_digest,
@@ -902,6 +926,8 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.settings_navigation,
             ident.visual_selected,
             ident.visual_toggle,
+            ident.menu_root,
+            ident.number_field,
             ident.pixel_checkbox,
             ident.radio_group,
             ident.slide_placeholder,
@@ -1124,6 +1150,12 @@ def _judge(
     action: str, text: str, before: Dict[str, Any], now: Dict[str, Any]
 ) -> Optional[Dict[str, Any]]:
     """The confirmed result once *now* shows *action* took effect, else ``None``."""
+    if action == "select" and text:
+        # A closed window, lost control or collapsed list proves nothing.
+        value = (now.get("state") or {}).get("value")
+        if isinstance(value, str) and value.casefold() == text.casefold():
+            return {"confirmed": True, "now": _shorten(value)}
+        return None
     if action == "type" and "minimum" in (before.get("state") or {}):
         current = (now.get("state") or {}).get("range")
         if current is not None and math.isclose(
@@ -1241,6 +1273,16 @@ class _Win32:
         signatures = (
             (u, "EnumWindows", B, [self.enum_proc, wintypes.LPARAM]),
             (u, "EnumChildWindows", B, [H, self.enum_proc, wintypes.LPARAM]),
+            (u, "GetParent", H, [H]),
+            (u, "GetDlgCtrlID", INT, [H]),
+            (u, "IsChild", B, [H, H]),
+            (u, "GetWindowLongW", wintypes.LONG, [H, INT]),
+            (
+                u,
+                "SendMessageTimeoutW",
+                ctypes.c_ssize_t,
+                [H, D, wintypes.WPARAM, VOIDP, D, D, ctypes.POINTER(ctypes.c_size_t)],
+            ),
             (u, "IsWindow", B, [H]),
             (u, "IsWindowVisible", B, [H]),
             (u, "IsIconic", B, [H]),
@@ -1307,6 +1349,77 @@ class _Win32:
         self.user32.GetWindowTextW(hwnd, buf, n + 1)
         return buf.value
 
+    def option_index(self, parent, child, text):
+        # Owner-drawn controls must store actual strings. Never insert
+        # arbitrary text in an editable combo box.
+        u = self.user32
+        if (
+            not child
+            or not u.IsChild(parent, child)
+            or self.pid(child) != self.pid(parent)
+            or self.class_name(child) != "ComboBox"
+        ):
+            raise Refused("The dropdown no longer belongs to this window.")
+        style = u.GetWindowLongW(child, -16)  # GWL_STYLE
+        if style & 3 != 3 or (style & 0x30 and not style & 0x200):
+            raise Refused("Select requires a fixed list of named options.")
+
+        def find(start):
+            result = self.ctypes.c_size_t()
+            # CB_FINDSTRINGEXACT wraps after the last entry. Bound both
+            # queries so an unresponsive owner cannot stall the worker.
+            if not u.SendMessageTimeoutW(
+                child,
+                0x158,
+                start,
+                self.ctypes.c_wchar_p(text),
+                2,
+                250,
+                self.ctypes.byref(result),
+            ):
+                raise ComputerError("The dropdown did not respond.")
+            return self.ctypes.c_int(result.value).value
+
+        index = find(-1)
+        if index < 0 or find(index) != index:
+            raise Refused("No unique exact option in this dropdown.")
+        return index
+
+    def select_option(self, hwnd, child, text, check):
+        # UIA ValuePattern.SetValue can focus the child HWND of a background
+        # window and synthesize keyboard input. Keep the takeover marker intact.
+        u = self.user32
+        parent = u.GetParent(child)
+        control_id = u.GetDlgCtrlID(child)
+        index = self.option_index(hwnd, child, text)
+        if not parent or not 0 <= control_id <= 0xFFFF:
+            raise Refused("Cannot identify the dropdown owner.")
+
+        def send(target, message, wparam, lparam):
+            result = self.ctypes.c_size_t()
+            check()
+            if (
+                u.GetParent(child) != parent
+                or u.GetDlgCtrlID(child) != control_id
+                or self.pid(parent) != self.pid(hwnd)
+                or not u.IsChild(hwnd, child)
+                or self.class_name(child) != "ComboBox"
+            ):
+                raise Refused("Dropdown changed. Check the current selection.")
+            if not u.SendMessageTimeoutW(
+                target, message, wparam, lparam, 2, 500, self.ctypes.byref(result)
+            ):
+                raise ComputerError("Dropdown did not respond. Check the selection.")
+            return self.ctypes.c_int(result.value).value
+
+        # CB_SETCURSEL does not notify the application. Deliver CBN_SELCHANGE
+        # to the verified immediate parent only after the exact index sticks.
+        if send(child, 0x14E, index, None) != index:
+            raise ComputerError("Cannot confirm dropdown selection.")
+        if send(child, 0x147, 0, None) != index:
+            raise ComputerError("Dropdown changed. Check the selection.")
+        send(parent, 0x111, (1 << 16) | control_id, child)
+
     def class_name(self, hwnd: int) -> str:
         buf = self.ctypes.create_unicode_buffer(256)
         self.user32.GetClassNameW(hwnd, buf, 256)
@@ -1327,8 +1440,10 @@ class _Win32:
         )
         return hr == 0 and value.value != 0
 
-    def top_windows(self, *, process_id: Optional[int] = None) -> List[int]:
-        """Visible, titled, uncloaked, unminimised top-level windows, front to back."""
+    def top_windows(
+        self, *, process_id: Optional[int] = None, owned_by: int = 0
+    ) -> List[int]:
+        """List titled windows, or direct popups (including untitled menus)."""
         out: List[int] = []
         own_pid = os.getpid()
 
@@ -1345,7 +1460,11 @@ class _Win32:
             if (
                 self.user32.IsWindowVisible(h)
                 and not self.user32.IsIconic(h)
-                and self.user32.GetWindowTextLengthW(h) > 0
+                and (
+                    self.owner(h) == owned_by
+                    if owned_by
+                    else self.user32.GetWindowTextLengthW(h) > 0
+                )
                 and self.class_name(h) not in _SHELL_CLASSES
                 and not self.cloaked(h)
             ):
@@ -1559,6 +1678,44 @@ class _Win32:
                 raise NotConfirmed("control", "dismiss", "Escape", "incomplete input")
             raise ComputerError("Refresh input was incomplete. Do not repeat it.")
 
+    def tooltip_over(self, hwnd, point):
+        """Recognize only local, non-activating tooltip-sized popups."""
+        popup = self.root(self.user32.WindowFromPoint(self.wt.POINT(*point)))
+        if (
+            not popup
+            or popup == hwnd
+            or self.foreground() != hwnd
+            or self.class_name(popup) not in (WINUI_POPUP, "tooltips_class32")
+            or self.owner(popup) != hwnd
+            or self.pid(popup) != self.pid(hwnd)
+            or not self.user32.GetWindowLongW(popup, -20) & 0x08000000
+        ):
+            return False
+        _, _, width, height = self.window_frame(popup)
+        return 0 < width <= 480 and 0 < height <= 128
+
+    def hover_button(self, hwnd, point, check):
+        """Give a custom-drawn toolbar time to resolve a new hover before pressing."""
+        from .gestures import absolute
+        from .input_guard import last_input
+
+        api = self.user32
+        x, y = point
+        event = self._input_type()()
+        event.type = 0
+        mouse = event.u.mi
+        mouse.dwFlags = 0x0001 | 0x8000 | 0x4000
+        mouse.dx = absolute(x, api.GetSystemMetrics(76), api.GetSystemMetrics(78))
+        mouse.dy = absolute(y, api.GetSystemMetrics(77), api.GetSystemMetrics(79))
+        check()
+        if self.foreground() != hwnd or any(
+            api.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4)
+        ):
+            raise Refused("Cannot preview this button. Did not click.")
+        if api.SendInput(1, self.ctypes.byref(event), self.ctypes.sizeof(event)) != 1:
+            raise Refused("Could not move to the icon. Did not click.")
+        return last_input()[0]
+
     def window_frame(self, hwnd: int) -> tuple[int, int, int, int]:
         rect = self.wt.RECT()
         if not self.user32.GetWindowRect(hwnd, self.ctypes.byref(rect)):
@@ -1576,6 +1733,7 @@ class _Win32:
         activate_edit: Optional[Tuple[int, int]] = None,
         activate_toggle: Optional[Tuple[int, int]] = None,
         context_menu: bool = False,
+        owned_list: Optional[int] = None,
     ) -> Optional[int]:
         """Click the foreground target or activate a verified exposed control.
 
@@ -1646,16 +1804,25 @@ class _Win32:
                 for key in (2, 4, 16, 17, 18, 91, 92)
             ):
                 raise Refused("A button or modifier is held. Did not click.")
+        elif owned_list:
+            if (
+                under_root != owned_list
+                or front_root != hwnd
+                or not under_root
+                or self.owner(under_root) != hwnd
+                or self.pid(under_root) != self.pid(hwnd)
+            ):
+                raise Refused("The dropdown list is covered or lost focus.")
         elif not click_target_ok(hwnd, under_root, front_root):
             raise ComputerError(
                 "Did not click: another window is in front of the control or has "
                 "taken the focus. Call pc_find again once it is gone."
             )
-        if context_menu and any(
+        if (context_menu or owned_list) and any(
             user32.GetAsyncKeyState(k) & 0x8000 for k in (2, 4, 16, 17, 18, 91, 92)
         ):
             raise Refused(
-                "Release the mouse buttons and modifiers before opening a menu."
+                "Release the mouse buttons and modifiers before using the menu."
             )
         if user32.GetAsyncKeyState(1) & 0x8000:
             raise Refused("The left mouse button is held. Did not click.")
@@ -1682,7 +1849,10 @@ class _Win32:
                 and abs(current.y - y) <= 1
                 and last_input()[0] == marker
             ):
-                user32.SetCursorPos(old.x, old.y)
+                # Leaving an image-targeted menu can dismiss it before the
+                # next frame. Keep the real pointer at the visible click.
+                if not visual_frame:
+                    user32.SetCursorPos(old.x, old.y)
                 return marker
         if sent != 3:
             raise ComputerError(
@@ -1850,12 +2020,17 @@ def _observe_day_step(step, read, owns):
         if remaining < 0.1:
             break
         try:
-            search = read(remaining)
+            search = read(min(remaining, 3.0))
         except NotFound:
             previous = None
             continue
         effect = day_step_effect(step, search)
         if effect and search.get("results_status") in {"loaded", "error"}:
+            # A slow accessibility read can consume most of the three
+            # seconds before an unchanged price is safe to count. Allow
+            # time for a second matching read, never another click.
+            if search.get("results_status") == "loaded":
+                deadline = started + 4.5
             # The date fields can advance while the old cards still appear
             # loaded for several frames. Only count later matching samples
             # for an unchanged fare. A changed fare takes the fast path.
@@ -1913,6 +2088,32 @@ def _caption_close_point(ui, popup, frame):
     if len(matches) != 1:
         raise Refused("I couldn't identify the welcome window's Close button.")
     return matches[0]
+
+
+class _SidebarMoved(Refused):
+    """A translation during the first hover, before any button press."""
+
+    def __init__(self, frame):
+        super().__init__("The window moved. Inspect it again.")
+        self.frame = frame
+
+
+def _clear_hover_tip(provider, hwnd, point, aim, check):
+    """Move without pressing, then revalidate the original point after dismissal."""
+    win = provider.win
+    marker = win.hover_button(hwnd, point, check)
+    provider._pointer.acknowledge_hover(marker)
+    for _ in range(8):
+        time.sleep(0.035)
+        provider.input_guard.check_since(marker)
+        if win.foreground() != hwnd:
+            break
+        if win.root(win.user32.WindowFromPoint(win.wt.POINT(*point))) == hwnd:
+            if aim() != point:
+                raise Refused("The control moved during the preview. Did not click.")
+            provider.input_guard.check_since(marker)
+            return
+    raise Refused("The control is still covered or lost focus. Did not click.")
 
 
 def _preview_click(aim, show, check, can_reaim, initial=None, during_preview=None):
@@ -2061,6 +2262,7 @@ class _Uia:
             U.UIA_IsKeyboardFocusablePropertyId,
             U.UIA_HasKeyboardFocusPropertyId,
             U.UIA_ToggleToggleStatePropertyId,
+            U.UIA_LegacyIAccessibleStatePropertyId,
             U.UIA_ValueValuePropertyId,
             U.UIA_ValueIsReadOnlyPropertyId,
             U.UIA_SelectionItemIsSelectedPropertyId,
@@ -2147,6 +2349,12 @@ class _Uia:
         }
         if TOGGLE in patterns:
             state["toggle"] = cached(U.UIA_ToggleToggleStatePropertyId)
+        elif ident.control_type == BUTTON and INVOKE in patterns:
+            # Some toolbars expose only Invoke plus MSAA pressed/checked
+            # bits. Ignore focus, hover, and unsupported property values.
+            legacy = cached(U.UIA_LegacyIAccessibleStatePropertyId)
+            if type(legacy) is int:
+                state["legacy_mark"] = legacy & 0x18
         if VALUE in patterns and not is_password:
             state["value"] = value
         if SELECT in patterns:
@@ -2318,8 +2526,18 @@ class ControlProvider(Provider):
         self.bags_dialog = False
         self.input_guard = None
         self.expected_visual_label = None
+        self.direct_menu_item = None
+        self.number_target = None
+        self.number_field_request = False
+        self.label_preview = None
+        self.observe_label = False
+        self.hover_submenu = None
+        self.require_submenu = False
+        self.menu_selection = False
+        self.menu_root_request = False
         self.step_check = None
         self.managed_site = None
+        self.invoke_date_grid = False
         self._calculator_turn = None
         self.window_targets: Dict[str, Optional[WindowInfo]] = {}
         self._calculator_target = None
@@ -2330,6 +2548,7 @@ class ControlProvider(Provider):
         self.document_empty = False
         self.title_bar_only = False
         self.flight_search = None
+        self.flight_sample = []
         self._pointer = TargetPointer()
         self._outline = WindowOutline()
         self._self_elevated: Optional[bool] = None
@@ -2341,6 +2560,10 @@ class ControlProvider(Provider):
         if self._win is None:
             self._win = _Win32()
         return self._win
+
+    def _release_empty_document(self, ui):
+        if self._uia is ui:
+            self._uia = None
 
     def _ui(self) -> _Uia:
         """The UI Automation objects. Call only on the COM thread."""
@@ -2578,6 +2801,7 @@ class ControlProvider(Provider):
         self.document_empty = False
         self.title_bar_only = False
         self.flight_search = None
+        self.flight_sample = []
         self.bags_dialog = False
         self._mixed_rects = ()
         if self.managed_site and query.partition(" ")[0] == "managedchrome":
@@ -2673,6 +2897,29 @@ class ControlProvider(Provider):
             or icon
             or plan.words[:2] == ["visual", "label"]
         )
+        if visual and not menu and len(open_) == 2:
+            frames = [w for w in open_ if w.class_name != WINUI_POPUP]
+            if len(frames) == 1:
+                frame = frames[0]
+                popup = next(w for w in open_ if w.class_name == WINUI_POPUP)
+                # A passive hover can survive a focus switch. Only a bound
+                # palette request can activate the underlying frame here.
+                target = " ".join(_image_terms(query, plan.words)) if icon else ""
+                palette = (
+                    self.input_guard
+                    and getattr(self, "toolbar_request", None) == target
+                    and (
+                        target.startswith("tool palette ") or target.endswith(" swatch")
+                    )
+                )
+                if (
+                    (frame.hwnd == win.foreground() or palette)
+                    and frame.pid == popup.pid
+                    and frame.app == popup.app
+                    and win.owner(popup.hwnd) == frame.hwnd
+                    and self._tooltip_only(popup.hwnd)
+                ):
+                    open_ = frames
         if menu and len(open_) > 1 and len(open_) == len(plan.windows or ()):
             # WinUI hosts an expanded menu in an owned top-level window.
             # Only the menu bar lookup belongs to the foreground frame.
@@ -2698,6 +2945,20 @@ class ControlProvider(Provider):
                 and frames[0].hwnd == win.foreground()
             ):
                 open_ = frames
+        if icon and len(open_) > 1 and self.input_guard:
+            from . import toolbar
+
+            target = " ".join(_image_terms(query, plan.words))
+            if (
+                target.startswith("top toolbar ")
+                and getattr(self, "toolbar_request", None) == target
+            ):
+                anchor = toolbar.uncovered_button(self, open_, target)
+                if anchor:
+                    frame, button = anchor
+                    ident = self._visual_match(frame, target, icon=True)
+                    if ident and (*ident.toolbar_button, ident.rect) == button:
+                        return self._visual_resource(frame, ident)
         if visual and len(open_) > 1:
             raise ComputerError("More than one window matches. Choose a single window.")
         if question:
@@ -2762,6 +3023,35 @@ class ControlProvider(Provider):
         )
         return out
 
+    @staticmethod
+    def _document_caption(title):
+        if re.fullmatch(r"[\w][\w .-]*\.[a-z0-9]{1,8}", title):
+            return re.compile(
+                r"^[*•]?\s*" + re.escape(title) + r"(?: \(read-only\))?(?:$| [—–-] )"
+            )
+        return None
+
+    def document_window(self, title: str) -> WindowInfo:
+        """Resolve a literal filename across apps before granting its owner."""
+        document = self._document_caption(title.strip().casefold())
+        if not document:
+            raise Refused("Choose a complete document filename.")
+        matches = []
+        for hwnd in self.win.top_windows():
+            app = self._window_app(hwnd)
+            if not app or tier_of(app) == TIER_NEVER:
+                continue
+            if document.match(self.win.text(hwnd).casefold()):
+                info = self._window_info(hwnd)
+                if info.app == app and document.match(info.title.casefold()):
+                    matches.append(info)
+        if len(matches) != 1:
+            raise Refused(
+                "No unique visible window matches that title. "
+                "Check the title or bring the document into view."
+            )
+        return matches[0]
+
     def target_window(self, app: str, title: str) -> None:
         """Bind an app's subsequent control lookups to one visible document."""
         # A failed selection must not fall back to a previous window on retry.
@@ -2773,10 +3063,14 @@ class ControlProvider(Provider):
             raise AppNotGranted(app)
         # A literal document name must not bind to a longer filename, even
         # when that is the only window open. Keep fragment searches for titles.
-        document = None
-        if re.fullmatch(r"[\w][\w .-]*\.[a-z0-9]{1,8}", title):
+        document = self._document_caption(title)
+        # A spoken file type must match a document suffix, never an arbitrary
+        # title fragment or an extension in the application name.
+        if re.fullmatch(r"\.[a-z0-9]{2,8}", title):
             document = re.compile(
-                r"^[*•]?\s*" + re.escape(title) + r"(?: \(read-only\))?(?:$| [—–-] )"
+                r"^[*•]?\s*(?:(?! [—–-] ).)+"
+                + re.escape(title)
+                + r"(?: \(read-only\))?(?:$| [—–-] )"
             )
         matches = []
         for h in self.win.top_windows():
@@ -2966,8 +3260,11 @@ class ControlProvider(Provider):
             raise Refused("No unique visible menu matches that label.")
         item, state, el = matches[0]
         if (
-            not item.runtime_id
-            or item.is_password
+            item.is_password
+            or (
+                not item.runtime_id
+                and (item.rect[2] <= item.rect[0] or item.rect[3] <= item.rect[1])
+            )
             or EXPAND not in item.patterns
             or state.get("enabled") is not True
             or state.get("expanded") not in (0, 1)
@@ -3048,6 +3345,29 @@ class ControlProvider(Provider):
         result = self._com(lambda ui: self._clock_state(ui.walk(hwnd, listing=True)))
         check()
         return result
+
+    def _tooltip_only(self, hwnd):
+        """A WinUI PopupHost can also contain a real menu, picker or dialog."""
+
+        def inspect(ui):
+            root = ui.auto.ElementFromHandle(hwnd)
+            items = root.FindAll(
+                ui.U.TreeScope_Descendants, ui.auto.CreateTrueCondition()
+            )
+            if not 1 <= items.Length <= 12:
+                return False
+            kinds = [
+                items.GetElement(i).CurrentControlType for i in range(items.Length)
+            ]
+            # UIA ToolTip, Text, Window and Pane. Never ignore an actionable popup.
+            return kinds.count(50022) == 1 and set(kinds) <= {
+                50022,
+                50020,
+                50032,
+                50033,
+            }
+
+        return self._com(inspect)
 
     def _capture_window(self, info):
         from gaia.computer.providers.windows import visual
@@ -3315,8 +3635,59 @@ class ControlProvider(Provider):
                     return []
         return labels
 
+    def icon_observer(self, address):
+        """Bind the read before input can invalidate the listed control."""
+        from gaia.computer.providers.windows import icons
+
+        hwnd, _, _, ident = self._entry(address)
+        region = re.match(
+            r"^(left sidebar|right sidebar|top toolbar|bottom toolbar|bottom status bar) ",
+            ident.name,
+        )
+        if not ident.visual or not region:
+            raise ComputerError("Choose an icon in a named window region.")
+        info = self._window_info(hwnd)
+        check_owner = self._window_guard(info)
+        area = region.group(1)
+
+        def check():
+            check_owner()
+            if self.win.foreground() != hwnd:
+                raise ComputerError("Focus changed during the visual check.")
+
+        def observe():
+            check()
+            time.sleep(0.15)
+            check()
+            image, _, _ = self._capture_window(info)
+            check()
+            if area.endswith(" sidebar"):
+                image = icons.sidebar_view(image, area.split()[0])
+            answer = icons.describe(
+                image,
+                f"What is visible in the {area}? Name the panel heading and "
+                "one visible control if present.",
+            )
+            check()
+            return answer
+
+        return observe
+
     def _visual_question(self, info, question):
         from gaia.computer.providers.windows import icons
+
+        # Do not guess record values from a dense or partially visible grid.
+        # Supported lookups arrive separately through spreadsheet.navigate.
+        if info.app == "scalc" and re.search(
+            r"\b(?:request|ticket|record|case|issue|invoice|order|row|id|key|\w+_(?:id|key))"
+            r"\s*(?:(?:number|no\.?|id)\s*)?[:#-]?\s*[a-z_-]*\d",
+            question,
+            re.I,
+        ):
+            raise ComputerError(
+                "I need an exact row or identifier lookup to verify that record. "
+                "Specify the workbook, identifier column and requested fields."
+            )
 
         if re.match(
             r"^(?:please )?(?:what|which) (?:dialog|dialog box|popup) is (?:open|visible) in ",
@@ -3506,7 +3877,17 @@ class ControlProvider(Provider):
         return (), None
 
     def _visual_match(
-        self, info, query, *, icon=False, menu=False, ui=None, hit_test=False
+        self,
+        info,
+        query,
+        *,
+        icon=False,
+        menu=False,
+        ui=None,
+        hit_test=False,
+        prior_gutter=None,
+        menu_root=False,
+        number_field=False,
     ):
         from gaia.computer.providers.windows import visual
 
@@ -3517,13 +3898,98 @@ class ControlProvider(Provider):
         if icon:
             from gaia.computer.providers.windows import icons
 
+            approved = (
+                self.input_guard and getattr(self, "toolbar_request", None) == query
+            )
+            auto = query.startswith("tool palette ")
+            swatch = query.endswith(" swatch")
+            if (auto or swatch) and not approved:
+                return None
+            if auto or swatch:
+                # A requested selection also needs to surface its window when
+                # the tool is already active and no physical click is needed.
+                check_input = self.input_guard.watch()
+                if self.win.foreground() != info.hwnd:
+                    check_owner()
+                    if not self.focus_window(
+                        info.hwnd, check_input, activation_only=True
+                    ):
+                        raise Refused(
+                            "Could not bring the requested tool window to the front."
+                        )
+                    check_input()
+                    check_owner()
+                    frame, origin, check_owner = self._capture_window(info)
+            if swatch:
+                from . import swatches
+
+                match = swatches.locate(frame, origin, query)
+                check_input()
+                check_owner()
+                if not match or self.win.foreground() != info.hwnd:
+                    return None
+                rect, evidence, selected = match
+                return Identity(
+                    name=query,
+                    rect=rect,
+                    automation_id="visual icon",
+                    visual=True,
+                    visual_selected=selected,
+                    standalone=not selected,
+                    icon_pixels=swatches.fingerprint(evidence),
+                    visual_frame=(*origin, *frame.size),
+                    window_region=self._window_region(rect, origin, frame.size),
+                )
+            requested = query
             # A cold vision read can outlast an entire window transition.
             # Recheck ownership and the predicted crop before offering a
             # control. Only discovery can retry, never an approved click.
             for attempt in range(2):
                 peer = ()
+                needs_tooltip = False
+                button = None
+                if auto:
+                    # A horizontal toolbar needs an accessible button as an
+                    # independent anchor when no vertical palette is visible.
+                    region = icons.palette_region(frame) or "top toolbar "
+                    query = region + requested.removeprefix("tool palette ")
+                if query.startswith("top toolbar ") and approved:
+                    from . import toolbar
+
+                    button = self._com(
+                        lambda reader: toolbar.visible_button(
+                            reader,
+                            info.hwnd,
+                            query,
+                            (*origin, *frame.size),
+                            allow_pressed=not auto,
+                        )
+                    )
                 try:
-                    rect = icons.locate(frame, origin, query)
+                    if button:
+                        rect = button[2]
+                        names = self._com(
+                            lambda reader: toolbar.peer_names(
+                                reader,
+                                info.hwnd,
+                                rect,
+                                pressed=button[0][:1] == ("pressed",),
+                            )
+                        )
+                        toolbar.verify_icon(frame, origin, query, rect, names)
+                    elif auto and query.startswith("top toolbar "):
+                        return None
+                    elif query.startswith("panel for "):
+                        rect = icons.panel_tab(
+                            frame, origin, info.app, query.removeprefix("panel for ")
+                        )
+                    else:
+                        rect = icons.locate(frame, origin, query)
+                except icons.NeedsTooltip as pending:
+                    if not approved:
+                        raise
+                    rect = pending.rect
+                    needs_tooltip = True
                 except icons.PartialIcon as partial:
                     check_owner()
                     rect = partial.rect
@@ -3554,18 +4020,38 @@ class ControlProvider(Provider):
                         "The icon kept changing during the visual check. Did not click."
                     )
                 frame, origin = fresh, position
+            # Selecting an active tool must not toggle it off. Distinguish
+            # selection intent from an explicit request to click the button.
+            selected = False
+            if auto and button:
+                selected = button[1] == 1
+            elif auto:
+                column = icons.sidebar_column(fresh, position, rect, query)
+                if column and column[1] == column[-1]:
+                    selected = not needs_tooltip or bool(
+                        icons.tooltip_heading(fresh, position, rect, query)
+                    )
+            if auto:
+                check_input()
+                check_owner()
+                if self.win.foreground() != info.hwnd:
+                    raise Refused("The tool window lost focus. Did not click.")
             return Identity(
                 name=query,
                 rect=rect,
                 automation_id="visual icon",
                 visual_peer=peer,
+                toolbar_button=button[:2] if button else (),
+                needs_tooltip=needs_tooltip,
+                palette_selection=auto,
                 visual=True,
-                standalone=True,
+                visual_selected=selected,
+                standalone=not selected,
                 icon_pixels=pixels,
                 visual_frame=(*origin, *frame.size),
                 window_region=self._window_region(rect, origin, frame.size),
             )
-        if menu:
+        if menu or menu_root:
 
             def match_menu(reader):
                 item, expanded, el = self._menu_peer(reader, info.hwnd, query)
@@ -3596,9 +4082,13 @@ class ControlProvider(Provider):
                         raise Refused("The menu is covered or moved.")
                 return point
 
-            target = match_menu(ui) if ui is not None else self._com(match_menu)
-            check_owner()
-            return target
+            def verified_menu():
+                target = match_menu(ui) if ui is not None else self._com(match_menu)
+                check_owner()
+                return target
+
+            if menu:
+                return verified_menu()
         settings = info.app == "systemsettings"
         # The selected sidebar label also appears as a page heading.
         # Prefer the unique sidebar crop before searching the full frame.
@@ -3657,8 +4147,40 @@ class ControlProvider(Provider):
             if region and not found:
                 found = visual.read_small_label(frame, origin, region, query)
         if not found and (not chromium or not region):
-            found = visual.read(frame, origin, query)
+            preview = self.label_preview
+            if number_field:
+                from . import stepper
+
+                found = stepper.locate(frame, origin, query)
+            elif preview is not None and not (chromium or settings):
+                found = preview.locate(info.hwnd, frame, origin, query, menu_root)
+            else:
+                found = (
+                    visual.read(frame, origin, query, menu_root=True)
+                    if menu_root
+                    else visual.read(frame, origin, query)
+                )
+        if (
+            not found
+            and info.app == "simpress"
+            and query.casefold() == "click to add text"
+            and max(frame.size) > 2200
+        ):
+            found = visual.read_heading(frame, origin, query, bullet=True)
+            if found:
+                # Only the outliner check below can make this a typing target.
+                found = visual.Label(found.text, found.rect, False)
         if not found:
+            return None
+        if menu_root and not found.standalone and not (chromium or settings):
+            # A short menu bar may be a single OCR line. Only use the native
+            # bounds if the exact label is independently visible inside them.
+            candidate = verified_menu()
+            if candidate and candidate.menu_open is False:
+                left, top, right, bottom = candidate.rect
+                a, b, c, d = found.rect
+                if left <= a < c <= right and top <= b < d <= bottom:
+                    return candidate
             return None
         bullet = False
         if info.app == "simpress" and found.text.casefold() == "click to add text":
@@ -3722,6 +4244,7 @@ class ControlProvider(Provider):
                 peer = corroborate(ui) if ui is not None else self._com(corroborate)
             check_owner()
         toggle = None
+        gutter = None
         if found.radio_group:
             already_selected = bool(dict(found.radio_group)[found.text][-1])
         if not (settings or chromium or bullet or peer or found.radio_group):
@@ -3734,20 +4257,32 @@ class ControlProvider(Provider):
                 strip = frame.crop((max(0, x - 2 * height), y, x, y + height))
                 low, high = strip.convert("L").getextrema()
                 if high - low >= 40:
+                    # A native tree walk can take hundreds of milliseconds in
+                    # a custom canvas. Reuse only a negative discovery result
+                    # for preliminary reads and while re-aiming a click
+                    # with an explicit visual outcome. Toggle actions still
+                    # recheck the live native state before sending input.
+                    gutter = hash((strip.size, strip.tobytes()))
 
                     def checkbox(reader):
                         return self._visual_checkbox(
                             reader, info.hwnd, found.text, found.rect
                         )
 
-                    peer, toggle = (
-                        checkbox(ui) if ui is not None else self._com(checkbox)
-                    )
-                    check_owner()
+                    if prior_gutter != gutter:
+                        peer, toggle = (
+                            checkbox(ui) if ui is not None else self._com(checkbox)
+                        )
+                        if peer:
+                            gutter = None
+                        check_owner()
         return Identity(
             name=found.text,
             visual_peer=peer,
             visual_toggle=toggle,
+            visual_gutter=gutter,
+            menu_root=menu_root,
+            number_field=number_field,
             radio_group=found.radio_group,
             pixel_checkbox=(
                 visual.checkbox_pixels(frame, origin, found) or ()
@@ -3849,7 +4384,29 @@ class ControlProvider(Provider):
         return rows
 
     def _visual_list(self, info, words, *, icon=False, menu=False):
-        ident = self._visual_match(info, " ".join(words), icon=icon, menu=menu)
+        query = " ".join(words)
+        recover = icon and getattr(self, "toolbar_request", None) == query
+        try:
+            ident = self._visual_match(
+                info,
+                query,
+                icon=icon,
+                menu=menu,
+                menu_root=self.menu_root_request,
+                number_field=self.number_field_request is True,
+            )
+        except ComputerError as exc:
+            if (
+                not recover
+                or str(exc)
+                != "The closer view did not confirm the icon. Did not click."
+            ):
+                raise
+            ident = None
+        if recover and not ident:
+            from . import toolbar
+
+            ident = toolbar.plan(self, info, query)
         if not ident:
             return []
         return self._visual_resource(info, ident)
@@ -4003,6 +4560,10 @@ class ControlProvider(Provider):
             if len(rows) >= 5 or not (chromium or not rows):
                 break
             time.sleep(delay)
+            if not rows and info.app == "managedchrome" and delay == REREAD_DELAYS[-1]:
+                # A client attached during navigation can retain an empty
+                # Chromium document. Drop COM objects on their owning thread.
+                self._com(self._release_empty_document)
             gen, rows = self._com(lambda ui: self._list(ui, info, words))
         # Some Electron windows publish only their non-client frame. The
         # button class is stable across locales. Never infer this from a
@@ -4024,6 +4585,7 @@ class ControlProvider(Provider):
                 calendar_ranges,
                 date_picker,
                 flight_search,
+                listing_sample,
                 pending_calendar,
             )
 
@@ -4052,6 +4614,17 @@ class ControlProvider(Provider):
                 if self.date_picker
                 else flight_search((item, props) for _, item, props in rows)
             )
+            # Build the sample before control filtering or pagination. Use only
+            # visible links from the snapshot that established the route.
+            if self.flight_search and list(words) == ["flight"]:
+                links = (
+                    {"name": item.name}
+                    for _, item, props in rows
+                    if item.role == "link"
+                    and not item.is_password
+                    and not props.get("offscreen")
+                )
+                self.flight_sample = listing_sample(links, self.flight_search)
             self.calendar_pending = pending_calendar(
                 [ident.name for _, ident, _ in rows]
             )
@@ -4368,7 +4941,42 @@ class ControlProvider(Provider):
             self._check_window(hwnd)
             frame, origin = visual.capture(hwnd)
             live = self._translated_visual(hwnd, ident, (*origin, *frame.size))
-            if icons.fingerprint(frame, origin, live.rect) != ident.icon_pixels:
+            if ident.name.endswith(" swatch"):
+                from . import swatches
+
+                match = swatches.locate(frame, origin, ident.name)
+                if (
+                    not match
+                    or match[0] != live.rect
+                    or match[2]
+                    or swatches.fingerprint(match[1]) != ident.icon_pixels
+                ):
+                    raise Refused("The colour palette changed. Did not click.")
+                return None, live, {"enabled": True}
+            if ident.toolbar_button:
+                from . import toolbar
+
+                if toolbar.visible_button(
+                    ui,
+                    hwnd,
+                    ident.name,
+                    live.visual_frame,
+                    allow_pressed=ident.toolbar_button[0][:1] == ("pressed",),
+                ) != (
+                    *ident.toolbar_button,
+                    live.rect,
+                ):
+                    raise Refused("The toolbar button changed. Did not click.")
+            if ident.toolbar_group:
+                from . import toolbar
+
+                if (*ident.toolbar_group, live.rect) not in toolbar.groups(ui, hwnd):
+                    raise Refused("The toolbar group changed. Did not click.")
+            pixels = icons.fingerprint(frame, origin, live.rect)
+            if pixels != ident.icon_pixels and not (
+                ident.toolbar_button
+                and icons.toggle_pixels_match(ident.icon_pixels, pixels)
+            ):
                 raise NotFound(ident.name, "Icon changed or moved. Find it again.")
             return None, live, {"enabled": True}
         if ident.visual:
@@ -4384,8 +4992,15 @@ class ControlProvider(Provider):
                     info,
                     ident.name,
                     menu=ident.menu_open is not None,
+                    menu_root=ident.menu_root,
+                    number_field=ident.number_field,
                     ui=ui,
                     hit_test=hit_test,
+                    prior_gutter=(
+                        ident.visual_gutter
+                        if not hit_test or self.expected_visual_label
+                        else None
+                    ),
                 )
                 check_owner()
                 after = self.win.window_frame(hwnd)
@@ -4655,6 +5270,20 @@ class ControlProvider(Provider):
         if action == "type" and "value" not in args:
             raise NotSupported("'type' needs the text to enter in value.")
         text = str(args["value"]) if action == "type" else ""
+        if action == "select" and ident.control_type == COMBOBOX:
+            text = args.get("value")
+            if (
+                not isinstance(text, str)
+                or not text.strip()
+                or len(text) > 160
+                or not text.isprintable()
+                or looks_irreversible(text)
+                or ident.is_password
+                or looks_secret(ident.name, ident.automation_id)
+            ):
+                raise Refused("Choose a single non-sensitive dropdown option.")
+        elif action == "select" and args.get("value"):
+            raise Refused("Only dropdowns accept a named selection.")
         # What the engine just approved; the control must not have become worse.
         expected = action_risk(ident, action)
         self._require_visible(hwnd)
@@ -4693,6 +5322,10 @@ class ControlProvider(Provider):
                     )
         if guard and self.win.foreground() == hwnd:
             self._outline.mark(hwnd, acting=True)
+        if action == "select" and text and not ident.class_name:
+            from . import dropdown
+
+            return dropdown.select(self, hwnd, gen, n, ident, text, expected, guard)
         if action == "scroll":
             from . import scroll
 
@@ -4975,6 +5608,21 @@ class ControlProvider(Provider):
                 ui.pattern(el, INVOKE).Invoke()
             elif action == "toggle":
                 ui.pattern(el, TOGGLE).Toggle()
+            elif action == "select" and text:
+                field = ui.pattern(el, VALUE)
+                if field.CurrentIsReadOnly or state.get("expanded"):
+                    raise Refused("Use a closed, writable dropdown.")
+                child = el.CurrentNativeWindowHandle
+                if str(field.CurrentValue).casefold() == text.casefold():
+                    self.win.option_index(hwnd, child, text)
+                else:
+
+                    def check_selection():
+                        ui.cancel.check()
+                        if guard:
+                            check()
+
+                    self.win.select_option(hwnd, child, text, check_selection)
             elif action == "select":
                 ui.pattern(el, SELECT).Select()
             elif action == "expand":
@@ -5237,6 +5885,7 @@ class ControlProvider(Provider):
     ) -> Dict[str, Any]:
         deadline = time.monotonic() + CONFIRM_SECONDS
         delay = 0.03
+        last_mark = None
         while True:
             try:
                 now = self._com(lambda ui: self._probe(ui, hwnd, gen, n, ident, action))
@@ -5267,6 +5916,29 @@ class ControlProvider(Provider):
                     "detail": f"{action} sent. The window closed before verification.",
                 }
             result = _judge(action, text, before, now)
+            if action == "click" and ident.control_type == BUTTON and delay >= 0.12:
+                # Wait past mouse-up and require two matching observations.
+                # A momentary press is not a latched toolbar button.
+                old = before.get("state", {}).get("legacy_mark")
+                state = now.get("state") or {}
+                mark = state.get("legacy_mark")
+                if (
+                    old is not None
+                    and mark is not None
+                    and bool(old) != bool(mark)
+                    and state.get("offscreen") is False
+                    and state.get("enabled") is True
+                    and self.win.foreground() == hwnd
+                ):
+                    if mark == last_mark:
+                        return {
+                            "confirmed": True,
+                            "control_changed": True,
+                            "now": "on" if mark else "off",
+                        }
+                    last_mark = mark
+                else:
+                    last_mark = None
             if (
                 result is None
                 and action == "click"
@@ -5440,6 +6112,248 @@ class ControlProvider(Provider):
             hit = ui.auto.ControlViewWalker.GetParentElement(hit)
         raise ComputerError("Something covers the tab icon. Did not click.")
 
+    def _nearby_tooltip(self, hwnd, ident, marker, frame, origin, sidebar):
+        """Resolve an uncertain row before dispatch. Never retry a click."""
+        from . import icons, visual
+
+        buttons, selected, _, _, index = sidebar
+        x, y = origin
+        # Sweep in each direction once so the pointer does not zigzag.
+        for step in (1, 2, 3, -1, -2, -3):
+            row = index + step
+            if not 0 <= row < len(buttons) or (
+                row == selected and not ident.palette_selection
+            ):
+                continue
+            left, top, right, bottom = buttons[row]
+            rect = (left + x, top + y, right + x, bottom + y)
+            if icons.tooltip_heading(frame, origin, rect, ident.name):
+                continue
+            icons._reject_duplicate(frame, buttons[row])
+            candidate = replace(
+                ident, rect=rect, icon_pixels=icons.fingerprint(frame, origin, rect)
+            )
+            point = candidate.centre()
+            self.input_guard.check_since(marker)
+            _wait_for_preview(self._pointer.show(*point, marker, label="Inspect"))
+            self.input_guard.check_since(marker)
+            self._check_window(hwnd)
+            if self._table.owner(hwnd) != (
+                self.win.pid(hwnd),
+                self.win.class_name(hwnd),
+            ):
+                raise Refused("The window changed during preview. Did not click.")
+            current, offset = visual.capture(hwnd)
+            before = (*sidebar[:-1], row)
+            if (*offset, *current.size) != ident.visual_frame or icons.sidebar_column(
+                current, offset, rect, ident.name
+            ) != before:
+                raise Refused("The sidebar changed during preview. Did not click.")
+            if icons.fingerprint(
+                current, offset, rect
+            ) != candidate.icon_pixels or icons.tooltip_heading(
+                current, offset, rect, ident.name
+            ):
+                continue
+            marker = self.win.hover_button(
+                hwnd, point, lambda: self.input_guard.check_since(marker)
+            )
+            self._pointer.acknowledge_hover(marker)
+            if self._verify_tooltip(
+                hwnd, candidate, marker, neighbor=row != selected, baseline=frame
+            ):
+                return candidate, before, point, marker
+        raise Refused("No distinct icon at the predicted location.")
+
+    def _verify_tooltip(self, hwnd, ident, marker, *, neighbor=False, baseline=None):
+        from . import icons, visual
+
+        previous = None
+        for attempt, delay in enumerate((0.32, 0.12, 0.16, 0.18)):
+            time.sleep(delay)
+            self.input_guard.check_since(marker)
+            if self.win.foreground() != hwnd:
+                break
+            image, origin = visual.capture(hwnd)
+            if (*origin, *image.size) != ident.visual_frame:
+                if not neighbor and image.size == ident.visual_frame[2:]:
+                    raise _SidebarMoved((*origin, *image.size))
+                break
+            heading = icons.tooltip_heading(
+                image, origin, ident.rect, ident.name, baseline=baseline
+            )
+            self.input_guard.check_since(marker)
+            # A preceding tooltip may disappear for several frames before
+            # the next one opens. Give the proposed row the full interval.
+            if neighbor and attempt == 1 and not previous and not heading:
+                return False
+            if heading and heading == previous:
+                return True
+            previous = heading
+        else:
+            return False
+        raise Refused("No distinct icon at the predicted location.")
+
+    @staticmethod
+    def _popup_labels(ui, hwnd, rows):
+        """Pair WinUI menu text with its visible row, ignoring leading icon glyphs."""
+        from gaia.computer.providers.windows import visual
+
+        matches = []
+        for item, state, _ in ui.walk(hwnd, listing=True):
+            if (
+                item.control_type != MENUITEM
+                or state.get("offscreen") is not False
+                or item.is_password
+                or not item.name
+                or looks_secret(item.name, item.automation_id)
+            ):
+                continue
+            left, top, right, bottom = item.rect
+            name = item.name.casefold()
+            visible = [
+                row
+                for row in rows
+                if left <= row.rect[0] < row.rect[2] <= right
+                and top <= row.rect[1] < row.rect[3] <= bottom
+                and (
+                    row.text.casefold() == name
+                    or (
+                        row.text.casefold().endswith(" " + name)
+                        and len(row.text) - len(item.name) <= 4
+                    )
+                )
+            ]
+            if len(visible) == 1:
+                # Align by the menu item instead of the checkmark. Preserve
+                # the pixel height for the row spacing check.
+                _, y, _, end = visible[0].rect
+                matches.append(visual.Label(item.name, (left, y, right, end), False))
+        return matches
+
+    def _menu_frame(self, hwnd, point, existing, parent_frame):
+        """Read the original surface or one new popup anchored to this click."""
+        from gaia.computer.providers.windows import visual
+        from gaia.computer.providers.windows.windows import BlankWindowFrame
+
+        win = self.win
+        pid = win.pid(hwnd)
+        opened = set(win.top_windows(process_id=pid, owned_by=hwnd)) - existing
+        if len(opened) > 1:
+            raise ComputerError("Several popups appeared after the click.")
+        target = next(iter(opened), hwnd)
+        expected_frame = parent_frame
+        if target != hwnd:
+            expected_frame = win.window_frame(target)
+            x, y, width, height = expected_frame
+            if not (
+                48 <= width <= 900
+                and 48 <= height <= 1800
+                and x - 48 <= point[0] <= x + width + 48
+                and y - 48 <= point[1] <= y + height + 48
+            ):
+                raise ComputerError("The popup was not near the selected label.")
+
+        def verify():
+            if (
+                win.foreground() != hwnd
+                or self._table.owner(hwnd) != (win.pid(hwnd), win.class_name(hwnd))
+                or win.window_frame(hwnd) != parent_frame
+            ):
+                raise ComputerError("The selected window changed during the click.")
+            if target != hwnd and (
+                win.pid(target) != pid
+                or win.owner(target) != hwnd
+                or not win.is_visible(target)
+                or win.window_frame(target) != expected_frame
+            ):
+                raise ComputerError("The menu window changed while reading it.")
+
+        for attempt in range(3):
+            verify()
+            try:
+                image, origin = visual.capture(target)
+                break
+            except BlankWindowFrame:
+                # An owned popup can exist before its first paint. Give the
+                # same window a chance to draw without replaying any input.
+                if target == hwnd or attempt == 2:
+                    raise
+                time.sleep(0.12 * (attempt + 1))
+        if (*origin, *image.size) != expected_frame:
+            raise ComputerError("The menu moved while reading it.")
+        rows = visual.nearby_labels(image, origin, point, popup=target != hwnd)
+        verify()
+        if target != hwnd and win.class_name(target) == WINUI_POPUP:
+            rows = self._com(lambda ui: self._popup_labels(ui, target, rows))
+            verify()
+        return (target, expected_frame), rows, image, verify
+
+    def _read_submenu(
+        self, hwnd, frame, point, existing, surface, rows, labels, release, name
+    ):
+        """Hover once on the verified parent row. Never press a child item."""
+        from . import visual
+
+        matches = [row for row in labels if row.text.casefold() == name.casefold()]
+        if len(matches) != 1 or matches[0].missing_at or type(release) is not int:
+            return None
+        left, top, right, bottom = matches[0].rect
+        aim = right - min(16, max(1, (right - left) // 3)), (top + bottom) // 2
+        win = self.win
+        self.input_guard.check_since(release)
+        _wait_for_preview(self._pointer.show(*aim, release, label="Hover"))
+        current, fresh, parent_image, verify = self._menu_frame(
+            hwnd, point, existing, frame
+        )
+        if current != surface or fresh != rows:
+            return None
+        pid = win.pid(hwnd)
+        before = set(win.top_windows(process_id=pid, owned_by=hwnd))
+        if before != existing | ({surface[0]} - {hwnd}):
+            return None
+
+        def check():
+            verify()
+            if win.root(win.user32.WindowFromPoint(win.wt.POINT(*aim))) != surface[0]:
+                raise ComputerError("The submenu row is covered.")
+            self.input_guard.check_since(release)
+
+        marker = win.hover_button(hwnd, aim, check)
+        self._pointer.acknowledge_hover(marker)
+        previous = None
+        for delay in (0.15, 0.2, 0.16, 0.16, 0.22, 0.25):
+            time.sleep(delay)
+            self.input_guard.check_since(marker)
+            verify()
+            if surface[0] != hwnd and not (
+                set(win.top_windows(process_id=pid, owned_by=hwnd)) - before
+            ):
+                previous = None
+                continue
+            child, choices, image, verify_child = self._menu_frame(
+                hwnd, aim, before, frame
+            )
+            if child[0] == hwnd:
+                group = visual.submenu_column(
+                    rows, choices, aim, image, frame[:2], parent_image
+                )
+            else:
+                group = visual.new_label_column(rows, choices, aim, submenu=True)
+            if group and previous == (child, group):
+                if any(looks_secret(row.text) for row in group):
+                    return None
+
+                def stable():
+                    verify()
+                    verify_child()
+                    self.input_guard.check_since(marker)
+
+                stable()
+                return child, group, image, stable
+            previous = child, group
+        return None
+
     def _visual_click(self, hwnd, gen, n, ident, expected, guard, *, slide_text=None):
         """Re-read after the glide, then deliver at most one foreground click."""
         from gaia.computer.providers.windows import visual
@@ -5460,7 +6374,8 @@ class ControlProvider(Provider):
             )
 
         slider = slider_state() if adjustment else None
-        before = icon_state() if ident.icon_pixels else None
+        swatch = bool(ident.icon_pixels and ident.name.endswith(" swatch"))
+        before = icon_state() if ident.icon_pixels and not swatch else None
 
         check_tab = (
             bool(ident.icon_pixels and ident.visual_peer)
@@ -5505,9 +6420,18 @@ class ControlProvider(Provider):
 
         if guard:
             marker, check = guard
+            glides = 0
+
+            def show(x, y):
+                nonlocal glides
+                glides += 1
+                return self._pointer.show(
+                    x, y, marker, label="Inspect" if ident.needs_tooltip else "Click"
+                )
+
             point = _preview_click(
                 aim,
-                lambda x, y: self._pointer.show(x, y, marker, label="Click"),
+                show,
                 check,
                 # _locate already compared the fresh target to the original
                 # relative position. Only one corrective glide is allowed.
@@ -5521,6 +6445,237 @@ class ControlProvider(Provider):
         if guard:
             check()
         self.step_check = None
+        sidebar = None
+        strip = None
+        if ident.icon_pixels and ident.name.startswith(
+            ("left sidebar ", "right sidebar ", "panel for ")
+        ):
+            from . import icons
+
+            frame, origin = visual.capture(hwnd)
+            if (*origin, *frame.size) != ident.visual_frame:
+                raise Refused("The window moved. Inspect it again.")
+            sidebar = icons.sidebar_column(frame, origin, ident.rect, ident.name)
+            if not sidebar:
+                strip = icons.tab_strip(frame, origin, ident.rect)
+            if ident.needs_tooltip and (
+                not sidebar
+                or not guard
+                or icons.tooltip_heading(frame, origin, ident.rect, ident.name)
+            ):
+                raise Refused("No distinct icon at the predicted location.")
+            if sidebar and guard:
+                # Selection requests can inspect an active button by hover.
+                # An explicit click must never substitute the active peer.
+                baseline = frame if ident.needs_tooltip else None
+                search = (
+                    ident.needs_tooltip
+                    and sidebar[1] == sidebar[-1]
+                    and not ident.palette_selection
+                )
+                if not search:
+                    marker = self.win.hover_button(hwnd, point, check)
+                    self._pointer.acknowledge_hover(marker)
+                    if ident.needs_tooltip:
+                        try:
+                            search = not self._verify_tooltip(
+                                hwnd, ident, marker, baseline=baseline
+                            )
+                        except _SidebarMoved as moved:
+                            # The real hover advanced the input marker. Reuse
+                            # the same correction budget as the initial glide.
+                            if glides != 1:
+                                raise
+                            target = ident.in_visual_frame(moved.frame)
+
+                            def stable():
+                                self.input_guard.check_since(marker)
+                                if (
+                                    self.win.foreground() != hwnd
+                                    or self.win.window_frame(hwnd)
+                                    != target.visual_frame
+                                    or self._table.owner(hwnd)
+                                    != (self.win.pid(hwnd), self.win.class_name(hwnd))
+                                ):
+                                    raise Refused("The window moved. Inspect it again.")
+
+                            # aim rechecks the original pixels and navigation peer.
+                            point = _preview_click(aim, show, stable, lambda: False)
+                            frame, origin = visual.capture(hwnd)
+                            if (
+                                ident.rect != target.rect
+                                or (*origin, *frame.size) != target.visual_frame
+                                or icons.sidebar_column(
+                                    frame, origin, ident.rect, ident.name
+                                )
+                                != sidebar
+                                or icons.tooltip_heading(
+                                    frame, origin, ident.rect, ident.name
+                                )
+                            ):
+                                raise Refused(
+                                    "The sidebar changed during preview. Did not click."
+                                )
+                            baseline = frame
+                            marker = self.win.hover_button(hwnd, point, stable)
+                            self._pointer.acknowledge_hover(marker)
+                            search = not self._verify_tooltip(
+                                hwnd, ident, marker, baseline=baseline
+                            )
+                    else:
+                        time.sleep(0.08)
+                if search:
+                    ident, sidebar, point, marker = self._nearby_tooltip(
+                        hwnd, ident, marker, frame, origin, sidebar
+                    )
+                self.input_guard.check_since(marker)
+                frame, origin = visual.capture(hwnd)
+                current = icons.sidebar_column(frame, origin, ident.rect, ident.name)
+                pixels = icons.fingerprint(frame, origin, ident.rect, observing=True)
+                if (
+                    (*origin, *frame.size) != ident.visual_frame
+                    or current != sidebar
+                    or max(abs(a - b) for a, b in zip(pixels, ident.icon_pixels)) > 16
+                    or (
+                        ident.needs_tooltip
+                        and not icons.tooltip_heading(
+                            frame, origin, ident.rect, ident.name, baseline=baseline
+                        )
+                    )
+                ):
+                    raise Refused("The sidebar changed during preview. Did not click.")
+                del baseline
+                self.input_guard.check_since(marker)
+                if ident.palette_selection and sidebar[1] == sidebar[-1]:
+                    # The same active row and its exact heading survived
+                    # the hover. No mouse button event is needed.
+                    if (
+                        not ident.needs_tooltip
+                        or self.win.foreground() != hwnd
+                        or self._table.owner(hwnd)
+                        != (self.win.pid(hwnd), self.win.class_name(hwnd))
+                    ):
+                        raise Refused(
+                            "The sidebar changed during preview. Did not click."
+                        )
+                    return {
+                        "confirmed": True,
+                        "action": "controls",
+                        "already_selected": True,
+                        "now": "selected",
+                        "detail": "Verified the active tool by its tooltip. No click sent.",
+                    }
+            elif guard and strip:
+                # Custom panels can consume the first press as a hover
+                # update when move/down/up arrive in a single input batch.
+                marker = self.win.hover_button(hwnd, point, check)
+                self._pointer.acknowledge_hover(marker)
+                time.sleep(0.08)
+                self.input_guard.check_since(marker)
+                frame, origin = visual.capture(hwnd)
+                if (
+                    (*origin, *frame.size) != ident.visual_frame
+                    or self.win.foreground() != hwnd
+                    or self._table.owner(hwnd)
+                    != (self.win.pid(hwnd), self.win.class_name(hwnd))
+                ):
+                    raise Refused("The sidebar changed during preview. Did not click.")
+                pixels = icons.fingerprint(frame, origin, ident.rect)
+                if max(abs(a - b) for a, b in zip(pixels, ident.icon_pixels)) > 48:
+                    raise Refused("The icon changed during preview. Did not click.")
+                strip = icons.tab_strip(frame, origin, ident.rect)
+                self.input_guard.check_since(marker)
+            elif guard:
+                check()
+        direct = getattr(self, "direct_menu_item", None)
+        if isinstance(direct, str):
+            # Only a newly revealed item may bypass a predicted submenu.
+            frame, origin = visual.capture(hwnd)
+            if visual.read(frame, origin, direct, verify=True, whole_line=True):
+                direct = None
+            if guard:
+                check()
+        else:
+            direct = None
+        selection_before = None
+        if self.menu_selection is True:
+            selection_before, origin = visual.capture(hwnd)
+            if (
+                *origin,
+                *selection_before.size,
+            ) != ident.visual_frame or ident.name.casefold() != self.expected_visual_label.casefold():
+                raise ComputerError("The menu selection changed. Did not click.")
+            if guard:
+                check()
+        if self.require_submenu is True:
+            frame, origin = visual.capture(hwnd)
+            if (*origin, *frame.size) != ident.visual_frame or not visual.submenu_arrow(
+                frame, origin, ident.rect
+            ):
+                raise ComputerError("Could not verify a submenu arrow. Did not click.")
+            if guard:
+                check()
+
+        def legacy_state():
+            from . import toolbar
+
+            return self._com(
+                lambda ui: toolbar.legacy_state(ui, hwnd, ident.name, point)
+            )
+
+        legacy = None
+        if (
+            ident.icon_pixels
+            and ident.name.startswith("top toolbar ")
+            and not ident.toolbar_button
+            and not ident.toolbar_group
+            and not aimed
+        ):
+            legacy = legacy_state()
+            if legacy and aim() != point:
+                raise Refused("The control moved during the preview. Did not click.")
+            if guard:
+                check()
+        # The overlay glides independently of the system cursor. A tooltip
+        # from the previous physical hover can still cover an adjacent icon.
+        if (
+            guard
+            and ident.icon_pixels
+            and not sidebar
+            and self.win.tooltip_over(hwnd, point) is True
+        ):
+            _clear_hover_tip(self, hwnd, point, aim, check)
+        baseline = None
+        if self.observe_label is True and not ident.icon_pixels:
+            frame, origin = visual.capture(hwnd)
+            if (*origin, *frame.size) != ident.visual_frame:
+                raise ComputerError("The window moved before the click.")
+            baseline = visual.nearby_labels(frame, origin, point)
+            if ident.menu_open is not None:
+                hit = visual.read_small_label(frame, origin, ident.rect, ident.name)
+                if not hit or ident.menu_open:
+                    raise ComputerError("The menu changed. Did not click.")
+                baseline.append(hit)
+            elif not any(
+                row.text.casefold() == ident.name.casefold()
+                and row.rect[0] <= point[0] < row.rect[2]
+                and row.rect[1] <= point[1] < row.rect[3]
+                for row in baseline
+            ):
+                # A menu bar may be one long OCR row, excluded from overview.
+                hit = (
+                    visual.read(frame, origin, ident.name, menu_root=True)
+                    if ident.menu_root
+                    else None
+                )
+                if not hit or not hit.standalone or hit.rect != ident.rect:
+                    raise ComputerError("The target label changed. Did not click.")
+                baseline.append(hit)
+            existing = set(
+                self.win.top_windows(process_id=self.win.pid(hwnd), owned_by=hwnd)
+            )
+            if guard:
+                check()
         release = self.win.click(
             *point,
             hwnd,
@@ -5529,6 +6684,10 @@ class ControlProvider(Provider):
         )
         if guard and isinstance(release, int) and not isinstance(release, bool):
             self.input_guard.note_click(release)
+        if ident.toolbar_group:
+            from . import toolbar
+
+            return toolbar.select(self, hwnd, ident, release)
         if slide_text is not None:
             from gaia.computer.providers.windows import impress
 
@@ -5542,8 +6701,17 @@ class ControlProvider(Provider):
         # same transition twice, never retry the click itself.
         previous = None
         try:
-            for delay in (0.18, 0.22, 0.25, 0.35):
-                time.sleep(delay)
+            # Count capture and OCR toward the sampling interval. Still use
+            # two independent reads and preserve the full slow-window budget.
+            fast = bool(destination and not ident.settings_navigation)
+            delays = (
+                (0.08, 0.22, 0.25, 0.35, 0.35) if fast else (0.18, 0.22, 0.25, 0.35)
+            )
+            started = time.monotonic()
+            for delay in delays:
+                elapsed = time.monotonic() - started if fast else 0
+                time.sleep(max(0, delay - elapsed))
+                started = time.monotonic()
                 if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
                     self.win.pid(hwnd),
                     self.win.class_name(hwnd),
@@ -5551,6 +6719,66 @@ class ControlProvider(Provider):
                     break
                 self._require_visible(hwnd)
                 self._check_window(hwnd)
+                if baseline is not None:
+                    surface, rows, image, verify = self._menu_frame(
+                        hwnd, point, existing, ident.visual_frame
+                    )
+                    labels = visual.new_label_column(baseline, rows, point)
+                    snapshot = tuple(
+                        (row.text, row.rect[:2], row.missing_at) for row in labels
+                    )
+                    if not labels or (surface, snapshot) != previous:
+                        previous = (surface, snapshot)
+                        continue
+                    if any(looks_secret(row.text) for row in labels):
+                        break
+                    self._require_visible(hwnd)
+                    receipt = {}
+                    if isinstance(self.hover_submenu, str):
+                        child = self._read_submenu(
+                            hwnd,
+                            ident.visual_frame,
+                            point,
+                            existing,
+                            surface,
+                            rows,
+                            labels,
+                            release if guard else None,
+                            self.hover_submenu,
+                        )
+                        if not child:
+                            return {
+                                "confirmed": True,
+                                "detail": "Clicked once. Could not verify the submenu.",
+                            }
+                        surface, labels, image, verify = child
+                        receipt["hovered_submenu"] = self.hover_submenu
+                    # Keep this read bounded to one small crop per click.
+                    # A failed refinement must never trigger another click.
+                    names = []
+                    attempted = False
+                    note = ""
+                    for row in labels:
+                        if not row.missing_at:
+                            names.append(row.text)
+                        elif not attempted:
+                            attempted = True
+                            try:
+                                text = visual.read_menu_gap(image, surface[1][:2], row)
+                            except ComputerError as exc:
+                                note = f" Omitted an unclear menu option: {exc}"
+                            else:
+                                if not looks_secret(text):
+                                    names.append(text)
+                    verify()
+                    self._require_visible(hwnd)
+                    return {
+                        "confirmed": True,
+                        **receipt,
+                        "new_labels": names,
+                        "detail": "New labels appeared near the click in two images."
+                        + note,
+                    }
                 if destination:
                     # The Settings receipt also promises a selected sidebar
                     # peer. Visible text alone must never satisfy that check.
@@ -5569,9 +6797,25 @@ class ControlProvider(Provider):
                             previous = None
                             continue
                     frame, origin = visual.capture(hwnd)
-                    found = visual.read(
-                        frame, origin, destination, verify=True, whole_line=True
-                    )
+                    expected = destination
+                    if selection_before is not None:
+                        if (*origin, *frame.size) != ident.visual_frame:
+                            break
+                        found = visual.menu_selection(
+                            selection_before, frame, origin, ident.rect, destination
+                        )
+                    else:
+                        found = None
+                        if direct:
+                            found = visual.read(
+                                frame, origin, direct, verify=True, whole_line=True
+                            )
+                            if found:
+                                expected = direct
+                        if not found:
+                            found = visual.read(
+                                frame, origin, destination, verify=True, whole_line=True
+                            )
                     if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
                         self.win.pid(hwnd),
                         self.win.class_name(hwnd),
@@ -5579,21 +6823,23 @@ class ControlProvider(Provider):
                         break
                     if (
                         not found
-                        or not found.standalone
-                        or found.text.casefold() != destination.casefold()
+                        or (selection_before is None and not found.standalone)
+                        or found.text.casefold() != expected.casefold()
                     ):
                         previous = None
                         continue
-                    if previous == found.rect:
+                    if previous == (expected, found.rect):
                         receipt = {
                             "confirmed": True,
-                            "visible_label": destination,
+                            "visible_label": expected,
                             "detail": "Clicked once and verified the requested text in two window images.",
                         }
+                        if selection_before is not None:
+                            receipt["selection_relocated"] = True
                         if ident.settings_navigation:
                             receipt["navigation_selected"] = True
                         return receipt
-                    previous = found.rect
+                    previous = (expected, found.rect)
                     continue
                 if ident.menu_open is not None:
 
@@ -5601,6 +6847,9 @@ class ControlProvider(Provider):
                         item, expanded, _ = self._menu_peer(ui, hwnd, ident.name)
                         return (
                             item.runtime_id == ident.runtime_id
+                            # Some legacy providers omit runtime IDs. The unique,
+                            # pixel-checked menu must stay at the same location.
+                            and (bool(item.runtime_id) or item.rect == ident.rect)
                             and expanded != ident.menu_open
                         )
 
@@ -5663,8 +6912,57 @@ class ControlProvider(Provider):
                         )
                     )
                     effect = True if selected == ident.visual_peer else None
+                elif ident.toolbar_button:
+                    from . import toolbar
+
+                    rid, initial = ident.toolbar_button
+                    current = self._com(
+                        lambda ui: toolbar.visible_button(
+                            ui,
+                            hwnd,
+                            ident.name,
+                            ident.visual_frame,
+                            allow_pressed=rid[:1] == ("pressed",),
+                        )
+                    )
+                    effect = True if current == (rid, 1 - initial, ident.rect) else None
+                elif sidebar:
+                    frame, origin = visual.capture(hwnd)
+                    if (*origin, *frame.size) != ident.visual_frame:
+                        break
+                    current = icons.sidebar_column(
+                        frame, origin, ident.rect, ident.name
+                    )
+                    effect = (
+                        current if icons.selection_moved(sidebar, current) else None
+                    )
+                elif swatch:
+                    from . import swatches
+
+                    frame, origin = visual.capture(hwnd)
+                    if (*origin, *frame.size) != ident.visual_frame:
+                        break
+                    match = swatches.locate(frame, origin, ident.name)
+                    if (
+                        not match
+                        or match[0] != ident.rect
+                        or swatches.fingerprint(match[1]) != ident.icon_pixels
+                    ):
+                        break
+                    effect = match[1] if match[2] else None
                 elif slider:
                     effect = _slider_change(slider, slider_state(), adjustment[1])
+                elif legacy and legacy_state() == (*legacy[:2], 1 - legacy[2]):
+                    # Ignore hover/focus changes. Only the original named
+                    # button showing the new state twice confirms a change.
+                    if previous == "pressed-state" and self.win.foreground() == hwnd:
+                        return {
+                            "confirmed": True,
+                            "now": "off" if legacy[2] else "on",
+                            "detail": "Verified the toolbar button's new pressed state twice.",
+                        }
+                    previous = "pressed-state"
+                    continue
                 elif ident.icon_pixels:
                     after = icon_state()
                     effect = after if before and after and before != after else None
@@ -5681,6 +6979,10 @@ class ControlProvider(Provider):
                         )
                         if icons.changed_glyph(ident.icon_pixels, pixels):
                             effect = pixels
+                        elif strip:
+                            effect = icons.tab_highlight_moved(
+                                strip, icons.tab_strip(frame, origin, ident.rect)
+                            )
                 else:
                     frame, origin = visual.capture(hwnd)
                     if self.win.class_name(hwnd).startswith(
@@ -5707,6 +7009,15 @@ class ControlProvider(Provider):
                 if effect is None or previous != effect:
                     previous = effect
                     continue
+                if swatch:
+                    if self.win.foreground() != hwnd:
+                        break
+                    return {
+                        "confirmed": True,
+                        "now": "selected",
+                        "swatch_selected": True,
+                        "detail": "The primary color matched the swatch in two window images.",
+                    }
                 if ident.menu_open is not None:
                     return {
                         "confirmed": True,
@@ -5747,6 +7058,27 @@ class ControlProvider(Provider):
                     return {
                         "confirmed": True,
                         "detail": "Clicked once. The same item now reads as selected. Do not click again.",
+                    }
+                if sidebar or (
+                    strip
+                    and isinstance(effect, tuple)
+                    and effect[:1] == ("tab-highlight",)
+                ):
+                    if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
+                        self.win.pid(hwnd),
+                        self.win.class_name(hwnd),
+                    ):
+                        break
+                    return {
+                        "confirmed": True,
+                        "now": "selected",
+                        "detail": "The sidebar highlight moved to the clicked button in two consecutive images.",
+                    }
+                if ident.toolbar_button:
+                    return {
+                        "confirmed": True,
+                        "now": TOGGLE_STATES[1 - ident.toolbar_button[1]],
+                        "detail": "Clicked once and verified the new toolbar button state in two checks.",
                     }
                 if isinstance(effect, bytes):
                     if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
@@ -6036,6 +7368,15 @@ class ControlProvider(Provider):
 
         if guard:
             win.reveal_behind_gaia(hwnd, ident.click_point(), guard[1])
+        if ident.number_field != isinstance(self.number_target, int):
+            raise Refused("Find the numeric control again.")
+        if ident.number_field:
+            from . import stepper
+
+            if not ident.visual or not guard:
+                raise Refused("A visible numeric field is required.")
+            self.step_check = None
+            return stepper.adjust(self, hwnd, ident, self.number_target, guard)
         if ident.visual:
             return self._visual_click(
                 hwnd, gen, n, ident, expected, guard, slide_text=slide_text
@@ -6287,7 +7628,44 @@ class ControlProvider(Provider):
             )
             check()
         self.step_check = None
-        if activation:
+        if managed and self.invoke_date_grid and ident.name == "Date grid" and guard:
+            # Results can repaint *after* the final hit test and put a flight
+            # card under the cursor. Bind the action to Chrome's live button.
+            def open_grid(ui):
+                el, current, props = self._fresh_or_refuse(
+                    ui, hwnd, gen, n, ident, "click", expected
+                )
+                if (
+                    not same_item(current)
+                    or current.control_type != BUTTON
+                    or props.get("offscreen")
+                    or win.foreground() != hwnd
+                    or not self.managed_site.owns(hwnd, win.pid(hwnd))
+                ):
+                    raise Refused("The date grid button moved. No click sent.")
+                if current.centre() != (x, y):
+                    # Invoke stays bound to this element, even during reflow.
+                    # Move the overlay with it, never press the old coordinates.
+                    _wait_for_preview(
+                        self._pointer.show(
+                            *current.centre(),
+                            marker,
+                            label=_pointer_intent("click", current),
+                        )
+                    )
+                button = ui.pattern(el, INVOKE)
+                if win.foreground() != hwnd or not self.managed_site.owns(
+                    hwnd, win.pid(hwnd)
+                ):
+                    raise Refused("The active Google Flights window changed.")
+                check()
+                ui.cancel.check()
+                button.Invoke()
+
+            self._com(open_grid)
+            self._pointer.pulse(marker)
+            release = None
+        elif activation:
             release = win.click(
                 x, y, hwnd, on_sent=self._pointer.pulse, activate_toggle=activation
             )

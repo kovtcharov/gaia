@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest';
 import { DesktopProgress } from '../DesktopProgress';
 import { AgentActivity, stepsSummary as transcriptSummary, type ActivityRow } from '../AgentActivity';
-import { consolidateSteps, desktopProgress, stepsSummary } from '../../utils/agentActivity.core';
+import { consolidateSteps, desktopProgress, stepsSummary, toolRowText as desktopToolText } from '../../utils/agentActivity.core';
 import { toolResultUpdates } from '../../utils/toolEvents';
 import type { StreamEvent } from '../../types/stream';
 
@@ -16,11 +16,74 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('keeps setup text expandable while permission, running and completed rows describe the real action', () => {
+    const text = "I'll open the file first, then apply the filter.";
+    const note: ActivityRow = { type: 'commentary', timestamp: 0, id: 20, label: 'Commentary', detail: text, active: false };
+    const call = { ...reads[0], detail: 'operation: filter_rows', active: true, success: undefined };
+    const view = render(<AgentActivity steps={[note, call]} isActive running awaitingUser />);
+    expect(screen.queryByText(text)).toBeNull();
+    fireEvent.click(screen.getByText('Waiting for permission to filter rows in Calc'));
+    expect(screen.getByText(text)).toBeTruthy();
+    fireEvent.click(screen.getByText('Waiting for permission to filter rows in Calc'));
+    view.rerender(<AgentActivity steps={[note, call]} isActive running />);
+    expect(screen.getByText('Filtering rows in Calc')).toBeTruthy();
+    view.rerender(<AgentActivity steps={[note, { ...call, active: false, success: true }]} isActive={false} />);
+    expect(screen.getByText('Verified filtered rows in Calc')).toBeTruthy();
+    expect(screen.queryByText(text)).toBeNull();
+});
+
+it('keeps meaningful notes visible and scopes setup to desktop actions', () => {
+    const call = { ...reads[0], active: true, success: undefined };
+    const show = (detail: string, tool = 'pc_app') => <AgentActivity steps={[
+        { id: 20, type: 'commentary', label: 'Note', active: false, timestamp: 0, detail }, { ...call, tool },
+    ]} isActive running awaitingUser />;
+    const view = render(show('Let me inspect the window.'));
+    expect(screen.queryByText('Let me inspect the window.')).toBeNull();
+    for (const text of ['I found 4 rows.', 'Should I open the file?', "I'll open the Sales workbook.",
+        "I'll open the file and save.", "I'll apply the filter.", "I'll check the app. It may be offline."]) {
+        view.rerender(show(text));
+        expect(screen.getByText(text)).toBeTruthy();
+    }
+    view.rerender(show('Let me inspect the window.', 'file_search'));
+    expect(screen.getByText('Let me inspect the window.')).toBeTruthy();
+    for (const [operation, label] of [['go_to_row', 'check rows in Calc'], ['compose_slide', 'add a slide in Impress']]) {
+        const row = { ...call, detail: JSON.stringify({ operation, query: 'private.xlsx' }) };
+        expect(desktopProgress([row], true)?.label).toBe('Waiting for permission to ' + label);
+    }
+});
+
 it('explains why a visual lookup stopped before a drag', () => {
     const lookup = { ...reads[0], detail: 'app: LibreOffice Impress\noperation: controls\nquery: visual object red circle',
         success: false, result: 'error: Multiple matching canvas objects.' };
     expect(transcriptSummary([lookup])).toBe('Multiple matches · Nothing moved');
     expect(transcriptSummary([{ ...lookup, result: 'error: Window unavailable' }])).not.toMatch(/Multiple matches/);
+});
+
+it('summarizes confirmed font choices without echoing an option or hiding unrelated work', () => {
+    const read = { ...reads[0], detail: 'app: LibreOffice Writer\noperation: controls\nquery: Font' };
+    const select = { ...reads[1], detail: JSON.stringify({
+        app: 'app:swriter', control: 'Font Name [abcdef123456]', operation: 'select', value: 'Private',
+    }) };
+    const done = 'Set the font in LibreOffice Writer';
+    expect(transcriptSummary([read, select])).toBe(done);
+    const single = { ...select, detail: JSON.stringify({
+        app: 'LibreOffice Writer', query: 'font', operation: 'select', value: 'Private',
+    }) };
+    expect(transcriptSummary([single])).toBe(done);
+    expect(desktopToolText(single)).toBe(done);
+    expect(desktopToolText({ ...single, success: false })).not.toBe(done);
+    expect(desktopToolText({ ...single, active: true })).toBe('Selecting a font in LibreOffice Writer');
+    expect(transcriptSummary([{ ...single, success: false }])).not.toBe(done);
+    expect(transcriptSummary([{ ...single, detail: single.detail.replace('font', 'unknown') }])).not.toBe(done);
+    expect(transcriptSummary([{ ...read, detail: read.detail.replace('LibreOffice Writer', 'LibreOffice') }, select])).toBe(done);
+    expect(stepsSummary([{ ...read, detail: read.detail.replace('Font', 'File') }, select])).not.toBe(done);
+    expect(desktopProgress([read, { ...select, active: true }], false)?.label)
+        .toBe('Selecting a font in LibreOffice Writer');
+    expect(stepsSummary([read, { ...select, success: false }])).not.toBe(done);
+    expect(stepsSummary([read, { ...select, count: 2 }])).not.toBe(done);
+    expect(stepsSummary([reads[0], select])).not.toBe(done);
+    expect(stepsSummary([read, { ...select, detail: select.detail.replace('Font Name', 'Private') }]))
+        .not.toMatch(/Private|Set the font/);
 });
 
 it('summarizes a verified object drag without exposing control text', () => {
@@ -110,6 +173,10 @@ it('distinguishes a stopped pointer from an unverified click', () => {
     const moved = { ...row, result: 'error: The visual label changed or moved. Find it again.' };
     const covered = { ...row, result: 'error: Did not click: another window is in front of the control or has taken the focus.' };
     expect(transcriptSummary([moved])).toBe('Target changed or moved · No click');
+    const shifted = { ...moved, detail: 'app: Blender, operation: click, query: visual icon tool palette measure',
+        result: 'error: The window moved. Inspect it again.' };
+    expect(transcriptSummary([shifted])).toBe('Target changed or moved · No click');
+    expect(desktopProgress([shifted], false)?.label).toBe('Target changed or moved · No click');
     expect(transcriptSummary([{ ...row, result: 'error: No unique enabled tab.' }])).toBe('No clear match · No click');
     expect(transcriptSummary([{ ...row, result: 'error: Something covers that control, so a click would land elsewhere.' }]))
         .toBe('Target covered or out of focus · No click');
@@ -117,11 +184,40 @@ it('distinguishes a stopped pointer from an unverified click', () => {
     expect(transcriptSummary([{ ...moved, desktopObservation: 'unconfirmed' }])).toBe('Click not verified');
 });
 
+it('names the color swatch and distinguishes a verified no-op from a click', () => {
+    const row = { ...reads[0], windowRegion: 2,
+        detail: 'app: Paint, operation: click, query: visual icon red swatch' };
+    expect(transcriptSummary([row])).toBe('Clicked Red swatch in Paint · Top right');
+    expect(stepsSummary([row])).toBe('Clicked Red swatch in Paint · Top right');
+    const data = { action: 'controls', confirmed: true, already_selected: true, address: 'red swatch [0123456789ab]' };
+    const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', data } as StreamEvent);
+    expect(transcriptSummary([{ ...row, ...updates }])).toBe('Already set · No click needed');
+    expect(transcriptSummary([{ ...row, detail: row.detail + ' private' }])).not.toContain('private');
+});
+
 it('shows the Settings search without copying private search terms into activity', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'settings_search', query: 'private' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading Windows Settings · Search');
     expect(transcriptSummary([row])).toBe('Checked Windows Settings · Search');
     expect(transcriptSummary([{ ...row, success: false }])).not.toContain('Checked');
+});
+
+it('reports verified number changes without echoing the field or value', () => {
+    const row = { ...reads[0], detail: 'operation: set_number, query: Editor Private = 4' };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Adjusting the number');
+    expect(transcriptSummary([row])).toBe('Verified the requested number');
+    expect(transcriptSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
+});
+
+it('describes a menu sequence without displaying raw user or model captions', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'navigate', query: 'Blender Add > Private > Torus' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Navigating menus in Blender');
+    expect(transcriptSummary([row])).toBe('Verified the menu selection in Blender');
+    const multi = { ...row, detail: 'operation: navigate, query: Blender Add Modifier > Generate > Mirror' };
+    expect(transcriptSummary([multi])).toBe('Verified the menu selection in Blender');
+    expect(desktopProgress([{ ...multi, active: true }], false)?.label).toBe('Navigating menus in Blender');
+    expect(transcriptSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
+    expect(transcriptSummary([{ ...row, detail: row.detail.replace('Blender', 'Secret') }])).not.toContain('Secret');
 });
 
 it('shows only recognized navigation steps and keeps unverified routes out of the success label', () => {
@@ -201,6 +297,17 @@ it('shows the requested Clock section without inventing clicks', () => {
     expect(transcriptSummary([{ ...row, windowRegion: 3 }])).toBe('Clicked World clock');
     expect(transcriptSummary([{ ...row, windowRegion: 3, desktopObservation: 'unconfirmed' }]))
         .not.toContain('Clicked');
+});
+
+it('distinguishes a verified active tool from a new click after resume', () => {
+    for (const now of ['selected', undefined]) {
+        const detail = 'operation: click, app: Blender, query: visual icon tool palette scale';
+        const data = { action: 'controls', confirmed: true, already_selected: true, palette_tool: 'scale', now };
+        const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', data } as StreamEvent);
+        const row = { ...reads[0], detail, ...updates };
+        expect(transcriptSummary([row])).toBe('Already set · No click needed');
+        expect(desktopProgress([row], false)?.label).toBe('Already set · No click needed');
+    }
 });
 
 it('shows that a matching checkbox needed no click in live and saved activity', () => {
@@ -334,6 +441,19 @@ it('shows where a verified icon click landed without echoing its description', (
     expect(desktopProgress([live], true)?.readingSince).toBeUndefined();
     expect(transcriptSummary([{ ...row, windowRegion: undefined }])).toBe('Checked Clock');
     expect(transcriptSummary([{ ...row, desktopObservation: 'unconfirmed' }])).not.toContain('Clicked in Clock');
+});
+
+it('names familiar palette targets while preserving click evidence and private labels', () => {
+    const row = { ...reads[0], windowRegion: 3,
+        detail: 'app: Blender, operation: click, query: visual icon tool palette measure' };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking Blender · Measure');
+    expect(transcriptSummary([row])).toBe('Clicked Measure in Blender · Middle left');
+    expect(stepsSummary([row])).toBe('Clicked Measure in Blender · Middle left');
+    expect(transcriptSummary([{ ...row, desktopObservation: 'unconfirmed' }])).not.toContain('Clicked Measure');
+    expect(transcriptSummary([{ ...row, windowRegion: undefined }])).not.toContain('Clicked Measure');
+    const privateRow = { ...row, detail: row.detail + ' private' };
+    expect(transcriptSummary([privateRow])).toBe('Clicked in Blender · Middle left');
+    expect(desktopProgress([{ ...privateRow, active: true }], false)?.label).not.toContain('private');
 });
 
 it('keeps the measured region for screenshot clicks outside Settings', () => {
@@ -495,6 +615,34 @@ it('explains a missing or ambiguous menu once', () => {
     expect(container.querySelector('.flow-tool-failure')).toBeNull();
 });
 
+it.each([
+    'No distinct icon at the predicted location.',
+    'No unique clickable icon in the window image.',
+    'The closer view did not confirm the icon. Did not click.',
+    'The sidebar changed during preview. Did not click.',
+])('explains when inspection ended before a click for %s', (reason) => {
+    const row = { ...reads[0], success: false,
+        detail: 'app: Blender, operation: click, query: visual icon left sidebar private',
+        result: 'error: ' + reason };
+    const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(screen.getByText('Icon unverified · No click')).toBeInTheDocument();
+    expect(container.textContent).not.toContain('private');
+    expect(transcriptSummary([{ ...row, result: 'Click sent but effect uncertain' }]))
+        .not.toContain('No click');
+});
+
+it.each([
+    ['More than one window matches. Choose a single window.', 'Found multiple windows'],
+    ["I found the row, but couldn't read the cell reliably. Zoom in on the table.", 'Found the row · Cell unclear'],
+    ['The two cell readings disagree. Zoom in on the table.', 'Found the row · Cell unclear'],
+])('summarizes a window read once for %s', (reason, label) => {
+    const row = { ...reads[0], detail: 'app: Paint, operation: controls, query: visual question', success: false,
+        result: 'error: ' + reason };
+    const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(container.querySelector('.flow-tool-failure')).toBeNull();
+});
+
 it('shows one explanation when an overview cannot identify the app', () => {
     const row = { ...reads[0], detail: 'app: Blender, operation: controls, query: visual overview', success: false,
         result: 'error: No unique exact app match. Use find and ask which app to open.' };
@@ -543,10 +691,10 @@ it('names a single completed calendar read in the transcript', () => {
     expect(screen.getByText('Checked the date grid')).toBeTruthy();
     expect(screen.queryByText('Inspected controls')).toBeNull();
     rerender(<AgentActivity isActive={false} steps={[{ ...read, desktopObservation: 'pending' }]} />);
-    expect(screen.getByText('Calendar prices did not load')).toBeTruthy();
+    expect(screen.getByText('Prices were still loading at last check')).toBeTruthy();
     const opened = { ...read, id: 10, detail: 'operation: open\nquery: Google Flights', desktopObservation: 'search' as const };
     rerender(<AgentActivity isActive={false} steps={[opened, { ...read, desktopObservation: 'pending' }]} />);
-    const pending = screen.getByText('Calendar prices did not load').closest('button');
+    const pending = screen.getByText('Prices were still loading at last check').closest('button');
     expect(pending?.querySelector('.flow-steps-pending')).toBeTruthy();
     expect(pending?.querySelector('.flow-steps-done')).toBeNull();
     rerender(<AgentActivity isActive={false} steps={[
@@ -571,7 +719,7 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
         expect(stepsSummary([lookup('Cheapest'), { ...select, success: false }])).not.toBe('Checked flights');
     }
     expect(stepsSummary([{ ...lookup('Scroll'), detail: 'operation: controls\nquery: Scroll',
-        desktopObservation: 'pending' }])).toBe('Calendar prices did not load');
+        desktopObservation: 'pending' }])).toBe('Prices were still loading at last check');
     for (const direction of ['right', 'left', 'up', 'down']) {
         const label = 'Scroll ' + direction;
         expect(stepsSummary(consolidateSteps([lookup(label), click(label)], false))).toBe('Checked the date grid');
@@ -625,7 +773,7 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
     expect(stepsSummary([click('Departure previous day arrow')])).toBe('Changed departure date');
     expect(stepsSummary([{ ...compared, success: false }])).not.toBe('Compared round-trip fares');
     expect(stepsSummary([...reopen.slice(0, -1), { ...click('Date grid'), desktopObservation: 'pending' }]))
-        .toBe('Calendar prices did not load');
+        .toBe('Prices were still loading at last check');
     expect(stepsSummary(consolidateSteps([lookup('Close'), lookup('Cancel'), click('Cancel')], false)))
         .toBe('Closed the date grid');
     expect(stepsSummary([lookup('Jan 42')])).toBe('Inspected controls');
@@ -657,6 +805,15 @@ it('reconstructs a completed grid selection after reload without guessing across
     const failed = consolidateSteps([{ ...preview, success: false }, confirm], false);
     expect(stepsSummary(failed.slice(-1))).toBe('Clicked control');
     expect(confirm).not.toHaveProperty('desktopObservation');
+});
+
+it('distinguishes an observed flight search from simply opening Chrome', () => {
+    const open = { ...reads[0], detail: 'operation: open, query: Google Flights' };
+    const sampled = { ...open, result: 'Result with keys: app, confirmed, flight_search, listing_sample' };
+    expect(stepsSummary([open])).toBe('Opened Google Flights');
+    expect(stepsSummary([{ ...open, desktopObservation: 'search' }])).toBe('Checked flights');
+    expect(stepsSummary([sampled])).toBe('Checked flights');
+    expect(stepsSummary([{ ...sampled, success: false }])).not.toBe('Checked flights');
 });
 
 it('uses the latest flight observation for a successful group and preserves failed rows', () => {
@@ -771,9 +928,25 @@ it('distinguishes live flight work and waiting from completed price comparisons'
         const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', success: true, data } as StreamEvent);
         const row = { ...live, detail, ...updates };
         expect(desktopProgress([row], false)?.label).toBe('Waiting for prices');
-        expect(stepsSummary([row])).toBe('Calendar prices did not load');
+        expect(stepsSummary([row])).toBe('Prices were still loading at last check');
         expect(desktopProgress([row], true)?.label).toBe('Waiting for your permission');
     }
+});
+
+it('times the whole listing comparison without claiming a result from a single click', () => {
+    const row = { ...reads[0], timestamp: 3000, detail: JSON.stringify({
+        operation: 'click', app: 'app:managedchrome', query: 'compare listings', control: 'Departure next day arrow [abcdef123456]',
+    }) };
+    expect(desktopProgress([{ ...row, active: true }], false)).toMatchObject({
+        label: 'Comparing round-trip fares', comparingSince: 3000,
+    });
+    expect(desktopProgress([{ ...row, active: true }], true)?.urgent).toBe(true);
+    expect(transcriptSummary([row])).not.toBe('Compared round-trip fares');
+    const failed = { ...row, success: false };
+    const refresh = { ...failed, detail: JSON.stringify({ operation: 'refresh', app: 'app:managedchrome' }) };
+    expect(stepsSummary([failed, refresh])).toBe('Trouble comparing round-trip fares (2 failed)');
+    const save = { ...failed, detail: JSON.stringify({ operation: 'click', app: 'app:paint', control: 'Save' }) };
+    expect(stepsSummary([failed, save])).not.toContain('Trouble comparing round-trip fares');
 });
 
 it('folds a rejected day change followed by a verified pending grid into one outcome', () => {
@@ -785,11 +958,11 @@ it('folds a rejected day change followed by a verified pending grid into one out
     const opened = { ...flight(2, 'operation: click\ncontrol: Date grid [aed8e0004275]'),
         desktopObservation: 'pending' as const };
     const pending = { ...flight(3, 'operation: controls\nquery: Scroll'), desktopObservation: 'pending' as const };
-    expect(transcriptSummary([rejected, opened, pending])).toBe('Calendar prices did not load (1 failed)');
+    expect(transcriptSummary([rejected, opened, pending])).toBe('Prices were still loading at last check (1 failed)');
     expect(transcriptSummary([rejected, opened, { ...pending, success: false }]))
-        .not.toContain('Calendar prices did not load');
+        .not.toContain('Prices were still loading at last check');
     expect(transcriptSummary([rejected, opened, { ...pending, declined: true }]))
-        .not.toBe('Calendar prices did not load (1 failed)');
+        .not.toBe('Prices were still loading at last check (1 failed)');
 });
 
 it('keeps the calendar outcome when a native call names Google Flights via app', () => {
@@ -797,9 +970,9 @@ it('keeps the calendar outcome when a native call names Google Flights via app',
     const grid = { ...reads[1], desktopObservation: 'pending' as const,
         detail: 'app: app:managedchrome\ncontrol: Date grid [123456789abc]\noperation: click' };
     expect(desktopProgress([{ ...open, active: true }], false)?.label).toBe('Opening Google Flights');
-    expect(transcriptSummary([open, grid])).toBe('Calendar prices did not load');
+    expect(transcriptSummary([open, grid])).toBe('Prices were still loading at last check');
     expect(transcriptSummary([{ ...open, detail: open.detail + '\nquery: Calendar' }, grid]))
-        .not.toBe('Calendar prices did not load');
+        .not.toBe('Prices were still loading at last check');
 });
 
 it('summarizes the fallback date change from saved steps without implying a verified price', () => {
@@ -1064,6 +1237,20 @@ it('names Qwen slide edits from an exact query only when no control was supplied
         .toBe('Couldn’t verify the change');
 });
 
+it('shows one weekend comparison and distinguishes a failed check', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'weekend_fares', value: 'SEA to LAS' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking three-night weekends on Google Flights');
+    expect(stepsSummary([row])).toBe('Checked weekend fares on Google Flights');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Weekend fare comparison incomplete');
+});
+
+it('shows one monthly comparison and distinguishes a failed check', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'month_fares', value: 'SEA to LAS' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Comparing round-trip fares');
+    expect(stepsSummary([row])).toBe('Compared round-trip fares');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Trouble comparing round-trip fares');
+});
+
 it('keeps slide creation to one task and distinguishes an incomplete slide', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'compose_slide' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Creating and checking the slide in Impress');
@@ -1090,11 +1277,37 @@ it('describes a document read without leaking the filename or claiming a click',
     expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
 });
 
+it('distinguishes verified menu clicks from expanding a section without printing control data', () => {
+    const row = { ...reads[0], detail: JSON.stringify({
+        operation: 'click', app: 'app:scalc', control: 'Private [abcdef123456]',
+    }), desktopObservation: 'expanded' as const };
+    expect(stepsSummary([row])).toBe('Opened a menu in LibreOffice Calc');
+    const lookup = { ...reads[1], detail: 'operation: controls, app: Excel', windowRegion: 0 };
+    expect(stepsSummary([lookup, row])).toBe('Opened a menu in LibreOffice Calc');
+    const guess = { ...row, detail: 'operation: click, app: Excel' };
+    expect(stepsSummary([lookup, guess])).toBe('Opened the menu');
+    expect(stepsSummary([{ ...lookup, success: false }, guess])).not.toBe('Opened the menu');
+    expect(stepsSummary([{ ...row, desktopObservation: 'collapsed' }])).toBe('Closed a menu in LibreOffice Calc');
+    expect(stepsSummary([{ ...row, desktopObservation: undefined }])).not.toContain('Opened a menu');
+});
+
+it('separates live filter progress from verified and failed results', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'filter_rows' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Filtering rows in Calc');
+    expect(stepsSummary([row])).toBe('Verified filtered rows in Calc');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the filter in Calc');
+});
+
 it('summarizes Calc lookups without exposing the workbook or claiming an unverified match', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'go_to_row', query: 'private.xlsx' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking spreadsheet rows in Calc');
     expect(stepsSummary([row])).toBe('Checked spreadsheet rows in Calc');
     expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the spreadsheet row');
+    const missing = { ...row, success: false, result: 'error: Cannot identify a unique column heading.' };
+    expect(stepsSummary([missing])).toBe('Couldn’t match the column heading');
+    const group = { ...missing, result: 'Cannot identify a unique grouping column heading.' };
+    expect(desktopProgress([group], false)?.label).toBe('Couldn’t match the grouping column');
+    expect(stepsSummary([{ ...group, success: true }])).toBe('Checked spreadsheet rows in Calc');
 });
 
 it('folds the Slide menu into one verified edit and preserves uncertainty', () => {

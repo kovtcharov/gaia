@@ -2619,12 +2619,17 @@ private:
                     }
                     // Match the CLI exit status for unattended desktop tasks. A forced
                     // wrap-up can contain useful results without completing the task.
+                    const auto grid = s->scheduledDesktop ? s->agent->checkFareGrid() : GaiaAgent::FareCheck{};
+                    const bool pendingGrid = !grid.summary.empty();
                     if (s->scheduledDesktop && !terminal.value("failed", false) &&
-                        r.value("status", "") == "incomplete" && !r.value("caveats_only", false)) {
-                        const std::string why = r.value("stop_reason", "") == "step_limit"
+                        (pendingGrid || (r.value("status", "") == "incomplete" && !r.value("caveats_only", false)))) {
+                        const std::string why = pendingGrid
+                            ? grid.summary
+                            : r.value("stop_reason", "") == "step_limit"
                             ? "GAIA reached the step limit before completing this scheduled task."
                             : "GAIA could not finish this scheduled task.";
-                        const auto partial = terminal.value("answer", "");
+                        // A model may claim a second search never seen in the trace.
+                        const auto partial = pendingGrid ? std::string() : terminal.value("answer", "");
                         terminal["failed"] = true;
                         terminal["failure"] = why;
                         terminal["answer"] = partial.empty() ? why : why + "\n\n" + partial;
@@ -3020,9 +3025,10 @@ private:
         return text;
     }
 
-    /// Each chat starts its own copy of every MCP server; stop those of chats nobody is using.
+    /// Share one idle sweep across the per-chat MCP servers and direct desktop workers.
     void mcpIdleLoop() {
         const auto idle = std::chrono::seconds(opts_.mcpIdleSeconds);
+        const auto desktopIdle = std::min(idle, std::chrono::seconds(120));
         const auto every = std::min<std::chrono::milliseconds>(std::chrono::seconds(30), idle / 2);
         auto next = std::chrono::steady_clock::now() + every;
         while (!stopLearning_.load()) {
@@ -3035,21 +3041,27 @@ private:
                 std::lock_guard<std::mutex> lock(sessionsMu_);
                 for (auto& [id, s] : sessions_) {
                     if (s->busy.load()) s->lastUsed = now;
-                    else if (now - s->lastUsed >= idle) unused.push_back(s);
+                    else if (now - s->lastUsed >= desktopIdle) unused.push_back(s);
                 }
             }
             for (const auto& s : unused) {
                 // A message that arrives now waits here instead of being told the chat is busy.
                 std::lock_guard<std::mutex> starting(s->startMu);
+                bool stopMcp = false;
                 {
                     // Stopping the chats before this one takes time; it may have been used meanwhile.
                     std::lock_guard<std::mutex> lock(sessionsMu_);
-                    if (std::chrono::steady_clock::now() - s->lastUsed < idle) continue;
+                    const auto age = std::chrono::steady_clock::now() - s->lastUsed;
+                    if (age < desktopIdle) continue;
+                    stopMcp = age >= idle;
                 }
                 std::unique_lock<std::mutex> agentLock(s->agentMu, std::try_to_lock);
                 if (s->busy.load() || !agentLock.owns_lock() || !s->agent) continue;
                 std::string names;
                 try {
+                    if (s->agent->pauseIdleDesktopWorker())
+                        std::cerr << "chat " << s->id << ": released idle desktop worker" << std::endl;
+                    if (!stopMcp) continue;
                     for (const auto& name : s->agent->pauseMcpServers()) names += (names.empty() ? "" : ", ") + name;
                 } catch (const std::exception& e) {
                     // Uncaught, it would end the process and every chat with it.

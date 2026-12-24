@@ -748,6 +748,20 @@ def test_merge_marks_running_and_counts_windows():
     assert "svchost" not in merged
 
 
+def test_shared_host_window_proves_activity_without_a_quit_target():
+    entries = A.merge(INDEX, {"sharedhost"}, {"notepad": 2, "another": 1})
+    provider = A.AppProvider()
+    for key in ("notepad", "another"):
+        app = entries[key]
+        assert app.running and app.window_only
+        assert app in A.rank_matches(entries.values(), "running")
+        resource = provider._resource(app)
+        assert resource.properties["running"] is True
+        assert not {"quit", "force_quit"}.intersection(resource.actions)
+    assert not entries["chrome"].running
+    assert not A.merge(INDEX, {"sharedhost"}, {})["notepad"].running
+
+
 def test_rank_matches_puts_running_apps_first():
     merged = A.merge(INDEX, {"chrome": None}, {"chrome": 1})
     names = [e.name for e in A.rank_matches(merged.values(), "")]

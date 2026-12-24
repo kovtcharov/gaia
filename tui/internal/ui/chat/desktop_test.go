@@ -56,8 +56,90 @@ func TestDesktopPreambleRemainsInExpandedView(t *testing.T) {
 	}
 }
 
+func TestDesktopSetupNarrationOnlyFoldsBeforeDesktopSteps(t *testing.T) {
+	plan := "I'll open the file first, then apply the filter."
+	if compactDesktopNote(plan, true) != "" || compactDesktopNote(plan, false) != plan {
+		t.Fatal("only fold the setup before a matching filter operation")
+	}
+	target := "I'll help you filter the Country column to Italy in Sales Review.xlsx."
+	if got := compactDesktopNote(target+" Let me first locate and open the file.", true); got != target {
+		t.Errorf("unexpected setup after named workbook: %q", got)
+	}
+	if got := compactDesktopNote(target+" Let me first locate the file.", true); got != target {
+		t.Errorf("named target lost or setup repeated: %q", got)
+	}
+	if got := compactDesktopNote("I found 4 matches. I'll check the window.", false); got != "I found 4 matches." {
+		t.Errorf("finding lost: %q", got)
+	}
+	call := desktopCall(json.RawMessage(`{"operation":"controls","app":"Paint"}`))
+	items := []ActivityItem{{Kind: "note"}, {Kind: "tool", Tool: "pc_app", Call: call, Done: true}}
+	for _, note := range []string{"I'll locate the file first.", "Let me inspect the window.", "I’ll first check the app."} {
+		items[0].Content = note
+		if len(buildEntries(items, false, true)) != 1 || len(buildEntries(items, true, true)) != 2 {
+			t.Errorf("unexpected handling of %q", note)
+		}
+	}
+	for _, note := range []string{"I'll locate the file first. Is it open?", "I'll check the window and save.", "I’ll open the Budget workbook.", "I'll apply the filter."} {
+		items[0].Content = note
+		if len(buildEntries(items, false, true)) != 2 {
+			t.Errorf("lost %q", note)
+		}
+	}
+	items[0].Content, items[1].Tool = "I'll locate the file first.", "file_search"
+	if len(buildEntries(items, false, true)) != 2 {
+		t.Fatal("folded non-desktop narration")
+	}
+}
+
+func TestDesktopFilterActivityReflectsVerifiedResult(t *testing.T) {
+	call := desktopCall(json.RawMessage(`{"operation":"filter_rows"}`))
+	note := "I'll open the file and apply the filter for you."
+	items := []ActivityItem{{Kind: "note", Content: note}, {Kind: "tool", Tool: "pc_app", Call: call, Content: call.Derived}}
+	if got := buildEntries(items, false, false); len(got) != 0 {
+		t.Fatalf("duplicated the live status with a prediction: %+v", got)
+	}
+	items[1].Approval = approvalWaiting
+	if got := buildEntries(items, false, false); len(got) != 1 || entryText(got[0]) != "Filter rows in Calc" {
+		t.Fatalf("lost pending filter: %+v", got)
+	}
+	ok := true
+	items[1].Approval, items[1].Done, items[1].Success = "approved", true, &ok
+	receipt := event.CanonicalToolResultEvent{Tool: "pc_app", Data: json.RawMessage(`{"confirmed":true,"statistic":"filter_rows","visible":803,"total":541909}`)}
+	items[1].Detail = toolResultDetail(receipt)
+	if got := buildEntries(items, false, true); len(got) != 1 || entryText(got[0]) != "Verified filtered rows in Calc" || got[0].items[0].Detail != "" {
+		t.Fatalf("expected one verified action: %+v", got)
+	}
+	if got := buildEntries(items, true, true); len(got) != 2 || got[0].text != note || got[1].items[0].Detail == "" {
+		t.Fatal("expanded history lost the plan or receipt")
+	}
+	for _, s := range []string{"I'll apply the filter and save it.", "Should I apply the filter?", "I found 4 rows.", "I'll apply the filter, but the workbook is locked."} {
+		items[0].Content = s
+		if len(buildEntries(items, false, true)) != 2 {
+			t.Errorf("hid %q", s)
+		}
+	}
+	for _, data := range []string{
+		`{"confirmed":false,"statistic":"filter_rows","visible":3,"total":5}`,
+		`{"confirmed":true,"statistic":"filter_rows","visible":6,"total":5}`,
+		`{"confirmed":true,"statistic":"filter_rows","visible":1.5,"total":5}`,
+		`{"confirmed":true,"statistic":"filter_rows","unconfirmed_change":true}`,
+	} {
+		receipt.Data = json.RawMessage(data)
+		if strings.Contains(toolResultDetail(receipt), "Verified") {
+			t.Errorf("claimed success for %s", data)
+		}
+	}
+	ok = false
+	items[1].Detail = "failed: The previous filter view changed."
+	if got := failureLine(items[1], true); !strings.Contains(got, "Filter changed") || strings.Contains(got, "failed:") {
+		t.Fatalf("unexpected error summary %q", got)
+	}
+}
+
 func TestDesktopImpressActivityNamesOnlyKnownFields(t *testing.T) {
 	for _, tc := range []struct{ op, app, query, control, want string }{
+		{"month_fares", "", "", "", "Compare flexible dates on Google Flights"},
+		{"weekend_fares", "", "", "", "Compare three-night weekends on Google Flights"},
 		{"go_to_row", "", "", "", "Check spreadsheet rows in Calc"},
 		{"compose_slide", "", "", "", "Create and verify a slide in Impress"},
 		{"press", "app:simpress", "", "New Slide Ctrl+M [abcdef123456]", "Add a slide in Impress"},
@@ -196,35 +278,49 @@ func TestDesktopNotepadProgress(t *testing.T) {
 
 func TestDesktopFlightProgress(t *testing.T) {
 	for raw, want := range map[string]string{
-		`{"operation":"controls","app":"app:managedchrome","query":"Scroll right"}`:                                        "Check the date grid",
-		`{"operation":"click","app":"app:managedchrome","control":"$58, cheapest price, Jan 24 to Jan 28 [012345abcdef]"}`: "Preview dates",
-		`{"operation":"click","app":"app:managedchrome","control":"Close dialog [012345abcdef]"}`:                          "Dismiss the pop-up",
-		`{"operation":"click","app":"app:managedchrome","control":"Cancel [012345abcdef]"}`:                                "Close the date grid",
-		`{"operation":"click","app":"app:chrome","control":"Cancel [012345abcdef]"}`:                                       "Click control in Chrome",
-		`{"operation":"open","query":"Google Flights","value":"private"}`:                                                  "Open Google Flights",
-		`{"operation":"controls","app":"Managed Chrome","query":"Date grid"}`:                                              "Check the date grid",
-		`{"operation":"click","app":"app:managedchrome","control":"Scroll right [012345abcdef]"}`:                          "Check later departures",
-		`{"operation":"click","app":"app:managedchrome","control":"Scroll up [012345abcdef]"}`:                             "Check earlier returns",
-		`{"operation":"click","app":"app:managedchrome","control":"Departure next day arrow [012345abcdef]"}`:              "Move departure one day later",
-		`{"operation":"click","app":"app:managedchrome","control":"Return previous day arrow [012345abcdef]"}`:             "Move return one day earlier",
-		`{"operation":"click","app":"app:chrome","control":"Return previous day arrow [012345abcdef]"}`:                    "Click control in Chrome",
-		`{"operation":"click","app":"app:managedchrome","control":"Scroll right private [012345abcdef]"}`:                  "Click control in Chrome",
+		`{"operation":"controls","app":"app:managedchrome","query":"Scroll right"}`:                                                      "Check the date grid",
+		`{"operation":"click","app":"app:managedchrome","control":"$58, cheapest price, Jan 24 to Jan 28 [012345abcdef]"}`:               "Preview dates",
+		`{"operation":"click","app":"app:managedchrome","control":"Close dialog [012345abcdef]"}`:                                        "Dismiss the pop-up",
+		`{"operation":"click","app":"app:managedchrome","control":"Cancel [012345abcdef]"}`:                                              "Close the date grid",
+		`{"operation":"click","app":"app:chrome","control":"Cancel [012345abcdef]"}`:                                                     "Click control in Chrome",
+		`{"operation":"controls","app":"app:managedchrome","query":"flight"}`:                                                            "Read flight listings",
+		`{"operation":"open","query":"Google Flights","value":"private"}`:                                                                "Open Google Flights",
+		`{"operation":"controls","app":"Managed Chrome","query":"Date grid"}`:                                                            "Check the date grid",
+		`{"operation":"click","app":"app:managedchrome","control":"Scroll right [012345abcdef]"}`:                                        "Check later departures",
+		`{"operation":"click","app":"app:managedchrome","control":"Scroll up [012345abcdef]"}`:                                           "Check earlier returns",
+		`{"operation":"click","app":"app:managedchrome","control":"Date grid [012345abcdef]"}`:                                           "Read the date grid",
+		`{"operation":"click","app":"app:managedchrome","control":"Departure next day arrow [012345abcdef]","query":"compare listings"}`: "Compare round-trip fares",
+		`{"operation":"click","app":"app:chrome","control":"Departure next day arrow [012345abcdef]","query":"compare listings"}`:        "Click control in Chrome",
+		`{"operation":"click","app":"app:managedchrome","control":"Departure next day arrow [012345abcdef]"}`:                            "Move departure one day later",
+		`{"operation":"click","app":"app:managedchrome","control":"Return previous day arrow [012345abcdef]"}`:                           "Move return one day earlier",
+		`{"operation":"click","app":"app:chrome","control":"Return previous day arrow [012345abcdef]"}`:                                  "Click control in Chrome",
+		`{"operation":"click","app":"app:managedchrome","control":"Scroll right private [012345abcdef]"}`:                                "Click control in Chrome",
 	} {
 		if got := toolNarration("pc_app", json.RawMessage(raw), "private"); got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
 	}
 	for raw, want := range map[string]string{
-		`{"confirmed":true,"selected":"private","applied":false}`:                                    "Previewed dates without applying them",
-		`{"calendar":{"partial":true,"lowest_first":["private"]},"status":"loading"}`:                "Read available prices while others load",
-		`{"calendar":{"lowest_first":["private","private"]}}`:                                        "Read 2 date pairs",
-		`{"confirmed":true,"compared_listings":[{},{}],"flight_search":{"results_status":"loaded"}}`: "Compared round-trip fares",
-		`{"confirmed":true,"compared_listings":[{}],"flight_search":{"results_status":"loaded"}}`:    "Flight results loaded",
-		`{"flight_search":{"results_status":"error"}}`:                                               "Flight results didn't load",
-		`{"confirmed":true,"action":"reorder","transferred":true,"address":"private"}`:               "Moved tab between windows",
-		`{"confirmed":true,"action":"reorder","changed":false}`:                                      "Tabs already in order",
-		`{"confirmed":true,"action":"reorder","changed":true}`:                                       "Verified tab order",
-		`{"flight_search":{"results_status":"loaded"}}`:                                              "Flight results loaded",
+		`{"confirmed":true,"centered_grid_pending":true,"calendar_status":"loading"}`:                                                     "Calendar prices did not load",
+		`{"confirmed":true,"listing_search":"SEA to LAS 2027-02-06 2027-02-11","centered_grid_pending":true,"calendar_status":"loading"}`: "No grid prices yet. Checking individual listings",
+		`{"confirmed":true,"listing_prices_usd":[111,92,112,138,197]}`:                                                                    "Verified 5 round-trip fares",
+		`{"confirmed":true,"listing_prices_usd":[111],"observation_error":"private"}`:                                                     "Verified one round-trip fare",
+		`{"confirmed":false,"listing_prices_usd":[92,111]}`:                                                                               "",
+		`{"confirmed":true,"listing_prices_usd":[92,"private"]}`:                                                                          "",
+		`{"confirmed":true,"listing_prices_usd":[-1,0]}`:                                                                                  "",
+		`{"confirmed":true,"selected":"private","applied":false}`:                                                                         "Previewed dates without applying them",
+		`{"calendar":{"partial":true,"lowest_first":["private"]},"status":"loading"}`:                                                     "Read available prices while others load",
+		`{"calendar":{"lowest_first":["private","private"]}}`:                                                                             "Read 2 date pairs",
+		`{"confirmed":true,"listing_sample":[{},{}],"flight_search":{"results_status":"loaded"}}`:                                         "Read 2 flight options",
+		`{"confirmed":true,"listing_sample":[{}],"flight_search":{"results_status":"loaded"}}`:                                            "Read one flight option",
+		`{"listing_sample":[{}],"flight_search":{"results_status":"loaded"}}`:                                                             "Flight results loaded",
+		`{"confirmed":true,"compared_listings":[{},{}],"flight_search":{"results_status":"loaded"}}`:                                      "Compared round-trip fares",
+		`{"confirmed":true,"compared_listings":[{}],"flight_search":{"results_status":"loaded"}}`:                                         "Flight results loaded",
+		`{"flight_search":{"results_status":"error"}}`:                                                                                    "Flight results didn't load",
+		`{"confirmed":true,"action":"reorder","transferred":true,"address":"private"}`:                                                    "Moved tab between windows",
+		`{"confirmed":true,"action":"reorder","changed":false}`:                                                                           "Tabs already in order",
+		`{"confirmed":true,"action":"reorder","changed":true}`:                                                                            "Verified tab order",
+		`{"flight_search":{"results_status":"loaded"}}`:                                                                                   "Flight results loaded",
 	} {
 		got := toolResultDetail(event.CanonicalToolResultEvent{Tool: "pc_app", Data: json.RawMessage(raw)})
 		if got != want {
@@ -395,6 +491,27 @@ func TestUnconfirmedDesktopChangeHasItsOwnOutcome(t *testing.T) {
 	}
 }
 
+func TestDesktopReadClarificationKeepsRawFailureInDetails(t *testing.T) {
+	ok := false
+	for reason, label := range map[string]string{
+		"More than one window matches. Choose a single window.": "multiple windows",
+		"The two cell readings disagree. Zoom in on the table.": "cell unclear",
+	} {
+		call := desktopCall(json.RawMessage(`{"operation":"controls","app":"Paint","query":"visual question"}`))
+		item := ActivityItem{Kind: "tool", Tool: "pc_app", Content: call.Derived, Call: call,
+			Done: true, Success: &ok, Detail: "failed: " + reason}
+		entry := workEntry{kind: "act", text: item.Content, items: []ActivityItem{item}}
+		m := ChatModel{}
+		folded := strings.Join(m.renderAct(entry, true, false, 110), " ")
+		if !strings.Contains(folded, label) || strings.Contains(folded, "failed:") {
+			t.Errorf("unexpected clarification: %s", folded)
+		}
+		if !strings.Contains(strings.Join(m.renderActExpanded(entry, false, 110), " "), reason) {
+			t.Errorf("lost expanded reason: %s", reason)
+		}
+	}
+}
+
 func TestDesktopTakeoverKeepsFailureInDetailsOnly(t *testing.T) {
 	for _, tc := range []struct {
 		tool, reason string
@@ -461,6 +578,23 @@ func TestClockActivityNamesOnlyKnownSections(t *testing.T) {
 	private := desktopCall(json.RawMessage(`{"operation":"click","app":"Clock","query":"Private"}`))
 	if private.desktopTab != "" || private.Derived != "Check Clock and click if needed" {
 		t.Fatal("unexpected free-form query in Clock headline")
+	}
+}
+
+func TestPaletteClickPreservesVerifiedRegion(t *testing.T) {
+	call := desktopCall(json.RawMessage(`{"operation":"click","app":"Paint","query":"visual icon tool palette color picker"}`))
+	if call.Derived != "Check Paint · Color Picker" {
+		t.Fatal(call.Derived)
+	}
+	if got := targetOutcome(ActivityItem{Call: call, Detail: "Clicked · top left"}); got != "Clicked Color Picker in Paint · top left" {
+		t.Fatal(got)
+	}
+	if got := targetOutcome(ActivityItem{Call: call}); got != "" {
+		t.Fatal("missing click receipt", got)
+	}
+	private := desktopCall(json.RawMessage(`{"operation":"click","app":"Paint","query":"visual icon tool palette pen private"}`))
+	if private.desktopTool != "" || private.Derived != "Check Paint and click if needed" {
+		t.Fatal("private tool label in activity")
 	}
 }
 
@@ -663,12 +797,17 @@ func TestDesktopImageClickSummary(t *testing.T) {
 }
 
 func TestDesktopRouteLabels(t *testing.T) {
+	if got := desktopCall([]byte(`{"operation":"set_number","query":"Editor Private = 4"}`)).Derived; got != "Adjust and verify the number" {
+		t.Errorf("unexpected number label %q", got)
+	}
 	if got := desktopCall(json.RawMessage(`{"operation":"settings_search","query":"private"}`)).Derived; got != "Search Windows Settings" {
 		t.Errorf("unexpected Settings search label %q", got)
 	}
 	for query, want := range map[string]string{
-		"Slack Files > Claude Chats": "Check Slack Files → Claude Chats",
-		"Slack Files > private":      "Check app tabs",
+		"Slack Files > Claude Chats":               "Check Slack Files → Claude Chats",
+		"Slack Files > private":                    "Check app tabs",
+		"Blender Add Modifier > Generate > Mirror": "Choose a menu item",
+		"Editor File > Private":                    "Choose a menu item",
 	} {
 		args, err := json.Marshal(map[string]string{"operation": "navigate", "query": query})
 		if err != nil {

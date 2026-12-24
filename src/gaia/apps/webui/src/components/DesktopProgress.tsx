@@ -11,8 +11,8 @@ export const DESKTOP_READING_MS = 2400;
 
 // Skip intermediate updates instead of queueing stale narrations. Interruptions
 // and prompts must replace the current message immediately.
-export function DesktopProgress({ label, urgent, open, toggle, readingSince, now }: {
-    readingSince?: number; now?: number;
+export function DesktopProgress({ label, urgent, open, toggle, readingSince, comparingSince, now }: {
+    readingSince?: number; comparingSince?: number; now?: number;
     label: string; urgent: boolean; open: boolean; toggle: () => void;
 }) {
     const [shown, setShown] = useState(label);
@@ -33,9 +33,10 @@ export function DesktopProgress({ label, urgent, open, toggle, readingSince, now
         return () => window.clearTimeout(timer);
     }, [label, urgent, shown, placeholder]);
     // Chat already ticks. Only run a separate clock in the compact dock.
-    const reading = !urgent && shown === label && readingSince !== undefined;
-    const dockNow = useNow(reading && now === undefined);
-    const elapsed = reading ? (now ?? dockNow) - readingSince : 0;
+    const started = !urgent && shown === label ? readingSince ?? comparingSince : undefined;
+    const reading = started !== undefined && readingSince !== undefined;
+    const dockNow = useNow(started !== undefined && now === undefined);
+    const elapsed = started !== undefined ? (now ?? dockNow) - started : 0;
     const Icon = urgent ? PauseCircle : reading ? Eye : MousePointer2;
     return (
         <button className={`flow-steps-summary desktop-progress${urgent ? ' attention' : ' is-live'}`}

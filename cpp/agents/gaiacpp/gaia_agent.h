@@ -318,6 +318,8 @@ public:
     void finishComputerUse();
     /// Release the chat's desktop worker and its window and control references.
     void resetDesktopSession() { if (resetDesktopWorker_) resetDesktopWorker_(); }
+    /// Reclaim only workers whose requests can be resumed from the chat alone.
+    bool pauseIdleDesktopWorker() { return pauseDesktopWorker_ && pauseDesktopWorker_(); }
     /// Why computer use was asked for and has no tools ("" while it has, or was not asked for).
     const std::string& computerUseNotice() const;
 
@@ -591,6 +593,14 @@ public:
     /// whether a web lookup this turn succeeded, failed, or never ran.
     enum class LiveLookup { NotLive, Looked, Failed, None };
     static LiveLookup liveLookup(const std::string& request, const std::vector<CallSeen>& calls);
+    // A loaded listing alone cannot resolve a pending price calendar.
+    static bool pendingFareGrid(const std::vector<CallSeen>& calls);
+    struct FareCheck {
+        std::string summary;  // empty unless the comparison is still pending
+        std::string review;   // at most one check before accepting a closing answer
+    };
+    static FareCheck checkFareGrid(const std::vector<CallSeen>& calls, const std::string& request = {});
+    FareCheck checkFareGrid() const;
 
     /// A live answer that gives current figures nobody looked up: the reason, for the user's caveat.
     static std::optional<std::string> unlookedLiveFiguresNote(const std::string& request,
@@ -685,12 +695,18 @@ private:
     // Recomputed from this chat at each turn. No prior control reference is reused.
     std::string wheelDirection_, wheelPane_, wheelApp_, wheelTitle_;
     std::string optionEditApp_;
-    std::string selectionFollowUp_;
+    // An omitted app may be resolved only from this chat's verified tool turns.
+    std::string paletteFollowUp_;
+    const std::string& imageRequest() const {
+        return paletteFollowUp_.empty() ? turnRequest() : paletteFollowUp_;
+    }
+    std::string inspectionFollowUp_;
+    std::string inspectionTitle_;
     const std::string& inspectionRequest() const {
-        return selectionFollowUp_.empty() ? turnRequest() : selectionFollowUp_;
+        return inspectionFollowUp_.empty() ? turnRequest() : inspectionFollowUp_;
     }
     std::string sheetFollowUp_;
-    std::string sheetTie_;
+    std::string sheetReceipt_;
     const std::string& sheetRequest() const {
         return sheetFollowUp_.empty() ? inspectionRequest() : sheetFollowUp_;
     }
@@ -698,6 +714,11 @@ private:
         return wheelPane_.empty() ? "scroll area" : "scroll area " + wheelPane_;
     }
     std::atomic<bool> settingsLookup_{false};
+    std::atomic<bool> flightLookup_{false};
+    json listingReply_;
+    size_t listingStart_ = 0;
+    json currentListingTrips() const;
+    std::string verifiedSheetAnswer(const std::string& output) const;
     std::string completedToolAnswer() const override;
     std::string toolPauseAnswer(const std::string& name, const json& result) const override;
     bool readyToSummarize() const override;
@@ -713,6 +734,7 @@ private:
     bool deferLocalSearchHits(json& result);
     void selectChatTools();
     json nativeToolSchemas() const override;
+    void compactNativePrompt(json& messages) const override;
     const std::set<std::string>* nativeToolSelection() const override {
         return dynamicTools_ && tools().isEnabled("search_tools") && tools().isEnabled("call_tool")
                    ? &selectedTools_ : nullptr;
@@ -800,6 +822,7 @@ private:
     void syncComputerUseStatusTool();
     bool computerUseOffered() const;
     std::function<void()> resetDesktopWorker_;
+    std::function<bool()> pauseDesktopWorker_;
     std::function<void()> releaseDesktopPointer_;
     bool computerUseStarted_ = false;
     std::string computerUseTierNotice_;  // set while the model is too small for computer use

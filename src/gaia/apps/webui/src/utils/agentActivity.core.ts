@@ -34,6 +34,14 @@ function desktopArgs(detail = ''): Record<string, unknown> {
 }
 
 /** Only operation names become UI labels. App content, text to type and opaque IDs stay out of them. */
+export function isWeekendComparison(detail = ''): boolean {
+    return desktopArgs(detail).operation === 'weekend_fares';
+}
+
+export function isRowFilter(detail = ''): boolean {
+    return desktopArgs(detail).operation === 'filter_rows';
+}
+
 export function desktopOperation(detail = ''): string {
     return operationKey(desktopArgs(detail));
 }
@@ -110,6 +118,7 @@ function operationKey(args: Record<string, unknown>): string {
 
 /** Keep successful desktop setup in the trace without interrupting its headline. */
 export function desktopSetup(row: ActivityRow): boolean {
+    if (row.type === 'commentary') return row.desktopPreface === true;
     if (row.type !== 'tool' || !row.success || row.active || row.skipped || row.declined ||
         row.refused || row.timedOut || row.autoDeclined) return false;
     if (row.tool === 'search_tools') return true;
@@ -128,16 +137,29 @@ export function desktopConnectorFailure(step: AgentStep | undefined, t: Translat
         step.declined || step.refused || step.timedOut || step.autoDeclined) return;
     switch (step.tool) {
         case 'pc_app':
+            if (step.result?.replace(/^error: /, '') === 'More than one window matches. Choose a single window.')
+                return t('activity.multipleWindows');
+            if ([
+                "I found the row, but couldn't read the cell reliably. Zoom in on the table.",
+                'The two cell readings disagree. Zoom in on the table.',
+            ].includes(step.result?.replace(/^error: /, '') ?? ''))
+                return t('activity.cellUnclear');
             if ([
                 'No unique visible window matches that title. Check the title or bring the document into view.',
                 'No unique exact app match. Use find and ask which app to open.',
-                'More than one window matches. Choose a single window.',
                 'Choose one visible desktop app for the window overview.',
             ].includes(step.result?.replace(/^error: /, '') ?? ''))
                 return t('activity.windowUnclear');
             if (step.result?.replace(/^error: /, '') === 'More than one visible area can scroll in that window.'
                 || step.result?.replace(/^error: /, '') === 'Cannot identify a separate scroll area on that side.')
                 return t('activity.paneUnclear');
+            if ([
+                'No distinct icon at the predicted location.',
+                'No unique clickable icon in the window image.',
+                'The closer view did not confirm the icon. Did not click.',
+                'The sidebar changed during preview. Did not click.',
+            ].includes(step.result?.replace(/^error: /, '') ?? ''))
+                return t('activity.iconUnverified');
             if (step.result?.replace(/^error: /, '') === 'No unique visible menu matches that label.')
                 return t('activity.menuUnclear');
             break;
@@ -188,7 +210,12 @@ function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined
             || text?.startsWith('Something covers that control, so a click would land elsewhere.')
             || text?.startsWith('Did not click: another window is in front of the control or has taken the focus.'))
             return t('activity.desktopClickCovered');
-        if (text?.endsWith('The visual label changed or moved. Find it again.'))
+        if (text?.endsWith('The visual label changed or moved. Find it again.')
+            || text === 'The window moved. Inspect it again.'
+            || text === 'The window moved during capture. Did not click.'
+            || text === 'The window moved after the preview. Did not click.'
+            || text === 'The control moved during the preview. Did not click.'
+            || text === 'The captured window position is stale. Did not click.')
             return t('activity.desktopClickMoved');
         const menu = notepadMenu(desktopArgs(step.detail));
         if (menu) return t('activity.notepadMenuFailed', { menu });
@@ -236,6 +263,18 @@ const desktopApps = new Map(Object.entries({
     libreofficebase: 'LibreOffice Base', sbase: 'LibreOffice Base',
     libreofficemath: 'LibreOffice Math', smath: 'LibreOffice Math',
 }));
+
+// A visual path contains user and planner text. Only render the known
+// application name. A submenu may already be open so the planned count can change.
+function menuProgress(args: Record<string, unknown>) {
+    if (args.operation !== 'navigate' || typeof args.query !== 'string') return;
+    const steps = args.query.split(' > ');
+    if (steps.length < 2 || steps.length > 4 ||
+        !steps.slice(1).every(step => /^[a-z0-9][a-z0-9 &-]{0,47}$/i.test(step))) return;
+    const root = /^(.+?) (?:(?:add|insert)(?: [a-z][a-z0-9-]{0,23})?|edit|view|file|tools|format|select|window|help)$/i.exec(steps[0]);
+    const app = root && knownApp(root[1]);
+    if (app) return { app };
+}
 
 function knownApp(target: unknown) {
     return typeof target === 'string'
@@ -332,8 +371,12 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     const args = desktopArgs(step.detail);
     // Native calls can name the app directly. Keep the dock and saved
     // transcript consistent with the query form after gaiacpp normalizes it.
-    if (args.operation === 'open' && (args.query ?? args.app) === 'Google Flights')
+    if (args.operation === 'open' && (args.query ?? args.app) === 'Google Flights') {
+        if (step.success && !step.active && (step.desktopObservation === 'search'
+            || /^Result with keys: (?:\w+, )*listing_sample(?:, |$)/.test(step.result ?? '')))
+            return 'activity.flightCheck';
         return 'activity.flightOpen';
+    }
     if (!args.app && args.operation === 'controls' && step.desktopObservation === 'pending')
         return 'activity.flightPending';
     if (args.app !== 'app:managedchrome' && args.app !== 'Managed Chrome') return;
@@ -379,6 +422,8 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
         if (control === 'Scroll down') return 'activity.flightViewLaterReturns';
         if (control === 'Scroll up') return 'activity.flightViewEarlierReturns';
     }
+    if (control === 'Departure next day arrow' && args.query === 'compare listings')
+        return step.active ? 'activity.flightComparing' : 'activity.flightCheck';
     const arrow = /^(Departure|Return) (previous|next) day arrow$/.exec(control);
     if (arrow) {
         if (!step.active && step.success === true &&
@@ -408,16 +453,35 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     if (control === 'OK' && (search || previous === 'activity.flightPreview')) return 'activity.flightApply';
 }
 
+// Keep option values and arbitrary control names out of the transcript.
+function fontSelectionApp(row: AgentStep) {
+    const args = desktopArgs(row.detail);
+    if (args.operation !== 'select' || typeof args.value !== 'string' || !args.value) return;
+    if (args.control === undefined) {
+        if (typeof args.query !== 'string' || !/^font(?: name)?$/i.test(args.query)) return;
+    } else if (typeof args.control !== 'string' || !/^Font(?: Name)?(?: :)? \[[0-9a-f]{12}\]$/i.test(args.control)) return;
+    return knownApp(args.app);
+}
+
 export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Translate = tEn) {
     const calls = rows.filter(r => r.type === 'tool' && r.tool === 'pc_app');
     const last = calls[calls.length - 1];
     if (!last || rows.some(r => r.type !== 'thinking' && r.tool !== 'pc_app' && !desktopSetup(r))) return null;
     const paused = desktopPaused(last);
     const urgent = waiting || paused || last.success === false;
-    if (waiting) return { label: t('activity.desktopPermission'), urgent };
+    if (waiting) {
+        const op = last.active && desktopArgs(last.detail).operation;
+        const label = op === 'filter_rows' ? t('activity.allowFilter')
+            : op === 'go_to_row' ? t('activity.allowSheetRead')
+            : op === 'compose_slide' ? t('activity.allowSlide')
+            : t('activity.desktopPermission');
+        return { label, urgent };
+    }
     if (urgent) return { label: toolRowText(last, t), urgent };
     if (!last.active && last.success && last.desktopObservation === 'unchanged_toggle')
         return { label: t('activity.desktopNoChange'), urgent };
+    const fontApp = last.active && fontSelectionApp(last);
+    if (fontApp) return { label: t('activity.selectingFont', { app: fontApp }), urgent };
     if (last.active && documentTabRead(desktopArgs(last.detail))) {
         const app = knownApp(desktopArgs(last.detail).app);
         return { label: t(documentTabPair(desktopArgs(last.detail)) ? 'activity.readingTabs' : 'activity.readingTab') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
@@ -428,6 +492,16 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         const app = desktopAppName(last.detail ?? '');
         return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
     }
+    if (desktopArgs(last.detail).operation === 'month_fares')
+        return { label: last.active ? t('activity.flightComparing') : toolRowText(last, t), urgent, readingSince: last.timestamp };
+    if (desktopArgs(last.detail).operation === 'weekend_fares')
+        return { label: last.active ? t('activity.comparingWeekends') : toolRowText(last, t), urgent };
+    const menu = menuProgress(desktopArgs(last.detail));
+    if (menu) return { label: last.active ? t('activity.menuChoosing', menu) : toolRowText(last, t), urgent };
+    if (desktopArgs(last.detail).operation === 'set_number')
+        return { label: last.active ? t('activity.adjustingNumber') : toolRowText(last, t), urgent };
+    if (desktopArgs(last.detail).operation === 'filter_rows')
+        return { label: last.active ? t('activity.filteringSheet') : toolRowText(last, t), urgent };
     if (desktopArgs(last.detail).operation === 'go_to_row')
         return { label: last.active ? t('activity.checkingSheet') : toolRowText(last, t), urgent };
     if (desktopArgs(last.detail).operation === 'compose_slide')
@@ -483,6 +557,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         ? flightSummary(prior, earlier?.success === true ? flightSummary(earlier) : undefined)
         : undefined;
     const context = flightSummary(last, previous);
+    if (last.active && context === 'activity.flightComparing')
+        return { label: t(context), urgent, comparingSince: last.timestamp };
     if (last.active && context && (context.startsWith('activity.flightView')
         || context === 'activity.flightArrows' || context === 'activity.flightClosing'
         || context === 'activity.flightEarlierDeparture' || context === 'activity.flightLaterDeparture'
@@ -554,11 +630,27 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
     // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
     if (toolName === 'pc_app') {
         const args = desktopArgs(mcp?.detail);
+        if (args.operation === 'month_fares') return {
+            label: ref('activity.flightCompared'), activeLabel: ref('activity.flightComparing'),
+        };
+        if (args.operation === 'weekend_fares') return {
+            label: ref('activity.checkedWeekends'), activeLabel: ref('activity.comparingWeekends'),
+        };
         if (documentTabPair(args)) return {
             label: ref('activity.readTabs'), activeLabel: ref('activity.readingTabs'),
         };
         if (documentTabRead(args)) return {
             label: ref('activity.readTab'), activeLabel: ref('activity.readingTab'),
+        };
+        const menu = menuProgress(args);
+        if (menu) return {
+            label: ref('activity.menuChosen', menu), activeLabel: ref('activity.menuChoosing', menu),
+        };
+        if (args.operation === 'set_number') return {
+            label: ref('activity.verifiedNumber'), activeLabel: ref('activity.adjustingNumber'),
+        };
+        if (args.operation === 'filter_rows') return {
+            label: ref('activity.filteredSheet'), activeLabel: ref('activity.filteringSheet'),
         };
         if (args.operation === 'go_to_row') return {
             label: ref('activity.checkedSheet'), activeLabel: ref('activity.checkingSheet'),
@@ -636,6 +728,12 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             const app = knownApp(args.app);
             const expand = menuClick ? mcp?.desktopObservation === 'expanded' : op === '_expand';
             const confirmed = mcp?.desktopObservation === (expand ? 'expanded' : 'collapsed');
+            // A document lookup can resolve a different app from the model's
+            // guess. Only the returned app address identifies the click owner.
+            if (menuClick && confirmed && (!app || !String(args.app).startsWith('app:'))) return {
+                label: ref(expand ? 'activity.desktopMenuOpened' : 'activity.desktopMenuClosed'),
+                activeLabel: ref(expand ? 'activity.desktopExpanding' : 'activity.desktopCollapsing'),
+            };
             const menu = notepadMenu(args);
             if (confirmed && menu) return {
                 label: ref(expand ? 'activity.notepadMenuOpened' : 'activity.notepadMenuClosed', { menu }),
@@ -643,7 +741,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             };
             return {
                 label: confirmed && app
-                    ? ref(expand ? 'activity.desktopExpandedIn' : 'activity.desktopCollapsedIn', { app })
+                    ? menuClick
+                        ? ref(expand ? 'activity.desktopMenuOpenedIn' : 'activity.desktopMenuClosedIn', { app })
+                        : ref(expand ? 'activity.desktopExpandedIn' : 'activity.desktopCollapsedIn', { app })
                     : ref(expand ? 'activity.desktopExpandSent' : 'activity.desktopCollapseSent'),
                 activeLabel: ref(expand ? 'activity.desktopExpanding' : 'activity.desktopCollapsing'),
             };
@@ -760,6 +860,8 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
         && typeof args.query === 'string') {
         const section = desktopSection(step.detail);
         if (section) return t('activity.clickedSection', { target: sectionTarget(section, t) });
+        const tool = paletteTarget(args);
+        if (tool) return t('activity.clickedSection', { target: sectionTarget(tool, t) }) + ' · ' + t(region);
         if (args.query.startsWith('visual label ') || (app && args.query.startsWith('visual icon ')))
             return (app ? t('activity.desktopClickedIn', { app }) : t('activity.desktopLabelClick')) + ' · ' + t(region);
     }
@@ -791,7 +893,40 @@ function desktopSection(detail?: string): { app: string; label: string } | undef
     return knownSection(desktopArgs(detail));
 }
 
+// The query can include private model text. Only display fixed tool names,
+// independent of app layout. A location alone never confirms tool selection.
+const paletteLabels = new Map([
+    'Measure', 'Annotate', 'Move', 'Rotate', 'Scale', 'Transform', 'Select Box',
+    'Select', 'Brush', 'Pencil', 'Eraser', 'Fill', 'Color Picker', 'Text',
+    'Crop', 'Zoom', 'Pan', 'Hand', 'Pen', 'Line', 'Rectangle', 'Ellipse',
+].map(label => ['visual icon tool palette ' + label.toLowerCase(), label] as const));
+for (const color of ['Red', 'Orange', 'Yellow', 'Green', 'Blue', 'Purple', 'Black', 'White']) {
+    paletteLabels.set('visual icon ' + color.toLowerCase() + ' swatch', color + ' swatch');
+}
+
+function paletteTarget(args: Record<string, unknown>) {
+    if (args.operation !== 'click' || args.control || typeof args.query !== 'string') return;
+    const app = knownApp(args.app);
+    const label = paletteLabels.get(args.query);
+    if (app && label) return { app, label };
+}
+
 export function desktopPermissionTarget(args: Record<string, unknown>): string | undefined {
+    const tool = paletteTarget(args);
+    if (tool) return tool.app + ' · ' + tool.label;
+    if (args.operation === 'open' && args.query === 'Google Flights' && typeof args.value === 'string') {
+        // Keep free-form model text in Details. Only promote a known site
+        // and a complete airport pair, with optional validated ISO dates.
+        const trip = /^([A-Z]{3}) to ([A-Z]{3})(?: (20\d\d-\d\d-\d\d) (20\d\d-\d\d-\d\d))?$/.exec(args.value);
+        if (!trip || trip[1] === trip[2]) return 'Google Flights';
+        const route = 'Google Flights · ' + trip[1] + ' → ' + trip[2];
+        if (!trip[3]) return route;
+        const dates = [trip[3], trip[4]].map(day => new Date(day + 'T00:00:00Z'));
+        if (trip[3] >= trip[4] || dates.some((day, i) => !Number.isFinite(day.getTime())
+            || day.toISOString().slice(0, 10) !== trip[i + 3])) return 'Google Flights';
+        const format = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+        return route + ' · ' + dates.map(day => format.format(day)).join(' – ');
+    }
     // Show only the fixed region. The icon description may contain private text.
     if (args.operation === 'click' && !args.control && typeof args.query === 'string') {
         const area = /^visual icon (top toolbar|bottom toolbar|bottom status bar|left sidebar|right sidebar) [a-z0-9][a-z0-9 -]{0,39}$/.exec(args.query);
@@ -826,24 +961,52 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         ? t('activity.desktopClickUnconfirmed') : t('activity.desktopUnconfirmed');
     if (desktopPaused(step)) return t('activity.desktopPaused');
     if (step.tool === 'pc_app') {
+        if (desktopArgs(step.detail).operation === 'month_fares' && !step.active && !step.skipped
+            && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
+            return t(step.success ? 'activity.flightCompared' : 'activity.flightComparisonIssue');
+        if (desktopArgs(step.detail).operation === 'weekend_fares' && !step.active && !step.skipped
+            && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
+            return t(step.success ? 'activity.checkedWeekends' : 'activity.weekendsIncomplete');
         if (documentTabRead(desktopArgs(step.detail)) && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success
                 ? (documentTabPair(desktopArgs(step.detail)) ? 'activity.readTabs' : 'activity.readTab')
                 : 'activity.desktopStepsUnconfirmed');
-        if (desktopArgs(step.detail).operation === 'go_to_row' && !step.active && !step.skipped
+        if (desktopArgs(step.detail).operation === 'filter_rows' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
-            return t(step.success ? 'activity.checkedSheet' : 'activity.sheetUnconfirmed');
+            return t(step.success ? 'activity.filteredSheet' : 'activity.filterUnconfirmed');
+        if (desktopArgs(step.detail).operation === 'go_to_row' && !step.active && !step.skipped
+            && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut) {
+            if (step.success) return t('activity.checkedSheet');
+            const reason = step.result?.trim().replace(/^error: /, '');
+            if (reason === 'Cannot identify a unique column heading.') return t('activity.sheetColumnNeeded');
+            if (reason === 'Cannot identify a unique grouping column heading.') return t('activity.sheetGroupNeeded');
+            return t('activity.sheetUnconfirmed');
+        }
+        if (desktopArgs(step.detail).operation === 'set_number' && !step.active && !step.skipped &&
+            !step.declined && !step.refused && !step.timedOut && !step.autoDeclined && step.success != null)
+            return t(step.success ? 'activity.verifiedNumber' : 'activity.desktopStepsUnconfirmed');
         if (desktopArgs(step.detail).operation === 'compose_slide' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success ? 'activity.composedSlide' : 'activity.desktopStepsUnconfirmed');
+        const menu = menuProgress(desktopArgs(step.detail));
+        if (menu && !step.active && !step.skipped && !step.declined && !step.refused &&
+            !step.timedOut && !step.autoDeclined && step.success != null)
+            return step.success ? t('activity.menuChosen', menu) : t('activity.desktopStepsUnconfirmed');
         if (desktopRoute(step.detail) && step.success === false && !step.active &&
             !step.skipped && !step.declined && !step.refused && !step.timedOut && !step.autoDeclined)
             return t('activity.desktopStepsUnconfirmed');
+        const fontApp = fontSelectionApp(step);
+        if (fontApp && !step.skipped && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut) {
+            if (step.active) return t('activity.selectingFont', { app: fontApp });
+            if (step.success) return t('activity.selectedFont', { app: fontApp });
+        }
         // A single completed tool row bypasses the grouped summary.
         if (step.success === true && !step.active && !step.skipped && !step.declined
             && !step.refused && !step.timedOut && !step.autoDeclined) {
             if (step.desktopObservation === 'unchanged_toggle') return t('activity.desktopNoChange');
+            if (desktopOperation(step.detail) === '_open' && flightSummary(step) === 'activity.flightCheck')
+                return t('activity.flightCheck');
             const route = desktopRoute(step.detail);
             if (route) return t('activity.desktopChecked', { app: route });
             const section = desktopSection(step.detail);
@@ -971,6 +1134,8 @@ export type PlanItemStatus = 'done' | 'running' | 'failed' | 'stopped' | 'pendin
 
 /** A display row: an agent step, plus how many identical calls it stands for. */
 export interface ActivityRow extends AgentStep {
+    /** Generic narration kept in the expanded desktop activity. */
+    desktopPreface?: boolean;
     /** Identical tool calls merged into this row (absent for a single call). */
     count?: number;
     /** Per-plan-step status, parallel to planSteps (plan rows with a known current step). */
@@ -1152,16 +1317,20 @@ function isBrowserTool(tool?: string): boolean {
     return bare.startsWith('browser_');
 }
 
-function isPreBrowserCommentary(rows: ActivityRow[], index: number): boolean {
+function nextCall(rows: ActivityRow[], index: number): ActivityRow | undefined {
     for (let i = index + 1; i < rows.length; i++) {
         const candidate = rows[i];
         if (candidate.type === 'status' || candidate.type === 'thinking' || candidate.type === 'commentary') {
             continue;
         }
-        return candidate.type === 'tool' && isBrowserTool(candidate.tool);
+        return candidate.type === 'tool' ? candidate : undefined;
     }
-    return false;
 }
+
+// Match only a complete setup sentence. Never fold a question, named
+// target, result or extra instruction into the desktop call.
+const setupPromise = /^(?:i['’]ll|i will|let me) (?:first )?(?:open|(?:find|locate)(?: and open)?|check|inspect) the (?:file|sheet|workbook|spreadsheet|app|application|window|document)(?: first| for you)?\.?$/i;
+const filterPromise = /^(?:i['’]ll|i will|let me) (?:first )?(?:open the (?:file|sheet|workbook|spreadsheet)(?: and| first, then) )?(?:(?:apply|change|switch) the filter|filter the (?:rows|spreadsheet))(?: for you)?\.?$/i;
 
 /**
  * Split display rows at the agent's notes, so the turn reads note, steps, note, steps.
@@ -1179,7 +1348,10 @@ export function toTimeline(rows: ActivityRow[], answer = ''): TimelineItem[] {
         if (row.type === 'commentary') {
             const text = row.detail?.trim();
             if (!text || answer.trimStart().startsWith(text)) return;
-            if (isPreBrowserCommentary(rows, index)) pushStep(row);
+            const call = nextCall(rows, index);
+            if (call?.tool === 'pc_app' && (setupPromise.test(text) || (isRowFilter(call.detail) && filterPromise.test(text))))
+                pushStep({ ...row, desktopPreface: true });
+            else if (isBrowserTool(call?.tool)) pushStep(row);
             else items.push({ kind: 'note', row });
             return;
         }
@@ -1205,6 +1377,28 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
 
 /** Summarize desktop actions and their follow-up reads without exposing window text. */
 function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undefined {
+    const calls = rows.filter(row => row.type !== 'thinking' && !desktopSetup(row));
+    const selection = calls[calls.length - 1];
+    if (calls.length === 2 && calls.every(row => row.tool === 'pc_app' && row.success && !row.active
+        && !row.skipped && !row.refused && !desktopUnconfirmed(row) && (row.count ?? 1) === 1)
+        && desktopArgs(calls[0].detail).operation === 'controls' && calls[0].windowRegion != null
+        && desktopArgs(selection.detail).operation === 'click'
+        && (selection.desktopObservation === 'expanded' || selection.desktopObservation === 'collapsed'))
+        return toolRowText(selection, t);
+    const fontApp = selection && fontSelectionApp(selection);
+    if (fontApp && calls.every((row, index) => {
+        if (row.tool !== 'pc_app' || row.active || !row.success || row.skipped || row.refused
+            || desktopUnconfirmed(row)) return false;
+        if (row === selection) return (row.count ?? 1) === 1;
+        const args = desktopArgs(row.detail);
+        if (index === 0 && args.operation === 'open') return knownApp(args.query) === fontApp;
+        if (args.operation !== 'controls' || typeof args.query !== 'string' || !/^font(?: name)?$/i.test(args.query)) return false;
+        // A lookup may name the suite. Only the final selection supplies
+        // the component name, and only a known app can be displayed.
+        return knownApp(args.app) === fontApp || (typeof args.app === 'string'
+            && fontApp.includes(' ') && args.app.toLowerCase() === fontApp.split(' ')[0].toLowerCase());
+    })) return t('activity.selectedFont', { app: fontApp });
+
     // Opening Slide and inspecting its commands are part of the same edit.
     if (rows.some(row => slideInsertion(row.detail))) {
         let added = false;
@@ -1433,8 +1627,8 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);
     if (rows.length === 1 && rows[0].tool === 'pc_app'
-        && (['go_to_row', 'compose_slide'].includes(String(desktopArgs(rows[0].detail).operation ?? '')) || desktopOperation(rows[0].detail) === '_open'
-            || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail)))
+        && (['go_to_row', 'filter_rows', 'set_number', 'compose_slide', 'weekend_fares', 'month_fares'].includes(String(desktopArgs(rows[0].detail).operation ?? '')) || desktopOperation(rows[0].detail) === '_open'
+            || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail) || menuProgress(desktopArgs(rows[0].detail))))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);
     if (desktopAction) return desktopAction;
@@ -1487,6 +1681,14 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
                 verified = 'activity.flightGrid';
             if (row.success && last === 'activity.flightPending' && row.desktopObservation === 'pending')
                 verified = 'activity.flightPending';
+        }
+        // A failed listing comparison can span the grid, a new search and
+        // several date controls. Keep the attempts in the expanded details.
+        if (!verified && failed.some(row => desktopArgs(row.detail).query === 'compare listings')
+            && rows.every(row => row.type === 'thinking' || flightSummary(row, 'activity.flightGrid'))) {
+            return t.compose(say => say('activity.someFailed', {
+                text: say('activity.flightComparisonIssue'), n: failed.reduce((n, r) => n + (r.count ?? 1), 0),
+            }));
         }
         const summary = verified;
         if (summary)

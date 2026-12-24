@@ -3,10 +3,10 @@
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { DictationButton, toPcm } from '../DictationButton';
-import { dictate } from '../../services/speechApi';
+import { DictationButton, dictationDraft, toPcm } from '../DictationButton';
+import { dictate, prepareDictation } from '../../services/speechApi';
 
-vi.mock('../../services/speechApi', () => ({ dictate: vi.fn() }));
+vi.mock('../../services/speechApi', () => ({ dictate: vi.fn(), prepareDictation: vi.fn() }));
 vi.mock('../../stores/readAloudStore', () => ({ useReadAloudStore: { getState: () => ({ stop: vi.fn() }) } }));
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -25,6 +25,15 @@ function setup() {
     });
     return { stream, stop, getUserMedia };
 }
+
+it('repairs the spoken Flights date grid in a travel draft without altering dates or restrictions', () => {
+    const trip = "Compare five night trips from Seattle to Las Vegas leaving February 6-8, 2027. Check the ";
+    expect(dictationDraft(trip + "Google Flight State Grid. Don't book anything."))
+        .toBe(trip + "Google Flights date grid. Don't book anything.");
+    for (const other of ['Write Google Flight State Grid.', 'Show me the Google Flight State Grid.',
+        trip + 'State Grid.', trip + 'Google Flights date grid.', 'Quote ' + trip + 'Google Flight State Grid.'])
+        expect(dictationDraft(other)).toBe(other);
+});
 
 it('limits input and clips loud audio', () => {
     expect([...toPcm(new Float32Array([-2, 0, 2]))]).toEqual([-32767, 0, 32767]);
@@ -171,6 +180,18 @@ it.each(['Open cloud storage.', 'In Cloud, open files.', 'Switch Claude to Code.
         expect(onCommand).toHaveBeenCalledExactlyOnceWith(text);
     }
 );
+
+it('prepares recognition once after speech without waiting for it to finish', async () => {
+    vi.mocked(prepareDictation).mockClear().mockReturnValueOnce(new Promise<void>(() => {}));
+    const { begin, tick, onCommand } = voiceSetup();
+    await begin();
+    await tick(1000);
+    expect(prepareDictation).not.toHaveBeenCalled();
+    await tick(600, 0.1);
+    expect(prepareDictation).toHaveBeenCalledExactlyOnceWith();
+    await tick(1800);
+    expect(onCommand).toHaveBeenCalledExactlyOnceWith('Open Calculator.');
+});
 
 it('allows an early send only after hearing speech and sends only once', async () => {
     const { begin, tick, onCommand } = voiceSetup();

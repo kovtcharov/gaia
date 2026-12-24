@@ -85,7 +85,15 @@ class ManagedSite:
         )
 
     def retire_failed(self, controls, failed, check):
-        """Dismiss only the unchanged error page replaced by a verified search."""
+        return self._retire(controls, check, failed=failed)
+
+    def retire_comparison(self, controls, flight, grid_open, check):
+        if flight.url != self.url:
+            return False
+        return self._retire(controls, check, flight=flight, grid_open=grid_open)
+
+    def _retire(self, controls, check, *, failed=None, flight=None, grid_open=False):
+        """Dismiss only the managed page replaced by a verified search."""
         from gaia.computer.providers.windows.windows import WM_CLOSE, _api
 
         win = controls.win
@@ -106,14 +114,48 @@ class ManagedSite:
             return False
 
         def read(ui):
-            return flight_search(
+            rows = [
                 (item, props)
                 for item, props, _ in ui.walk(hwnd, listing=True, document=True)
                 if item.name and not props.get("offscreen")
+            ]
+            if flight and not grid_open and not rows:
+                return None
+            current = flight_search(rows)
+            if flight:
+                labels = [item.name for item, _ in rows]
+                if not flight.matches(current) or date_picker(rows):
+                    return False
+                if not grid_open:
+                    return "Date grid" in labels and "Cancel" not in labels
+                selected = " to ".join(
+                    _short_date(date.fromisoformat(d)) for d in flight.dates
+                )
+                grid = calendar_prices(labels)
+                if grid and grid.get("selected"):
+                    return grid["selected"] == selected
+                return "Cancel" in labels and pending_calendar(labels)
+            return (
+                current
+                and current.get("results_status") == "error"
+                and current == failed
             )
 
-        current = controls._com(read, timeout=1.0)
-        if not current or current.get("results_status") != "error" or current != failed:
+        try:
+            unchanged = controls._com(read, timeout=1.0)
+        except NotFound:
+            # The previous page may still be repainting as Chrome loads fares.
+            if not flight or not still_owned():
+                raise
+            check()
+            unchanged = controls._com(read, timeout=1.0)
+        if unchanged is None and flight and not grid_open and still_owned():
+            from gaia.computer.providers.windows.flight_accessibility import (
+                read_listing,
+            )
+
+            unchanged = flight.matches(read_listing(controls, self, flight, check))
+        if not unchanged:
             return False
         api = _api()
         if not still_owned():
@@ -762,6 +804,72 @@ def calendar_effect(label, labels, previous_axis=()):
                 "note": "Grid selection only. To apply requested dates click OK, then verify the new results.",
             }
     return None
+
+
+_FLIGHT_CLOCK = r"((?:[1-9]|1[0-2]):[0-5]\d [AP]M)"
+_FLIGHT_DAY = r"([A-Za-z]+, [A-Za-z]+ \d{1,2})"
+_CARD = re.compile(
+    r"From ([1-9]\d{0,5}|[1-9]\d{0,2},\d{3}) US dollars round trip total\. "
+    r"(Nonstop|1 stop|[2-9] stops) flight with ([\w &'.-]{1,60}?)\. "
+    r"(?:Operated by [^\r\n]{1,180}?\. )?Leaves [^\r\n]{1,120}? at "
+    + _FLIGHT_CLOCK
+    + " on "
+    + _FLIGHT_DAY
+    + r" and arrives at [^\r\n]{1,120}? at "
+    + _FLIGHT_CLOCK
+    + " on "
+    + _FLIGHT_DAY
+    + r"\. Total duration "
+)
+
+
+def _card_day(day):
+    # Chrome's English labels do not depend on the worker's OS locale.
+    weekdays = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split()
+    months = "January February March April May June July August September October November December".split()
+    return f"{weekdays[day.weekday()]}, {months[day.month - 1]} {day.day}"
+
+
+def listing_sample(rows, search):
+    """Read one snapshot. Discard mixed dates and never expose control IDs."""
+    if (
+        not search
+        or search.get("results_status") != "loaded"
+        or not search.get("dates_iso")
+    ):
+        return []
+    departure = date.fromisoformat(search["dates_iso"][0])
+    days = {_card_day(departure + timedelta(days=n)): n for n in (-1, 0, 1, 2)}
+    options = {}
+    for row in rows:
+        label = row.get("name", "")
+        if not label.startswith("From ") or "US dollars round trip total." not in label:
+            continue
+        match = _CARD.match(label)
+        if not match or days.get(match[5]) != 0 or match[7] not in days:
+            return []
+        fare = int(match[1].replace(",", ""))
+        offset = days[match[7]]
+        arrive = match[6] + (f" ({offset:+d}d)" if offset else "")
+        key = (match[3], match[4], arrive, match[2])
+        options[key] = min(fare, options.get(key, fare))
+    ranked = sorted(options, key=options.get)
+    if not ranked or options[ranked[0]] != search.get("lowest_listed_round_trip_usd"):
+        return []
+    sample = ranked[:5]
+    nonstop = next((key for key in ranked if key[-1] == "Nonstop"), None)
+    if nonstop and nonstop not in sample:
+        sample[-1] = nonstop
+    return [
+        dict(
+            airline=k[0],
+            depart=k[1],
+            arrive=k[2],
+            stops=k[3],
+            round_trip_usd=options[k],
+        )
+        for k in sample
+    ]
 
 
 def flight_search(rows):

@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { AudioLines, Mic, Square, X } from 'lucide-react';
 import { useT } from '../i18n/useT';
-import { dictate } from '../services/speechApi';
+import { dictate, prepareDictation } from '../services/speechApi';
 import { usePickedElementsStore } from '../stores/pickedElementsStore';
 import { useReadAloudStore } from '../stores/readAloudStore';
 
@@ -46,6 +46,15 @@ function release(job: Capture) {
     }
     if (job.recorder?.state === 'recording') job.recorder.stop();
     job.stream?.getTracks().forEach((track) => track.stop());
+}
+
+// Local English dictation can split “Flights date” as “Flight State”.
+// Limit the correction to a trip search in the editable microphone draft.
+export function dictationDraft(text: string): string {
+    if (!/^\s*(?:compare|find|search|check|what(?:'s| is)|show me)\b/i.test(text) ||
+        !/\bfrom .+?\bto .+?\b(?:leav(?:e|ing)|depart(?:ing|ure)?)\b/i.test(text) ||
+        !/\b(?:nights?|trips?|fares?|prices?)\b/i.test(text)) return text;
+    return text.replace(/\bGoogle Flight State Grid\b/i, 'Google Flights date grid');
 }
 
 // A command owns the mic for one utterance. A pause before the first
@@ -168,7 +177,7 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
                     const input = audio.getChannelData(0);
                     const limited = job.reachedLimit || input.length > sampleLimit;
                     const spokenReply = Boolean(voice && job.send && !limited && callbacks.current.onCommand);
-                    const text = await dictate(toPcm(input), job.controller.signal, spokenReply);
+                    const text = dictationDraft(await dictate(toPcm(input), job.controller.signal, spokenReply));
                     if (current.current !== job) return;
                     const commandText = text.trim();
                     if (voice && !commandText) { finish(t('composer.noVoice')); return; }
@@ -202,7 +211,10 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
                         track.removeEventListener('mute', lost);
                     }
                 };
-                listenForPause(job, job.stream, () => finish(t('composer.noVoice')), () => setHeardSpeech(true));
+                listenForPause(job, job.stream, () => finish(t('composer.noVoice')), () => {
+                    setHeardSpeech(true);
+                    void prepareDictation();
+                });
             }
             recorder.start();
             const start = performance.now();

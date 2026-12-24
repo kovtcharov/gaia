@@ -62,7 +62,22 @@ var namedRoute = regexp.MustCompile(`\(([A-Z])([A-Z])([A-Z])\)(?: *→ *| +to +)
 
 var plainRoute = regexp.MustCompile(`\b([A-Z][a-z]+) +([A-Z])([A-Z])([A-Z]) *→ *([A-Z][a-z]+(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +([A-Z])([A-Z])([A-Z])\b`)
 
+var flightHeader = regexp.MustCompile(`^Google Flights · ([A-Z])([A-Z])([A-Z]) to ([A-Z])([A-Z])([A-Z]) round trip · ([A-Z][a-z]{2}) (\d{4}) departures$`)
+var flightPrice = regexp.MustCompile(`^(` + dateLabel + ` to ` + dateLabel + `) — USD ([1-9][0-9]{0,5})( \(listing\))?$`)
+
 func spokenDates(text string) string {
+	if h := flightHeader.FindStringSubmatch(text); h != nil && monthNames[h[7]] != "" {
+		text = "Google Flights. " + strings.Join(h[1:4], " ") + " to " + strings.Join(h[4:7], " ") +
+			" round trip. Departures in " + monthNames[h[7]] + " " + h[8] + "."
+	}
+	text = strings.Replace(text, "trips (Thu–Sun or Fri–Mon).", "trips, Thursday to Sunday or Friday to Monday.", 1)
+	if p := flightPrice.FindStringSubmatch(text); p != nil {
+		text = p[1] + " for $" + p[2]
+		if p[3] != "" {
+			text += ", from the flight list"
+		}
+		text += "."
+	}
 	text = plainRoute.ReplaceAllString(text, "$1 $2 $3 $4 to $5 $6 $7 $8")
 	text = namedRoute.ReplaceAllString(text, "($1 $2 $3) to $4 ($5 $6 $7)")
 	text = trailingWeekday.ReplaceAllString(text, "$2, $1")
@@ -108,10 +123,15 @@ func spokenDollars(text string) string {
 	return out.String()
 }
 
+var gridReceipt = regexp.MustCompile(`^Record ([0-9]{4,24}) · column ([A-Z]) · ([a-zA-Z0-9][a-zA-Z0-9.,/ -]{0,63})$`)
+
 // SpeakableText is the words of a markdown reply, as a person would read them
 // aloud. Code blocks, images, raw URLs and table rules are skipped; links read
 // as their text; list, heading and emphasis marks are dropped.
 func SpeakableText(markdown string) string {
+	if cell := gridReceipt.FindStringSubmatch(strings.TrimSpace(markdown)); cell != nil {
+		return "Column " + cell[2] + " reads " + cell[3] + ". Record " + strings.Join(strings.Split(cell[1], ""), " ") + "."
+	}
 	// JavaScript's ^ and $ also break at \r; Go's (?m) breaks only at \n.
 	s := strings.ReplaceAll(markdown, "\r\n", "\n")
 	s = reFence.ReplaceAllString(s, "\n")

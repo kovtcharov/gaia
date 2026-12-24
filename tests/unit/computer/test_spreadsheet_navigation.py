@@ -14,6 +14,141 @@ from gaia.computer.providers.windows import spreadsheet as sheet
 
 
 @pytest.mark.parametrize(
+    "value,expected",
+    [(None, "blank."), ("", "blank."), ("  ", "blank."), ("00123", "00123")],
+)
+def test_named_cell_binds_sheet_and_column(monkeypatch, value, expected):
+    provider = Mock()
+    provider._com.return_value = "Requests"
+    labels = {"D": "complaint_type", "E": "Descriptor"}
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    read = Mock(return_value=[{"E": value}])
+    monkeypatch.setattr(summary, "_table_rows", read)
+    jump = Mock(return_value="selected")
+    answer = summary.read_named_cells(
+        provider, 1, "header", jump, "92594", ["descriptor"]
+    )
+    assert answer == f"Descriptor is {expected}"
+    jump.assert_called_once_with("A92594")
+    read.assert_called_once_with(
+        provider, 1, "selected", ["92594"], {"E": "Descriptor"}, "Requests"
+    )
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        "the status, facility_type and agency",
+        "status, the facility type, and the agency",
+        "Status,facility_type,agency",
+    ],
+)
+def test_literal_list_preserves_order_and_empty_cells(monkeypatch, fields):
+    provider = Mock()
+    info = SimpleNamespace(
+        hwnd=10, class_name="SALFRAME", title="Data.xlsx - LibreOffice Calc"
+    )
+    provider._target_now.return_value = info
+    provider._com.return_value = "Requests"
+    frame = (Image.new("RGB", (300, 120)), (0, 0), (1, 2, 3, 4), (5, 6, 7, 8))
+    jump = Mock(return_value=frame)
+    monkeypatch.setattr(sheet, "_jump", jump)
+    labels = {"B": "agency", "D": "complaint_type", "F": "status", "I": "facility_type"}
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    read = Mock(return_value=[{"B": "DHS", "F": "Closed", "I": None}])
+    monkeypatch.setattr(summary, "_table_rows", read)
+    answer = sheet.navigate(provider, "scalc", "92594", fields, "Data.xlsx")
+    assert answer == "status is Closed · facility_type is blank · agency is DHS"
+    assert [call.args[2] for call in jump.call_args_list] == ["A1", "A92594"]
+    read.assert_called_once_with(
+        provider,
+        info,
+        frame,
+        ["92594"],
+        {"F": "status", "I": "facility_type", "B": "agency"},
+        "Requests",
+    )
+
+
+@pytest.mark.parametrize(
+    "heading", ["Request ID", "request_no", "Unique_Key", "RequestNumber", "ID"]
+)
+def test_spoken_identifier_requires_one_key_heading(heading):
+    labels = {"A": "request_date", "B": heading, "C": "customer_id"}
+    assert summary._record_identifier(labels, "request") == "B"
+    for other in ("request_id", "Unique Key", "ID"):
+        with pytest.raises(ComputerError, match="exact identifier"):
+            summary._record_identifier({**labels, "D": other}, "request")
+    with pytest.raises(ComputerError):
+        summary._record_identifier({"A": "request_date", "B": "customer_id"}, "request")
+
+
+def test_spoken_key_checks_live_tab_and_reads_named_columns(monkeypatch):
+    labels = {"A": "unique_key", "B": "complaint_type", "C": "closed_date"}
+    monkeypatch.setattr(sheet, "_jump", Mock())
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    monkeypatch.setattr(
+        sheet, "_find_rows", Mock(return_value=(None, ["12"], "Requests"))
+    )
+    values = {"A": "B42", "B": "Noise", "C": "2025-09-01"}
+    monkeypatch.setattr(summary, "_table_rows", Mock(return_value=[values]))
+    args = (Mock(), 1, "request identifier, complaint and closed_date", "B42")
+    assert summary.lookup_fields(*args) == (
+        "Row 12 — unique_key B42, complaint_type Noise, closed_date 2025-09-01."
+    )
+    values["A"] = "C42"
+    with pytest.raises(ComputerError, match="identifier"):
+        summary.lookup_fields(*args)
+
+
+def test_keyed_record_spoken_columns_keep_exact_key(monkeypatch):
+    labels = {"A": "record_id", "B": "closed_date", "C": "incident_zip"}
+    monkeypatch.setattr(sheet, "_jump", Mock())
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    find = Mock(return_value=(None, ["54"], "Sheet"))
+    monkeypatch.setattr(sheet, "_find_rows", find)
+    names = ["record_id", "closed date", "incident zip"]
+    assert summary._matching_fields(Mock(), 1, names, "27", allow_type=True) == (
+        labels,
+        "A",
+        ["54"],
+        "Sheet",
+    )
+    for fields, allow in [
+        (["record id", "closed date"], True),
+        (["record_id", "incident zip"], False),
+        (["record_id", "closed_date", "closed date"], True),
+    ]:
+        with pytest.raises(ComputerError):
+            summary._matching_fields(Mock(), 1, fields, "27", allow_type=allow)
+    find.assert_called_once()
+
+
+def test_literal_name_precedes_spoken_alias():
+    labels = {"B": "item_code", "C": "Item Code"}
+    assert summary._named_column(labels, "item code") == "C"
+
+
+def test_duplicate_alias_fails_before_navigation(monkeypatch):
+    monkeypatch.setattr(summary, "_row", Mock(return_value={"B": "item_code"}))
+    jump = Mock()
+    with pytest.raises(Refused, match="distinct"):
+        summary.read_named_cells(
+            Mock(), 1, "header", jump, "3", ["item_code", "item code"]
+        )
+    jump.assert_not_called()
+
+
+@pytest.mark.parametrize("labels", [{"D": "other"}, {"D": "name", "E": "Name"}])
+def test_named_cell_rejects_missing_or_ambiguous_heading(monkeypatch, labels):
+    monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
+    jump = Mock()
+    with pytest.raises(ComputerError, match="unique column"):
+        summary.read_named_cells(Mock(), 1, "header", jump, "3", ["name"])
+    jump.assert_not_called()
+
+
+@pytest.mark.parametrize(
     "row", ["0", "-2", "001", "1048577", "1:2", "B2", "=1+1", 2, "9\n"]
 )
 def test_no_untrusted_keys(row):
@@ -86,6 +221,49 @@ def test_find_all_accepts_focus_transfer_during_enumeration(monkeypatch):
     provider.focus_window.assert_not_called()
 
 
+def test_find_ready_probes_immediately_and_waits_only_for_missing_state(monkeypatch):
+    sleep = Mock()
+    monkeypatch.setattr(sheet.time, "sleep", sleep)
+    initial = (SimpleNamespace(name="old"), Mock())
+    ready = (SimpleNamespace(name="new"), Mock())
+    assert sheet._ready_find(lambda: initial) == initial
+    sleep.assert_not_called()
+    read = Mock(side_effect=[None, initial, ready])
+    assert sheet._ready_find(read, "new") == ready
+    assert sleep.call_count == 2
+
+
+def test_find_ready_does_not_retry_interrupts_or_accept_stale_text(monkeypatch):
+    monkeypatch.setattr(sheet.time, "sleep", lambda _: None)
+    stale = (SimpleNamespace(name="old"), Mock())
+    with pytest.raises(Refused, match="search text"):
+        sheet._ready_find(lambda: stale, "new")
+    read = Mock(side_effect=[None, Refused("lost focus"), stale])
+    with pytest.raises(Refused, match="lost focus"):
+        sheet._ready_find(read)
+    assert read.call_count == 2
+
+
+def test_repeated_find_rechecks_after_pointer_moves(monkeypatch):
+    provider = Mock()
+    info = SimpleNamespace(hwnd=10, app="calc")
+    provider.input_guard.checkpoint.return_value = (1, Mock())
+    provider.input_guard.sample.return_value = (2, None)
+    provider.win.foreground.return_value = info.hwnd
+    provider._target_now.return_value = info
+    monkeypatch.setattr(sheet, "_dialogs", Mock(return_value=[]))
+    monkeypatch.setattr(sheet, "_open_find", Mock())
+    button = Mock(control_type=50000)
+    button.centre.return_value = (50, 80)
+    provider._com.side_effect = [(SimpleNamespace(name="match"), button), None]
+    with pytest.raises(Refused, match="search changed"):
+        sheet._find_rows(provider, info, "match")
+    provider._pointer.show.assert_called_once()
+    provider.win.type_query.assert_not_called()
+    provider.win.click.assert_not_called()
+    assert provider._com.call_count == 2
+
+
 def test_find_all_never_reuses_a_preexisting_dialog(monkeypatch):
     provider = Mock()
     provider.input_guard.checkpoint.return_value = (1, Mock())
@@ -141,10 +319,29 @@ def test_substring_match_never_moves_focus():
 
 
 @pytest.mark.parametrize(
-    "case", ["ok", "duplicate", "ambiguous", "changed", "blank", "multiline", "missing"]
+    "case",
+    [
+        "ok",
+        "duplicate",
+        "ambiguous",
+        "changed",
+        "blank",
+        "empty",
+        "multiline",
+        "missing",
+        "short",
+        "multiple",
+        "short-key",
+    ],
 )
 def test_named_fields_follow_verified_key(monkeypatch, case):
     labels = {"A": "Status", "B": "Case_ID", "C": "Team"}
+    if case in {"short", "multiple"}:
+        labels["C"] = "Team_Type"
+    if case == "multiple":
+        labels["D"] = "Team_Name"
+    if case == "short-key":
+        labels["B"] = "Case_ID_Type"
     if case == "ambiguous":
         labels["D"] = "team"
     if case == "missing":
@@ -154,6 +351,8 @@ def test_named_fields_follow_verified_key(monkeypatch, case):
         values["B"] = "12"
     if case == "blank":
         values["C"] = None
+    if case == "empty":
+        values["C"] = ""
     if case == "multiline":
         values["C"] = "East\nWest"
     rows = ["59", "60"] if case == "duplicate" else ["59"]
@@ -164,6 +363,16 @@ def test_named_fields_follow_verified_key(monkeypatch, case):
     monkeypatch.setattr(summary, "_row", Mock(return_value=labels))
     monkeypatch.setattr(summary, "_table_rows", read)
     args = (None, None, "case_id, team and status", "0012")
+    if case == "short":
+        assert summary.lookup_fields(*args) == (
+            "Row 59 \u2014 Case_ID 0012, Team_Type East, Status Open."
+        )
+        return
+    if case in {"blank", "empty"}:
+        assert summary.lookup_fields(*args) == (
+            "Row 59 \u2014 Case_ID 0012, Team is blank, Status Open."
+        )
+        return
     if case != "ok":
         with pytest.raises(ComputerError):
             summary.lookup_fields(*args)
@@ -486,6 +695,9 @@ def test_summary_requires_exact_sign_and_requested_column():
     [
         ("return", "Price", "", None),
         ("cancellation", "Quantity,InvoiceNo", "", "X"),
+        ("cancellation", "Quantity,InvoiceNo", "", "C:"),
+        ("cancellation", "Quantity,InvoiceNo", "", "C:DE:FR"),
+        ("prefix_min", "Quantity,InvoiceNo", "", "C:France"),
         ("prefix_max", "Quantity,InvoiceNo", "", "3"),
         ("prefix_min", "Quantity,InvoiceNo", "12", "C"),
         ("prefix_min", "Quantity", "", "X"),

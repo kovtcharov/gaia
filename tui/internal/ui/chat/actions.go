@@ -81,6 +81,7 @@ type callInfo struct {
 	desktopTarget string
 	desktopStep   string
 	desktopTab    string
+	desktopTool   string
 
 	Category    string
 	Description string
@@ -118,9 +119,19 @@ func notepadMenuName(label string) string {
 	return ""
 }
 
+// Mirror the Agent UI's fixed palette labels. Never echo an arbitrary query.
+var paletteLabels = map[string]string{
+	"measure": "Measure", "annotate": "Annotate", "move": "Move", "rotate": "Rotate",
+	"scale": "Scale", "transform": "Transform", "select box": "Select Box", "select": "Select",
+	"brush": "Brush", "pencil": "Pencil", "eraser": "Eraser", "fill": "Fill", "color picker": "Color Picker",
+	"text": "Text", "crop": "Crop", "zoom": "Zoom", "pan": "Pan", "hand": "Hand", "pen": "Pen",
+	"line": "Line", "rectangle": "Rectangle", "ellipse": "Ellipse",
+}
+
 var desktopVisual = regexp.MustCompile(`(?i)^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview|question)(?:\s|$)`)
 var desktopIconRegion = regexp.MustCompile(`^visual icon (top toolbar|bottom toolbar|bottom status bar|left sidebar|right sidebar) [a-z0-9][a-z0-9 -]{0,39}$`)
 var desktopRef = regexp.MustCompile(` \[[0-9a-f]{12}\]$`)
+var desktopMenu = regexp.MustCompile(`(?i)^[a-z][a-z0-9 +.-]{0,39} ((add|insert)( [a-z][a-z0-9-]{0,23})?|edit|view|file|tools|format|select|window|help)( > [a-z0-9][a-z0-9 &-]{0,47}){1,3}$`)
 var desktopRoute = regexp.MustCompile(`^(Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))( > (Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))){1,3}$`)
 var desktopFare = regexp.MustCompile(`^[$€£][0-9,]+, (?:[a-z]+ price, )?[A-Z][a-z]{2} [0-9]{1,2} to [A-Z][a-z]{2} [0-9]{1,2}$`)
 
@@ -135,16 +146,26 @@ func desktopCall(args json.RawMessage) callInfo {
 		info.desktopTarget = strings.TrimPrefix(strings.ToLower(argValue(args, "query")), "app:")
 	}
 	switch op {
+	case "month_fares":
+		info.Derived = "Compare flexible dates on Google Flights"
+	case "weekend_fares":
+		info.Derived = "Compare three-night weekends on Google Flights"
 	case "go_to_row":
 		info.Derived = "Check spreadsheet rows in Calc"
+	case "filter_rows":
+		info.Derived = "Filter rows in Calc"
 	case "compose_slide":
 		info.Derived = "Create and verify a slide in Impress"
+	case "set_number":
+		info.Derived = "Adjust and verify the number"
 	case "settings_search":
 		info.Derived = "Search Windows Settings"
 	case "navigate":
 		info.Derived = "Check app tabs"
 		if route := argValue(args, "query"); desktopRoute.MatchString(route) {
 			info.Derived = "Check " + strings.ReplaceAll(route, " > ", " → ")
+		} else if desktopMenu.MatchString(route) {
+			info.Derived = "Choose a menu item"
 		}
 	case "find":
 		info.Category = "desktop-read"
@@ -208,6 +229,8 @@ func desktopCall(args json.RawMessage) callInfo {
 				info.Derived = "Find the grid exit"
 			case "arrow", "arrows":
 				info.Derived = "Find date arrows"
+			case "flight":
+				info.Derived = "Read flight listings"
 			case "flight_search":
 				info.Derived = "Check flight results"
 			}
@@ -324,6 +347,12 @@ func desktopCall(args json.RawMessage) callInfo {
 				if m := desktopIconRegion.FindStringSubmatch(argValue(args, "query")); m != nil {
 					info.Derived = "Check " + app + " · " + strings.ToUpper(m[1][:1]) + m[1][1:]
 				}
+				if name, ok := strings.CutPrefix(argValue(args, "query"), "visual icon tool palette "); ok {
+					if label := paletteLabels[name]; label != "" {
+						info.desktopTool = label
+						info.Derived = "Check " + app + " · " + label
+					}
+				}
 				// Only fixed navigation labels can appear in the summary.
 				if app == "Clock" {
 					switch tab := argValue(args, "query"); tab {
@@ -338,7 +367,7 @@ func desktopCall(args json.RawMessage) callInfo {
 			label := desktopRef.ReplaceAllString(argValue(args, "control"), "")
 			switch label {
 			case "Date grid":
-				info.Derived = "Open the date grid"
+				info.Derived = "Read the date grid"
 			case "Scroll right":
 				info.Derived = "Check later departures"
 			case "Scroll left":
@@ -349,6 +378,9 @@ func desktopCall(args json.RawMessage) callInfo {
 				info.Derived = "Check earlier returns"
 			case "Departure next day arrow":
 				info.Derived = "Move departure one day later"
+				if argValue(args, "query") == "compare listings" {
+					info.Derived = "Compare round-trip fares"
+				}
 			case "Departure previous day arrow":
 				info.Derived = "Move departure one day earlier"
 			case "Return next day arrow":

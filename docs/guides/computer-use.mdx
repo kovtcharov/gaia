@@ -47,6 +47,24 @@ If you move the pointer or type during the calculation, GAIA pauses. Say or
 type “Resume” when you're ready. GAIA checks the display before continuing.
 If it can't verify the last step, check the app before starting over.
 
+### Rank groups in an open Calc workbook
+
+With a workbook open in LibreOffice Calc on Windows, ask for up to five
+groups by distinct identifier. Use the exact workbook name and the column
+headings from row one of the active sheet.
+
+> In Requests.xlsx, show me the top 3 Region by distinct TicketID starting with R.
+
+GAIA checks matching rows across the sheet through Calc's automation
+interface. It counts each identifier once within each group, ignores case
+and surrounding spaces in group names, and sorts ties alphabetically.
+It flags a tie that extends beyond the requested results.
+
+For retail data with Country and InvoiceNo columns, you can also ask
+“In Online Retail.xlsx, which 3 countries had the most distinct cancelled
+invoices?” This assumes a cancellation number starts with an uppercase C
+followed by digits. Check that convention before using the result.
+
 ### See what GAIA is checking
 
 Ask “What’s on my desktop?” for a fresh list of open app windows on each
@@ -79,6 +97,21 @@ that the canvas changed.
 For a hands-free request, use [Voice command](/guides/agent-ui/chat#the-message-box)
 in the desktop app. You can still review the steps in chat. **Clicked Files in Slack**
 means GAIA clicked the tab. **Checked Files in Slack** can mean it was already selected.
+
+### Compare flexible dates in Google Flights
+
+On Windows builds with the experimental Google Flights integration, try:
+
+> Open Google Flights in Chrome and compare five-night trips from Seattle to Las Vegas using the date grid. I can leave up to three days either side of January 23, 2027. Show the cheapest dates and any ties. Don't book anything.
+
+Use a future departure date. GAIA opens a separate Chrome window. Check the
+dates and the number of priced trips against the visible grid. A blank cell
+may still be loading. A partial comparison only covers the fares GAIA saw.
+
+For a fixed stay and a short departure range like “February 6 through 10,
+2027,” GAIA can check individual listings if the date grid stays blank.
+It keeps the original grid open and reports the source of the prices.
+Say “use the grid only” to limit the comparison to that view.
 
 ## Configure the system computer-use tools
 

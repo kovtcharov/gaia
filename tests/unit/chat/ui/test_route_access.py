@@ -351,6 +351,7 @@ UNLISTED = {
     "POST /api/skills/link/preview",
     "POST /api/speech",
     "POST /api/speech/dictate",
+    "POST /api/speech/dictate/prepare",
     "POST /api/system/download-model",
     "POST /api/system/download-progress/dismiss",
     "POST /api/system/load-model",

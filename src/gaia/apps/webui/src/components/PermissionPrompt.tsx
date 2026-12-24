@@ -443,7 +443,10 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const automation = AUTOMATION_WRITE_TOOLS.has(notification.tool ?? '');
     const args = notification.toolArgs ?? {};
     const route = desktopOnly
-        ? (args.operation === 'compose_slide' ? t('activity.composeSlide') : desktopPermissionTarget(args))
+        ? (args.operation === 'weekend_fares' ? t('activity.compareWeekends')
+            : args.operation === 'month_fares' ? t('activity.flightComparing')
+                + (typeof args.value === 'string' && /^[A-Z]{3} to [A-Z]{3}$/.test(args.value) ? ' · ' + args.value : '')
+            : args.operation === 'compose_slide' ? t('activity.composeSlide') : desktopPermissionTarget(args))
         : undefined;
     const hasArgs = Object.keys(args).length > 0;
     const showAutomationFacts = automation && hasAutomationFacts(args);

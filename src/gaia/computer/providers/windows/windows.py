@@ -478,6 +478,10 @@ def _api() -> Any:
         return api
 
 
+class BlankWindowFrame(ComputerError):
+    """A controllable window returned an empty frame while painting."""
+
+
 class _DpiAware:
     """Run the enclosed calls with a per-monitor DPI aware thread context."""
 
@@ -1294,7 +1298,8 @@ class WindowProvider(Provider):
                 if not controllable
                 else "the app drew nothing (it may use hardware rendering that blocks capture)"
             )
-            raise ComputerError(
+            error = BlankWindowFrame if controllable else ComputerError
+            raise error(
                 f"The capture of {address} came back blank: {reason}. Use pc_find with "
                 "kind 'control' to read its controls as text instead."
             )

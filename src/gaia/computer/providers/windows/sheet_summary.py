@@ -435,7 +435,25 @@ def _table_rows(provider, info, selection, rows, columns, sheet_name):
     return result
 
 
-def _matching_fields(provider, info, names, key, *, bulk=False, fold_status=False):
+def _record_identifier(labels, term):
+    """Resolve a spoken record noun only when its identifier is unambiguous."""
+    names = {
+        term + suffix for suffix in ("id", "identifier", "key", "number", "no", "code")
+    }
+    names.update({"id", "uniqueid", "uniquekey"})
+    matches = [
+        col
+        for col, label in labels.items()
+        if label and re.sub(r"[ _-]", "", label.casefold()) in names
+    ]
+    if len(matches) != 1:
+        raise ComputerError("Specify the exact identifier column for this record.")
+    return matches[0]
+
+
+def _matching_fields(
+    provider, info, names, key, *, bulk=False, fold_status=False, allow_type=False
+):
     """Bind visible headings to a verified search on the same Calc tab."""
     if not 2 <= len(names) <= 5 or len(set(names)) != len(names):
         raise Refused("Specify distinct spreadsheet headings.")
@@ -446,7 +464,24 @@ def _matching_fields(provider, info, names, key, *, bulk=False, fold_status=Fals
         matches = [
             c for c, label in labels.items() if label and label.casefold() == name
         ]
-        if len(matches) != 1:
+        if allow_type and not columns and name.endswith(" identifier"):
+            matches = [_record_identifier(labels, name.split()[0])]
+        # Only shorten a uniquely named category for a displayed value.
+        # Keep identifiers and aggregate inputs exact.
+        if allow_type and columns and " " in name and not matches:
+            matches = [_named_column(labels, name)]
+        if allow_type and columns and not matches:
+            related = [
+                c
+                for c, label in labels.items()
+                if label and label.casefold().startswith((name + "_", name + " "))
+            ]
+            if len(related) == 1 and labels[related[0]].casefold() in {
+                name + "_type",
+                name + " type",
+            }:
+                matches = related
+        if len(matches) != 1 or matches[0] in columns:
             raise ComputerError("Cannot identify distinct column headings.")
         columns[matches[0]] = labels[matches[0]]
     identifier = next(iter(columns))
@@ -470,7 +505,35 @@ def _matching_fields(provider, info, names, key, *, bulk=False, fold_status=Fals
     return columns, identifier, rows, tab
 
 
-def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
+def _invoice_set(info, tab, key, counts):
+    """Bind invoice identities and line counts, independent of row order."""
+    import hashlib
+    import json
+
+    identity = [info.pid, info.hwnd, info.title, tab, key, sorted(counts.items())]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+
+
+def _rank_groups(counts, lines, field, term, key, metric):
+    prefix, limit = key.split(":")
+    scope = (
+        "Distinct cancelled invoices by country (assuming C-prefixed invoices)"
+        if metric == "rank_cancellations"
+        else f"Distinct {term} starting with {prefix} by {field}"
+    )
+    if not counts:
+        return f"{scope}. No matching rows."
+    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0].casefold()))
+    top = ordered[: int(limit)]
+    tied = len(ordered) > len(top) and ordered[len(top)][1] == top[-1][1]
+    entries = ", ".join(f"{group} ({count:,})" for group, count in top)
+    note = " More groups tied at the cutoff." if tied else ""
+    return f"{scope}: {entries}. {lines:,} matching rows across {len(counts):,} groups.{note}"
+
+
+def prefix_extreme(
+    provider, info, metric, fields, key, *, tie_id=None, invoice_set=None
+):
     """Rank only matching records, then navigate to and verify the first winner."""
     from .calc_bulk import scan_columns
 
@@ -478,61 +541,286 @@ def prefix_extreme(provider, info, metric, fields, key, *, tie_id=None):
     header = sheet._jump(provider, info, "A1", reselect=True)
     labels = _row(provider, info, header, "1")
     columns = {}
-    for name in (term, field):
+    country = (
+        key.partition(":")[2] if metric in ("cancellation", "cancelled_units") else ""
+    )
+    names = (term, field, "Country") if country else (term, field)
+    for name in names:
         matches = [
             c for c, v in labels.items() if v and v.casefold() == name.casefold()
         ]
         if len(matches) != 1 or matches[0] in columns:
             raise ComputerError("Cannot identify distinct column headings.")
         columns[matches[0]] = labels[matches[0]]
-    identifier, amount = columns
+    identifier, amount, *region = columns
     tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
-    result = scan_columns(provider, info, tab, columns, key, metric=metric)
+    # A receipt encodes the last verified ordinal, never a cell address.
+    previous = int(tie_id[:6], 16) if tie_id else 0
+    rank = previous + 1
+    result = scan_columns(
+        provider, info, tab, columns, key, metric=metric, tie_rank=rank
+    )
+    if metric in ("rank_distinct", "rank_cancellations"):
+        return _rank_groups(*result, field, term, key, metric)
+    if metric == "cancelled_units":
+        counts, units = result
+        current = _invoice_set(info, tab, key, counts)
+        if invoice_set is not None and current != invoice_set:
+            raise Refused("The invoice set changed.")
+        if not counts:
+            return f"No C-prefixed invoices found for {country} in the active sheet."
+        return {
+            "invoice_set": current,
+            "invoice_count": len(counts),
+            "observation": (
+                f"Assuming C-prefixed invoices are cancellations, {country} had {units:,} "
+                f"cancelled units across {len(counts):,} invoices ({sum(counts.values()):,} lines)."
+            ),
+        }
+    if metric in ("prefix_distinct", "distinct_cancellations"):
+        prefix, target = key.split(":")
+        counts, present = result
+        if not present:
+            return f"No rows in the active sheet have “{target}” in {field}."
+        if metric == "distinct_cancellations":
+            return {
+                "invoice_set": _invoice_set(info, tab, key, counts),
+                "invoice_count": len(counts),
+                "observation": (
+                    f"Assuming C-prefixed invoices are cancellations, I found {len(counts)} "
+                    f"distinct cancelled invoices for {target} across {sum(counts.values())} matching rows."
+                ),
+            }
+        if not counts:
+            return f"I found “{target}” in {field}, but no {term} starting with “{prefix}” for that group."
+        return (
+            f"{len(counts)} distinct {term} values across {sum(counts.values())} matching rows "
+            f"in the active sheet ({term} starts with “{prefix}”, {field} is “{target}”)."
+        )
     if result is None:
         if tie_id is not None:
             raise Refused("The tied rows changed.")
+        if country:
+            return f"No C-prefixed invoices found for {country} in the active sheet."
         return f"No rows in the active sheet have {term} starting with “{key}”."
-    value, number, code, ties, second = result
+    value, number, code, ties, selected_tie, winners = result
     fingerprint = None
-    if ties == 2:
+    if ties >= 2:
         import hashlib
         import json
 
-        # Recompute from the live window and both ranked pairs on every turn.
-        # History contains no executable address and cannot supply a row.
-        identity = [info.pid, info.hwnd, info.title, tab, columns, metric, key, result]
-        fingerprint = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+        identity = [
+            info.pid,
+            info.hwnd,
+            info.title,
+            tab,
+            columns,
+            metric,
+            key,
+            value,
+            ties,
+            winners,
+        ]
+        fingerprint = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:26]
     if tie_id is not None:
-        if not fingerprint or tie_id != fingerprint:
+        if not 1 <= previous <= ties or not selected_tie or tie_id[6:] != fingerprint:
             raise Refused("The tied rows changed.")
-        number, code = second
+        number, code = selected_tie
     row = str(number)
     selected = sheet._jump(provider, info, "A" + row, reselect=True)
     description = [c for c, v in labels.items() if v and v.lower() == "description"]
     if metric == "cancellation" and len(description) == 1:
         columns[description[0]] = labels[description[0]]
     record = _table_rows(provider, info, selected, [row], columns, tab)[0]
+    if country and record[region[0]].strip().casefold() != country.casefold():
+        raise Refused("The highlighted country disagrees with the scan.")
     if record[identifier] != code or record[amount] != str(value):
         raise Refused("The highlighted row disagrees with the scan.")
     if metric == "cancellation":
         if value >= 0:
             return "I couldn't verify a negative quantity on a C-numbered invoice."
-        result = f"Assuming C-prefixed invoices are cancellations, the largest single line is {abs(value)} units (row {row}, {code}, Quantity {value})."
+        scope = f" for {country}" if country else ""
+        if tie_id:
+            result = f"Match {rank} of {ties} · row {row}, {code} · {abs(value)} units."
+        else:
+            result = f"Assuming C-prefixed invoices are cancellations, the largest single line{scope} is {abs(value)} units (row {row}, {code}, Quantity {value})."
         if len(description) == 1 and record.get(description[0]):
-            result += " " + record[description[0]] + "."
+            result += " " + record[description[0]].rstrip().rstrip(".") + "."
     else:
         kind = "Maximum" if metric == "prefix_max" else "Minimum"
         result = f"{kind} {field} is {value} for {term} starting with “{key}” (row {row}, {code})."
-    if tie_id is not None:
-        return {
-            "observation": result + " This is the other tied row.",
-            "selected_tie": fingerprint,
-        }
-    if ties > 1:
-        result += f" Showing the first of {ties} tied rows."
     if fingerprint:
-        return {"observation": result, "tie_id": fingerprint}
+        if rank > ties:
+            return {
+                "observation": f"That was the last of {ties} tied rows. Row {row} is still selected.",
+                "selected_tie": tie_id,
+            }
+        if rank == 1:
+            result += f" Showing the first of {ties} tied rows."
+        elif metric != "cancellation":
+            result = f"Match {rank} of {ties} · {result}"
+        receipt = {"observation": result, "tie_id": f"{rank:06x}{fingerprint}"}
+        if tie_id:
+            receipt["selected_tie"] = tie_id
+        return receipt
     return result
+
+
+def _window_blanks(provider, info, columns, tab):
+    """Use the visible Calc sheet when a separate profile owns its UNO desktop."""
+    from .calc_bulk import count_blanks
+
+    def scan():
+        guard = provider.input_guard
+        sheet._calc_shortcut(provider, info, guard.watch(), 0x23)
+        guard.note_click(guard.sample()[0])
+        check = guard.watch()
+        end = None
+        for delay in (0.12, 0.12, 0.25, 0.4):
+            time.sleep(delay)
+            check()
+            if (
+                provider.win.foreground() != info.hwnd
+                or provider._target_now(info.app) != info
+            ):
+                raise Refused("The spreadsheet lost focus.")
+            name = provider._com(lambda ui: sheet._address(ui, info.hwnd)[0].name)
+            if name == end and name != "A1":
+                break
+            end = name
+        else:
+            raise ComputerError("Cannot verify the last used spreadsheet row.")
+        check()
+        header = sheet._jump(provider, info, "A1", reselect=True)
+        match = re.fullmatch(r"[A-Z]{1,3}([1-9][0-9]{0,6})", end)
+        if not match or int(match[1]) < 2:
+            raise ComputerError("Cannot verify the last used spreadsheet row.")
+        last = int(match[1])
+        # One cross-process call per cell. Do not treat a partial scan as a total.
+        if last > 513:
+            raise Refused("Calc automation cannot identify this workbook window.")
+        rows = [str(n) for n in range(1, last + 1)]
+        values = _table_rows(provider, info, header, rows, columns, tab)
+        if len(values) != last:
+            raise ComputerError("Incomplete spreadsheet results.")
+
+        def read(column, start, end):
+            # Calc exposes a null BSTR for an empty, address-verified IA2 cell.
+            # A missing cell or mismatched address already failed in _calc_table.
+            return [
+                ("" if record[column] is None else record[column],)
+                for record in values[start : end + 1]
+            ]
+
+        return count_blanks(list(columns), last - 1, read)
+
+    result = scan()
+    if not info.title.endswith(" (read-only) — LibreOffice Calc") and result != scan():
+        raise Refused("The spreadsheet results changed.")
+    return result
+
+
+def _named_column(labels, name):
+    """Prefer literal headings, then spoken versions of underscored names."""
+    term = name.casefold()
+    matches = [
+        col for col, label in labels.items() if label and label.casefold() == term
+    ]
+    if not matches and " " in term:
+        matches = [
+            col
+            for col, label in labels.items()
+            if label and label.casefold().replace("_", " ") == term
+        ]
+    if not matches and term in {
+        "invoice",
+        "order",
+        "record",
+        "ticket",
+        "product",
+        "customer",
+        "sku",
+        "id",
+    }:
+        matches = [
+            col for col, label in labels.items() if sheet._identifier_label(label, term)
+        ]
+    if len(matches) != 1:
+        raise ComputerError("Cannot identify a unique column heading.")
+    return matches[0]
+
+
+def read_named_cells(provider, info, header, jump, row, names):
+    """Read the entire requested list from one verified row in request order."""
+    labels = _row(provider, info, header, "1")
+    columns = {}
+    for name in names:
+        col = _named_column(labels, name)
+        if col in columns:
+            raise Refused("Specify distinct spreadsheet headings.")
+        columns[col] = labels[col]
+    tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
+    selected = jump("A" + row)
+    (values,) = _table_rows(provider, info, selected, [row], columns, tab)
+    parts = []
+    for col, label in columns.items():
+        value = values[col]
+        if value is None or (isinstance(value, str) and not value.strip()):
+            parts.append(f"{label} is blank" + ("." if len(columns) == 1 else ""))
+        elif isinstance(value, str) and value.isprintable() and len(value) <= 300:
+            parts.append(f"{label} is {value}")
+        else:
+            raise ComputerError("Cannot verify the requested cell value.")
+    answer = " · ".join(parts)
+    if len(answer) > 400:
+        raise ComputerError("The row is too long. Ask for fewer columns.")
+    return answer
+
+
+def blank_count(provider, info, field):
+    """Resolve the header once, then scan the entire column in the bound tab."""
+    from .calc_bulk import exposes_window, scan_columns
+
+    header = sheet._jump(provider, info, "A1", reselect=True)
+    labels = _row(provider, info, header, "1")
+    columns = {}
+    for name in field.split(","):
+        matches = [
+            c for c, v in labels.items() if v and v.casefold() == name.casefold()
+        ]
+        if len(matches) != 1 or matches[0] in columns:
+            if columns:
+                raise ComputerError("Cannot identify a unique grouping column heading.")
+            raise ComputerError("Cannot identify a unique column heading.")
+        columns[matches[0]] = labels[matches[0]]
+    tab = provider._com(lambda ui: _calc_table(info, header, "1", None))
+    if exposes_window(provider, info.hwnd):
+        result = scan_columns(provider, info, tab, columns, None, metric="blank_count")
+    else:
+        result = _window_blanks(provider, info, columns, tab)
+    missing, rows = result[:2]
+    label = next(iter(columns.values()))
+    if len(columns) == 2:
+        groups = result[2]
+        category = list(columns.values())[1]
+        answer = f"Blank {label} by {category} ({missing:,} of {rows:,} rows)."
+        if not groups:
+            return answer + " No blanks found."
+        # Keep the verified answer within the harness limit and disclose omissions.
+        ordered = sorted(groups.items(), key=lambda pair: (-pair[1], pair[0]))
+        for index, (name, count) in enumerate(ordered):
+            entry = f" {name} ({count:,})"
+            if len(answer) + len(entry) > 340:
+                return (
+                    answer.rstrip(",")
+                    + f". Plus {len(groups) - index:,} more groups with blanks."
+                )
+            answer += entry + ("," if index + 1 < len(groups) else "")
+        return answer + ". Other groups have zero blanks."
+    return (
+        f"{missing:,} of {rows:,} rows have blank {label} values "
+        "(empty or whitespace only, excluding the header, through the last used row)."
+    )
 
 
 def most_rows(provider, info, fields, key, *, fold_status=False):
@@ -586,7 +874,9 @@ def _leaders(columns, counts, key):
 def lookup_fields(provider, info, fields, key):
     """Verify an exact match and read the requested cells from the same Calc tab."""
     names = re.split(r",? and |, ", fields.lower())
-    columns, identifier, rows, tab = _matching_fields(provider, info, names, key)
+    columns, identifier, rows, tab = _matching_fields(
+        provider, info, names, key, allow_type=True
+    )
     if len(rows) != 1:
         raise ComputerError("Several rows share this identifier.")
     row = rows[0]
@@ -597,7 +887,12 @@ def lookup_fields(provider, info, fields, key):
     parts = []
     for col, label in columns.items():
         value = values[col]
-        if not value or not value.strip() or not value.isprintable():
+        # _table_rows verified the cell address. An empty accessible value
+        # is distinct from a failed read, which raises before we get here.
+        if value is None or (isinstance(value, str) and not value.strip()):
+            parts.append(f"{label} is blank")
+            continue
+        if not isinstance(value, str) or not value.isprintable():
             raise ComputerError("Cannot verify every requested field.")
         parts.append(f"{label} {value}")
     return f"Row {row} \u2014 " + ", ".join(parts) + "."

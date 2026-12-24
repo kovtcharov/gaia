@@ -67,6 +67,147 @@ def ident(name="OK", ctype=c.BUTTON, patterns=(c.INVOKE,), **kw):
     return Identity(name=name, control_type=ctype, patterns=frozenset(patterns), **kw)
 
 
+@pytest.mark.parametrize(
+    "old,marks,expected",
+    [
+        (0, [0, 0, 8, 8], "on"),
+        (16, [16, 16, 0, 0], "off"),
+        (0, [8, 8, 8, 0], None),
+        (0, [0, 0, 8, None], None),
+        (None, [0, 0, 16, 16], None),
+        (8, [16, 16, 16, 16], None),
+    ],
+)
+def test_legacy_toolbar_mark_must_change_and_settle(monkeypatch, old, marks, expected):
+    p = ControlProvider()
+    p._win = FakeWin()
+    p._win.foreground = lambda: 10
+    p._com = lambda fn: fn(None)
+    clock = [0.0]
+    monkeypatch.setattr(c.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        c.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay)
+    )
+
+    def probe(*args):
+        value = marks.pop(0) if marks else None
+        return {"state": {"legacy_mark": value, "offscreen": False, "enabled": True}}
+
+    p._probe = probe
+    result = p._confirm(
+        10, 1, 1, ident(), "click", "", {"state": {"legacy_mark": old}}, ""
+    )
+    assert result["confirmed"] is (expected is not None)
+    assert result.get("now") == expected
+
+
+def test_named_select_needs_writable_native_dropdown_and_exact_readback():
+    def combo(cls="ComboBox", **kw):
+        return ident("Font", c.COMBOBOX, (c.VALUE, c.EXPAND), class_name=cls, **kw)
+
+    assert "select" in combo().actions
+    assert "select" not in combo("Custom").actions
+    assert "select" not in combo(is_password=True).actions
+    assert "select" not in combo(read_only=True).actions
+    for now in (
+        {"closed": True},
+        {"gone": True},
+        {"state": {"selected": True, "value": "Arial Black"}},
+        {"state": {"expanded": False}},
+    ):
+        assert c._judge("select", "Arial", {}, now) is None
+    result = c._judge("select", "arial", {}, {"state": {"value": "Arial"}})
+    assert result == {"confirmed": True, "now": "Arial"}
+    assert c._judge("select", "", {}, {"state": {"selected": True}})["confirmed"]
+
+
+@pytest.mark.parametrize(
+    "style,indices,expected",
+    [
+        (3, [58, 58], 58),
+        (0x213, [0, 0], 0),
+        (3, [-1], None),
+        (3, [0, 5], None),
+        (0x13, [], None),
+        (2, [], None),
+    ],
+)
+def test_named_select_requires_unique_exact_fixed_option(style, indices, expected):
+    import ctypes
+    from unittest.mock import Mock
+
+    win = Mock(ctypes=ctypes)
+    win.pid.return_value = 42
+    win.class_name.return_value = "ComboBox"
+    win.user32.GetWindowLongW.return_value = style
+    starts = []
+
+    def find(hwnd, msg, start, label, flags, timeout, output):
+        assert (hwnd, msg, label.value) == (20, 0x158, "Georgia")
+        assert flags == 2 and timeout <= 250
+        starts.append(start)
+        output._obj.value = indices.pop(0)
+        return 1
+
+    win.user32.SendMessageTimeoutW.side_effect = find
+    if expected is None:
+        with pytest.raises(Refused):
+            c._Win32.option_index(win, 10, 20, "Georgia")
+    else:
+        assert c._Win32.option_index(win, 10, 20, "Georgia") == expected
+        assert starts == [-1, expected]
+    assert not indices
+    win.user32.IsChild.return_value = False
+    with pytest.raises(Refused, match="window"):
+        c._Win32.option_index(win, 10, 20, "Georgia")
+
+
+@pytest.mark.parametrize(
+    "failure", ["none", "moved", "interrupted", "changed", "timeout"]
+)
+def test_dropdown_notifies_only_verified_parent_after_exact_selection(failure):
+    import ctypes
+    from unittest.mock import Mock
+
+    win = Mock(ctypes=ctypes)
+    win.option_index.return_value = 7
+    win.pid.return_value = 42
+    win.class_name.return_value = "ComboBox"
+    u = win.user32
+    u.GetParent.return_value = 10
+    u.GetDlgCtrlID.return_value = 105
+    calls = []
+
+    def send(hwnd, message, param, payload, flags, timeout, result):
+        calls.append((hwnd, message, param, payload))
+        result._obj.value = 7
+        if failure == "moved":
+            u.GetParent.return_value = 11
+        if failure == "changed" and message == 0x147:
+            result._obj.value = 8
+        return failure != "timeout"
+
+    def check():
+        if failure == "interrupted":
+            raise c.UserInterrupted("User took over")
+
+    u.SendMessageTimeoutW.side_effect = send
+    if failure == "none":
+        c._Win32.select_option(win, 10, 20, "Georgia", check)
+        assert calls == [
+            (20, 0x14E, 7, None),
+            (20, 0x147, 0, None),
+            (10, 0x111, 0x10000 | 105, 20),
+        ]
+    else:
+        with pytest.raises(ComputerError):
+            c._Win32.select_option(win, 10, 20, "Georgia", check)
+        assert (
+            len(calls)
+            == {"moved": 1, "interrupted": 0, "changed": 2, "timeout": 1}[failure]
+        )
+
+
 class FakeWin:
     """Just enough of the Win32 wrapper for the provider's bookkeeping."""
 
@@ -80,6 +221,9 @@ class FakeWin:
 
         self.user32 = SimpleNamespace(GetLastActivePopup=lambda hwnd: hwnd)
         self.images = {pid: image}
+
+    def tooltip_over(self, hwnd, point):
+        return False
 
     def window_frame(self, hwnd):
         return None
@@ -1710,6 +1854,35 @@ def test_named_date_field_supports_verified_pointer_without_typing():
     assert not c._msaa_button_matches(target, 42, "Departure", bounds, 11, 10)
 
 
+def test_listing_sample_sees_visible_links_beyond_first_page(monkeypatch):
+    provider, _ = _provider_with(ident("Date grid"))
+    label = (
+        "From 157 US dollars round trip total. Nonstop flight with Southwest. "
+        "Leaves Seattle-Tacoma International Airport at 5:00 AM on Thursday, "
+        "March 4 and arrives at Harry Reid International Airport at 7:25 AM "
+        "on Thursday, March 4. Total duration 2 hr 25 min."
+    )
+    rows = [(i, ident(f"Flight filter {i}"), {}) for i in range(1, 31)]
+    rows.extend(
+        [
+            (31, ident(label, c.HYPERLINK), {}),
+            (32, ident(label.replace("157", "1"), c.HYPERLINK), {"offscreen": True}),
+            (33, ident(label.replace("157", "1"), c.BUTTON), {}),
+        ]
+    )
+    monkeypatch.setattr(provider, "_com", lambda fn: (1, rows))
+    monkeypatch.setattr(
+        "gaia.computer.providers.windows.managed_site.flight_search",
+        lambda _: dict(
+            results_status="loaded",
+            dates_iso=["2027-03-04", "2027-03-07"],
+            lowest_listed_round_trip_usd=157,
+        ),
+    )
+    provider._find_in(c.WindowInfo(10, app="managedchrome"), ["flight"])
+    assert [row["round_trip_usd"] for row in provider.flight_sample] == [157]
+
+
 def test_baggage_popup_offers_only_visible_close_for_obscured_grid(monkeypatch):
     provider, _ = _provider_with(ident("Close dialog"))
     rows = [
@@ -2374,6 +2547,42 @@ def _window_ocr(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "question",
+    [
+        "What happened to request 59997055?",
+        "Who owns ticket #AB-42?",
+        "When was unique_key 399 closed?",
+        "Look at row 100001 and tell me its value.",
+    ],
+)
+def test_calc_record_question_never_guesses_from_pixels(monkeypatch, question):
+    from types import SimpleNamespace
+
+    provider, _, seen = _window_ocr(monkeypatch)
+    with pytest.raises(ComputerError, match="identifier lookup"):
+        provider._visual_question(SimpleNamespace(app="scalc"), question)
+    assert not seen
+
+
+def test_numeric_lookup_survives_owner_check_with_duplicate_tooltip(monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import stepper, visual
+
+    provider, label, _ = _window_ocr(monkeypatch)
+    locate = Mock(return_value=label)
+    monkeypatch.setattr(stepper, "locate", locate)
+    monkeypatch.setattr(visual, "read", Mock(side_effect=ComputerError("duplicate")))
+    provider.number_field_request = True
+    (target,) = provider.find("control", "app visual label Timer")
+    provider.number_field_request = False
+    provider.describe(target.address)
+    assert locate.call_count >= 2
+    with pytest.raises(ComputerError, match="duplicate"):
+        provider.find("control", "app visual label Timer")
+
+
+@pytest.mark.parametrize(
     "case",
     ["zoom", "full", "missing", "changed", "partial", "duplicate", "hidden", "outside"],
 )
@@ -2470,6 +2679,8 @@ def test_visual_lookup_requires_app_grant_and_one_window(monkeypatch):
         "unknown",
         "stuck",
         "replaced",
+        "no_id",
+        "no_id_moved",
     ],
 )
 def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case):
@@ -2507,9 +2718,14 @@ def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case)
         if click.called:
             observations.append(True)
         rid = (1, 3) if click.called and case == "replaced" else (1, 2)
-        item = ident(
-            result.text, c.MENUITEM, (c.EXPAND,), runtime_id=rid, rect=result.rect
+        if case.startswith("no_id"):
+            rid = ()
+        rect = (
+            (100, 100, 130, 120)
+            if click.called and case == "no_id_moved"
+            else result.rect
         )
+        item = ident(result.text, c.MENUITEM, (c.EXPAND,), runtime_id=rid, rect=rect)
         state = {
             "enabled": case != "disabled",
             "offscreen": False,
@@ -2529,18 +2745,20 @@ def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case)
             ui.auto.ElementFromPoint.assert_not_called()
             return provider.act(rows[0].address, "click", {})
 
-    if case == "open":
+    if case in ("open", "no_id"):
         response = run()
         assert response["menu_click"] and response["now"] == "expanded"
         assert len(observations) >= 2
     elif case == "missing":
         assert run() is None
-    elif case in ("stuck", "replaced"):
+    elif case in ("stuck", "replaced", "no_id_moved"):
         assert run()["confirmed"] is False
     else:
         with pytest.raises(ComputerError):
             run()
-    assert click.call_count == int(case in ("open", "stuck", "replaced"))
+    assert click.call_count == int(
+        case in ("open", "stuck", "replaced", "no_id", "no_id_moved")
+    )
     if case in ("open", "covered"):
         assert focused and ui.auto.ElementFromPoint.called
 
@@ -2582,6 +2800,39 @@ def test_visual_outcome_needs_two_matching_observations(monkeypatch, case):
     ok = case in ("stable", "delayed")
     assert result["confirmed"] is ok
     assert result.get("visible_label") == ("Ready" if ok else None)
+
+
+@pytest.mark.parametrize("case", ["new", "existing", "missing", "unstable"])
+def test_direct_menu_item_requires_new_stable_label(monkeypatch, case):
+    from gaia.computer.providers.windows import visual
+
+    provider, target, _ = _window_ocr(monkeypatch)
+    calls = []
+    samples = []
+    provider._win.click = lambda x, y, h, **kw: calls.append((x, y, h))
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+
+    def read(frame, origin, query, *, verify=False, whole_line=False):
+        if not verify:
+            return target
+        if query == "Bloom":
+            if not calls and case != "existing":
+                return None
+            samples.append(query)
+            if case == "missing" or (case == "unstable" and len(samples) % 2 == 0):
+                return None
+        return visual.Label(query, (10, 40, 80, 60), True)
+
+    monkeypatch.setattr(visual, "read", read)
+    (row,) = provider.find("control", "app visual label Timer")
+    provider.expected_visual_label = "Light"
+    provider.direct_menu_item = "Bloom"
+    result = provider.act(row.address, "click", {})
+    assert calls == [(50, 50, 10)]
+    if case == "unstable":
+        assert not result["confirmed"]
+    else:
+        assert result["visible_label"] == ("Bloom" if case == "new" else "Light")
 
 
 @pytest.mark.parametrize(
@@ -2747,6 +2998,8 @@ def test_document_detail_uses_text_extent(monkeypatch, case):
         "swap",
         "two columns",
         "bad data",
+        "text cell",
+        "text crop",
         "duplicate",
         "gap",
         "divider",
@@ -2774,6 +3027,8 @@ def test_visual_ranking_reconciles_visible_rows(monkeypatch, case):
     word("31", 240, 60)
     if case != "gap":
         word("East", 80, 80)
+    if case == "text cell":
+        word("can", 190, 80)
     # OCR misses this single-digit entry.
     word("West" if case == "duplicate" else "North", 80, 100)
     word("31" if case == "tie" else "67", 240, 100)
@@ -2789,6 +3044,7 @@ def test_visual_ranking_reconciles_visible_rows(monkeypatch, case):
         "extra": baseline + "\nSouth|88",
         "swap": baseline.replace("West|31", "West|67"),
         "bad data": None,
+        "text crop": baseline.replace("East|3", "East|can"),
     }
     results = iter([baseline, altered.get(case, baseline)])
     sizes = []
@@ -2810,6 +3066,10 @@ def test_visual_ranking_reconciles_visible_rows(monkeypatch, case):
             icons.describe(frame, prompt)
             == "Visible rows (Region / Units) in order: West 31, East 3, North 67."
         )
+        return
+    if case in ("text cell", "text crop"):
+        with pytest.raises(ComputerError, match="whole number for “East”"):
+            icons.describe(frame, q)
         return
     if case == "wrong metric":
         q = "Which region has the most damaged units?"
@@ -2970,6 +3230,31 @@ def test_zoom_uses_one_window_coordinate_system(question, expected):
     assert icons._detail_region(Image.new("RGB", (512, 200)), question) is None
 
 
+@pytest.mark.parametrize("side", [20, 32, 48])
+def test_toolbar_focus_finds_only_one_hollow_button(side):
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows import icons
+
+    frame = Image.new("RGB", (1800, 960), "white")
+    draw = ImageDraw.Draw(frame)
+    rect = (1000, 0, 1800, 192)
+    query = "Inspect Studio. Which icon is selected in the upper right toolbar?"
+    box = (1130, 60, 1130 + side - 1, 60 + side - 1)
+    draw.rectangle((1230, 60, 1260, 90), fill="red")
+    draw.rectangle((1310, 60, 1327, 77), outline="blue")
+    assert icons._outlined_tool(frame, rect) is None
+    draw.rounded_rectangle(box, radius=4, outline="purple")
+    assert icons._outlined_tool(frame, rect) == (1130, 60, 1130 + side, 60 + side)
+    parts = icons._toolbar_focus(frame, query, rect)
+    assert len(parts) == 4
+    assert str(rect) in parts[0]["text"]
+    assert "(192, 192)" in parts[2]["text"]
+    assert icons._toolbar_focus(frame, "What color is the toolbar?", rect) is None
+    draw.rectangle((1400, 50, 1431, 81), outline="orange")
+    assert icons._toolbar_focus(frame, query, rect) is None
+
+
 @pytest.mark.parametrize(
     "screen, model, count",
     [(False, "Qwen4", 3), (True, "Qwen4", 1), (False, "qwen3vl", 1)],
@@ -3071,6 +3356,58 @@ def test_local_only_verifies_reader_before_sending_pixels(
         post.assert_not_called()
     assert get.call_args.args[0] == "http://127.0.0.1:9000/api/v1/models"
     assert not get.call_args.kwargs["allow_redirects"]
+
+
+@pytest.mark.parametrize(
+    "question,screen,zoom",
+    [
+        ("Who owns Q-42?", False, True),
+        ("Read the notes in Editor. When did abc-123 close?", False, True),
+        ("Who owns Q-42?", True, False),
+        ("Which tab is active?", False, False),
+        ("What is shown for Q-42 in the top right?", False, False),
+    ],
+)
+def test_visual_identifier_uses_document_detail(monkeypatch, question, screen, zoom):
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    crop = (0, 0, 640, 512)
+    detail = Mock(return_value=crop)
+    read = Mock(return_value="A visible observation.")
+    monkeypatch.setattr(icons, "_document_detail", detail)
+    monkeypatch.setattr(icons, "_read_image", read)
+    image = Image.new("RGB", (1920, 760))
+    icons.describe(image, question, screen=screen)
+    assert detail.call_count == int(zoom)
+    if zoom:
+        assert read.call_args.kwargs["detail"] == crop
+        assert "exact identifier" in read.call_args.args[1]
+    elif screen:
+        assert "detail" not in read.call_args.kwargs
+    elif "top right" in question:
+        assert read.call_args.kwargs["detail"] == (1056, 0, 1920, 380)
+    read.assert_called_once()
+
+
+def test_document_question_requests_plain_text_without_relaxing_validation(monkeypatch):
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    read = Mock(return_value="See [link]")
+    monkeypatch.setattr(icons, "_read_image", read)
+    image = Image.new("RGB", (320, 240))
+    with pytest.raises(icons.ComputerError, match="plain text"):
+        icons.describe(image, "Read the visible text in Case.txt. Who owns Q-42?")
+    assert "plain text only" in read.call_args.args[1]
+    assert "exact identifier" in read.call_args.args[1]
+    read.assert_called_once()
 
 
 def test_local_visual_question_has_no_tools_or_coordinate_schema(local_icon_server):
@@ -3621,13 +3958,14 @@ def test_external_image_reader_keeps_user_options(local_icon_server, monkeypatch
     get.assert_not_called()
 
 
-def test_pinned_setup_reader_needs_no_port_or_health_scan(local_icon_server):
+@pytest.mark.parametrize("model", ["Qwen3-VL-4B-Instruct-GGUF", "Qwen4-35B-A3B-GGUF"])
+def test_pinned_setup_reader_needs_no_port_or_health_scan(local_icon_server, model):
     from PIL import Image
 
     from gaia.computer.providers.windows import icons
 
     config, get, post = local_icon_server
-    config.vision_model = "Qwen3-VL-4B-Instruct-GGUF"
+    config.vision_model = model
     assert icons.locate(Image.new("RGB", (120, 120)), (0, 0), "menu") is None
     get.assert_not_called()
     assert post.call_args.kwargs["json"]["model"] == config.vision_model
@@ -4235,6 +4573,8 @@ def test_visual_menu_disambiguates_only_owned_winui_popup(monkeypatch, case):
     provider, _, _ = _window_ocr(monkeypatch)
     win = provider._win
     win.pids[12] = 6 if case == "foreign" else 5
+    # This fixture represents an actual menu, not a passive tooltip.
+    monkeypatch.setattr(provider, "_tooltip_only", lambda hwnd: False)
     popup = "Microsoft.UI.Content.PopupWindowSiteBridge"
     win.classes[12] = "Dialog" if case == "dialog" else popup
     win.owner = lambda hwnd: 0 if case == "orphan" else 10
@@ -4261,6 +4601,33 @@ def test_visual_menu_disambiguates_only_owned_winui_popup(monkeypatch, case):
         with pytest.raises(ComputerError, match="single window"):
             provider.find("control", query)
         assert seen == []
+
+
+@pytest.mark.parametrize("case", ["swatch", "tool", "mismatch", "menu", "foreign"])
+def test_background_palette_ignores_only_its_own_verified_tooltip(monkeypatch, case):
+    from unittest.mock import Mock
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    win = provider._win
+    win.pids[12] = 6 if case == "foreign" else 5
+    win.classes[12] = c.WINUI_POPUP
+    win.owner = lambda hwnd: 10
+    win.foreground = lambda: 80
+    win.top_windows = lambda: [12, 10]
+    provider.input_guard = Mock()
+    monkeypatch.setattr(provider, "_window_app", lambda hwnd: "app")
+    monkeypatch.setattr(provider, "_tooltip_only", lambda hwnd: case != "menu")
+    lookup = Mock(return_value=[])
+    monkeypatch.setattr(provider, "_visual_list", lookup)
+    query = "tool palette move" if case == "tool" else "black swatch"
+    provider.toolbar_request = "blue swatch" if case == "mismatch" else query
+    if case in ("tool", "swatch"):
+        provider.find("control", "app visual icon " + query)
+        assert lookup.call_args.args[0].hwnd == 10
+    else:
+        with pytest.raises(ComputerError, match="single window"):
+            provider.find("control", "app visual icon " + query)
+        lookup.assert_not_called()
 
 
 @pytest.mark.parametrize("case", ["same", "different", "state", "orphan", "missing"])
@@ -4300,6 +4667,54 @@ def test_winui_menu_items_need_matching_runtime_identity_and_state(monkeypatch, 
     rows = provider.find("control", "app Replace")
     handles = [c.parse_control_address(r.address)[0] for r in rows]
     assert handles == ([10] if case == "same" else [12, 10])
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "tooltip",
+        "menu",
+        "dialog",
+        "picker",
+        "oversize",
+        "orphan",
+        "foreign",
+        "background",
+    ],
+)
+def test_visual_winui_tooltip_needs_a_single_foreground_owner(monkeypatch, case):
+    from unittest.mock import Mock
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    win = provider._win
+    win.pids[12] = 6 if case == "foreign" else 5
+    win.classes[12] = c.WINUI_POPUP
+    win.top_windows = lambda: [12, 10]
+    win.owner = lambda hwnd: 0 if case == "orphan" else 10
+    win.foreground = lambda: 12 if case == "background" else 10
+    monkeypatch.setattr(provider, "_window_app", lambda hwnd: "app")
+
+    ui = Mock()
+    ui.walk.return_value = []
+    provider._com = lambda fn: fn(ui)
+    types = [50033, 50032, 50022, 50020]
+    if case == "menu":
+        types.append(50011)
+    if case == "dialog":
+        types.remove(50022)
+    if case == "picker":
+        types.append(50000)
+    if case == "oversize":
+        types.extend([50020] * 12)
+    items = ui.auto.ElementFromHandle.return_value.FindAll.return_value
+    items.Length = len(types)
+    items.GetElement.side_effect = lambda i: Mock(CurrentControlType=types[i])
+    if case == "tooltip":
+        assert provider.find("control", "app visual label timer")[0].name == "Timer"
+        ui.auto.ElementFromHandle.assert_called_once_with(12)
+    else:
+        with pytest.raises(ComputerError, match="single window"):
+            provider.find("control", "app visual label timer")
 
 
 def test_visual_lookup_ignores_only_xaml_popup_beside_foreground_frame(monkeypatch):
@@ -4902,6 +5317,20 @@ def _two_documents():
     return p, titles
 
 
+def test_document_owner_needs_one_exact_filename_across_windows():
+    p, titles = _two_documents()
+    titles[10] = "Other Online Retail.xlsx - Editor"
+    titles[20] = "Online Retail.xlsx (read-only) — Calc"
+    assert p.document_window("ONLINE RETAIL.xlsx").hwnd == 20
+    with pytest.raises(c.Refused, match="complete document"):
+        p.document_window("Retail")
+    with pytest.raises(c.Refused, match="No unique"):
+        p.document_window("Retail.xlsx")
+    titles[10] = "Online Retail.xlsx - Editor"
+    with pytest.raises(c.Refused, match="No unique"):
+        p.document_window("Online Retail.xlsx")
+
+
 def test_title_selection_stays_on_document_despite_focus_and_order_changes():
     p, titles = _two_documents()
     p.target_window("notepad", "  BUDGET.txt ")
@@ -4973,6 +5402,23 @@ def test_literal_document_name_excludes_longer_names_and_refuses_duplicates():
     titles[20] = "Requests.xlsx — Editor"
     with pytest.raises(c.Refused, match="unique"):
         p.target_window("notepad", "Requests.xlsx")
+
+
+def test_window_type_choice_matches_only_one_document_suffix():
+    p, titles = _two_documents()
+    titles[10] = "City.PNG.bak - Editor"
+    titles[20] = "*Q1 report.PNG (read-only) — Editor"
+    p.target_window("notepad", ".PNG")
+    assert p._target_now("notepad").hwnd == 20
+    titles[10] = "Another.png - Editor"
+    with pytest.raises(c.Refused, match="unique"):
+        p.target_window("notepad", ".png")
+    with pytest.raises(c.Refused):
+        p._target_now("notepad")
+    titles[10] = "Untitled - Editor.png"
+    titles[20] = "Old.png.tmp - Editor"
+    with pytest.raises(c.Refused, match="unique"):
+        p.target_window("notepad", ".png")
 
 
 def test_title_selection_checks_access_before_enumeration():

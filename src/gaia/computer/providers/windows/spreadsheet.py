@@ -335,19 +335,23 @@ def _integer(strip):
 
 
 def _open_find(provider, info, check, *, advanced=False):
-    """Send Ctrl+F or Ctrl+H to a foreground Calc workbook, releasing partial input."""
+    _calc_shortcut(provider, info, check, 72 if advanced else 70)
+
+
+def _calc_shortcut(provider, info, check, shortcut):
+    """Send Ctrl+F, Ctrl+H or Ctrl+End to a verified foreground Calc workbook."""
     win = provider.win
     Input = win._input_type()
     events = (Input * 4)()
-    shortcut = 72 if advanced else 70
     for i, key in enumerate((17, shortcut, shortcut, 17)):
         events[i].type = 1
         events[i].u.ki.wVk = key
-        events[i].u.ki.dwFlags = 0 if i < 2 else 2
+        flags = 0 if i < 2 else 2
+        events[i].u.ki.dwFlags = flags | (1 if key == 0x23 else 0)
     if any(
         win.user32.GetAsyncKeyState(k) & 0x8000 for k in (16, 17, 18, shortcut, 91, 92)
     ):
-        raise Refused("Release the keyboard before searching.")
+        raise Refused("Release the keyboard before using a spreadsheet shortcut.")
     check()
     if provider._target_now(info.app) != info or win.foreground() != info.hwnd:
         raise Refused("The spreadsheet lost focus.")
@@ -362,8 +366,12 @@ def _open_find(provider, info, check, *, advanced=False):
         if sent in (1, 2, 3):
             count = 2 if sent == 2 else 1
             if send((Input * count)(*events[-count:])) != count:
-                raise ComputerError("Incomplete search shortcut. Check the keyboard.")
-        raise ComputerError("Could not open Find. Do not replay the shortcut.")
+                raise ComputerError(
+                    "Incomplete spreadsheet shortcut. Check the keyboard."
+                )
+        raise ComputerError(
+            "Could not send the spreadsheet shortcut. Do not replay it."
+        )
 
 
 def _find_field(ui, hwnd):
@@ -396,9 +404,22 @@ def _find_field(ui, hwnd):
             and "Find and Replace" in peers
         ):
             fields.append((ident, peers.get("Find All")))
+    if not fields:
+        return None
     if len(fields) != 1:
         raise Refused("Cannot verify the focused Find bar.")
     return fields[0]
+
+
+def _ready_find(read, key=None):
+    """Wait only for the bar to appear or reflect the typed key."""
+    for delay in (0, 0.04, 0.08, 0.12, 0.18):
+        if delay:
+            time.sleep(delay)
+        state = read()
+        if state and (key is None or state[0].name == key):
+            return state
+    raise Refused("Cannot verify the focused Find bar or its search text.")
 
 
 def _complete_count(lines):
@@ -748,7 +769,6 @@ def _find_rows(
         raise Refused("Close existing spreadsheet search dialogs first.")
     _open_find(provider, info, check)
     check = guard.watch()
-    time.sleep(0.2)
 
     def current():
         check()
@@ -759,26 +779,33 @@ def _find_rows(
         current()
         return provider._com(lambda ui: _find_field(ui, hwnd))
 
-    before, _ = field()
+    before, button = _ready_find(field)
+    active = before
     if before.name != key:
 
         def focused():
-            fresh, _ = field()
-            if fresh.rect != before.rect or fresh.name != before.name:
+            state = field()
+            if (
+                not state
+                or state[0].rect != before.rect
+                or state[0].name != before.name
+            ):
                 raise Refused("The Find bar changed.")
             current()
 
         win.type_query(hwnd, focused, key)
         check = guard.watch()
-        time.sleep(0.18)
-    active, button = field()
+        active, button = _ready_find(field, key)
     if active.name != key or not button or button.control_type != 50000:
         raise Refused("Could not verify the search text or Find All button.")
     x, y = button.centre()
     marker = guard.sample()[0]
     current()
     provider._pointer.show(x, y, marker, label="Find")
-    fresh, target = field()
+    state = field()
+    if not state:
+        raise Refused("The search changed.")
+    fresh, target = state
     if (
         not target
         or target.control_type != 50000
@@ -839,11 +866,57 @@ def _find_rows(
 
 
 def navigate(
-    provider, owner, row, fields, workbook, key=None, statistic=None, *, tie_id=None
+    provider,
+    owner,
+    row,
+    fields,
+    workbook,
+    key=None,
+    statistic=None,
+    *,
+    tie_id=None,
+    invoice_set=None,
+    filter_state=None,
 ):
     from . import icons
 
-    prefix = statistic in ("prefix_min", "prefix_max", "cancellation")
+    if statistic == "filter_rows":
+        from .calc_filter import filter_rows
+
+        if (
+            not provider.input_guard
+            or row != ""
+            or owner != "scalc"
+            or tie_id is not None
+            or invoice_set is not None
+            or not isinstance(fields, str)
+            or not re.fullmatch("[a-zA-Z][a-zA-Z0-9_]{0,30}", fields)
+            or not isinstance(key, str)
+            or len(key) > 31
+            or not re.fullmatch(
+                r"[a-zA-Z0-9][a-zA-Z0-9_-]*(?: [a-zA-Z0-9][a-zA-Z0-9_-]*)*", key
+            )
+        ):
+            raise Refused("Choose a single filter column and exact text value.")
+        info = provider._target_now(owner)
+        if info.class_name != "SALFRAME" or not re.fullmatch(
+            re.escape(workbook) + r" [—-] LibreOffice Calc", info.title, re.I
+        ):
+            raise Refused("Choose an editable workbook in Calc.")
+        if not provider.focus_window(info.hwnd, provider.input_guard.begin()):
+            raise Refused("Could not focus the spreadsheet.")
+        return filter_rows(provider, info, fields, key, prior_state=filter_state)
+
+    prefix = statistic in (
+        "prefix_min",
+        "prefix_max",
+        "cancellation",
+        "prefix_distinct",
+        "rank_distinct",
+        "rank_cancellations",
+        "distinct_cancellations",
+        "cancelled_units",
+    )
     if (
         not provider.input_guard
         or not isinstance(row, str)
@@ -857,14 +930,71 @@ def navigate(
         )
         or (
             prefix
+            and statistic
+            not in (
+                "cancellation",
+                "prefix_distinct",
+                "rank_distinct",
+                "rank_cancellations",
+                "distinct_cancellations",
+                "cancelled_units",
+            )
             and (
                 not isinstance(key, str)
                 or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,30}", key)
             )
         )
         or (
+            invoice_set is not None
+            and (
+                statistic != "cancelled_units"
+                or not isinstance(invoice_set, str)
+                or not re.fullmatch("[a-f0-9]{32}", invoice_set)
+            )
+        )
+        or (
+            statistic in ("distinct_cancellations", "cancelled_units")
+            and (
+                tie_id is not None
+                or not isinstance(key, str)
+                or not re.fullmatch(r"C:[A-Za-z][A-Za-z -]{0,29}[A-Za-z]", key)
+                or fields
+                != (
+                    "Country,InvoiceNo"
+                    if statistic == "distinct_cancellations"
+                    else "Quantity,InvoiceNo"
+                )
+            )
+        )
+        or (
+            statistic in ("rank_distinct", "rank_cancellations")
+            and (
+                tie_id is not None
+                or not isinstance(key, str)
+                or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,30}:[1-5]", key)
+                or (
+                    statistic == "rank_cancellations"
+                    and (fields != "Country,InvoiceNo" or not key.startswith("C:"))
+                )
+            )
+        )
+        or (
+            statistic == "prefix_distinct"
+            and (
+                tie_id is not None
+                or not isinstance(key, str)
+                or not re.fullmatch(
+                    r"[A-Za-z][A-Za-z0-9_-]{0,30}:[A-Za-z][A-Za-z -]{0,29}[A-Za-z]", key
+                )
+            )
+        )
+        or (
             statistic == "cancellation"
-            and (key != "C" or fields != "Quantity,InvoiceNo")
+            and (
+                not isinstance(key, str)
+                or not re.fullmatch(r"C(?::[A-Za-z][A-Za-z -]{0,29}[A-Za-z])?", key)
+                or fields != "Quantity,InvoiceNo"
+            )
         )
         or (
             key is None
@@ -907,8 +1037,15 @@ def navigate(
             and (
                 row
                 or key is not None
-                or statistic not in ("min", "max", "return")
-                or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,30}", fields)
+                or statistic not in ("min", "max", "return", "blank_count")
+                or not re.fullmatch(
+                    (
+                        r"[a-zA-Z][a-zA-Z0-9_]{0,30}(?:,[a-zA-Z][a-zA-Z0-9_]{0,30})?"
+                        if statistic == "blank_count"
+                        else r"[a-zA-Z][a-zA-Z0-9_]{0,30}"
+                    ),
+                    fields,
+                )
                 or (statistic == "return" and fields.lower() != "quantity")
             )
         )
@@ -927,7 +1064,19 @@ def navigate(
     if prefix:
         from .sheet_summary import prefix_extreme
 
-        return prefix_extreme(provider, info, statistic, fields, key, tie_id=tie_id)
+        return prefix_extreme(
+            provider,
+            info,
+            statistic,
+            fields,
+            key,
+            tie_id=tie_id,
+            invoice_set=invoice_set,
+        )
+    if statistic == "blank_count":
+        from .sheet_summary import blank_count
+
+        return blank_count(provider, info, fields)
     if statistic in ("most_rows", "most_status"):
         from .sheet_summary import most_rows
 
@@ -977,6 +1126,23 @@ def navigate(
         if image.size != header.size or offset != origin or field != rect:
             raise Refused("The spreadsheet moved or resized.")
         return result
+
+    # A blank field can show overflow from the preceding column. Bind
+    # literal column names before asking vision to interpret a row strip.
+    if not key:
+        names = [
+            re.sub(r"^the +", "", part.strip(), flags=re.I)
+            for part in re.split(r", *(?:and +)?| +and +", fields, flags=re.I)
+        ]
+        if all(
+            re.fullmatch(r"[a-z][a-z0-9_]*(?: +[a-z0-9_]+)*", name, re.I)
+            for name in names
+        ):
+            from .sheet_summary import read_named_cells
+
+            return read_named_cells(
+                provider, info, (header, origin, rect, first), jump, row, names
+            )
 
     def heading_label(column):
         image = header if column == "A" else jump(column + "1")[0]

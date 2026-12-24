@@ -12,32 +12,6 @@ from gaia.computer.model import Level
 from gaia.computer.providers.sim import sim_providers
 
 
-@pytest.fixture
-def flight_eval(monkeypatch):
-    monkeypatch.setenv("GAIA_EVAL_GOOGLE_FLIGHTS", "1")
-
-
-@pytest.mark.parametrize("flag", [None, "0", "true"])
-def test_managed_flights_disabled_by_default(monkeypatch, flag):
-    if flag is None:
-        monkeypatch.delenv("GAIA_EVAL_GOOGLE_FLIGHTS", raising=False)
-    else:
-        monkeypatch.setenv("GAIA_EVAL_GOOGLE_FLIGHTS", flag)
-    monkeypatch.setenv("GAIA_MANAGED_SITE_URL", "https://example.org")
-    monkeypatch.setattr("gaia.computer.app_worker.simulated", lambda: False)
-    session = AppSession(Computer(sim_providers(), gate=Gate()))
-    try:
-        assert session.site is None
-        with pytest.raises(ComputerError, match="disabled outside evaluation"):
-            session.dispatch(
-                dict(operation="open", query="Google Flights", value="SEA to LAS"),
-                PersonApproval("test"),
-            )
-        assert session.site is None
-    finally:
-        session.pc.close()
-
-
 @pytest.mark.parametrize(
     "case",
     [
@@ -1005,7 +979,6 @@ def test_managed_browser_discovery_is_scoped_to_this_session(monkeypatch):
 @pytest.mark.parametrize(
     "value", [None, 3, "SEA to SEA", "ÅAA to BOS", "LAX to NYC&x=1", "JFK to LAS\n"]
 )
-@pytest.mark.usefixtures("flight_eval")
 def test_invalid_flight_routes_are_rejected(app, value):
     with pytest.raises(ComputerError, match="distinct airport codes"):
         app("open", query="Google Flights", value=value)
@@ -1075,6 +1048,36 @@ def test_grid_view_offers_one_verified_button_without_clicking(op, state):
         assert "results" not in result
     if state == "error":
         assert result["observation_error"] == "missing"
+    session.pc.act.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["verified", "wrong date", "no cards", "pending"])
+def test_listing_sample_comes_from_one_fresh_observation(case):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    session = AppSession(Mock())
+    session.flight = flight_request("SEA to LAS 2027-02-25 2027-02-28")
+    search = dict(
+        trip="Round trip", dates_iso=list(session.flight.dates), results_status="loaded"
+    )
+    search.update({"from": "Seattle SEA", "to": "Las Vegas LAS"})
+    if case == "wrong date":
+        search["dates_iso"][0] = "2027-02-26"
+    if case == "pending":
+        search["results_status"] = "loading"
+    original = dict(confirmed=True, app="app:managedchrome")
+    page = dict(flight_search=search, results=[{"address": "private"}])
+    if case != "no cards":
+        page["listing_sample"] = [{"round_trip_usd": 100}]
+    session._dispatch = Mock(side_effect=[original, page])
+    result = session.dispatch(dict(operation="open", _listing_cards=True), object())
+    assert session._dispatch.call_count == 2
+    assert session._dispatch.call_args.args[0]["query"] == "flight"
+    assert session._dispatch.call_args.kwargs["fresh_window"]
+    assert ("listing_sample" in result) == (case == "verified")
+    assert "results" not in result and "listing_sample" not in original
     session.pc.act.assert_not_called()
 
 
@@ -1207,7 +1210,56 @@ def test_new_dated_search_offers_live_arrows_without_operating_them(case):
     session.pc.act.assert_not_called()
 
 
-@pytest.mark.usefixtures("flight_eval")
+@pytest.mark.parametrize("first", ["2027-02-06 2027-02-11", "2027-02-08 2027-02-13"])
+def test_grid_listing_reply_preserves_original_and_requires_same_route(
+    monkeypatch, first
+):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.managed_site import ManagedSite
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setattr(app_worker.sys, "platform", "win32")
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    pc = Mock()
+    controls = Mock()
+    controls.win.foreground.return_value = None
+    pc._providers_for.return_value = [controls]
+    session = AppSession(pc)
+    monkeypatch.setattr(ManagedSite, "open", Mock())
+    monkeypatch.setattr(session, "_attach_flight_observation", Mock())
+    request = dict(
+        operation="open",
+        query="Google Flights",
+        value="SEA to LAS 2027-02-08 2027-02-13",
+    )
+    session.dispatch(request, None)
+    original = session.site
+    original.process = Mock(pid=31)
+    original.process.poll.return_value = None
+    session.listed["old"] = ("app:managedchrome",)
+    comparison = dict(
+        request,
+        value="SEA to LAS " + first,
+        _day_arrows=True,
+        _listing_origin=["2027-02-08", "2027-02-13"],
+    )
+    for wrong in (
+        dict(comparison, value="SEA to LAX " + first),
+        dict(comparison, _day_arrows=False),
+        dict(comparison, _listing_origin=["2027-02-09", "2027-02-14"]),
+    ):
+        with pytest.raises(ComputerError, match="calendar trip changed"):
+            session.dispatch(wrong, None)
+    assert "old" in session.listed and session.site is original
+    assert session.dispatch(comparison, None)["confirmed"]
+    assert session.site is not original and not session.listed
+    assert session.flight.dates == tuple(first.split())
+    original.process.terminate.assert_not_called()
+    session._attach_flight_observation.assert_called_once()
+
+
 def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
     from unittest.mock import Mock
 
@@ -1296,6 +1348,24 @@ def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
         == controls.flight_search
     )
     assert not session.verify_dates
+
+    january = session.site
+    january.process = Mock()
+    january.process.poll.return_value = None
+    february = dict(dated, value="BOS to MIA 2027-02-08 2027-02-13")
+    with pytest.raises(ComputerError, match="different managed site"):
+        session.dispatch(february, None)
+    february["_new_dated_grid"] = True
+    with pytest.raises(ComputerError, match="different managed site"):
+        session.dispatch(dict(february, value="BOS to LAS 2027-02-08 2027-02-13"), None)
+    launch.side_effect = app_worker.Refused("Window missing")
+    with pytest.raises(ComputerError, match="Window missing"):
+        session.dispatch(february, None)
+    assert session.site is january
+    launch.side_effect = None
+    session.dispatch(february, None)
+    assert session.site is not january and session.verify_dates
+    assert not session.listed
 
 
 @pytest.mark.parametrize(
@@ -1576,7 +1646,6 @@ def test_next_return_pan_requires_fresh_arrow_and_verified_grid(monkeypatch, pai
     assert pc.act.call_count == 2
 
 
-@pytest.mark.usefixtures("flight_eval")
 def test_failed_activation_can_recover_without_relaunch(monkeypatch):
     from unittest.mock import Mock
 
@@ -1634,7 +1703,6 @@ def test_failed_activation_can_recover_without_relaunch(monkeypatch):
     assert "app:managedchrome" in session.apps
 
 
-@pytest.mark.usefixtures("flight_eval")
 def test_interrupted_grid_rechecks_original_trip_before_comparing_new_dates(
     monkeypatch,
 ):
@@ -2162,10 +2230,11 @@ def test_loaded_departure_step_only_offers_verified_return_arrow(scenario, direc
 
 @pytest.mark.parametrize("back_to_start", [True, False])
 @pytest.mark.parametrize("interrupted", [True, False])
-@pytest.mark.parametrize("fixed", [True, False])
-@pytest.mark.usefixtures("flight_eval")
+@pytest.mark.parametrize(
+    "fixed,advance", [(True, None), (False, None), (True, 29), (True, 30), (False, 29)]
+)
 def test_day_arrow_error_permits_only_the_verified_new_search(
-    monkeypatch, interrupted, fixed, back_to_start
+    monkeypatch, interrupted, fixed, back_to_start, advance
 ):
     from unittest.mock import Mock
 
@@ -2234,6 +2303,9 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
         )
         assert session.flight == previous and session.site.url == previous.url
         pc.act.assert_not_called()
+    target = ["2027-01-23", f"2027-01-{advance}"] if advance else None
+    if target:
+        session.controls.flight_search.update(dates_iso=target, nights=6)
     # A cold Chrome document appears after the ordinary read deadline.
     clock = Mock()
     clock.monotonic.side_effect = [0, 3.1, 3.2]
@@ -2241,7 +2313,7 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
 
     def find(*args, **kwargs):
         session.controls.document_empty = pc.find.call_count == 1
-        if fixed:
+        if fixed and not target:
             assert args[1].endswith("Return next day arrow")
             return {
                 "results": [
@@ -2273,11 +2345,17 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
             app="app:managedchrome",
             control=control,
             _stay_nights=6 if fixed else None,
+            _listing_target=target,
         ),
         PersonApproval("test"),
     )
     pc.act.assert_called_once()
     assert not session.retry_dates
+    if target and (advance != 29 or not fixed):
+        launch.assert_not_called()
+        assert "did not match" in result["observation_error"]
+        assert "recovered_dates" not in result
+        return
     if interrupted:
         launch.assert_not_called()
         assert result["confirmed"] is True
@@ -2288,10 +2366,14 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
     else:
         launch.assert_called_once()
         assert pc.find.call_count == 2
+        if target:
+            value = "SEA to LAS 2027-01-23 2027-01-29"
+            assert result["stepped_dates"] == ["2027-01-23", "2027-01-28"]
+            assert result["recovered_dates"] == target
         assert launch.call_args.args[0].url == flight_request(value).url
         assert result["flight_search"]["lowest_listed_round_trip_usd"] == 111
         assert not session.verify_dates and control not in session.listed
-        if fixed:
+        if fixed and not target:
             ref = result["results"][0]["address"]
             assert result["app"] == "app:managedchrome"
             assert ref.startswith("Return next day arrow [")
@@ -2773,6 +2855,54 @@ def test_frozen_desktop_worker_starts_without_importing_cli(monkeypatch):
     serve.assert_called_once_with()
 
 
+@pytest.mark.parametrize("changed", [False, True])
+def test_document_menu_checks_owner_and_handle_before_listing(
+    app, monkeypatch, changed
+):
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.controls import WindowInfo
+
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    monkeypatch.setattr(app_worker.sys, "platform", "win32")
+    providers = Computer._providers_for
+    original = WindowInfo(12, 1, "settings", "Demo.txt")
+    target = WindowInfo(13, 1, "settings", "Demo.txt") if changed else original
+    scopes = {}
+
+    def bind(pc, kind):
+        rows = providers(pc, kind)
+        if kind == "control":
+            monkeypatch.setattr(rows[0], "window_targets", scopes, raising=False)
+            monkeypatch.setattr(
+                rows[0], "document_window", lambda title: original, raising=False
+            )
+            monkeypatch.setattr(
+                rows[0],
+                "target_window",
+                lambda owner, title: scopes.update({owner: target}),
+                raising=False,
+            )
+        return rows
+
+    monkeypatch.setattr(Computer, "_providers_for", bind)
+    find = Computer.find
+
+    def lookup(pc, kind, query, **kwargs):
+        assert not changed
+        assert query == "settings visual menu View"
+        return find(pc, kind, "night light", **kwargs)
+
+    monkeypatch.setattr(Computer, "find", lookup)
+    query = "window Demo.txt | visual menu View"
+    if changed:
+        with pytest.raises(ComputerError, match="document changed"):
+            app("controls", "Document window", query=query, _turn=1)
+    else:
+        page = app("controls", "Document window", query=query, _turn=1)
+        assert page["app"] == "app:settings"
+        assert scopes == {"settings": original}
+
+
 def test_window_query_binds_one_turn_and_expires_previous_controls(app, monkeypatch):
     from gaia.computer import app_worker
 
@@ -2852,3 +2982,101 @@ def test_composition_pins_the_original_presentation_and_checks_each_slide(monkey
     provider._target_now.side_effect = ComputerError("document changed")
     with pytest.raises(ComputerError, match="document changed"):
         session._bind_slide(edit, "simpress")
+
+
+def test_dated_search_recovers_empty_document_without_input(monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows import flight_accessibility as access
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    clock = Mock(monotonic=Mock(side_effect=[0, 2.1, 2.2, 2.3]))
+    monkeypatch.setattr(app_worker, "time", clock)
+    pc = Mock()
+    pc.app_for.return_value = "managedchrome"
+    pc.needs_person.return_value = False
+    pc.find.return_value = {"results": []}
+    session = AppSession(pc)
+    session.site = Mock()
+    session.flight = flight_request("SEA to LAS 2027-01-22 2027-01-27")
+    session.apps.add("app:managedchrome")
+    session.controls = Mock(document_empty=True, bags_dialog=False)
+    search = {"dates_iso": list(session.flight.dates)}
+    cards = [{"round_trip_usd": 129}]
+    read = Mock(return_value=(search, cards))
+    monkeypatch.setattr(access, "read_listing", read)
+    result = session.dispatch(
+        {"operation": "controls", "app": "app:managedchrome", "query": "flight"},
+        object(),
+        fresh_window=True,
+    )
+    assert result["listing_sample"] == cards
+    assert result["flight_search"] == search
+    assert not result["results"]
+    read.assert_called_once_with(
+        session.controls,
+        session.site,
+        session.flight,
+        session.controls.input_guard.watch.return_value,
+        include_cards=True,
+    )
+    pc.act.assert_not_called()
+
+
+@pytest.mark.parametrize("ready_after", [1, 2, 3])
+def test_missing_card_labels_get_one_read_only_recheck(monkeypatch, ready_after):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    monkeypatch.setattr(app_worker.time, "sleep", Mock())
+    pc = Mock()
+    pc.app_for.return_value = "managedchrome"
+    pc.needs_person.return_value = False
+    session = AppSession(pc)
+    session.site = Mock()
+    session.flight = flight_request("SEA to LAS 2027-01-22 2027-01-27")
+    session.apps.add("app:managedchrome")
+    session.controls = Mock(
+        calendar=None, calendar_pending=False, document_empty=False, date_picker=None
+    )
+
+    def find(*args, **kwargs):
+        price = 110 + pc.find.call_count
+        session.controls.flight_search = {
+            "trip": "Round trip",
+            "from": "Seattle SEA",
+            "to": "Las Vegas LAS",
+            "dates_iso": list(session.flight.dates),
+            "results_status": "loaded",
+            "lowest_listed_round_trip_usd": price,
+        }
+        session.controls.flight_sample = (
+            [{"round_trip_usd": price}] if pc.find.call_count >= ready_after else []
+        )
+        rows = [{"address": "control:1/2.3", "name": "Flight", "actions": []}]
+        return {"results": rows if session.controls.flight_sample else []}
+
+    pc.find.side_effect = find
+    result = session.dispatch(
+        {"operation": "controls", "app": "app:managedchrome", "query": "flight"},
+        object(),
+        fresh_window=True,
+    )
+    assert pc.find.call_count == min(2, ready_after)
+    assert result["listing_sample"] == (
+        [{"round_trip_usd": 110 + ready_after}] if ready_after <= 2 else []
+    )
+    if ready_after == 3:
+        follow_up = session.dispatch(
+            {"operation": "controls", "app": "app:managedchrome", "query": "flight"},
+            object(),
+        )
+        assert pc.find.call_count == 3
+        assert follow_up["listing_sample"] == [{"round_trip_usd": 113}]
+        assert follow_up["flight_search"]["lowest_listed_round_trip_usd"] == 113
+    pc.act.assert_not_called()
