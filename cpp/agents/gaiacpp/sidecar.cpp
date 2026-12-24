@@ -1161,6 +1161,10 @@ private:
             return askToRead(*raw, files, grant);
         };
         agent->setFileCards(std::move(cards));
+        agent->setFullAccessCheck([raw] {
+            std::lock_guard<std::mutex> lock(raw->currentMu);
+            return raw->bypass.load() || (raw->current && raw->current->skipPermissions);
+        });
         auto console = std::make_unique<SidecarConsole>(*agent);
         SidecarConsole* consolePtr = console.get();
         agent->setOutputHandler(std::move(console));
