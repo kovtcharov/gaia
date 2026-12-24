@@ -24,6 +24,42 @@ function tool(id: number, name: string, opts: Partial<AgentStep> = {}): Activity
 
 afterEach(() => act(() => useChatStore.getState().setLocale('en')));
 
+describe('Browser activity', () => {
+    const page = tool(1, 'browser_snapshot', { narration: 'Reading page' });
+    const region = tool(2, 'browser_type', { narration: 'Editing field: Region' });
+    const queue = tool(3, 'browser_type', { narration: 'Editing field: Queue' });
+    const apply = tool(4, 'browser_click', { narration: 'Clicking on page: Apply filters' });
+
+    it('summarizes a short completed form in the order it was edited', () => {
+        expect(stepsSummary([page, region, queue, apply])).toBe('Edited Region, Queue · Clicked Apply filters');
+        expect(stepsSummary([page, apply])).toBe('Clicked Apply filters');
+        expect(toolRowText({ ...region, active: true })).toBe('Editing field: Region');
+        expect(toolRowText(region)).toBe('Edited field: Region');
+    });
+
+    it('keeps retries, repeated actions and unfinished forms out of the completed summary', () => {
+        const retry = { ...region, success: false, result: 'The page changed before the action ran.' };
+        expect(toolRowText(retry)).toBe(retry.result);
+        const summary = stepsSummary([page, retry, region, apply]);
+        expect(summary).toMatch(/fail/i);
+        expect(summary).not.toContain('2 times');
+        expect(stepsSummary([retry, region, queue, apply], undefined, true)).toContain('Edited field 2 times');
+        for (const extra of [
+            { ...region, active: true }, { ...region, skipped: true }, { ...region, count: 2 },
+            { ...region, modelTitle: true }, { ...region, narration: 'Editing field' },
+        ]) expect(stepsSummary([extra, apply])).not.toContain('Clicked Apply filters');
+        expect(stepsSummary([apply, apply])).not.toBe('Clicked Apply filters');
+    });
+
+    it('keeps legacy references, old typed values and approval paths off the activity line', () => {
+        for (const step of [
+            { ...region, narration: 'Typing in the browser: private' },
+            { ...page, narration: 'Reading the page in the browser: /.gaia/documents' },
+            { ...apply, narration: 'Clicking in the browser: g17e3' },
+        ]) expect(toolRowText(step)).not.toMatch(/private|documents|g17e3/);
+    });
+});
+
 describe("GAIA's own steps", () => {
     it('names the attach step in the UI language, not by its English narration', () => {
         const step = tool(1, 'index_documents', { narration: 'Indexing documents', active: true, success: undefined, result: undefined });

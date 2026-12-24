@@ -131,6 +131,10 @@ public:
     /// Accessible label for a ref from the latest snapshot (empty if unknown).
     std::string labelForRef(const std::string& ref) const;
 
+    /// Short control name for live activity. Only named form controls in the
+    /// latest observation qualify. Editable contents and values stay out.
+    std::string activityLabelForRef(const std::string& ref) const;
+
     /// Role for a ref from the latest snapshot (lowercased, empty if unknown).
     std::string roleForRef(const std::string& ref) const;
 
@@ -170,6 +174,7 @@ private:
         std::string href;
         std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
         bool inModal = false;
+        bool namedControl = false;
     };
 
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;

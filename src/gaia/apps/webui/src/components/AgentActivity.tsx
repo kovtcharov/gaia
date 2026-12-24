@@ -261,6 +261,13 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
     const failure = desktopConnectorFailure(step, t);
     if (failure) return failure;
     if (step.tool === 'pc_app') return desktopRowText(step, t);
+    if (step.tool === 'browser_type' || step.tool === 'browser_click' || step.tool === 'browser_snapshot') {
+        if (!step.active && step.success === false && step.result === tEn('activity.browserPageChanged'))
+            return t('activity.browserPageChanged');
+        // Older saved steps could put a ref, private input or workspace path on the live line.
+        if (!step.modelTitle && /^(?:Typing in the browser|Clicking in the browser|Reading the page in the browser)(?:: |$)/.test(step.narration ?? ''))
+            return toolFallbackLabel(step, t);
+    }
     // The server only knew the tool's id; GAIA's own label says it in the chosen language.
     const guessed = nameOnlyNarration(step);
     if (guessed) {
@@ -701,6 +708,32 @@ const APPROVED_CHIP = {
     workspace: { Icon: FolderLock, label: 'activity.workspaceApproved', text: 'live.workspaceAuto' },
 } as const;
 
+/** One short, completed form. Keep partial attempts and unrelated work in the normal summary. */
+function browserFormSummary(rows: ActivityRow[], t: Translate): string | undefined {
+    const fields: string[] = [];
+    let button = '';
+    for (const row of rows) {
+        if (row.type === 'thinking') continue;
+        if (row.type !== 'tool' || row.success !== true || row.active || row.timedOut || declinedCall(row)) return;
+        if (row.tool === 'browser_snapshot') continue;
+        if (button || (row.count ?? 1) > 1 || row.modelTitle || row.mcpServer) return;
+        if (row.tool !== 'browser_type' && row.tool !== 'browser_click') return;
+        const prefix = tEn(row.tool === 'browser_type' ? 'tool.browser_type.active' : 'tool.browser_click.active') + ': ';
+        if (!row.narration?.startsWith(prefix)) return;
+        const target = markStrayDirection(row.narration.slice(prefix.length).trim());
+        if (!target || target.length > 48 || fields.includes(target)) return;
+        if (row.tool === 'browser_type') fields.push(target);
+        else button = target;
+    }
+    if (!button || fields.length > 3) return;
+    return t.compose(say => {
+        const click = say('activity.clickedSection', { target: button });
+        if (!fields.length) return click;
+        const edit = say('activity.cmdDone.edit', { target: fields.join(say('activity.summarySep')) });
+        return `${edit} · ${click}`;
+    });
+}
+
 /** Most kinds of step named in a folded run before "and N more". */
 const SUMMARY_KINDS = 3;
 
@@ -715,6 +748,10 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn, answered =
         const failure = desktopConnectorFailure(rows[i], t);
         if (failure) return failure;
         break;
+    }
+    if (rows.some(row => row.tool === 'browser_click')) {
+        const form = browserFormSummary(rows, t);
+        if (form) return form;
     }
     if (rows.some(row => row.tool === 'pc_app')) {
         const desktop = rows.filter(row => !desktopSetup(row));
@@ -815,7 +852,9 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
         const label = allFailed(k) ? k.failedLabel! : k.label;
         // "Wrote 5 files, 4 failed" would claim four files nobody has.
         const onlyMade = !!k.made && !allFailed(k);
-        const count = onlyMade ? k.count - k.failures : k.count;
+        // A refreshed page is not an extra edit. Count only actions that ran.
+        const browserInput = (k.tool === 'browser_type' || k.tool === 'browser_click') && !allFailed(k);
+        const count = onlyMade || browserInput ? k.count - k.failures : k.count;
         const things = (onlyMade ? k.made : k.targets)?.size ?? count;
         let text: string;
         if (things >= count) text = countedPhrase(label, count, sayIn);
@@ -1802,7 +1841,8 @@ function FlowToolCard({ step, alongsideAnswer, isExpanded, onToggle, now, awaiti
                     : waiting || live ? toolRowText(step, t)
                     // Desktop narration describes the pending call and may include a private label.
                     // The visible result already describes what actually happened.
-                    : step.tool === 'pc_app' ? undefined
+                    : step.tool === 'pc_app' || step.tool === 'browser_type' ||
+                        step.tool === 'browser_click' || step.tool === 'browser_snapshot' ? undefined
                     : step.narration && step.narration !== line ? markStrayDirection(step.narration) : undefined
                 }
             >

@@ -305,6 +305,13 @@ def _step_count(value: Any) -> bool:
 
 def _computer_outcome(tool: str, data: Any) -> Optional[Tuple[bool, str]]:
     """A delivered gaiacpp connector reply may report an unmet condition."""
+    if tool in ("browser_click", "browser_type"):
+        # A fresh observation can be a successful read with no input sent.
+        # Do not count it as a completed edit or click in the transcript.
+        page = tool_result_dict(data)
+        if page and page.get("acted") is False and not tool_result_failed(page):
+            return False, "The page changed before the action ran."
+        return None
     prefix = "mcp_gaia-computer_"
     if not tool.startswith(prefix):
         return None
@@ -769,8 +776,13 @@ def _dispatch_one(
         # The call in plain words; memory writes also get privacy/UUID normalization
         # and fact enrichment here when an older sidecar binary omits them.
         raw_narration = str(event.get("narration") or "")
-        derived = derive_narration(tool, args_dict)
-        if tool in MEMORY_WRITE_TOOLS:
+        derived = derive_narration(
+            tool, args_dict, control_label=event.get("control_label")
+        )
+        if tool in ("browser_click", "browser_type", "browser_snapshot"):
+            # Older sidecars may have used a raw field value or an internal ID.
+            narration = derived
+        elif tool in MEMORY_WRITE_TOOLS:
             if sensitive_memory or not raw_narration:
                 narration = derived
             elif ": " not in raw_narration and derived.startswith(f"{raw_narration}: "):

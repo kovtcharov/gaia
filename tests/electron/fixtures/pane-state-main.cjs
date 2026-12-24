@@ -28,6 +28,8 @@ app.whenReady().then(async () => {
     <div role="status">32 results</div>
     <div role="status" hidden>NOT VISIBLE</div>
     <table><tr><td>45</td><td>Gray fox</td></tr><tr><td>14</td><td>Blue jay</td></tr></table>
+    <textarea>Original notes</textarea>
+    <input aria-label="Query" type="text" value="Original query">
     <input type="password" value="NEVER SHOW">
     <input type="password" role="textbox" value="NEVER SHOW" aria-label="Log in">
     <input type="text" autocomplete="current-password" value="NEVER SHOW">
@@ -54,6 +56,10 @@ app.whenReady().then(async () => {
   assert.match(page.text, /45 \| Gray fox\n14 \| Blue jay/);
   assert.doesNotMatch(JSON.stringify(page), /NOT VISIBLE|NEVER SHOW/);
   assert.equal(page.elements.filter(el => el.role === "password").length, 3);
+  assert.ok(page.elements.filter(el => el.role === "password").every(el => !el.namedControl));
+  assert.equal(page.elements.find(el => el.name === "Original notes").namedControl, undefined);
+  assert.equal(page.elements.find(el => el.name === "Query").namedControl, true);
+  assert.equal(region.namedControl, true);
   assert.ok(page.elements.some(el => el.name === "Continue"));
   assert.equal(page.statusText, "32 results");
   await run('document.getElementById("region").selectedIndex = 0; document.querySelector("dialog").showModal()');
@@ -130,6 +136,23 @@ app.whenReady().then(async () => {
   const summary = await snapshot(10);
   assert.equal(summary.dialogTextComplete, true);
   assert.match(summary.text, /Read this/);
+  // An accessible name may come from the contents of another control.
+  // Only clean names belong on live and saved activity lines.
+  await run(`document.body.innerHTML = \`
+    <span id="notes" contenteditable>Draft notes</span>
+    <button aria-labelledby="notes"></button>
+    <textarea id="memo">Staff only</textarea><button aria-labelledby="memo"></button>
+    <label id="choice">Customer<select aria-labelledby="choice"><option>Rowan</option></select></label>
+    <button>Rowan</button>
+    <button aria-haspopup="listbox">Other customer</button>
+    <input aria-label="Topic" value="My topic">
+    <button>My topic</button>
+    <button>Search for My topic</button><button>Remove Rowan</button>
+    <button>Send Draft notes</button>
+    <span id="save">Save changes</span><button aria-labelledby="save"></button>\``);
+  const names = (await snapshot(77)).elements.filter(el => el.namedControl).map(el => el.name);
+  assert.deepEqual(names, ["Topic", "Save changes"]);
+
   // Use Chromium's native controls and the same fill path as the app.
   const { perform } = require("../../../src/gaia/apps/webui/services/browser-pane/input.cjs");
   const frame = win.webContents.mainFrame;
