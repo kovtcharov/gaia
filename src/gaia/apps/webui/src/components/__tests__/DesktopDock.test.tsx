@@ -1,9 +1,10 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DesktopDock } from '../DesktopDock';
+import type { Message } from '../../types';
 
 const dock = vi.fn(async (active: boolean) => active);
 const stop = vi.fn();
@@ -145,6 +146,103 @@ it('cancels a pending shrink if the user returns to chat before the resize', asy
     } finally {
         vi.useRealTimers();
     }
+});
+
+const documentStep = { ...step, detail: JSON.stringify({
+    operation: 'controls', app: 'Document window', query: 'visual question',
+}) };
+const readProps = { ...props, previewSession: 'here', steps: [documentStep] };
+const message: Message = {
+    id: 12, session_id: 'here', role: 'assistant', created_at: '', rag_sources: null,
+    agentSteps: [{ ...documentStep, active: false, success: true }],
+    content: 'H6 · Formula =F6+G6 · Value 42',
+};
+const finished = { ...readProps, running: false, steps: [], lastMessage: message };
+
+it('keeps the result beside the document without a second native resize, then restores', async () => {
+    const { rerender } = render(<DesktopDock {...readProps} />);
+    await waitFor(() => expect(dock).toHaveBeenCalledWith(true));
+    vi.useFakeTimers();
+    try {
+        rerender(<DesktopDock {...finished} />);
+        expect(screen.getByRole('status').textContent).toBe(message.content);
+        expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+        act(() => { vi.advanceTimersByTime(300); });
+        const saved = { ...message, agentSteps: [{ ...documentStep, id: 902, timestamp: 54877, active: false, success: true }] };
+        rerender(<DesktopDock {...finished} lastMessage={saved} />);
+        expect(screen.getByRole('status').textContent).toBe(message.content);
+        rerender(<DesktopDock {...finished} lastMessage={{ ...saved, id: 202 }} messageKey={message.id} />);
+        act(() => { vi.advanceTimersByTime(7600); });
+        expect(screen.getByRole('status').textContent).toBe(message.content);
+        expect(dock).toHaveBeenCalledExactlyOnceWith(true);
+        act(() => { vi.advanceTimersByTime(9000); });
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(dock.mock.calls).toEqual([[true], [false]]);
+        rerender(<DesktopDock {...finished} />);
+        expect(screen.queryByRole('dialog')).toBeNull();
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
+it.each(['Escape', 'Dismiss', 'Open chat'])('returns to chat on %s after finishing without cancelling', async action => {
+    const { rerender } = render(<DesktopDock {...readProps} />);
+    await waitFor(() => expect(dock).toHaveBeenCalledWith(true));
+    rerender(<DesktopDock {...finished} />);
+    if (action === 'Escape') fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }));
+    else fireEvent.click(screen.getByRole('button', { name: action }));
+    expect(stop).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(dock).toHaveBeenLastCalledWith(false);
+    rerender(<DesktopDock {...readProps} />);
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+});
+
+it.each<Partial<Message>>([
+    { role: 'user' }, { stopState: 'stopped' }, { failed: true }, { stalled: true },
+    { session_id: 'elsewhere' }, { agentSteps: [] },
+    { agentSteps: [{ ...documentStep, success: false, active: false }] },
+    { agentSteps: [{ ...documentStep, success: true, active: false, timestamp: 2 }] },
+    { agentSteps: [{ ...step, success: true, active: false }] },
+])('never presents an unrelated or failed reply in the dock (%#)', async change => {
+    const { rerender } = render(<DesktopDock {...readProps} />);
+    await waitFor(() => expect(dock).toHaveBeenCalledWith(true));
+    rerender(<DesktopDock {...finished} lastMessage={{ ...message, ...change }} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(dock).toHaveBeenLastCalledWith(false);
+});
+
+it('cannot reopen for chat history, private replies or after switching sessions', async () => {
+    const { rerender } = render(<DesktopDock {...finished} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    rerender(<DesktopDock {...readProps} previewSession={undefined} />);
+    await waitFor(() => expect(dock).toHaveBeenCalledWith(true));
+    rerender(<DesktopDock {...finished} previewSession={undefined} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    rerender(<DesktopDock {...readProps} />);
+    await waitFor(() => expect(dock).toHaveBeenCalledTimes(3));
+    rerender(<DesktopDock {...finished} />);
+    expect(screen.getByRole('status').textContent).toBe(message.content);
+    rerender(<DesktopDock {...finished} previewSession="other" />);
+    rerender(<DesktopDock {...finished} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('shows only visible chat text and expires on another reply', async () => {
+    const { rerender } = render(<DesktopDock {...readProps} />);
+    await waitFor(() => expect(dock).toHaveBeenCalledWith(true));
+    const reply = { ...message, content: '<think>internal</think>Visible answer' };
+    rerender(<DesktopDock {...finished} lastMessage={reply} />);
+    expect(screen.getByRole('status').textContent).toBe('Visible answer');
+    rerender(<DesktopDock {...finished} lastMessage={{ ...reply, id: 67 }} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('does not shrink after a read that finished before the first compact frame', () => {
+    const { rerender } = render(<DesktopDock {...readProps} />);
+    rerender(<DesktopDock {...finished} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(dock).not.toHaveBeenCalledWith(true);
 });
 
 it('gives the controller a paint before moving without scheduling a second resize', () => {
