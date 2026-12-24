@@ -1684,6 +1684,29 @@ TEST_F(GaiacppSidecar, TheReplyLimitFollowsTheWindowTheModelIsLoadedWith) {
     EXPECT_EQ(sent[1].value("max_tokens", 0), 16384) << "a quarter of a 64K window";
 }
 
+TEST_F(GaiacppSidecar, TheSavedCapHoldsOnAModelAlreadyLoadedWithALargerWindow) {
+    const fs::path config = root_ / "capped-config.json";
+    std::ofstream(config) << R"({"max_context_tokens":32768})";
+    mock().setHealth(R"({"status":"ok","all_models_loaded":[
+        {"model_name":"mock-model","recipe":"loom","max_context_window":1048576}]})");
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONFIG_FILE", config.string()}}));
+    {
+        Turn t(port_, queryBody("run-cap-1", "hi", {{"session_id", "chat-cap"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    {
+        // The app sends the size the user picked for this model, which wins over the cap.
+        Turn t(port_, queryBody("run-cap-2", "hi", {{"session_id", "chat-cap"}, {"ctx_size", 65536}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 8192) << "a quarter of the 32K cap";
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 16384) << "a quarter of the 64K size sent with the turn";
+}
+
 TEST_F(GaiacppSidecar, GaiaMaxTokensStillSetsTheReplyLimit) {
     mock().setHealth(
         R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe_options":{"ctx_size":131072}}]})");
@@ -14640,6 +14663,49 @@ TEST_F(GaiacppSidecar, AnMcpNoticeIsAKeyedWarning) {
     ASSERT_TRUE((*notice)["params"].is_object()) << notice->dump();
     EXPECT_EQ((*notice)["params"].value("namesSuffix", "?"), "") << notice->dump();
     EXPECT_FALSE((*notice)["params"].value("error", "").empty()) << notice->dump();
+}
+
+TEST_F(GaiacppSidecar, DesktopAlwaysIsImmediatelyListedAndRevocableWithAnotherChatRunning) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"address":"app:notepad","confirmed":true})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "desktop-always"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "open"}, {"query", "Notepad"}}));
+    Turn first(port_, queryBody("desktop-first", "Open Notepad.", opts));
+    auto card = first.waitEvent([](const json& ev) { return ev.value("type", "") == "needs_confirmation"; });
+    ASSERT_TRUE(card) << first.describe();
+    ASSERT_EQ(card->value("always_scope", ""), "pc_app:desktop") << *card;
+    const auto id = card->value("confirm_id", "");
+
+    // Agent UI reads grants immediately after the decision returns. Keep a
+    // different chat live as well to check the grant stays in this session.
+    Hold& busy = hold();
+    mock().pushResponse(answerReply("Opened."));
+    Turn other(port_, queryBody("desktop-other", "Hello", {{"session_id", "desktop-neighbor"}}));
+    EXPECT_TRUE(waitUntil([&] { return mock().requestCount() >= 2; }, seconds(20))) << other.describe();
+    auto wrong = decideFor("desktop-first", "always", id + "-stale");
+    auto approval = decideFor("desktop-first", "always", id);
+    const std::string grants = "/v1/gaia/sessions/desktop-always/grants";
+    auto listed = send("GET", grants, bearer());
+    auto neighbor = send("GET", "/v1/gaia/sessions/desktop-neighbor/grants", bearer());
+    auto revoke = send("DELETE", grants + "?key=pc_app:desktop", bearer());
+    busy.release();
+
+    ASSERT_TRUE(approval && approval->status == 200);
+    ASSERT_TRUE(listed && listed->status == 200);
+    EXPECT_EQ(grantKeys(json::parse(listed->body)), json::array({"pc_app:desktop"})) << listed->body;
+    ASSERT_TRUE(neighbor && neighbor->status == 200);
+    EXPECT_EQ(grantKeys(json::parse(neighbor->body)), json::array()) << neighbor->body;
+    EXPECT_TRUE(wrong && wrong->status == 409);
+    EXPECT_TRUE(revoke && revoke->status == 200);
+    auto duplicate = decideFor("desktop-first", "always", id);
+    EXPECT_TRUE(duplicate && (duplicate->status == 409 || duplicate->status == 404));
+    ASSERT_TRUE(other.waitDone()) << other.describe();
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    auto after = send("GET", grants, bearer());
+    ASSERT_TRUE(after && after->status == 200);
+    EXPECT_EQ(grantKeys(json::parse(after->body)), json::array()) << "a revoked grant came back";
 }
 
 TEST_F(GaiacppSidecar, DesktopApprovalCannotAnswerAfterAConnectorDecline) {
