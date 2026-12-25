@@ -67,6 +67,35 @@ function documentMenu(args: Record<string, unknown>): boolean {
         && typeof args.query === 'string' && /^[a-z0-9-]+(?: +[a-z0-9-]+){0,2}$/i.test(args.query);
 }
 
+// These are literal titles on the English menu bar. Never surface a file
+// name, arbitrary query, control reference or text to type in the headline.
+const menuTitles = [
+    'File', 'Edit', 'View', 'Insert', 'Format', 'Styles', 'Sheet', 'Data', 'Tools',
+    'Window', 'Help', 'Table', 'Layout', 'Slide', 'Slide Show', 'Review',
+];
+
+function menuContext(args: Record<string, unknown>, t: Translate) {
+    if (!documentMenu(args)) return;
+    const query = String(args.query).toLowerCase();
+    const menu = menuTitles.find(title => title.toLowerCase() === query);
+    if (!menu) return;
+    const name = String(args.app);
+    const kind = /\.(?:xlsx?|xlsm|ods|csv)$/i.test(name) ? t('chatIcon.name.spreadsheet')
+        : /\.(?:pptx?|pptm|odp)$/i.test(name) ? t('chatIcon.name.presentation')
+        : /\.(?:docx?|docm|odt|rtf|txt|pdf)$/i.test(name) ? t('chatIcon.name.document')
+        : undefined;
+    if (kind) return { kind, menu, name };
+}
+
+/** The document name belongs only in the details opened by the user. */
+export function desktopMenuReceipt(step: ActivityRow, t: Translate = tEn) {
+    if (step.tool !== 'pc_app' || step.active || step.success !== true || step.needsModel
+        || step.skipped || step.declined || step.refused || step.timedOut || step.autoDeclined
+        || (step.count ?? 1) !== 1) return;
+    if (step.desktopObservation && step.desktopObservation !== 'expanded' && step.desktopObservation !== 'collapsed') return;
+    return menuContext(desktopArgs(step.detail), t);
+}
+
 function visualLookup(args: Record<string, unknown>): boolean {
     return args.operation === 'controls' && (primaryScreen(args)
         || /^visual (?:label|icon|menu|overview|question)(?:\s|$)/i.test(windowQuery(args.query)));
@@ -993,6 +1022,10 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         ? t('activity.desktopClickUnconfirmed') : t('activity.desktopUnconfirmed');
     if (desktopPaused(step)) return t('activity.desktopPaused');
     if (step.tool === 'pc_app') {
+        if (step.active) {
+            const target = menuContext(desktopArgs(step.detail), t);
+            if (target) return t('activity.desktopMenuChecking') + ' · ' + target.menu;
+        }
         if (desktopArgs(step.detail).operation === 'month_fares' && !step.active && !step.skipped
             && !step.declined && !step.refused && !step.autoDeclined && !step.timedOut)
             return t(step.success ? 'activity.flightCompared' : 'activity.flightComparisonIssue');
