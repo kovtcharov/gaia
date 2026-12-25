@@ -13624,6 +13624,13 @@ TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuUsesTheLiteralFilenameInConversa
         {"Would you please open Format menu on The Orders.xlsx?", "The Orders.xlsx"},
         {"Can you expand the Format menu in \"Weekly Notes.odt\", please?", "Weekly Notes.odt"},
         {"Open the Format menu in the The Orders.xlsx window.", "The Orders.xlsx"},
+        {"Open the Format menu in Dispatch Audit East.xlsx this time.", "Dispatch Audit East.xlsx"},
+        {"This time, expand Format menu on \"Orders v2.ods\", please.", "Orders v2.ods"},
+        {"Now, could you open the Format menu in the Orders.xlsx window instead?", "Orders.xlsx"},
+        {"In the Clean Copy.odt window, please show me the Format menu.", "Clean Copy.odt"},
+        {"On \"The Budget.xlsx\", open the Format menu now.", "The Budget.xlsx"},
+        {"In This Time.docx, could you open the Format menu for me?", "This Time.docx"},
+        {"Show the Format menu in Notes.txt, please.", "Notes.txt"},
     };
     int n = 0;
     for (auto [text, title] : requests) {
@@ -13657,6 +13664,15 @@ TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuLeavesOtherRequestsToThePlanner)
     int n = 0;
     for (auto text : {"Could you open the Format menu in Orders.xlsx and Team.xlsx?",
                       "Open the Format menu in Notes.txt then save it.",
+                      "Open the Format menu in Orders.xlsx instead of Team.xlsx.",
+                      "This time, open the Format menu in A.ods and check B.ods.",
+                      "In Costs.xlsx and Prices.xlsx, show me the Format menu.",
+                      "In \"Costs.xlsx\", close the Format menu and open Help.",
+                      "Now open Format menu in A.ods unless it is locked.",
+                      "In the other window, open the Format menu.",
+                      "In A.xlsx, open the Format menu in B.xlsx.",
+                      "In Notes.txt, don't open the Format menu.",
+                      "Open the Format menu in D:/Work/Orders.xlsx this time.",
                       "Open the Format menu in Orders.xlsx then open Team.xlsx",
                       "Open the Format menu in Orders.xlsx then save as Copy.xlsx.",
                       "Open the Format menu in the Orders.xlsx then open Copy.xlsx window.",
