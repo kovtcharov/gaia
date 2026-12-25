@@ -54,3 +54,14 @@ test("the shipped pane pointer persists, stays out of captures and yields on han
     pane: true, clean: true, visible: true, stopped: true, reduced: true, retired: true, cancelled: true, trusted: 3,
   });
 });
+
+test("the pointer stays above dialogs and popovers without taking focus or appearing in captures", async () => {
+  const actual = await run("drawn", "cursor-dialog-main.cjs");
+  assert.equal(actual.clicks, 2);
+  assert.deepEqual(actual.results, ["pane", "legacy"].map(kind => ({
+    kind, opened: true, dialog: true, clean: true, resumed: true, focus: true,
+    popover: true, intact: true, hidden: true,
+    returned: true, initial: true, nested: true, released: true,
+    component: true, componentAgain: true,
+  })));
+});

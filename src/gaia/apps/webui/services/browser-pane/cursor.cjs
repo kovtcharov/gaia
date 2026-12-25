@@ -11,7 +11,7 @@
 
 "use strict";
 
-const { CursorSession } = require("./cursor-session.cjs");
+const { CursorSession, cursorLayer } = require("./cursor-session.cjs");
 const fs = require("fs");
 const path = require("path");
 
@@ -39,7 +39,7 @@ class AgentCursor extends CursorSession {
    * @param {{ glideMs?: number, pulseMs?: number }} [opts]
    */
   constructor(cdp, opts = {}) {
-    super(cdp, capturing => '(' + WORLD_SOURCE + ')(' + JSON.stringify({ eyesSheetUrl: EYES_SHEET_DATA_URL, capturing }) + ')');
+    super(cdp, capturing => '(' + WORLD_SOURCE + ')(' + JSON.stringify({ eyesSheetUrl: EYES_SHEET_DATA_URL, capturing }) + ',' + cursorLayer.toString() + ')');
     this.glideMs = typeof opts.glideMs === "number" ? opts.glideMs : DEFAULT_GLIDE_MS;
     this.pulseMs = typeof opts.pulseMs === "number" ? opts.pulseMs : DEFAULT_PULSE_MS;
     this.lastPos = null;
