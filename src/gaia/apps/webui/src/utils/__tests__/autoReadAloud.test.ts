@@ -24,6 +24,42 @@ describe('automaticSpeech', () => {
         id: 1, type: 'tool', label: 'Tool', active: false, timestamp: 0, tool: 'pc_app',
         success: true, detail: JSON.stringify({ operation: 'controls', app: 'Paint' }),
     };
+    const pair = { ...controls, detail: JSON.stringify({
+        operation: 'controls', app: 'LibreOffice Calc', query: 'visual question', display_read: 'workbook_values',
+    }) };
+    const compare = 'Compare the selected cells in East.xlsx and West.xlsx.';
+    const result = 'East.xlsx is higher by 13635. East.xlsx C4 = 13750 · West.xlsx D6 = 115';
+
+    it('speaks the verified comparison once, including the right winner and decimal precision', () => {
+        expect(automaticSpeech(result, [pair], compare)).toBe('East is higher by 13,635.');
+        const reversed = 'West.xlsx is higher by 0.03. East.xlsx C4 = -1.12 · West.xlsx D6 = -1.09';
+        expect(automaticSpeech(reversed, [pair], compare)).toBe('West is higher by 0.03.');
+        const same = 'Both values are equal. East.xlsx C4 = 1234.00 · West.xlsx D6 = 1234';
+        expect(automaticSpeech(same, [pair], compare)).toBe('Both values are equal at 1,234.00.');
+        const precise = 'East.xlsx is higher by 0.00000001. East.xlsx C4 = 999999999999999.00000001 · West.xlsx A1 = 999999999999999';
+        expect(automaticSpeech(precise, [pair], compare)).toBe('East is higher by 0.00000001.');
+        const similar = 'Cost.ods is higher by 2. Cost.ods C4 = 5 · Cost.xlsx D6 = 3';
+        expect(automaticSpeech(similar, [pair], compare)).toBe('Cost.ods is higher by 2.');
+    });
+
+    it('keeps estimates, warnings, mismatches and requests for full detail intact', () => {
+        for (const text of [
+            result + ' Check these numbers.', result + '\nWarning', result + ' · Other.xlsx D1 = 7',
+            result.replace('13635', '13636'), result.replace('higher by 13635', 'higher by about 13635'),
+            result.replace('East.xlsx is', 'West.xlsx is'), result.replace('West.xlsx', 'east.xlsx'),
+            result.replace('C4', 'C0'), result.replace('115', '1e5'), result.replace('D6', 'D6:D10'),
+            'Both values are equal. East.xlsx C4 = 0 · West.xlsx D6 = 1',
+        ]) expect(automaticSpeech(text, [pair], compare)).toBe(text);
+        for (const extra of [' Give both values.', ' Include the address.', ' Include each address.', ' Read aloud.', ' Which is lower?']) {
+            expect(automaticSpeech(result, [pair], compare + extra)).toBe(result);
+        }
+        for (const steps of [
+            [controls], [pair, controls], [{ ...pair, skipped: true }], [{ ...pair, success: false }],
+            [{ ...pair, active: true }], [{ ...pair, declined: true }], [{ ...pair, refused: true }],
+            [{ ...pair, detail: pair.detail.replace('workbook_values', 'workbook_formulas') }],
+        ]) expect(automaticSpeech(result, steps, compare)).toBe(result);
+    });
+
     it('speaks the selected filter and count while preserving warnings and requests for detail', () => {
         const step = { ...controls, detail: 'operation: filter_rows' };
         const request = 'Now switch to Saudi Arabia.';
