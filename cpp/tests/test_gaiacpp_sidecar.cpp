@@ -13003,6 +13003,263 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsOnVerifiedPhysicalMenuClick) {
     EXPECT_EQ(modelRequests().size(), 4u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuBindsOneDecisionToOneFreshClick) {
+    const auto log = root_ / "menu-dispatch.log";
+    const json listing = {
+        {"app","app:editor"}, {"total",1},
+        {"results",json::array({json{{"name","Insert"}, {"address","Insert [abcdef123456]"},
+                                     {"actions",{"click"}}, {"properties",{{"source","window image"},{"expanded",false}}}}})}};
+    const json receipt = {{"confirmed",true}, {"action","click"}, {"menu_click",true},
+                          {"address","Insert [abcdef123456]"}, {"now","expanded"}};
+    const json pages = {{"by_operation",{{"controls",listing},{"click",receipt}}}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG", log.string()}, {"GAIA_COMPUTER_BACKEND","sim"},
+        {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN}, {"FAKE_GAIA_DESKTOP_REPLY", pages.dump()}
+    }));
+    const json opts = {{"surface","agent_ui"}, {"session_id","menu-direct"}, {"model","Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","click"},{"app","Audit West.xlsx"},{"query","Insert"}}));
+    mock().pushResponse(answerReply("Unexpected second decision."));
+    Turn run(port_, queryBody("menu-direct","Open the Insert menu in the Audit West.xlsx window.",opts));
+    const auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    EXPECT_FALSE(fs::exists(log));
+    const auto decision = decideFor("menu-direct","allow",card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->value("answer",""), "The menu is open.") << run.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    const auto& params = requests.at(0).at("tools").at(0).at("function").at("parameters");
+    EXPECT_EQ(params.at("required"),json::array({"operation","app","query"}));
+    const auto& props = params.at("properties");
+    EXPECT_EQ(props.at("operation").at("enum"),json::array({"click"}));
+    EXPECT_EQ(props.at("app").at("enum"),json::array({"Audit West.xlsx"}));
+    EXPECT_EQ(props.at("query").at("enum"),json::array({"Insert"}));
+    EXPECT_FALSE(props.contains("control"));
+    std::istringstream input(readFile(log));
+    std::vector<json> sent;
+    for (std::string line; std::getline(input,line);)
+        if (line.rfind("app.dispatch ",0) == 0) sent.push_back(json::parse(line.substr(13)));
+    ASSERT_EQ(sent.size(),2u);
+    EXPECT_EQ(sent[0].at("operation"),"controls");
+    EXPECT_EQ(sent[0].at("app"),"Document window");
+    EXPECT_EQ(sent[0].at("query"),"window Audit West.xlsx | visual menu Insert");
+    EXPECT_EQ(sent[1].at("operation"),"click");
+    EXPECT_EQ(sent[1].at("app"),"app:editor");
+    EXPECT_EQ(sent[1].at("control"),"Insert [abcdef123456]");
+    EXPECT_EQ(sent[1].at("_image_request"),true);
+    EXPECT_EQ(sent[0].at("_turn"),sent[1].at("_turn"));
+    EXPECT_FALSE(sent[1].contains("query"));
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuKeepsTheFirstVerifiedResultInABatch) {
+    const auto log = root_ / "menu-batch.log";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG",log.string()}, {"GAIA_COMPUTER_BACKEND","sim"}, {"GAIA_COMPUTER_USE_CLI",FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY",R"({"by_operation":{
+            "controls":{"app":"app:editor","results":[{"name":"Tools","address":"Tools [abcdef123456]",
+                "properties":{"source":"window image","expanded":false},"actions":["click"]}]},
+            "click":{"address":"Tools [abcdef123456]","action":"click","menu_click":true,"confirmed":true,"now":"expanded"}
+        }})"}
+    }));
+    const json args = {{"operation","click"},{"app","Report.txt"},{"query","Tools"}};
+    for (const std::string verb : {"Open","Close"}) {
+        const auto id = "menu-batch-" + verb;
+        const json opts = {{"surface","agent_ui"}, {"session_id",id}, {"model","Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeBatchReply({{"pc_app",args},{"pc_app",args}}));
+        Turn run(port_,queryBody(id,verb + " the Tools menu in the Report.txt window.",opts));
+        const auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        const auto decision = decideFor(id,"allow",card->at("confirm_id").get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_EQ(final->value("answer",""),verb == "Open" ?
+            "The menu is open." : "The menu is already closed.") << run.describe();
+    }
+    EXPECT_EQ(modelRequests().size(),2u);
+    const auto trace = readFile(log);
+    const auto first = trace.find("\"operation\":\"click\"");
+    ASSERT_NE(first,std::string::npos);
+    EXPECT_EQ(trace.find("\"operation\":\"click\"",first+1),std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuDoesNotToggleIfClosedOrUnreadable) {
+    const auto log = root_ / "menu-state.log";
+    const json item = {{"name","View"}, {"address","View [abcdef123456]"}, {"actions",{"click"}},
+                       {"properties",{{"source","window image"},{"expanded",false}}}};
+    json pages = json::object();
+    const std::vector<std::string> docs = {"Closed","Unknown","Duplicate","Missing","Wrong","Disabled","Stale","Paged"};
+    for (const auto& doc : docs) {
+        json row = item;
+        if (doc == "Unknown") row["properties"].erase("expanded");
+        if (doc == "Wrong") row["name"] = "Tools";
+        if (doc == "Disabled") row["actions"] = json::array();
+        if (doc == "Stale") row["address"] = "Other [0123456789ab]";
+        pages["window " + doc + ".txt | visual menu View"] = {
+            {"app","app:editor"}, {"total",doc == "Duplicate" ? 2 : 1}, {"results",json::array({row})}};
+        if (doc == "Missing") pages["window Missing.txt | visual menu View"].erase("app");
+        if (doc == "Paged") pages["window Paged.txt | visual menu View"]["more"] = "one more";
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG", log.string()}, {"GAIA_COMPUTER_BACKEND","sim"},
+        {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN}, {"FAKE_GAIA_DESKTOP_REPLY", json{{"by_target",pages}}.dump()}
+    }));
+    for (const auto& doc : docs) {
+        const auto id = "menu-" + doc;
+        const json opts = {{"surface","agent_ui"}, {"session_id",id}, {"model","Qwen4-35B-A3B-GGUF"}};
+        const std::string verb = doc == "Closed" ? "Close" : "Open";
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","click"},{"app",doc+".txt"},{"query","View"}}));
+        Turn run(port_, queryBody(id,verb + " the View menu in the " + doc + ".txt window.",opts));
+        const auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        const auto decision = decideFor(id,"allow",card->at("confirm_id").get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_EQ(final->value("answer",""),doc == "Closed" ? "The menu is already closed." :
+            "I couldn't verify that menu in the named window. I didn't click.") << run.describe();
+    }
+    EXPECT_EQ(modelRequests().size(),docs.size());
+    EXPECT_EQ(readFile(log).find("\"operation\":\"click\""),std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuDoesNotRepeatAnUnverifiedClick) {
+    const auto log = root_ / "menu-uncertain.log";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG",log.string()}, {"GAIA_COMPUTER_BACKEND","sim"}, {"GAIA_COMPUTER_USE_CLI",FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY",R"({"by_operation":{
+            "controls":{"app":"app:editor","results":[{"name":"Tools","address":"Tools [abcdef123456]",
+                "properties":{"source":"window image","expanded":true},"actions":["click"]}]},
+            "click":{"address":"Tools [abcdef123456]","action":"click","menu_click":true,"confirmed":true,"now":"expanded"}
+        }})"}
+    }));
+    const json opts = {{"surface","agent_ui"}, {"session_id","menu-disagree"}, {"model","Qwen4-35B-A3B-GGUF"}};
+    const json args = {{"operation","click"},{"app","Report.txt"},{"query","Tools"}};
+    mock().pushResponse(nativeToolReply("pc_app",args));
+    mock().pushResponse(nativeToolReply("pc_app",args));
+    Turn run(port_,queryBody("menu-disagree","Close the Tools menu in the Report.txt window.",opts));
+    const auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    const auto decision = decideFor("menu-disagree","allow",card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    const auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer",""),"The menu is closed.");
+    EXPECT_EQ(modelRequests().size(),1u) << run.describe();
+    const auto trace = readFile(log);
+    const auto first = trace.find("\"operation\":\"click\"");
+    ASSERT_NE(first,std::string::npos);
+    EXPECT_EQ(trace.find("\"operation\":\"click\"",first+1),std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuEndsOnWorkerErrorsWithoutSearchingAgain) {
+    const auto log = root_ / "menu-worker-errors.log";
+    const json view = {{"name","File"},{"address","File [abcdef123456]"},{"actions",json::array({"click"})},
+                       {"properties",{{"source","window image"},{"expanded",false}}}};
+    const json refused = {{"status","error"},{"error","Cannot verify this menu's state."}};
+    const json pages = {
+        {"window Read.txt | visual menu File",refused},
+        {"window Aim.txt | visual menu File",{{"app","app:editor"},{"results",json::array({view})}}},
+        {"File [abcdef123456]",refused}
+    };
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG",log.string()}, {"GAIA_COMPUTER_BACKEND","sim"}, {"GAIA_COMPUTER_USE_CLI",FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY",json{{"by_target",pages}}.dump()}
+    }));
+    for (const std::string doc : {"Read.txt","Aim.txt"}) {
+        const auto id = "menu-error-" + doc;
+        const json opts = {{"surface","agent_ui"}, {"session_id",id}, {"model","Qwen4-35B-A3B-GGUF"}};
+        const json args = {{"operation","click"},{"app",doc},{"query","File"}};
+        mock().pushResponse(nativeToolReply("pc_app",args));
+        Turn run(port_,queryBody(id,"Open the File menu in the " + doc + " window.",opts));
+        const auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        const auto decision = decideFor(id,"allow",card->at("confirm_id").get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_EQ(final->value("answer",""),doc == "Read.txt" ?
+            "I couldn't verify that menu in the named window. I didn't click." :
+            "I couldn't confirm the menu state. I stopped without trying again.") << run.describe();
+    }
+    EXPECT_EQ(modelRequests().size(),2u);
+    const auto trace = readFile(log);
+    const auto first = trace.find("\"operation\":\"click\"");
+    ASSERT_NE(first,std::string::npos);
+    EXPECT_EQ(trace.find("\"operation\":\"click\"",first+1),std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuUsesTheLiteralFilenameInConversationalRequests) {
+    const auto log = root_ / "natural-menu.log";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND","sim"}, {"GAIA_COMPUTER_USE_CLI",FAKE_GAIA_CLI_BIN}, {"FAKE_GAIA_LOG",log.string()},
+        {"FAKE_GAIA_DESKTOP_REPLY",R"({"app":"app:editor","results":[{"name":"Format","address":"Format [abcdef123456]",
+            "properties":{"source":"window image","expanded":true},"actions":["click"]}]})"}
+    }));
+    const std::pair<const char*, const char*> requests[] = {
+        {"Could you open the Format menu in Dispatch Audit East.xlsx for me?", "Dispatch Audit East.xlsx"},
+        {"Would you please open Format menu on The Orders.xlsx?", "The Orders.xlsx"},
+        {"Can you expand the Format menu in \"Weekly Notes.odt\", please?", "Weekly Notes.odt"},
+        {"Open the Format menu in the The Orders.xlsx window.", "The Orders.xlsx"},
+    };
+    int n = 0;
+    for (auto [text, title] : requests) {
+        const auto id = "natural-menu-" + std::to_string(++n);
+        const json opts = {{"surface","agent_ui"}, {"session_id",id}, {"model","Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app",{{"operation","click"},{"app",title},{"query","Format"}}));
+        Turn run(port_,queryBody(id,text,opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id,"allow",card->at("confirm_id").get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_EQ(final->value("answer",""), "The menu is already open.") << run.describe();
+        const auto trace = modelRequests();
+        ASSERT_EQ(trace.size(),static_cast<size_t>(n));
+        const auto& tools = trace.back().at("tools");
+        ASSERT_EQ(tools.size(),1u) << text;
+        const auto& fn = tools.at(0).at("function");
+        EXPECT_EQ(fn.at("name"), "pc_app");
+        EXPECT_EQ(fn.at("parameters").at("properties").at("app").at("enum"),json::array({title}));
+        const auto scope = std::string("window ") + title + " | visual menu Format";
+        EXPECT_NE(readFile(log).find(json(scope).dump()), std::string::npos);
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuLeavesOtherRequestsToThePlanner) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND","sim"}}));
+    const json opts = {{"surface","agent_ui"},{"model","Qwen4-35B-A3B-GGUF"}};
+    int n = 0;
+    for (auto text : {"Could you open the Format menu in Orders.xlsx and Team.xlsx?",
+                      "Open the Format menu in Notes.txt then save it.",
+                      "Open the Format menu in Orders.xlsx then open Team.xlsx",
+                      "Open the Format menu in Orders.xlsx then save as Copy.xlsx.",
+                      "Open the Format menu in the Orders.xlsx then open Copy.xlsx window.",
+                      "Open the Format menu in the Orders.xlsx window and tell me what it contains.",
+                      "Could you open the File menu in Calc for me?",
+                      "Please open the Edit or View menu in Orders.xlsx.",
+                      "Can you open the Format menu in https://example.org/Costs.xlsx?"}) {
+        mock().pushResponse(answerReply("More context required."));
+        Turn run(port_,queryBody("menu-mixed-" + std::to_string(++n),text,opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto trace = modelRequests();
+        for (const auto& tool : trace.back().value("tools",json::array())) {
+            const auto& fn = tool.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            EXPECT_EQ(fn.value("description","").find("Check the named window"),std::string::npos) << text;
+        }
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuStopsWhenTheRequestedStateIsAlreadyVisible) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

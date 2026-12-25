@@ -1223,6 +1223,8 @@ const messages: Messages = {
     'activity.notepadMenuFailed': 'Klick auf das Menü {menu} in Notepad fehlgeschlagen',
     'activity.notepadMenuOpened': 'Menü {menu} in Notepad geöffnet',
     'activity.notepadMenuClosed': 'Menü {menu} in Notepad geschlossen',
+    'activity.desktopMenuChecking': 'Menü wird geprüft',
+    'activity.desktopMenuChecked': 'Menü geprüft',
     'activity.desktopMenuOpened': 'Menü geöffnet',
     'activity.desktopMenuClosed': 'Menü geschlossen',
     'activity.desktopMenuOpenedIn': 'Menü in {app} geöffnet',

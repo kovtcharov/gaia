@@ -16,6 +16,38 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('keeps a completed menu check free of the original running narration', () => {
+    const row = {
+        ...reads[0], narration: 'Running pc app: Private Insert',
+        detail: 'app: Private Sales.xlsx\noperation: click\nquery: Insert',
+    };
+    render(<AgentActivity steps={[row]} isActive={false} />);
+    const button = screen.getByText('Checked the menu').closest('button');
+    expect(button).toBeTruthy();
+    expect(button?.getAttribute('title')).toBeNull();
+    expect(screen.queryByText(/Private Insert/)).toBeNull();
+});
+
+it('only claims a document menu changed when the worker verified its state', () => {
+    for (const detail of [
+        'app: Private Sales.xlsx\noperation: click\nquery: Insert',
+        JSON.stringify({ operation: 'click', app: 'Notes.txt', query: 'View' }),
+    ]) {
+        const row = { ...reads[0], detail };
+        expect(desktopProgress([{ ...row, active: true, success: undefined }], false)?.label)
+            .toBe('Checking the menu');
+        expect(transcriptSummary([row])).toBe('Checked the menu');
+        expect(desktopProgress([row], false)?.label).toBe('Checked the menu');
+        expect(transcriptSummary([{ ...row, desktopObservation: 'expanded' }])).toBe('Opened the menu');
+        expect(transcriptSummary([{ ...row, desktopObservation: 'collapsed' }])).toBe('Closed the menu');
+        expect(transcriptSummary([{ ...row, success: false, result: 'Cannot verify the named menu.' }]))
+            .toBe('Couldn’t identify the menu');
+        expect(transcriptSummary([{ ...row, desktopObservation: 'unconfirmed' }])).not.toBe('Checked the menu');
+    }
+    const regular = { ...reads[0], detail: 'app: app:editor\noperation: click\ncontrol: Insert [abcdef123456]' };
+    expect(transcriptSummary([regular])).not.toBe('Checked the menu');
+});
+
 it('keeps setup text expandable while permission, running and completed rows describe the real action', () => {
     const text = "I'll open the file first, then apply the filter.";
     const note: ActivityRow = { type: 'commentary', timestamp: 0, id: 20, label: 'Commentary', detail: text, active: false };
