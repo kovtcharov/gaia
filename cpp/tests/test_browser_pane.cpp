@@ -723,6 +723,15 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_NE(two.find("Filter map"), std::string::npos);
     EXPECT_EQ(two.find("match North"), std::string::npos);
     EXPECT_EQ(two.find("match East"), std::string::npos);
+    const std::string url = "https://example.com/feed";
+    const auto pair = session->filterHint("Count North orders. Also count all orders including East. Leave all visible.", url);
+    EXPECT_NE(pair.find("requested final view last"), std::string::npos);
+    EXPECT_NE(pair.find("one combined count"), std::string::npos);
+    EXPECT_EQ(draftFields(pair).at("g1e10"), "");
+    for (const auto* single : {"Count North orders.", "North. Keep North visible.", "Show North but exclude East.",
+                               "Find the exact phrase \"East\" in North records."}) {
+        EXPECT_EQ(session->filterHint(single, url).find("requested final view last"), std::string::npos) << single;
+    }
     for (const auto* preface : {"I'm following up.", "I'm covering for my manager.", "I'm writing a report.",
                                 "I'm checking our numbers.", "I'm checking a hunch.", "I'm getting ready."}) {
         EXPECT_EQ(session->filterHint(std::string(preface) + " Show all.", "https://example.com/feed")
@@ -3518,6 +3527,7 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
         EXPECT_NE(guidance.find("Filter map"), std::string::npos);
         EXPECT_EQ(guidance.find("match North"), std::string::npos);
         EXPECT_EQ(guidance.find("match West"), std::string::npos);
+        EXPECT_EQ(guidance.find("requested final view last"), std::string::npos);
         EXPECT_EQ(guidance.find("After direct option matches"), std::string::npos);
     }
     session->snapshot();  // No empty value confirmation on the next snapshot.
