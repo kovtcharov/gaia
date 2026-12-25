@@ -8167,8 +8167,10 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
         EXPECT_NE(system.find("## Safety and honesty"), std::string::npos);
         EXPECT_EQ(system.find("## Current browser page") != std::string::npos, focused);
         EXPECT_EQ(system.find("Enter the search text first") != std::string::npos, focused);
+        EXPECT_EQ(system.find("a follow-up count together") != std::string::npos, focused);
         EXPECT_EQ(system.find("Check each field before applying once") != std::string::npos, focused);
         EXPECT_EQ(system.find("single or dependent edits") != std::string::npos, focused);
+        EXPECT_EQ(system.find("change a field with browser_type unless given a fresh filter map") != std::string::npos, focused);
         EXPECT_EQ(system.find("explain what the filter matched") != std::string::npos, focused);
         if (focused) {
             EXPECT_EQ(system.find("STAGES (required)"), std::string::npos);
