@@ -8841,6 +8841,50 @@ TEST_F(GaiacppBrowserCards, CurrentPageSnapshotKeepsTheOriginApprovalAndRefusal)
     EXPECT_EQ(card->value("always_scope", ""), std::string("browser_site:site:") + FakePane::kSite);
     ASSERT_TRUE(decideFor("page-denial", "deny", (*card)["confirm_id"].get<std::string>()));
     ASSERT_TRUE(run.waitDone()) << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
+    EXPECT_EQ(run.events().back().value("answer", ""), "I skipped the page read as requested.");
+    EXPECT_EQ(pane.evaluations, 0);
+    EXPECT_EQ(pane.acts, 0);
+}
+
+TEST_F(GaiacppBrowserCards, DecliningAliasedPageReaderStopsTheResolvedTool) {
+    FakePane pane(root_ / "home", {json::array()});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    mock().pushResponse(nativeToolReply("BROWSER_SNAPSHOT", json::object()));
+    mock().pushResponse(nativeToolReply("browser_scroll", {{"direction", "down"}}));
+    mock().pushResponse(answerReply("No results."));
+    Turn run(port_, queryBody("alias-stop", "Read the headline on the current browser tab.",
+             {{"surface", "agent_ui"}, {"session_id", "alias-stop"}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+    auto card = nextCard(run);
+    ASSERT_TRUE(card) << run.describe();
+    EXPECT_EQ(card->value("action", ""), "browser_snapshot");
+    ASSERT_TRUE(decideFor("alias-stop", "deny", card->at("confirm_id").get<std::string>()));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
+    EXPECT_EQ(run.events().back().value("answer", ""), "I skipped the page read as requested.");
+    EXPECT_EQ(pane.evaluations, 0);
+    EXPECT_EQ(pane.acts, 0);
+}
+
+TEST_F(GaiacppBrowserCards, DeclinedBatchReadInNamedAppEndsBeforeAnyAlternateLookup) {
+    FakePane pane(root_ / "home", {json::array()}, json::array(), "Projects | Dispatch Center");
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    mock().pushResponse(nativeToolReply("browser_batch",
+        {{"steps", json::array({{{"tool", "snapshot"}}})}}));
+    mock().pushResponse(nativeToolReply("search_tools", {{"query", "search for the records"}}));
+    mock().pushResponse(answerReply("No data."));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "named-batch"},
+                       {"model", "fireworks.deepseek-v4p1-flash-1214"}};
+    Turn run(port_, queryBody("named-batch", "Check how many orders are open in Dispatch Center.", opts));
+    auto card = nextCard(run);
+    ASSERT_TRUE(card) << run.describe();
+    EXPECT_EQ(card->value("action", ""), "browser_snapshot");
+    ASSERT_TRUE(decideFor("named-batch", "deny", card->at("confirm_id").get<std::string>()));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    EXPECT_NE(requests.front().at("tools").dump().find("search_tools"), std::string::npos);
+    EXPECT_EQ(run.events().back().value("answer", ""), "I skipped the page read as requested.");
     EXPECT_EQ(pane.evaluations, 0);
     EXPECT_EQ(pane.acts, 0);
 }

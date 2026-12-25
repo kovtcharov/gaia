@@ -8555,6 +8555,17 @@ json GaiaAgent::currentListingTrips() const {
 }
 
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
+    // The page read was the task. A declined site card is not an
+    // invitation to rediscover the same data in tabs, files or a shell.
+    // A policy failure or an unavailable page is a different outcome.
+    if (pageLookup_ && !turnToolCalls().empty() &&
+        result.contains("status") && result.at("status") == "denied" &&
+        result.contains("hint") && result.at("hint") == ToolRegistry::declinedHint()) {
+        // Dispatch records the resolved name, including aliases and wrappers.
+        const auto& reader = turnToolCalls().back().name;
+        if (reader == "browser_snapshot" || reader == "browser_batch")
+            return "I skipped the page read as requested.";
+    }
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
     // Some native replies repeat the same lookup in one batch. The validator
