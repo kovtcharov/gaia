@@ -5705,6 +5705,14 @@ def test_document_owner_needs_one_exact_filename_across_windows():
         p.document_window("Online Retail.xlsx")
 
 
+def test_document_owner_does_not_shorten_names_containing_prepositions():
+    provider, titles = _two_documents()
+    titles[10] = "Money.xlsx — Calc"
+    titles[20] = "Value for Money.xlsx — Calc"
+    assert provider.document_window("Value for Money.xlsx").hwnd == 20
+    assert provider.document_window("Money.xlsx").hwnd == 10
+
+
 def test_title_selection_stays_on_document_despite_focus_and_order_changes():
     p, titles = _two_documents()
     p.target_window("notepad", "  BUDGET.txt ")
