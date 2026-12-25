@@ -3974,19 +3974,43 @@ class ControlProvider(Provider):
         selection = self._selected_control(info, question)
         if selection:
             return selection
-        frame, (x, y), check_owner = self._capture_window(info)
         observation = None
         source = "local vision"
         from gaia.computer.providers.windows import spreadsheet
 
         fields = spreadsheet.selected_fields(question) if info.app == "scalc" else None
         cell = info.app == "scalc" and spreadsheet.asks_for_cell_facts(question)
-        if (
+        sheet_read = (
             cell
-            or fields
+            or bool(fields)
             or (info.app == "scalc" and spreadsheet.asks_for_selected_formula(question))
-        ):
-            check_input = self.input_guard.watch() if self.input_guard else None
+        )
+        check_input = (
+            self.input_guard.watch() if sheet_read and self.input_guard else None
+        )
+        # A background document will have to be activated before the first
+        # reliable read. Bind its geometry now without printing a full frame
+        # that would be discarded as soon as the shared toolbar repaints.
+        activate = sheet_read and self.win.foreground() != info.hwnd
+        expected_size = None
+        if activate:
+            check_owner = self._window_guard(info)
+            self._check_window(info.hwnd)
+            if info.hwnd not in self.win.top_windows():
+                raise Refused("Bring the requested workbook to the front.")
+            # Match the capture thread even when the embedding process
+            # already set a different DPI mode.
+            from .windows import _DpiAware
+
+            with _DpiAware():
+                x, y, width, height = self.win.window_frame(info.hwnd)
+            if width <= 0 or height <= 0:
+                raise Refused("The selected window changed.")
+            expected_size = (width, height)
+        else:
+            frame, (x, y), check_owner = self._capture_window(info)
+
+        if sheet_read:
             focus_marker = None
 
             def on_focus_input(marker):
@@ -4010,14 +4034,18 @@ class ControlProvider(Provider):
                 fresh, origin, check = self._capture_window(info)
                 check()
                 check_document()
-                if origin != (x, y) or self.win.foreground() != info.hwnd:
+                if (
+                    origin != (x, y)
+                    or (expected_size is not None and fresh.size != expected_size)
+                    or self.win.foreground() != info.hwnd
+                ):
                     raise ComputerError("The selected window changed.")
                 return fresh
 
             # Calc can paint the worksheet but leave its input line empty
             # when another document owns the shared toolbar. Activate this
             # document only. No key, cell selection or clipboard change.
-            if self.win.foreground() != info.hwnd:
+            if activate:
                 if not self.input_guard or self.window_targets.get(info.app) != info:
                     raise Refused("Bring the requested workbook to the front.")
                 check_document()
@@ -4038,6 +4066,10 @@ class ControlProvider(Provider):
                     frame = recapture()
                     if spreadsheet._formula_crop(frame):
                         break
+            else:
+                check_document()
+                if self.win.foreground() != info.hwnd:
+                    raise Refused("The selected window changed.")
             if cell or fields:
                 from . import sheet_summary
 
