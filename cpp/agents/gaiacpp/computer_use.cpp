@@ -67,15 +67,16 @@ std::string desktopWindowTitle(const std::string& request) {
 }
 
 WorkbookComparison workbookComparison(const std::string& request) {
-    if (request.size() < 22 || request.size() > 240 || request.find('.') == std::string::npos) return {};
+    if (request.size() < 22 || request.size() > 240) return {};
     const auto text = detail::trim(request);
     const auto words = detail::lowerAscii(text);
-    if (words.find(".xls") == std::string::npos && words.find(".ods") == std::string::npos) return {};
+    const bool filenames = words.find(".xls") != std::string::npos || words.find(".ods") != std::string::npos;
+    if (!filenames && (words.find("compare ") == std::string::npos || words.find(" and ") == std::string::npos))
+        return {};
     if (words.find("cell") == std::string::npos && words.find("formula") == std::string::npos &&
         words.find("value") == std::string::npos && words.find("number") == std::string::npos) return {};
-    // Bind both captions from one complete comparison. No paths, invented
-    // extensions, shortened names or follow-on actions. The SDK verifies
-    // both owners and windows before activating either workbook.
+    // Bind both captions from a single request. The SDK resolves spoken
+    // names against open Calc windows before activating either workbook.
     static const std::string title = R"(([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx?|ods)))";
     static const std::string join = title + " (?:and|or|versus|vs\\.?) " + title;
     static const std::regex noEdit(
@@ -126,10 +127,22 @@ WorkbookComparison workbookComparison(const std::string& request) {
         R"(^(?:(?:can|could|would|will) you (?:please )?|please )|,? please[.?!]?$)", std::regex::icase);
     const auto task = std::regex_replace(std::regex_replace(text, noEdit, ""), courtesy, "");
     std::smatch pair;
-    const bool formula = std::regex_match(task, pair, formulas);
-    if (!formula && !std::regex_match(task, pair, values) && !std::regex_match(task, pair, selected) &&
-        !std::regex_match(task, pair, leading) && !std::regex_match(task, pair, either) &&
-        !std::regex_match(task, pair, difference)) return {};
+    const bool formula = filenames && std::regex_match(task, pair, formulas);
+    if (!filenames) {
+        // Spoken names omit extensions. Require an explicit selection comparison
+        // and one unambiguous separator. Never shorten a literal filename.
+        static const std::string name = R"(([a-z0-9][a-z0-9 _-]{0,55}))";
+        static const std::regex spoken(
+            "^(?:in (?:libreoffice )?calc,? compare " + article + subject + "|compare " + article + marker +
+            " (?:cells?|cell values?)) in " + name + " and " + name + "(?:[.?!,] +" + compare + ")?[.?!]?$",
+            std::regex::icase);
+        static const std::regex more(R"(\b(?:and|or|vs|versus|then|also|instead|except|before|after)\b)", std::regex::icase);
+        if (!std::regex_match(task, pair, spoken)) return {};
+        for (int i : {1, 2})
+            if (pair.str(i).back() == ' ' || std::regex_search(pair.str(i), more)) return {};
+    } else if (!formula && !std::regex_match(task, pair, values) && !std::regex_match(task, pair, selected) &&
+               !std::regex_match(task, pair, leading) && !std::regex_match(task, pair, either) &&
+               !std::regex_match(task, pair, difference)) return {};
     // A second clause can fit the shape of a filename. Never turn
     // "and the value in B.xlsx" or "and open B.xlsx" into a title,
     // or silently drop words from a literal name such as "Cost in USD.xlsx".
