@@ -5687,6 +5687,19 @@ void GaiaAgent::registerTools() {
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         outsideFile_.reset();
         if (auto refusal = switchRefusal(tool, args)) return refusal;
+        // The current page can lead to another view through observed controls.
+        // A new URL needs a browsing task, including on named-app turns before
+        // discovery. A handoff on the current page is still available.
+        if (pageLookup_ && browserPane_) {
+            if (tool.name == "browser_open" || tool.name == "browser_browse")
+                return json{{"status", "error"}, {"executed", false},
+                            {"error", "Use the current page. Opening a new URL is unavailable for this request."}};
+            if (tool.checkSubtools) {
+                if (auto error = tool.checkSubtools(tool.name, args, [](const std::string& key) {
+                        return key != "browser_open";
+                    })) return error;
+            }
+        }
         if (browserPane_ &&
             (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
             // Checked before the card: a yes could not make it work.
@@ -8158,6 +8171,15 @@ json GaiaAgent::nativeToolSchemas() const {
     if (pageLookup_) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
+            if (fn.at("name") == "browser_batch") {
+                auto& props = fn.at("parameters").at("properties");
+                auto& steps = props.at("steps").at("items").at("properties").at("tool").at("enum");
+                steps.erase(std::remove(steps.begin(), steps.end(), "open"), steps.end());
+            }
+            if (fn.at("name") == "browser_wait_for_login") {
+                fn.at("parameters").at("properties").erase("url");
+                fn["description"] = "Hand the current sign-in page to the user.";
+            }
             if (fn.at("name") == "search_tools")
                 fn["description"] = "Discover tools for another app or task explicitly requested by the user. "
                                     "Never for data missing from this page. Report what the page cannot show.";

@@ -33,5 +33,28 @@ inline std::optional<Step> parseStep(const json& step) {
     return out;
 }
 
+// Check the same normalized steps that batch() will execute, including
+// edits expanded from a field map. A later unavailable action must leave
+// earlier fields untouched. Hidden but enabled tools remain callable.
+inline std::optional<json> unavailableAction(const std::string& name, const json& args,
+                                             const ToolInfo::Available& available) {
+    if (name == "browser_wait_for_login" && args.contains("url") && args.at("url").is_string() &&
+        !args.at("url").get_ref<const std::string&>().empty() && !available("browser_open")) {
+        return json{{"status", "error"}, {"executed", false},
+                    {"error", "Opening a URL is unavailable. Hand off the current page without a URL."}};
+    }
+    if (name != "browser_batch" || !args.contains("steps") || !args.at("steps").is_array()) return std::nullopt;
+    const auto& steps = args.at("steps");
+    for (std::size_t i = 0; i < steps.size() && i < kMaxSteps; ++i) {
+        const auto step = parseStep(steps.at(i));
+        if (!step || available("browser_" + step->tool)) continue;
+        return json{{"status", "error"}, {"executed", false}, {"completed_steps", 0}, {"total_steps", steps.size()},
+                    {"stopped_at_step", i + 1}, {"steps", json::array()},
+                    {"error", "A browser action in this batch is unavailable. No steps ran. "
+                              "Use the current page or explain what is missing."}};
+    }
+    return std::nullopt;
+}
+
 }  // namespace browser_batch
 }  // namespace gaia

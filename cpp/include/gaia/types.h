@@ -361,6 +361,13 @@ struct ToolInfo {
     /// Capturing a registry reference at registration would make a copy or move
     /// resolve permission checks against the wrong instance.
     std::function<json(const json&, const ToolDispatch&)> compositeCallback;
+
+    /// Optional preflight for operations combined in one tool. Given the
+    /// normalized arguments and a live availability check, return an error
+    /// before any action, or nullopt to continue through ordinary approval.
+    /// Never retain the checker or use its answer as approval.
+    using Available = std::function<bool(const std::string&)>;
+    std::function<std::optional<json>(const std::string&, const json&, const Available&)> checkSubtools;
 };
 
 // ---- LLM Usage Statistics ----
