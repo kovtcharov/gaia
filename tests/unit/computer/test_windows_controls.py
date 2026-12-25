@@ -2983,7 +2983,7 @@ def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case)
     observations = []
 
     def walk(hwnd, *, listing, control_type):
-        assert listing and control_type == c.MENUITEM
+        assert not listing and control_type == c.MENUITEM
         if click.called:
             observations.append(True)
         rid = (1, 3) if click.called and case == "replaced" else (1, 2)
