@@ -41,6 +41,7 @@ function fixture() {
     isMaximized: () => true, isFullScreen: () => false, isAlwaysOnTop: () => false,
     getMinimumSize: () => [800, 520], setMinimumSize: jest.fn(), setBounds: jest.fn(),
     setAlwaysOnTop: jest.fn(), maximize: jest.fn(), unmaximize: jest.fn(),
+    hookWindowMessage: jest.fn(),
   });
   const workArea = { x: -1440, y: 40, width: 1440, height: 860 };
   return { win, normal, dock: desktopDock(win, { getDisplayMatching: () => ({ workArea }) }) };
@@ -280,13 +281,13 @@ describe("Windows chat repaint after yielding to the target", () => {
   });
 });
 
-test("DPI rounding never accumulates over 50 turns or undoes a manual move or resize", () => {
+test.each([1, 2])("rounding by %i DIP never accumulates over 50 turns or undoes a manual change", drift => {
   const { win, normal, dock } = fixture();
   let actual = { ...normal };
   win.isMaximized = () => false;
   win.getNormalBounds = () => ({ ...actual });
   win.setBounds.mockImplementation(bounds => {
-    actual = { ...bounds, x: bounds.x - 1, width: bounds.width + 1, height: bounds.height + 1 };
+    actual = { ...bounds, x: bounds.x - 1, width: bounds.width + drift, height: bounds.height + drift };
   });
   for (let i = 0; i < 50; i++) {
     dock(true);
@@ -316,4 +317,93 @@ test("keeps a larger OS correction instead of reapplying out-of-bounds coordinat
   dock(true);
   dock(false);
   expect(win.setBounds).toHaveBeenLastCalledWith({ ...normal, x: 0 });
+});
+
+describe("the compact Windows controller moves out of the target's way", () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  function setup(area = { x: -1440, y: -900, width: 1440, height: 860 }) {
+    const { win, normal } = fixture();
+    const screen = {
+      getDisplayMatching: () => ({ workArea: area }),
+      screenToDipPoint: jest.fn(({ x, y }) => ({ x: x / 1.5, y: y / 1.5 })),
+    };
+    let bounds = { ...normal };
+    win.isMaximized = () => false;
+    win.getNativeWindowHandle = () => Buffer.alloc(8);
+    win.getBounds = () => bounds;
+    win.setBounds = jest.fn(next => { bounds = next; });
+    const dock = desktopDock(win, screen, jest.fn());
+    const send = (x, y, tag = 0x47414941) => {
+      const w = Buffer.alloc(8), l = Buffer.alloc(8);
+      w.writeUInt32LE(tag);
+      l.writeInt16LE(x * 1.5, 0);
+      l.writeInt16LE(y * 1.5, 2);
+      const hook = win.hookWindowMessage.mock.calls.find(([id]) => id === 0xa741);
+      if (hook) hook[1](w, l);
+    };
+    return { win, screen, normal, dock, send };
+  }
+
+  test("a topmost Stop window uncovers a button without focus or restoring the entire chat", () => {
+    const { win, normal, dock, send, screen } = setup();
+    expect(dock(true)).toBe(true);
+    expect(win.getBounds()).toEqual({ x: -376, y: -184, width: 360, height: 128 });
+    send(-120, -100);
+    expect(screen.screenToDipPoint).toHaveBeenCalledWith({ x: -180, y: -150 });
+    expect(win.getBounds()).toEqual({ x: -376, y: -884, width: 360, height: 128 });
+    expect(win.setAlwaysOnTop).toHaveBeenCalledTimes(1);
+    send(-120, -100);
+    expect(win.setBounds).toHaveBeenCalledTimes(2);
+    send(-120, -800);
+    expect(win.getBounds().y).toBe(-184);
+    dock(false);
+    expect(win.getBounds()).toEqual(normal);
+    expect(win.setAlwaysOnTop).toHaveBeenLastCalledWith(false);
+  });
+
+  test.each([1, 2])("rounding by %i DIP never grows the panel across repeated moves", drift => {
+    const { win, dock, send } = setup();
+    const resize = win.setBounds.getMockImplementation();
+    win.setBounds.mockImplementation(b => resize({ ...b, width: b.width + drift, height: b.height + drift }));
+    // Electron implements setPosition with a read of the rounded bounds.
+    win.setPosition = (x, y) => win.setBounds({ ...win.getBounds(), x, y });
+    dock(true);
+    for (let i = 0; i < 12; i++) {
+      send(-120, i % 2 ? -800 : -100);
+      expect(win.getBounds()).toEqual({
+        x: -376, y: i % 2 ? -184 : -884, width: 360 + drift, height: 128 + drift,
+      });
+    }
+  });
+
+  test("on a short display the panel can move sideways instead", () => {
+    const { win, dock, send } = setup({ x: 0, y: 0, width: 900, height: 200 });
+    dock(true);
+    send(820, 110);
+    expect(win.getBounds()).toEqual({ x: 16, y: 56, width: 360, height: 128 });
+  });
+
+  test("no safe corner means no move, even at the minimum work area", () => {
+    const { win, dock, send } = setup({ x: 0, y: 0, width: 392, height: 160 });
+    dock(true);
+    send(100, 100);
+    expect(win.setBounds).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["restored", "hidden", "minimized", "outside", "wrong tag", "closing", "resized"])(
+    "ignore a message when %s", state => {
+      const { win, dock, send } = setup();
+      dock(true);
+      if (state === "restored") dock(false);
+      if (state === "hidden") win.isVisible = () => false;
+      if (state === "minimized") win.isMinimized = () => true;
+      if (state === "closing") win.isDestroyed = () => true;
+      if (state === "resized") win.setBounds({ ...win.getBounds(), height: 185 });
+      win.setBounds.mockClear();
+      send(state === "outside" ? -800 : -120, -100, state === "wrong tag" ? 123 : undefined);
+      expect(win.setBounds).not.toHaveBeenCalled();
+    },
+  );
 });

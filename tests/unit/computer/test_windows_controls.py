@@ -279,12 +279,103 @@ def test_only_raise_active_app_under_gaia(cover, front, changed, raises):
     win.root.side_effect = lambda h: h
     win.foreground.return_value = front
     win.image.return_value = cover
+    win.user32.GetWindowLongW.return_value = 0
     win.user32.WindowFromPoint.side_effect = [20, 21 if changed else 20]
     c._Win32.reveal_behind_gaia(win, 10, (5, 7), Mock())
     if raises:
         win.user32.SetWindowPos.assert_called_once_with(10, 0, 0, 0, 0, 0, 0x0213)
     else:
         win.user32.SetWindowPos.assert_not_called()
+    win.user32.SendMessageTimeoutW.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "clear",
+        "timeout",
+        "still covered",
+        "focus changed",
+        "other GAIA",
+        "too far",
+        "interrupt",
+    ],
+)
+def test_topmost_dock_must_uncover_the_point_before_aiming(monkeypatch, reason):
+    from unittest.mock import Mock
+
+    import psutil
+
+    me = Mock()
+    launcher = me.parent.return_value
+    launcher.pid = 800
+    launcher.parent.return_value = None if reason == "other GAIA" else Mock(pid=123)
+    monkeypatch.setattr(psutil, "Process", lambda: me)
+    win = Mock()
+    win.root.side_effect = lambda handle: handle
+    win._dock_owner = None
+    win.pid.return_value = 123
+    win.foreground.side_effect = [10, 10, 11 if reason == "focus changed" else 10]
+    win.image.return_value = "gaia-ui.exe"
+    win.user32.GetWindowLongW.return_value = 8
+    win.user32.WindowFromPoint.side_effect = [
+        20,
+        20,
+        20 if reason == "still covered" else 10,
+    ]
+    win.user32.SendMessageTimeoutW.return_value = int(reason != "timeout")
+    point = (40000 if reason == "too far" else -180, -150)
+    check = Mock()
+    if reason == "interrupt":
+        check.side_effect = [None, c.UserInterrupted("User took over")]
+    if reason == "clear":
+        c._Win32.reveal_behind_gaia(win, 10, point, check)
+        assert check.call_count >= 2
+    else:
+        error = c.UserInterrupted if reason == "interrupt" else ComputerError
+        with pytest.raises(error):
+            c._Win32.reveal_behind_gaia(win, 10, point, check)
+    win.user32.SetWindowPos.assert_not_called()
+    if reason in ("other GAIA", "too far"):
+        win.user32.SendMessageTimeoutW.assert_not_called()
+    else:
+        packed = (-180 & 0xFFFF) | ((-150 & 0xFFFF) << 16)
+        win.user32.SendMessageTimeoutW.assert_called_once_with(
+            20, 0xA741, 0x47414941, packed, 0x23, 250, None
+        )
+
+
+def test_repeat_dock_move_requires_the_same_live_desktop_owner(monkeypatch):
+    from unittest.mock import Mock
+
+    import psutil
+
+    owner = Mock(pid=123)
+    me = Mock()
+    me.parent.return_value = owner
+    monkeypatch.setattr(psutil, "Process", lambda: me)
+    win = Mock()
+    win._dock_owner = None
+    win.root.side_effect = lambda handle: handle
+    win.pid.return_value = owner.pid
+    win.foreground.return_value = 10
+    win.image.return_value = "gaia-ui.exe"
+    win.user32.GetWindowLongW.return_value = 8
+    for _ in range(2):
+        win.user32.WindowFromPoint.side_effect = [20, 20, 10]
+        c._Win32.reveal_behind_gaia(win, 10, (30, 30), Mock())
+    me.parent.assert_called_once()
+    # Reusing the same process ID must not revive an exited desktop.
+    win.user32.WindowFromPoint.side_effect = None
+    win.user32.WindowFromPoint.return_value = 20
+    owner.is_running.return_value = False
+    with pytest.raises(ComputerError):
+        c._Win32.reveal_behind_gaia(win, 10, (30, 30), Mock())
+    owner.is_running.return_value = True
+    win.pid.return_value = 321
+    with pytest.raises(ComputerError):
+        c._Win32.reveal_behind_gaia(win, 10, (30, 30), Mock())
+    assert win.user32.SendMessageTimeoutW.call_count == 2
 
 
 def test_parse_control_address():
