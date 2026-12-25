@@ -769,6 +769,20 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     for (const auto* text : {"Find 'North' in records.", "Find \"North\" in records.",
                              u8"Find ‘North’ in records.", u8"Find “North” in records."})
         EXPECT_TRUE(session->filterHint(text, reviewUrl).empty()) << text;
+    const auto quantified = session->filterHint("Please count all the NORTH orders.", reviewUrl);
+    EXPECT_NE(quantified.find(R"("g2e10":"all the NORTH")"), std::string::npos);
+    EXPECT_NE(quantified.find(R"("g2e10":"NORTH")"), std::string::npos);
+    EXPECT_NE(quantified.find("browser_type"), std::string::npos);
+    EXPECT_NE(quantified.find("Switching to All"), std::string::npos);
+    EXPECT_NE(session->filterHint("Show all of the North orders", reviewUrl).find("all of the North"),
+              std::string::npos);
+    const auto context = session->filterHint(
+        "All North orders were reviewed yesterday. Count orders across all regions.", reviewUrl);
+    EXPECT_NE(context.find("Check whether a category was only background"), std::string::npos);
+    EXPECT_NE(context.find("Change the scope only if requested"), std::string::npos);
+    for (const char* s : {"Show all orders in North", "Show all North and East orders",
+                          "Show all East orders", "Show all except North orders", "Small North orders"})
+        EXPECT_EQ(session->filterHint(s, reviewUrl).find("Switching to All"), std::string::npos) << s;
     const auto checked = session->filterHint("Show all orders in NORTH", reviewUrl);
     EXPECT_NE(checked.find(R"("g2e10":"NORTH")"), std::string::npos);
     EXPECT_EQ(checked.find("Redirect"), std::string::npos);
