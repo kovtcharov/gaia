@@ -15,6 +15,7 @@ import { useChatStore } from '../stores/chatStore';
 import { endingMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
 import { useModelStore } from '../stores/modelStore';
+import { prepareSpokenReply } from '../services/speechApi';
 import { useReadAloudStore } from '../stores/readAloudStore';
 import { automaticSpeech, readsAloudWhenDone } from '../utils/autoReadAloud';
 import { useReadAloudSettings } from '../hooks/useReadAloudSettings';
@@ -898,6 +899,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
             clearCards();
         };
 
+        // Only the original live voice turn prepares speech. A replayed
+        // tool event after reconnect must not start a second load.
+        let prepareVoice = options?.voice && !reattach;
         const streamCallbacks: api.StreamCallbacks = {
             onConnected: () => {
                 if (isStale()) return;
@@ -1189,6 +1193,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     addAgentStep(step);
                     if (event.type === 'tool_start') {
                         toolOccurredRef.current = true;
+                        if (prepareVoice && event.tool === 'pc_app') {
+                            prepareVoice = false;
+                            if (useReadAloudStore.getState().settings?.available !== false) {
+                                void prepareSpokenReply();
+                            }
+                        }
                         // The model's phase ended with the call; say a tool runs, not the model.
                         useChatStore.getState().setLiveStatus(toolRowText(step, getT()), 'tool');
                         // A relayed agent sends no skill_use for load_skill; the panel still re-reads.

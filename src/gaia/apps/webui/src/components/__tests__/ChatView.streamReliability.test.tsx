@@ -16,6 +16,7 @@ import * as api from '../../services/api';
 
 import { useReadAloudStore } from '../../stores/readAloudStore';
 import * as speech from '../../utils/autoReadAloud';
+import * as speechApi from '../../services/speechApi';
 
 vi.mock('../DictationButton', () => ({
     DictationButton: ({ onCommand }: { onCommand?: (text: string) => void }) =>
@@ -135,6 +136,40 @@ async function driveSend() {
 
 
 describe('ChatView stream reliability', () => {
+    it('starts voice preparation once at the first desktop action, never while the model is planning', async () => {
+        const prepare = vi.spyOn(speechApi, 'prepareSpokenReply').mockResolvedValue(undefined);
+        const previous = useReadAloudStore.getState();
+        useReadAloudStore.setState({ settings: null });
+        try {
+            render(<ChatView sessionId={SESSION.id} />);
+            fireEvent.click(await screen.findByRole('button', { name: 'Test voice' }));
+            await waitFor(() => expect(mockedApi.sendMessageStream).toHaveBeenCalledTimes(1));
+            const desktop = () => ({ type: 'tool_start', tool: 'pc_app' } as never);
+            act(() => capturedCallbacks!.onAgentEvent({ type: 'tool_start', tool: 'load_skill' } as never));
+            expect(prepare).not.toHaveBeenCalled();
+            act(() => capturedCallbacks!.onAgentEvent(desktop()));
+            expect(prepare).toHaveBeenCalledExactlyOnceWith();
+            act(() => capturedCallbacks!.onAgentEvent(desktop()));
+            act(() => capturedCallbacks!.onError(new api.StreamStalledError(30_000)));
+            act(() => attachCallbacks[0].onAgentEvent(desktop()));
+            expect(prepare).toHaveBeenCalledTimes(1);
+        } finally {
+            prepare.mockRestore();
+            useReadAloudStore.setState(previous);
+        }
+    });
+
+    it('never starts the local voice for a typed desktop request', async () => {
+        const prepare = vi.spyOn(speechApi, 'prepareSpokenReply').mockResolvedValue(undefined);
+        try {
+            await driveSend();
+            act(() => capturedCallbacks!.onAgentEvent({ type: 'tool_start', tool: 'pc_app' } as never));
+            expect(prepare).not.toHaveBeenCalled();
+        } finally {
+            prepare.mockRestore();
+        }
+    });
+
     it('speaks the recovered answer once for the original voice request with auto-read off', async () => {
         const previous = useReadAloudStore.getState();
         const read = vi.fn().mockResolvedValue(undefined);

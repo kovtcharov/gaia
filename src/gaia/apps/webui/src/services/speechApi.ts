@@ -88,11 +88,21 @@ export async function prepareDictation(): Promise<void> {
     }
 }
 
+/** Keep the first model decision clear of Lemonade's voice startup. */
+export async function prepareSpokenReply(): Promise<void> {
+    try {
+        await apiFetch<{ prepared: boolean }>('POST', '/speech/prepare');
+    } catch (error) {
+        // Playback loads the voice on demand and reports synthesis errors.
+        log.api.warn('Spoken reply preparation failed', { error });
+    }
+}
+
 /** Short, local dictation. Only the reviewed text enters a chat. */
 export async function dictate(
     samples: Int16Array<ArrayBuffer>, signal: AbortSignal, spokenReply = false,
 ): Promise<string> {
-    const res = await fetch(`${getApiBase()}/speech/dictate${spokenReply ? '?spoken_reply=true' : ''}`, {
+    const res = await fetch(`${getApiBase()}/speech/dictate${spokenReply ? '?spoken_reply=true&defer_voice=true' : ''}`, {
         method: 'POST', headers: { ...UI_HEADER, 'Content-Type': 'audio/pcm' },
         body: samples, signal,
     });

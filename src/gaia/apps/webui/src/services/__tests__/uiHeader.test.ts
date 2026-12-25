@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AttachmentLink } from '../../components/AttachmentLink';
 import { apiFetch, sendMessageStream, uploadDocumentBlob, uploadFile, uploadMedia } from '../api';
 import { createKnowledge, deleteKnowledge, editKnowledge, streamRefusedAsPcOnly } from '../memoryApi';
-import { dictate, speak } from '../speechApi';
+import { dictate, prepareSpokenReply, speak } from '../speechApi';
 
 const jsonResponse = (body: unknown) =>
     new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -79,10 +79,18 @@ describe('every mutating request carries x-gaia-ui', () => {
         expect(uiHeaderOf(fetchMock)).toBe('1');
     });
 
-    it('requests voice preparation for one spoken reply', async () => {
+    it('defers a voice command until the model starts its action', async () => {
         fetchMock.mockResolvedValue(jsonResponse({ text: 'hello' }));
         await dictate(new Int16Array(3200), new AbortController().signal, true);
-        expect(fetchMock.mock.calls[0][0]).toMatch(/\/speech\/dictate\?spoken_reply=true$/);
+        expect(fetchMock.mock.calls[0][0]).toMatch(/\/speech\/dictate\?spoken_reply=true&defer_voice=true$/);
+        expect(uiHeaderOf(fetchMock)).toBe('1');
+    });
+
+    it('prepares only the voice when a tool starts, with no audio or chat text', async () => {
+        fetchMock.mockResolvedValue(jsonResponse({ prepared: true }));
+        await prepareSpokenReply();
+        expect(fetchMock.mock.calls[0][0]).toMatch(/\/speech\/prepare$/);
+        expect(fetchMock.mock.calls[0][1]?.body).toBeUndefined();
         expect(uiHeaderOf(fetchMock)).toBe('1');
     });
 
