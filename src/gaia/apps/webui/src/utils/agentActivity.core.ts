@@ -59,6 +59,11 @@ function documentWindowRead(args: Record<string, unknown>): boolean {
         && /^visual question(?:\s|$)/i.test(windowQuery(args.query));
 }
 
+/** Only successful reads can leave an answer in the compact desktop window. */
+export function isDocumentRead(step: AgentStep): boolean {
+    return step.type === 'tool' && step.tool === 'pc_app' && documentWindowRead(desktopArgs(step.detail));
+}
+
 // A click with a document name and a bare query is one conditional
 // menu action. A successful inspection alone says nothing about a click.
 function documentMenu(args: Record<string, unknown>): boolean {

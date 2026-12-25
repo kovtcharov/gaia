@@ -2,22 +2,42 @@
 // SPDX-License-Identifier: MIT
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Maximize2, Square } from 'lucide-react';
+import { Maximize2, Square, X } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import { useEscapeLayer } from '../hooks/useEscapeToClose';
-import type { AgentStep } from '../types';
-import { desktopOperation, desktopProgress } from '../utils/agentActivity.core';
+import type { AgentStep, Message } from '../types';
+import { desktopOperation, desktopProgress, isDocumentRead } from '../utils/agentActivity.core';
 import { log } from '../utils/logger';
+import { cleanToolCallContent } from '../utils/toolCallContent';
 import { DesktopProgress } from './DesktopProgress';
 import { GaiaEyes } from './GaiaEyes';
 import './DesktopDock.css';
 
-export function DesktopDock({ running, waiting, steps, stop, stopping }: {
+function readKey(session: string, step: AgentStep): string {
+    return JSON.stringify([session, step.id, step.timestamp]);
+}
+
+// Match the step that actually caused this window to compact. Chat history,
+// a new session or a late result from another tool cannot open a preview.
+function finishedRead(session: string | undefined, message: Message | undefined, key: string, saved: string): string {
+    if (!key || !session || message?.session_id !== session || message.role !== 'assistant' ||
+        message.stopState || message.failed || message.stalled || message.cards?.length) return '';
+    if (key !== saved) {
+        const tools = message.agentSteps?.filter(s => s.type === 'tool') ?? [];
+        const last = tools[tools.length - 1];
+        if (!last || !last.success || last.active || !isDocumentRead(last) || readKey(session, last) !== key) return '';
+    }
+    return cleanToolCallContent(message.content).trim();
+}
+
+export function DesktopDock({ running, waiting, steps, stop, stopping, previewSession, lastMessage, messageKey }: {
     running: boolean; waiting: boolean; steps: AgentStep[]; stop: () => void; stopping: boolean;
+    previewSession?: string; lastMessage?: Message; messageKey?: number;
 }) {
     const t = useT();
     const [expanded, setExpanded] = useState(false);
     const [declined, setDeclined] = useState(false);
+    const [compacted, setCompacted] = useState(false);
     const dialog = useRef<HTMLDialogElement>(null);
     const dock = window.gaiaAPI?.computerUse?.dock;
     const recent = running && dock ? steps.filter(s => s.type === 'tool').slice(-3) : [];
@@ -28,9 +48,25 @@ export function DesktopDock({ running, waiting, steps, stop, stopping }: {
     const status = step && desktopProgress(recent.slice(start), waiting, t);
     const operation = desktopOperation(step?.detail);
     const usesDesktop = operation !== '_find' && (!operation.startsWith('_workflow_') || operation === '_workflow_run');
-    const active = !!step && !expanded && !waiting && !stopping && usesDesktop &&
+    const working = !!step && !expanded && !waiting && !stopping && usesDesktop &&
         (step.active || step.success === true);
-    const visible = !!(active && status && !declined);
+    const [reading, setReading] = useState('');
+    const read = working && previewSession && isDocumentRead(step) ? readKey(previewSession, step) : '';
+    // After live validation, follow the same chat row through the server
+    // refresh. The saved steps have different IDs and a different clock.
+    const saved = lastMessage ? JSON.stringify([previewSession, messageKey ?? lastMessage.id]) : '';
+    const answer = running || waiting || stopping || expanded || declined || !compacted || !dock
+        ? '' : finishedRead(previewSession, lastMessage, reading, saved);
+    const active = !!(working || answer);
+    const visible = !!(active && (status || answer) && !declined);
+    useLayoutEffect(() => {
+        setReading(answer ? saved : visible ? read : '');
+    }, [visible, read, answer, saved]);
+    useEffect(() => {
+        if (!answer) return;
+        const timer = window.setTimeout(() => setReading(''), Math.min(16000, 8000 + answer.length * 40));
+        return () => window.clearTimeout(timer);
+    }, [answer]);
     useEscapeLayer(visible);
 
     // The final stream update can clear steps before the dock effect cleans
@@ -49,7 +85,11 @@ export function DesktopDock({ running, waiting, steps, stop, stopping }: {
         const compact = () => {
             window.clearTimeout(timer);
             window.cancelAnimationFrame(frame);
-            void dock(true).then(ok => { if (!disposed && !ok) setDeclined(true); })
+            void dock(true).then(ok => {
+                if (disposed) return;
+                if (ok) setCompacted(true);
+                else setDeclined(true);
+            })
                 .catch(err => {
                     if (!disposed) setDeclined(true);
                     log.stream.error('Unable to compact the desktop window', err);
@@ -65,6 +105,7 @@ export function DesktopDock({ running, waiting, steps, stop, stopping }: {
             window.cancelAnimationFrame(frame);
             window.clearTimeout(timer);
             setDeclined(false);
+            setCompacted(false);
             const restore = beside.current ? dock(false, true) : dock(false);
             beside.current = false;
             void restore.catch(err => log.stream.error('Unable to restore the desktop window', err));
@@ -77,19 +118,26 @@ export function DesktopDock({ running, waiting, steps, stop, stopping }: {
         return () => el.close();
     }, [visible]);
 
-    if (!visible || !status) return null;
-    const expand = () => setExpanded(true);
+    if (!visible) return null;
+    const dismiss = () => setReading('');
+    const expand = () => answer ? dismiss() : setExpanded(true);
     return createPortal(
-        <dialog ref={dialog} className="desktop-dock" aria-label="GAIA" onCancel={e => { e.preventDefault(); stop(); }}>
-            <header><GaiaEyes phase="brain" /> GAIA</header>
+        <dialog ref={dialog} className="desktop-dock" aria-label="GAIA" onCancel={e => { e.preventDefault(); if (answer) dismiss(); else stop(); }}>
+            <header><GaiaEyes phase={answer ? 'check' : 'brain'} /> GAIA</header>
             <section>
-                <DesktopProgress {...status} open={false} toggle={expand} />
+                {answer ? <span className="dock-answer" role="status" dir="auto">{answer}</span>
+                    : status && <DesktopProgress {...status} open={false} toggle={expand} />}
                 <button type="button" onClick={expand} aria-label={t('mem.conv.openChat')} title={t('mem.conv.openChat')}>
                     <Maximize2 size={16} />
                 </button>
-                <button type="button" className="dock-stop" onClick={stop} aria-label={t('composer.stop')} title={t('composer.stop')}>
-                    <Square size={12} fill="currentColor" />
-                </button>
+                {answer ?
+                    <button type="button" onClick={dismiss} aria-label={t('banner.dismiss')} title={t('banner.dismiss')}>
+                        <X size={16} />
+                    </button> :
+                    <button type="button" className="dock-stop" onClick={stop} aria-label={t('composer.stop')} title={t('composer.stop')}>
+                        <Square size={12} fill="currentColor" />
+                    </button>
+                }
             </section>
         </dialog>, document.body,
     );

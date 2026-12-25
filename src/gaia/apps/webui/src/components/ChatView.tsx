@@ -1999,6 +1999,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
         >
             <TurnAnnouncer busy={busy} />
             <DesktopDock running={isStreaming} steps={agentSteps} stopping={stopping}
+                previewSession={sessionKnown && !session?.private ? sessionId : undefined}
+                lastMessage={lastMessage}
+                messageKey={lastMessage && messageKeysRef.current.get(lastMessage.id)}
                 waiting={awaitingUser || hasLiveQuestion || hasOpenPrompt} stop={handleStop} />
             <header ref={header} className="task-header">
                 <div className="task-header-left">
