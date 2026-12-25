@@ -536,7 +536,8 @@ async function previewTarget(ctx, frame, selector, intent) {
   if (!ctx.pointer) return at;
   const labels = new Map([["Date grid", "Open date grid"], ["Price graph", "View prices"],
     ["Departure", "Departure"], ["Return", "Return"], ["Search", "Search"]]);
-  await ctx.preview(at.x, at.y, intent === "Click" ? labels.get(at.name) || intent : intent);
+  const caption = intent === "Fill field" && at.tag === "select" ? "Choose option" : intent;
+  await ctx.preview(at.x, at.y, intent === "Click" ? labels.get(at.name) || intent : caption);
   const now = await locate(ctx, frame, selector);
   if (Math.hypot(now.x - at.x, now.y - at.y) > 1 || now.tag !== at.tag || now.type !== at.type || now.name !== at.name) {
     await ctx.pointer.command("hide");
