@@ -260,6 +260,19 @@ func TestDesktopSectionAndWindowReceipts(t *testing.T) {
 	}
 }
 
+func TestDesktopReadBeforeMenu(t *testing.T) {
+	const want = "Read the selection and check the menu"
+	for raw, compound := range map[string]bool{
+		`{"operation":"click","app":"Private.xlsx","query":"Data","display_read":"selection"}`: true,
+		`{"operation":"click","app":"Private.xlsx","query":"Data"}`:                            false,
+		`{"operation":"click","control":"Private [012345abcdef]","display_read":"selection"}`:  false,
+	} {
+		if got := desktopCall(json.RawMessage(raw)).Derived; (got == want) != compound {
+			t.Errorf("unexpected menu narration %q", got)
+		}
+	}
+}
+
 func TestDesktopNotepadProgress(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{"operation":"collapse","app":"app:notepad","control":"View [012345abcdef]"}`: "Close the View menu in Notepad",

@@ -61,15 +61,22 @@ function documentWindowRead(args: Record<string, unknown>): boolean {
 
 /** Only successful reads can leave an answer in the compact desktop window. */
 export function isDocumentRead(step: AgentStep): boolean {
-    return step.type === 'tool' && step.tool === 'pc_app' && documentWindowRead(desktopArgs(step.detail));
+    if (step.type !== 'tool' || step.tool !== 'pc_app') return false;
+    const args = desktopArgs(step.detail);
+    return documentWindowRead(args) || selectionMenu(args);
 }
 
 // A click with a document name and a bare query is one conditional
 // menu action. A successful inspection alone says nothing about a click.
 function documentMenu(args: Record<string, unknown>): boolean {
-    return args.operation === 'click' && Object.keys(args).length === 3
+    const size = args.display_read === 'selection' ? 4 : 3;
+    return args.operation === 'click' && Object.keys(args).length === size
         && typeof args.app === 'string' && /^[a-z0-9_][a-z0-9_ .-]{0,144}\.[a-z0-9]{1,12}$/i.test(args.app)
         && typeof args.query === 'string' && /^[a-z0-9-]+(?: +[a-z0-9-]+){0,2}$/i.test(args.query);
+}
+
+function selectionMenu(args: Record<string, unknown>): boolean {
+    return args.display_read === 'selection' && documentMenu(args);
 }
 
 // These are literal titles on the English menu bar. Never surface a file
@@ -540,6 +547,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         const app = knownApp(desktopArgs(last.detail).app);
         return { label: t(documentTabPair(desktopArgs(last.detail)) ? 'activity.readingTabs' : 'activity.readingTab') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
     }
+    if (last.active && selectionMenu(desktopArgs(last.detail)))
+        return { label: toolRowText(last, t), urgent, readingSince: last.timestamp };
     if (last.active && desktopVisualRead(last.detail)) {
         const args = desktopArgs(last.detail);
         if (documentWindowRead(args))
@@ -1028,7 +1037,10 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     if (desktopPaused(step)) return t('activity.desktopPaused');
     if (step.tool === 'pc_app') {
         if (step.active) {
-            const target = menuContext(desktopArgs(step.detail), t);
+            const args = desktopArgs(step.detail);
+            const target = menuContext(args, t);
+            if (target && args.display_read === 'selection')
+                return t('activity.desktopMenuReading', { menu: target.menu });
             if (target) return t('activity.desktopMenuChecking') + ' · ' + target.menu;
         }
         if (desktopArgs(step.detail).operation === 'month_fares' && !step.active && !step.skipped

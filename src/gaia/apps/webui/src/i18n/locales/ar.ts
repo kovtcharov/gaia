@@ -1417,6 +1417,7 @@ const messages: Messages = {
     'activity.notepadMenuFailed': 'تعذّر النقر على قائمة {menu} في المفكرة',
     'activity.notepadMenuOpened': 'تم فتح قائمة {menu} في المفكرة',
     'activity.notepadMenuClosed': 'تم إغلاق قائمة {menu} في المفكرة',
+    'activity.desktopMenuReading': 'قراءة التحديد ثم فتح {menu}',
     'activity.desktopMenuChecking': 'جارٍ التحقق من القائمة',
     'activity.desktopMenuChecked': 'تم التحقق من القائمة',
     'activity.desktopMenuOpened': 'تم فتح القائمة',

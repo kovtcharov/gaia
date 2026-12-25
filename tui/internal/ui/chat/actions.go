@@ -317,6 +317,10 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Derived += " in " + app
 		}
 	case "click", "press", "select", "focus", "expand", "collapse", "toggle":
+		if op == "click" && argValue(args, "control") == "" && argValue(args, "display_read") == "selection" {
+			info.Derived = "Read the selection and check the menu"
+			return info
+		}
 		if op == "click" && argValue(args, "control") == "" && strings.HasPrefix(argValue(args, "query"), "document tab ") {
 			info.Derived = "Read the selected tab"
 			return info

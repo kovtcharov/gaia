@@ -159,6 +159,35 @@ const message: Message = {
 };
 const finished = { ...readProps, running: false, steps: [], lastMessage: message };
 
+it.each([
+    ['selection', true, true],
+    ['', true, false],
+    ['selection', false, false],
+] as const)('previews a read followed by a menu only on success (%s, %s)', async (marker, success, visible) => {
+    const detail = JSON.stringify({ operation: 'click', app: 'Test.xlsx', query: 'Data', display_read: marker || undefined });
+    const call = { ...step, detail };
+    const answer = {
+        ...message, content: message.content + '\nThe Data menu is open.',
+        agentSteps: [{ ...call, active: false, success }],
+    };
+    const { rerender } = render(<DesktopDock {...readProps} steps={[call]} />);
+    await waitFor(() => expect(dock).toHaveBeenCalledWith(true));
+    vi.useFakeTimers();
+    try {
+        rerender(<DesktopDock {...finished} lastMessage={answer} />);
+        if (visible) {
+            act(() => { vi.advanceTimersByTime(7600); });
+            expect(screen.getByRole('status').textContent).toBe(answer.content);
+            expect(dock).toHaveBeenCalledExactlyOnceWith(true);
+            act(() => { vi.advanceTimersByTime(9500); });
+        }
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(dock.mock.calls).toEqual([[true], [false]]);
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
 it('keeps the result beside the document without a second native resize, then restores', async () => {
     const { rerender } = render(<DesktopDock {...readProps} />);
     await waitFor(() => expect(dock).toHaveBeenCalledWith(true));
