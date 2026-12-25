@@ -401,6 +401,16 @@ def test_last_capture_checks_both_address_and_formula_when_row_fields_unchanged(
         "In the Orders.xlsx window, what is the selected cell address, formula and value?",
         "Read the active cell's formula and displayed value.",
         "What are the formula and value of the currently selected cell?",
+        "How was the selected cell in Dispatch Audit East.xlsx calculated? Give me its address, formula and current value.",
+        "How is the active cell in Tracker.ods computed? Show me its displayed value and formula.",
+        "Read the selected cell from Budget.xlsx, give me its formula and value.",
+        "Please read the selected cell in Budget.xlsx, give me its formula and value.",
+        "How was the selected cell in the Orders.xlsx window calculated? Give me its formula and value.",
+        "Read the formula for the active cell in Budget in USD.xlsx, give me its value.",
+        "Read the formula for the focused cell in Cash for Projects.xlsx and give me its current value.",
+        "How was the selected cell in Value for Money.xlsx calculated? Give me its formula and value.",
+        "How was the selected cell in Dispatch Audit East.xlsx calculated? Give me its address, formula and current value. Don't edit anything.",
+        "How is the active cell in Budget in USD.xlsx computed? Give me its displayed value and formula. Just check, don't change it.",
     ],
 )
 def test_formula_and_value_are_one_cell_read(question):
@@ -424,6 +434,11 @@ def test_formula_and_value_are_one_cell_read(question):
         "What is the selected cell, formula and value in ../Orders.xlsx?",
         "What is the selected cell, formula and value in Orders.xlsx and Sales.xlsx?",
         "Read the selected cell, formula and value." + (" " * 260),
+        "How was the selected cell in Dispatch.xlsx calculated? Give its formula and value. Save it.",
+        "How was the selected cell in Dispatch.xlsx calculated? Give me its formula and value. Don't edit it. Print it.",
+        "How was the selected cell in Dispatch.xlsx calculated? Give me its value and color.",
+        "Read the selected cell from ../Budget.xlsx, give me its formula and value.",
+        "Tell me the selected cell in A.xlsx and B.xlsx and give me its formula and value.",
     ],
 )
 def test_cell_facts_cannot_answer_partial_or_mixed_requests(question):

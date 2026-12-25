@@ -1882,6 +1882,7 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     };
     std::smatch m;
     std::string title, owner, ask;
+    bool embedded = false;
     if (std::regex_match(text, m, appFirst)) {
         owner = m.str(1);
         ask = m.str(2);
@@ -1910,9 +1911,40 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
             }
         } else if (std::regex_match(text, m, last)) {
             ask = m.str(1);
-            title = m[3].matched ? windowName(m.str(2)) : m.str(2);
+            title = m.str(2);
+            // A greedy trailing question can absorb the first part of
+            // "Budget in USD.xlsx". Start at the live subject so "in
+            // the selected cell" remains part of the question.
+            std::smatch cue;
+            if (std::regex_search(ask, cue, live)) {
+                const auto start = detail::lowerAscii(ask).find(" in ", cue.position() + cue.length());
+                if (start != std::string::npos) {
+                    const size_t begin = m.position(1) + start + 4;
+                    title = text.substr(begin, m.position(2) + m.length(2) - begin);
+                    ask.erase(start);
+                }
+            }
+            if (m[3].matched) title = windowName(title);
         } else {
-            return {};
+            // The document may sit between the subject and the rest of
+            // a live question. Bind its literal title, but check *both*
+            // sides as a single inspection before narrowing the tools.
+            std::smatch cue;
+            if (!std::regex_search(text, cue, live)) return {};
+            const auto prefix = text.substr(0, cue.position() + cue.length());
+            const auto after = cue.suffix().str();
+            // Use the first separator after the live subject. A later "for"
+            // or "in" can be part of the literal title (Value for Money.xlsx).
+            static const std::regex inside(
+                R"(^([a-z0-9 ,’'-]{0,86}?) +(?:in|from|for) +)" + file +
+                R"(( window)?([?.,! ][a-z0-9?!, .’'-]{0,95})$)", std::regex::icase);
+            static const std::regex read(
+                R"(^(?:please )?(?:how|which|what(?:(?:'|’)?s)?|read|tell me|give me|show me) )",
+                std::regex::icase);
+            if (!std::regex_search(prefix, read) || !std::regex_match(after, m, inside)) return {};
+            title = m[3].matched ? windowName(m.str(2)) : m.str(2);
+            ask = prefix + m.str(1) + " " + m.str(4);
+            embedded = true;
         }
         if (!std::regex_search(ask, live) || std::regex_search(text, fileContext)) return {};
     }
@@ -1930,10 +1962,13 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     static const std::regex detailWord(
         R"(read|tell|give|me|the|of|in|for|back|is|are|its|and|what|which|currently|current|selection|selected|active|highlighted|focused|cell(?:(?:'|’)s)?|address|formula|bar|displayed|value|row|column|record|tab|tool|layer|button|control|field|menu|item|panel|slide|worksheet|name|label|text)",
         std::regex::icase);
-    if (selectionOnly || std::regex_search(ask, imperative)) {
-        static const std::regex word(R"([^ ,]+)");
+    if (selectionOnly || embedded || std::regex_search(ask, imperative)) {
+        static const std::regex word(R"([^ ,.?!]+)");
+        static const std::regex extra(R"(please|show|how|was|computed|calculated|shown|from|what(?:'|’)?s)",
+                                      std::regex::icase);
         for (std::sregex_iterator it(ask.begin(), ask.end(), word), endIt; it != endIt; ++it)
-            if (!std::regex_match(it->str(), detailWord)) return {};
+            if (!std::regex_match(it->str(), detailWord) &&
+                !(embedded && std::regex_match(it->str(), extra))) return {};
     }
     static const std::regex workbook(R"(\.(?:xlsx?|ods|csv)$)", std::regex::icase);
     // The worker resolves the exact caption to a unique HWND and app.
