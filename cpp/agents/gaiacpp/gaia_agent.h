@@ -715,7 +715,12 @@ private:
     // traverse selectedTools_ while the next turn is preparing its schemas.
     enum class PromptTools { Discoverable, Fixed, DesktopDecision };
     std::atomic<PromptTools> promptTools_{PromptTools::Discoverable};
-    bool desktopDecisionPrompt() const { return promptTools_ == PromptTools::DesktopDecision; }
+    // Search can expand the prompt within a turn. It cannot authorize
+    // changing the desktop during an inventory check.
+    std::atomic<bool> appListOnly_{false};
+    bool desktopDecisionPrompt() const {
+        return promptTools_ == PromptTools::DesktopDecision || (appListOnly_ && desktopLookup_);
+    }
     // Recomputed from this chat at each turn. No prior control reference is reused.
     std::string wheelDirection_, wheelPane_, wheelApp_, wheelTitle_;
     std::string optionEditApp_;
