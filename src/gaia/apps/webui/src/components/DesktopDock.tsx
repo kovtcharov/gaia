@@ -17,8 +17,7 @@ export function DesktopDock({ running, waiting, steps, stop, stopping }: {
 }) {
     const t = useT();
     const [expanded, setExpanded] = useState(false);
-    const [visible, setVisible] = useState(false);
-    useEscapeLayer(visible);
+    const [declined, setDeclined] = useState(false);
     const dialog = useRef<HTMLDialogElement>(null);
     const dock = window.gaiaAPI?.computerUse?.dock;
     const recent = running && dock ? steps.filter(s => s.type === 'tool').slice(-3) : [];
@@ -31,6 +30,8 @@ export function DesktopDock({ running, waiting, steps, stop, stopping }: {
     const usesDesktop = operation !== '_find' && (!operation.startsWith('_workflow_') || operation === '_workflow_run');
     const active = !!step && !expanded && !waiting && !stopping && usesDesktop &&
         (step.active || step.success === true);
+    const visible = !!(active && status && !declined);
+    useEscapeLayer(visible);
 
     // The final stream update can clear steps before the dock effect cleans
     // up. Remember the last confirmed flight observation across that update.
@@ -43,21 +44,33 @@ export function DesktopDock({ running, waiting, steps, stop, stopping }: {
     useEffect(() => {
         if (!active || !dock) return;
         let disposed = false;
-        // Move before the worker performs its first mouse hit test.
-        const timer = window.setTimeout(() => {
-            void dock(true).then(ok => { if (!disposed) setVisible(ok); })
-                .catch(err => log.stream.error('Unable to compact the desktop window', err));
-        }, 0);
+        // Paint the controller before the window shrinks. A covered page
+        // can have its animation frames suspended, so bound the wait.
+        const compact = () => {
+            window.clearTimeout(timer);
+            window.cancelAnimationFrame(frame);
+            void dock(true).then(ok => { if (!disposed && !ok) setDeclined(true); })
+                .catch(err => {
+                    if (!disposed) setDeclined(true);
+                    log.stream.error('Unable to compact the desktop window', err);
+                });
+        };
+        const timer = window.setTimeout(compact, 96);
+        let frame = window.requestAnimationFrame(() => {
+            // The first callback runs before Chromium submits its frame.
+            frame = window.requestAnimationFrame(compact);
+        });
         return () => {
             disposed = true;
+            window.cancelAnimationFrame(frame);
             window.clearTimeout(timer);
-            setVisible(false);
+            setDeclined(false);
             const restore = beside.current ? dock(false, true) : dock(false);
             beside.current = false;
             void restore.catch(err => log.stream.error('Unable to restore the desktop window', err));
         };
     }, [active, dock]);
-    useEffect(() => {
+    useLayoutEffect(() => {
         const el = dialog.current;
         if (!visible || !el) return;
         el.showModal();

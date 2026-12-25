@@ -16,13 +16,49 @@ function restoredBounds(bounds, area) {
 
 function desktopDock(win, screen, yieldToForeground) {
   let saved;
+  let repaintTimer;
+  let rounded;
+  const axes = ["x", "y", "width", "height"];
+
+  // At fractional scaling Electron can read back one extra DIP. Reuse the
+  // requested rectangle only while that exact readback is unchanged.
+  function normalBounds() {
+    const bounds = win.getNormalBounds();
+    return rounded && axes.every(k => rounded.actual[k] === bounds[k])
+      ? rounded.requested : bounds;
+  }
+
+  function restoreBounds(requested) {
+    win.setBounds(requested);
+    const actual = win.getNormalBounds();
+    rounded = axes.every(k => Math.abs(actual[k] - requested[k]) <= 1)
+      ? { actual, requested } : undefined;
+  }
+
+  // Windows can suspend a covered Chromium surface at the previous size.
+  // Give both the compact controller and restored chat time to paint,
+  // including the 250 ms viewport check in preload. Keep throttling on
+  // during long jobs and leave an existing unthrottled preference alone.
+  function repaintAfterResize() {
+    const contents = win.webContents;
+    if (repaintTimer || contents.getBackgroundThrottling()) {
+      if (repaintTimer) clearTimeout(repaintTimer);
+      else contents.setBackgroundThrottling(false);
+      repaintTimer = setTimeout(() => {
+        repaintTimer = undefined;
+        if (!win.isDestroyed()) contents.setBackgroundThrottling(true);
+      }, 650);
+    }
+    contents.invalidate();
+  }
+
   function restore(beside = false, automatic = false) {
     if (!saved || win.isDestroyed()) return;
     const { bounds, minimum, maximized, pinned } = saved;
     saved = undefined;
     win.setAlwaysOnTop(pinned);
     win.setMinimumSize(...minimum);
-    win.setBounds(beside === true && !maximized && !pinned && !win.isMinimized()
+    restoreBounds(beside === true && !maximized && !pinned && !win.isMinimized()
       ? restoredBounds(bounds, screen.getDisplayMatching(bounds).workArea) : bounds);
     if (maximized && !win.isMinimized()) win.maximize();
     // Windows puts a former topmost window ahead of the focused app.
@@ -30,6 +66,7 @@ function desktopDock(win, screen, yieldToForeground) {
     // checks the actual Windows foreground immediately before moving us.
     if (automatic && yieldToForeground && !pinned && !win.isMinimized() &&
         win.isVisible()) {
+      repaintAfterResize();
       yieldToForeground(win.getNativeWindowHandle().readUInt32LE(0));
     }
   }
@@ -43,12 +80,13 @@ function desktopDock(win, screen, yieldToForeground) {
           win.isFullScreen() || win.isMaximized()) return false;
       const bounds = win.getBounds();
       if (bounds.width <= 460 || bounds.height <= 200) return false;
+      const normal = normalBounds();
       // Force one native resize notification. Setting the same bounds again
       // is a no-op on Windows, even if the renderer is still dock-sized.
       try {
         win.setBounds({ ...bounds, width: bounds.width + 1 });
       } finally {
-        win.setBounds(bounds);
+        restoreBounds(normal);
       }
       return false;
     }
@@ -58,7 +96,7 @@ function desktopDock(win, screen, yieldToForeground) {
     const area = screen.getDisplayMatching(win.getBounds()).workArea;
     const width = 360, height = 128, gap = 16;
     if (area.width < width + 2 * gap || area.height < height + 2 * gap) return false;
-    saved = { bounds: win.getNormalBounds(), minimum: win.getMinimumSize(),
+    saved = { bounds: normalBounds(), minimum: win.getMinimumSize(),
       maximized: win.isMaximized(), pinned: win.isAlwaysOnTop() };
     try {
       if (saved.maximized) win.unmaximize();
@@ -66,6 +104,7 @@ function desktopDock(win, screen, yieldToForeground) {
       win.setBounds({ width, height, x: area.x + area.width - width - gap,
         y: area.y + area.height - height - gap });
       win.setAlwaysOnTop(true);
+      if (yieldToForeground) repaintAfterResize();
       return true;
     } catch (err) {
       restore();

@@ -31,6 +31,7 @@ it('keeps the grid context when a second dialog covers the listings', async () =
 it('restores the chat for approval and never hides discovery or browser pane tasks', async () => {
     const { rerender } = render(<DesktopDock {...props} />);
     expect((await screen.findByRole('status')).textContent).toContain('Chrome');
+    await waitFor(() => expect(dock).toHaveBeenCalledWith(true));
     rerender(<DesktopDock {...props} waiting />);
     expect(dock).toHaveBeenLastCalledWith(false);
     rerender(<DesktopDock {...props} steps={[{ ...step, tool: 'browser_click' }]} />);
@@ -82,7 +83,7 @@ it('keeps workflow review in chat and moves aside for replay', async () => {
     expect(dock).not.toHaveBeenCalled();
     rerender(<DesktopDock {...props} steps={workflow('run')} />);
     expect((await screen.findByRole('status')).textContent).toContain('Running saved steps');
-    expect(dock).toHaveBeenLastCalledWith(true);
+    await waitFor(() => expect(dock).toHaveBeenLastCalledWith(true));
 });
 
 it('names the Settings action without displaying the entered value in the dock', async () => {
@@ -91,4 +92,68 @@ it('names the Settings action without displaying the entered value in the dock',
     const status = await screen.findByRole('status');
     expect(status.textContent).toContain('Adjusting volume');
     expect(status.textContent).not.toMatch(/private|123456abcdef/);
+});
+
+it('mounts the controller before shrinking so the first compact frame has a Stop button', async () => {
+    let firstFrame = false;
+    dock.mockImplementationOnce(async () => {
+        firstFrame = !!screen.queryByRole('button', { name: 'Stop' });
+        return true;
+    });
+    render(<DesktopDock {...props} />);
+    await waitFor(() => expect(dock).toHaveBeenCalledWith(true));
+    expect(firstFrame).toBe(true);
+});
+
+it('keeps the chat usable when the window cannot compact', async () => {
+    dock.mockResolvedValueOnce(false);
+    render(<DesktopDock {...props} />);
+    await waitFor(() => expect(dock).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(dock).toHaveBeenCalledTimes(1);
+});
+
+it('cannot reopen a completed controller when a late resize resolves', async () => {
+    let done!: (ok: boolean) => void;
+    dock.mockReturnValueOnce(new Promise<boolean>(resolve => { done = resolve; }));
+    const { rerender } = render(<DesktopDock {...props} />);
+    await waitFor(() => expect(dock).toHaveBeenCalledWith(true));
+    rerender(<DesktopDock {...props} running={false} steps={[]} />);
+    expect(dock).toHaveBeenLastCalledWith(false);
+    done(true);
+    await Promise.resolve();
+    expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('still moves aside if the covered renderer does not get animation frames', async () => {
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 9));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    render(<DesktopDock {...props} />);
+    await waitFor(() => expect(dock).toHaveBeenCalledWith(true));
+    expect(dock).toHaveBeenCalledTimes(1);
+    expect(window.cancelAnimationFrame).toHaveBeenCalledWith(9);
+});
+
+it('cancels a pending shrink if the user returns to chat before the resize', async () => {
+    vi.useFakeTimers();
+    try {
+        render(<DesktopDock {...props} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Open chat' }));
+        await vi.advanceTimersByTimeAsync(200);
+        expect(dock).not.toHaveBeenCalledWith(true);
+        expect(screen.queryByRole('dialog')).toBeNull();
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
+it('gives the controller a paint before moving without scheduling a second resize', () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    render(<DesktopDock {...props} />);
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+    frames[0](0);
+    expect(dock).not.toHaveBeenCalled();
+    frames[1](16);
+    expect(dock).toHaveBeenCalledExactlyOnceWith(true);
 });
