@@ -12770,6 +12770,77 @@ TEST_F(GaiacppWorkbookRead, PreservesInputPause) {
     expectFailure({{"observation_error", "The user is active. Pause until they ask to resume."}}, "Paused for your input");
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupWorkbookPairResumesOnlyAnImmediatelyPairedClarification) {
+    const std::string question = "Compare the selected cells in West and East.";
+    const std::string prompt =
+        "I couldn't match both names to open Calc windows. What are the two full filenames, including extensions?";
+    const json error = {{"status", "error"}, {"error", "No unique open Calc workbook matches that name."}};
+    const std::string answer = "West.xlsx is higher by 3. West.xlsx B5 = 8, East.xlsx A8 = 5";
+    const json page = {{"app", "app:scalc"}, {"source", "Windows accessibility"}, {"observation", answer},
+                       {"sources", {"Windows accessibility", "Windows accessibility"}},
+                       {"confirmed", true}, {"workbooks", {"West.xlsx", "East.xlsx"}}, {"comparison", "values"}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", page.dump()}
+    }));
+    const json args = {{"operation", "controls"}, {"app", "LibreOffice Calc"}, {"query", "visual question"}};
+    const json call = {{"id", "read"}, {"type", "function"},
+                       {"function", {{"name", "pc_app"}, {"arguments", args.dump()}}}};
+    int serial = 0;
+    const auto check = [&](const std::string& reply, bool read, std::string fault = {}) {
+        SCOPED_TRACE(reply + " " + fault);
+        const auto id = "resolve-pair-" + std::to_string(++serial);
+        json prior = json::array({
+            {{"role", "user"}, {"content", question}},
+            {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+            {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", "read"}, {"content", error.dump()}},
+            {{"role", "assistant"}, {"content", prompt}}
+        });
+        if (fault == "unpaired") prior[2]["tool_call_id"] = "other";
+        if (fault == "edited") prior[0]["content"] = question + " Then email them.";
+        if (fault == "stale") prior[3]["content"] = "Done.";
+        if (fault == "success") prior[2]["content"] = page.dump();
+        if (fault == "other-app" || fault == "paraphrase") {
+            json other = args;
+            if (fault == "other-app") other["app"] = "Other";
+            else other["query"] = "window Other.xls | visual question compare with Other";
+            prior[1]["tool_calls"][0]["function"]["arguments"] = other.dump();
+        }
+        if (fault == "text") prior = json::array({prior.front(), prior.back()});
+        const json chat = {{"session_id", id}, {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                           {"turns_complete", true}, {"turns", json::array({prior})}};
+        const auto before = modelRequests().size();
+        mock().pushResponse(read ? nativeToolReply("pc_app", args) : answerReply("Ready."));
+        Turn run(port_, queryBody(id, reply, chat));
+        if (read) {
+            auto card = run.waitType("needs_confirmation");
+            ASSERT_TRUE(card) << run.describe();
+            auto decision = decideFor(id, "allow", card->at("confirm_id").get<std::string>());
+            ASSERT_TRUE(decision && decision->status == 200);
+        }
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        const auto requests = modelRequests();
+        ASSERT_EQ(requests.size(), before + 1);
+        EXPECT_EQ(requests.back().at("tools").dump().find("compare the selected cells") != std::string::npos, read);
+        if (!read) return;
+        const auto& messages = requests.back().at("messages");
+        ASSERT_EQ(messages.size(), 2u);
+        EXPECT_EQ(messages.back().at("content"), "Compare the selected cells in West.xlsx and East.xlsx.");
+        EXPECT_EQ(final->value("answer", ""), answer) << run.describe();
+    };
+    for (const auto* reply : {"West.xlsx and East.xlsx", "Use east.xlsx, west.xlsx.", "Both are xlsx.",
+                              "The X L S X files, please.", "Use .xlsx for both."})
+        check(reply, true);
+    check("Both are xlsx.", true, "paraphrase");
+    for (const auto* reply : {"West.xlsx", "Both Excel files.", "West.xlsm and East.xlsx", "West.xlsx and Other.xlsx",
+                              "../West.xlsx and East.xlsx", "West.xlsx and East.xlsx, then email them.", "Cancel."})
+        check(reply, false);
+    for (const auto* fault : {"text", "unpaired", "edited", "success", "other-app", "stale"})
+        check("Both are xlsx.", false, fault);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupReadNamedWindowBindsObservationToOriginalDocument) {
     const auto log = root_ / "document-reads.log";
     ASSERT_NO_FATAL_FAILURE(startSidecar({
