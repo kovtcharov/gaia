@@ -33,6 +33,7 @@ import { useT, type Translate } from '../../i18n/useT';
 import type { MessageKey, Param } from '../../i18n/registry';
 import type { DocumentContent } from '../../types/artifact';
 import { StatusEyes } from '../StatusEyes';
+import { useDraftApproval } from './useDraftApproval';
 import './ArtifactPane.css';
 
 /** How long after the last keystroke an edit is saved. */
@@ -303,9 +304,10 @@ function useDocument(
 
 type View = 'preview' | 'edit';
 
-function statusOf(doc: ReturnType<typeof useDocument>, writing: boolean, live: LiveDocument | undefined): { key: MessageKey; tone: 'live' | 'warn' | 'ok' | 'quiet' } | null {
+function statusOf(doc: ReturnType<typeof useDocument>, live: LiveDocument | undefined, waiting: boolean): { key: MessageKey; tone: 'live' | 'warn' | 'ok' | 'quiet' } | null {
+    if (waiting) return { key: 'docPane.pending', tone: 'quiet' };
     // An append's draft is only the new part, so say it is being added, not that the file is being rewritten.
-    if (writing) return { key: live?.append ? 'docPane.status.appending' : 'docPane.status.writing', tone: 'live' };
+    if (live?.status === 'writing') return { key: live.append ? 'docPane.status.appending' : 'docPane.status.writing', tone: 'live' };
     if (live?.status === 'stopped' && doc.loaded.state !== 'ready') return { key: 'docPane.status.stopped', tone: 'warn' };
     if (live?.status === 'declined' && doc.loaded.state !== 'ready') return { key: 'docPane.status.declined', tone: 'quiet' };
     if (doc.loaded.state === 'deleted') return { key: 'docPane.status.deleted', tone: 'warn' };
@@ -334,6 +336,7 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
     });
     const editorRef = useRef<HTMLTextAreaElement>(null);
     const writing = live?.status === 'writing';
+    const waiting = useDraftApproval(chat, live);
     const doc = useDocument(chat, path, editorRef, writing);
     const [view, setView] = useState<View>('preview');
     const [copyState, copy] = useCopyFeedback();
@@ -347,7 +350,7 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
     // A draft that never reached the disk is shown as it was left, under its notice.
     const unsavedDraft = live && !writing && doc.loaded.state !== 'ready' ? live.text : null;
     const shown: string | null = writing ? live.text : unsavedDraft ?? doc.draft ?? doc.doc?.content ?? (doc.loaded.state === 'deleted' ? doc.loaded.doc.content : null);
-    const status = statusOf(doc, writing, live);
+    const status = statusOf(doc, live, waiting);
     const name = visibleName(documentName(path));
 
     // Follow the text as it is written, unless the reader scrolled up to read.
@@ -449,7 +452,7 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
                     </span>
                 </div>
             )}
-            {writing && view === 'edit' && <p className="dp-notice" role="status">{t('docPane.paused')}</p>}
+            {writing && !waiting && view === 'edit' && <p className="dp-notice" role="status">{t('docPane.paused')}</p>}
             {live?.status === 'stopped' && <p className="dp-notice is-warn" role="status">{t('docPane.stoppedNote')}</p>}
             {live?.status === 'declined' && <p className="dp-notice" role="status">{t('docPane.declinedNote')}</p>}
             {doc.loaded.state === 'deleted' && <p className="dp-notice is-warn" role="status">{t('docPane.deletedNote')}</p>}
@@ -485,7 +488,7 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
                     <p className="dp-empty">{t('docPane.emptyDocument')}</p>
                 ) : (
                     <div className="dp-page" dir="auto">
-                        <Body kind={kind} text={shown} streaming={writing} />
+                        <Body kind={kind} text={shown} streaming={writing && !waiting} />
                     </div>
                 )}
             </div>
@@ -497,19 +500,22 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
 function Announcer({ chat }: { chat: string }) {
     const t = useT();
     const live = useArtifactStore((s) => s.live[chat]);
+    const waiting = useDraftApproval(chat, live);
     const [message, setMessage] = useState('');
-    const lastRef = useRef<string | null>(null);
+    const lastRef = useRef<{ path: string; waiting: boolean } | null>(null);
     useEffect(() => {
-        if (live?.status === 'writing' && lastRef.current !== live.path) {
-            lastRef.current = live.path;
-            setMessage(t('docPane.announce.writing', { name: visibleName(documentName(live.path)) }));
+        if (live?.status === 'writing') {
+            if (lastRef.current?.path === live.path && lastRef.current.waiting === waiting) return;
+            lastRef.current = { path: live.path, waiting };
+            setMessage(t(waiting ? 'docPane.pendingName' : 'docPane.announce.writing', { name: visibleName(documentName(live.path)) }));
         } else if (live?.status === 'stopped' || live?.status === 'declined') {
             lastRef.current = null;
+            setMessage('');
         } else if (!live && lastRef.current) {
-            setMessage(t('docPane.announce.ready', { name: visibleName(documentName(lastRef.current)) }));
+            setMessage(t('docPane.announce.ready', { name: visibleName(documentName(lastRef.current.path)) }));
             lastRef.current = null;
         }
-    }, [live, t]);
+    }, [live, t, waiting]);
     return <span className="dp-sr-only" role="status" aria-live="polite">{message}</span>;
 }
 

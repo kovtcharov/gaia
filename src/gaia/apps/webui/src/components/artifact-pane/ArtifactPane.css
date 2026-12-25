@@ -206,7 +206,9 @@
     min-width: 0;
     font-size: 12px;
     color: var(--text-muted);
-    white-space: nowrap;
+    /* A translated status can share the narrow toolbar with an English gloss. */
+    overflow-wrap: anywhere;
+    text-wrap: balance;
 }
 
 .dp-status.is-live { color: var(--accent); }

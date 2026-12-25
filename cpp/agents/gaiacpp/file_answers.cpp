@@ -334,11 +334,13 @@ ToolConfirmResult GaiaAgent::putFileCard(const ToolInfo& tool, const json& args,
         FileCard& card;
         ~Asking() { card = {}; }
     } asking{fileCard_};
-    fileCard_ = {outside, grant, outside && isNew ? changes : ""};
+    fileCard_ = {true, outside, grant, outside && isNew ? changes : ""};
     ToolConfirmResult answer;
     if (others.empty()) {
         json shown = args;
-        if (outside) shown["path"] = target;
+        // Always identify the actual destination, including for relative
+        // names. Only change the card, never the arguments or the grant.
+        if (!target.empty()) shown["path"] = target;
         answer = ask(tool.name, shown);
     } else {
         json files = json::array({listed});

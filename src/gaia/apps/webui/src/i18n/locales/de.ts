@@ -5669,6 +5669,8 @@ const messages: Messages = {
     'docPane.conflict.message': 'Diese Datei hat sich auf dem Datenträger geändert, während du sie bearbeitet hast.',
     'docPane.conflict.keepMine': 'Meine behalten',
     'docPane.conflict.useTheirs': 'Die neue Version verwenden',
+    'docPane.pending': 'Ungespeicherter Entwurf',
+    'docPane.pendingName': '{name} wartet auf Freigabe',
     'docPane.status.writing': 'GAIA schreibt',
     'docPane.status.appending': 'Wird am Ende der Datei ergänzt',
     'docPane.status.stopped': 'Nicht fertig',

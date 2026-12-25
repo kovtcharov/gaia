@@ -187,7 +187,7 @@ export function DocumentGroup({ chat, cards, shown, message, latest }: DocumentG
     usePinned(root, open && message === null);
 
     const count = (status: DocumentStatus) => docs.filter((d) => d.status === status).length;
-    const writing = docs.find((d) => d.status === 'writing');
+    const writing = docs.find((d) => d.status === 'writing' || d.status === 'pending');
     const names = docs.slice(0, STACKED);
     const trouble = [
         count('gone') > 0 && t.plural('docGroup.gone', count('gone')),
@@ -222,7 +222,7 @@ export function DocumentGroup({ chat, cards, shown, message, latest }: DocumentG
                     <span className="doc-group-line">
                         {writing ? (
                             <>
-                                <span className="doc-group-names">{t('docGroup.writing', { name: writing.name })}</span>
+                                <span className="doc-group-names">{t(writing.status === 'pending' ? 'docPane.pendingName' : 'docGroup.writing', { name: writing.name })}</span>
                                 <span className="doc-group-more">{t.plural('docGroup.ready', count('ready'))}</span>
                             </>
                         ) : open ? <span className="doc-group-names">{t('docGroup.pick')}</span> : (

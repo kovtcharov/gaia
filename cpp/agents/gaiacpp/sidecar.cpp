@@ -1356,7 +1356,7 @@ private:
                              judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound;
         // A note's grant could not cover what a later call carries, so "always" isn't offered.
         const std::string key = pathAccess                                 ? readGrant
-                                : !card.grant.empty() || card.outside      ? card.grant
+                                : card.active                              ? card.grant
                                 : info && !chained && riskNote.empty()     ? grantKeyOf(*info, args)
                                                                            : "";
         const std::string autoSummary =

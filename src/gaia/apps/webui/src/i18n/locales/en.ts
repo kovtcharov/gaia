@@ -6076,6 +6076,8 @@ export const enMessages = {
     'docPane.conflict.message': 'This file changed on disk while you were editing.',
     'docPane.conflict.keepMine': 'Keep mine',
     'docPane.conflict.useTheirs': 'Use the new version',
+    'docPane.pending': 'Unsaved draft',
+    'docPane.pendingName': '{name} needs approval',
     'docPane.status.writing': 'GAIA is writing',
     'docPane.status.appending': 'Adding to the end of the file',
     'docPane.status.stopped': 'Not finished',

@@ -910,7 +910,7 @@ int StdioServer::run() {
         wire.grantOffer = [this](const std::string& tool) -> std::optional<std::string> {
             if (tool == kPathAccessPrompt) return readGrant_;
             const GaiaAgent::FileCard& card = agent_.fileCard();
-            if (card.outside || !card.grant.empty()) return card.grant;
+            if (card.active) return card.grant;
             return std::nullopt;
         };
         wire.confirmPolicy = [this](const std::string& tool, const json& args,

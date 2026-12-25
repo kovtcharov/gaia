@@ -6070,6 +6070,8 @@ const messages: Messages = {
     'docPane.conflict.message': 'تغيّر هذا الملف على القرص أثناء تحريرك له.',
     'docPane.conflict.keepMine': 'الاحتفاظ بنسختي',
     'docPane.conflict.useTheirs': 'استخدام النسخة الجديدة',
+    'docPane.pending': 'مسودة غير محفوظة',
+    'docPane.pendingName': 'يحتاج {name} إلى موافقتك',
     'docPane.status.writing': 'GAIA يكتب',
     'docPane.status.appending': 'جارٍ الإضافة إلى نهاية الملف',
     'docPane.status.stopped': 'لم يكتمل',

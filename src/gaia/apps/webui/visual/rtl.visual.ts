@@ -10058,6 +10058,36 @@ for (const locale of ['ar', 'en']) {
 }
 
 for (const locale of ['ar', 'en'] as const) {
+    test(`a pending file approval leaves the document preview still and unsaved (${locale})`, async ({ page }, info) => {
+        const target = 'C:/Notes/Totals.txt';
+        const text = '888';
+        await page.addInitScript(streamThenWait, [
+            { type: 'draft', tool: 'file_write', text, target },
+            {
+                type: 'permission_request', tool: 'write_file', tool_label: 'writing file', confirm_id: 'write-total',
+                args: { file_path: target, content: text },
+                always_scope: 'changes to files in C:/Notes', always_label: 'changing files in C:/Notes',
+            },
+        ]);
+        const theme = info.project.name === 'dark' ? 'dark' : 'light';
+        await page.setViewportSize({ width: 1366, height: 850 });
+        await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
+        await page.locator('textarea').first().fill('Save the total in Totals.txt');
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.perm-card')).toBeVisible();
+        const pane = page.locator('.document-pane.is-docked');
+        const status = pane.locator('.dp-status');
+        await expect(status).toContainText(locale === 'ar' ? 'مسودة غير محفوظة' : 'Unsaved draft');
+        await expect(pane.locator('.dp-plain')).toHaveText(text);
+        await expect(pane.locator('.cursor, .dp-status.is-live, .dp-status.is-ok')).toHaveCount(0);
+        await expect(pane.locator('.dp-view').last()).toBeDisabled();
+        await shot(page, `draft-approval-${locale}-${theme}`);
+        await page.setViewportSize({ width: 1100, height: 800 });
+        await expect.poll(() => status.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await shot(page, `draft-approval-narrow-${locale}-${theme}`);
+        await expect(page.locator('.perm-card')).toBeVisible();
+    });
+
     test(`a file-write prompt words its heading and always button in the UI language (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
             type: 'permission_request', tool: 'write_file', tool_label: 'writing file', confirm_id: 'c-always',
