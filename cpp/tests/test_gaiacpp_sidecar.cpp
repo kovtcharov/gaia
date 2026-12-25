@@ -5554,6 +5554,40 @@ TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowRunsAHostedModelAtItsProvidersWindo
     EXPECT_EQ(sent[3].value("max_tokens", 0), 8192) << "a provider name mid-id is not hosted";
 }
 
+TEST_F(GaiacppSidecar, SharedHostedWindowStillHonorsTheUserCapAndEachTurnsChoice) {
+    const auto config = root_ / "window-cap.json";
+    std::ofstream(config) << R"({"max_context_tokens":32768})";
+    // A model load also requests the catalogue to choose backend flags. Keep
+    // this model loaded so the counter measures context lookups alone.
+    mock().setHealth(R"({"status":"ok","all_models_loaded":[
+        {"model_name":"fireworks.sample","recipe":"cloud","max_context_window":98304}]})");
+    mock().setModelsList(R"({"data":[
+        {"id":"fireworks.sample","recipe":"cloud","max_context_window":98304}]})");
+    for (int i = 0; i < 4; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONFIG_FILE", config.string()}}));
+    const auto turn = [&](const std::string& chat, int ctx = 0) {
+        json extra = {{"session_id", chat}, {"model", "fireworks.sample"}};
+        if (ctx) extra["ctx_size"] = ctx;
+        Turn t(port_, queryBody("run-" + chat, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    const auto before = mock().modelsRequestCount();
+    ASSERT_NO_FATAL_FAILURE(turn("listed-a"));
+    std::ofstream(config) << R"({"max_context_tokens":65536})";
+    ASSERT_NO_FATAL_FAILURE(turn("listed-b"));
+    ASSERT_NO_FATAL_FAILURE(turn("listed-c", 36000));
+    std::ofstream(config) << "{}";
+    ASSERT_NO_FATAL_FAILURE(turn("listed-d"));
+    EXPECT_EQ(mock().modelsRequestCount() - before, 1);
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 4u);
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 8192);
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 16384);
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 9000);
+    EXPECT_EQ(sent[3].value("max_tokens", 0), 24576);
+}
+
 TEST_F(GaiacppSidecar, AHostedModelRunsAtTheWindowItsCatalogueLists) {
     mock().setModelsList(R"({"data":[
         {"id":"amd.small","recipe":"cloud","cloud_provider":"amd","max_context_window":32768},

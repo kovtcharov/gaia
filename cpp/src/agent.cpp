@@ -410,11 +410,21 @@ AgentConfig Agent::config() const {
 void Agent::setConfig(const AgentConfig& newConfig) {
     newConfig.validate();
     const std::string key = keyIfSet(newConfig);
+    std::lock_guard<std::mutex> request(catalogRequestMutex_);
+    bool changedAccount;
     {
         std::lock_guard<std::mutex> lock(configMutex_);
+        changedAccount = config_.apiKey != key || config_.apiKeyHeader != newConfig.apiKeyHeader ||
+                         config_.baseUrl != newConfig.baseUrl;
         config_ = newConfig;
         config_.apiKey = key;
         systemPromptDirty_ = true;
+    }
+    if (changedAccount) {
+        std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
+        serverModelInfo_.clear();
+        hostedWindows_.clear();
+        toldNoProbeAnswer_.clear();
     }
     // Update LemonadeClient outside configMutex_ to avoid holding the lock
     // across external calls (guards against future LemonadeClient → Agent callbacks).
@@ -4438,7 +4448,7 @@ bool hasCustomCloudPrefix(const std::string& modelId, std::string* prefixOut = n
 
 }  // namespace
 
-std::optional<Agent::ServerModelInfo> Agent::lookupServerModel(const AgentConfig& cfg) {
+std::optional<Agent::ServerModelInfo> Agent::lookupServerModel(const AgentConfig& cfg, bool* fetched) {
     const std::string key = cfg.baseUrl + "\n" + cfg.modelId;
     {
         std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
@@ -4478,6 +4488,7 @@ std::optional<Agent::ServerModelInfo> Agent::lookupServerModel(const AgentConfig
     if (found) {
         std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
         serverModelInfo_[key] = *found;
+        if (fetched) *fetched = true;
     }
     return found;
 }
@@ -4519,20 +4530,67 @@ std::string Agent::cachedCloudProvider(const AgentConfig& cfg) const {
 }
 
 int Agent::hostedContextWindow(const AgentConfig& cfg) {
+    return resolveHostedWindow(cfg, nullptr);
+}
+
+int Agent::hostedContextWindow(const AgentConfig& cfg, HostedWindowCache& shared) {
+    return resolveHostedWindow(cfg, &shared);
+}
+
+int Agent::resolveHostedWindow(const AgentConfig& cfg, HostedWindowCache* shared) {
+    std::lock_guard<std::mutex> request(catalogRequestMutex_);
+    if (shared) {
+        std::lock_guard<std::mutex> lock(configMutex_);
+        // Only share limits for the client that actually queries the server.
+        if (cfg.baseUrl != config_.baseUrl || cfg.apiKey != config_.apiKey ||
+            cfg.apiKeyHeader != config_.apiKeyHeader) shared = nullptr;
+    }
     const std::string key = cfg.baseUrl + "\n" + cfg.modelId;
-    std::optional<int> listed;
+    std::optional<int> local;
     {
         std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
-        if (auto it = hostedWindows_.find(key); it != hostedWindows_.end()) listed = it->second;
+        if (auto it = hostedWindows_.find(key); it != hostedWindows_.end()) local = it->second;
+    }
+    if (local) return hostedWindowFor(*local, savedContextCap());
+    using Clock = HostedWindowCache::Clock;
+    const auto sameServer = [&] {
+        return shared->baseUrl_ == cfg.baseUrl && shared->key_ == cfg.apiKey && shared->header_ == cfg.apiKeyHeader;
+    };
+    int listed = 0;
+    if (shared) {
+        std::lock_guard<std::mutex> lock(shared->mutex_);
+        if (!sameServer()) {
+            shared->windows_.clear();
+            shared->baseUrl_ = cfg.baseUrl;
+            shared->key_ = cfg.apiKey;
+            shared->header_ = cfg.apiKeyHeader;
+        }
+        const auto it = shared->windows_.find(cfg.modelId);
+        if (it != shared->windows_.end() && Clock::now() - it->second.received < shared->maxAge_)
+            listed = it->second.tokens;
     }
     if (!listed) {
-        // Once per model: a server that could not say is not asked again each step.
-        const auto info = lookupServerModel(cfg);
+        // No shared lock across a network call. A failed or incomplete catalogue
+        // still gets the per-agent default, but the next conversation can retry.
+        // A previous provider or tool probe can already have local metadata.
+        // Never reissue that older observation with a new timestamp.
+        bool fetched = false;
+        const auto info = lookupServerModel(cfg, &fetched);
         listed = info ? info->contextWindow : 0;
-        std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
-        hostedWindows_[key] = *listed;
+        if (shared && fetched && listed > 0) {
+            std::lock_guard<std::mutex> lock(shared->mutex_);
+            if (sameServer()) {
+                if (shared->windows_.size() >= 64 && !shared->windows_.count(cfg.modelId))
+                    shared->windows_.erase(shared->windows_.begin());
+                shared->windows_[cfg.modelId] = {listed, Clock::now()};
+            }
+        }
     }
-    return hostedWindowFor(*listed, savedContextCap());
+    {
+        std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
+        hostedWindows_[key] = listed;
+    }
+    return hostedWindowFor(listed, savedContextCap());
 }
 
 std::string Agent::resolveCloudProvider(const AgentConfig& cfg) {
@@ -4540,6 +4598,7 @@ std::string Agent::resolveCloudProvider(const AgentConfig& cfg) {
     if (cfg.modelId.rfind("amd.", 0) == 0) return "amd";
     std::string prefix;
     if (!hasCustomCloudPrefix(cfg.modelId, &prefix)) return "";
+    std::lock_guard<std::mutex> request(catalogRequestMutex_);
     const auto info = lookupServerModel(cfg);
     if (!info || !info->cloud) return "";
     return info->cloudProvider.empty() ? prefix : info->cloudProvider;
@@ -4547,6 +4606,7 @@ std::string Agent::resolveCloudProvider(const AgentConfig& cfg) {
 
 bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
     if (auto known = knownToolCalling(cfg.modelId)) return *known;
+    std::unique_lock<std::mutex> request(catalogRequestMutex_);
     const std::string key = cfg.baseUrl + "\n" + cfg.modelId;
     {
         std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
@@ -4576,6 +4636,7 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
             tell = !toldNoProbeAnswer_[key];
             toldNoProbeAnswer_[key] = true;
         }
+        request.unlock();
         if (tell) {
             console_->printWarning(redactUrlCredentials(cfg.baseUrl) + " didn't say whether " + cfg.modelId +
                                    " takes native tool calls (no model details, model catalog or /props answered), "
@@ -4585,19 +4646,20 @@ bool Agent::autoNativeToolCalls(const AgentConfig& cfg) {
         }
         return false;
     }
-    // Said once: the answer is kept, so this model is never asked about here again.
-    if (!*answer) {
-        console_->printWarning(redactUrlCredentials(cfg.baseUrl) + " answered without advertising native tool calls for " + cfg.modelId +
-                               " (no \"tool-calling\" label on the model, and no chat template that takes tools), "
-                               "so tools are called through the JSON text protocol. If this model does take tool "
-                               "calls, set nativeToolCalls to always (gaiacpp: --native-tools always).");
-    }
     {
         std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
         ServerModelInfo updated = info.value_or(ServerModelInfo{});
         updated.toolCalling = *answer;
         updated.propsChecked = true;
         serverModelInfo_[key] = updated;
+    }
+    request.unlock();
+    // Said once: the answer is kept, so this model is never asked about here again.
+    if (!*answer) {
+        console_->printWarning(redactUrlCredentials(cfg.baseUrl) + " answered without advertising native tool calls for " + cfg.modelId +
+                               " (no \"tool-calling\" label on the model, and no chat template that takes tools), "
+                               "so tools are called through the JSON text protocol. If this model does take tool "
+                               "calls, set nativeToolCalls to always (gaiacpp: --native-tools always).");
     }
     return *answer;
 }
