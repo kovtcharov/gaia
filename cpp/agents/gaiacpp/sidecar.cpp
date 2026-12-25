@@ -2545,7 +2545,7 @@ private:
                 if (!cfg.contextSizeChosen) {
                     cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, cfg.contextSize,
                                                      !s->agent->resolveCloudProvider(cfg).empty(),
-                                                     [&] { return s->agent->hostedContextWindow(cfg); });
+                                                     [&] { return s->agent->hostedContextWindow(cfg, hostedWindows_); });
                     if (!hosted()) cfg.contextSize = localWindowFor(s->agent->lemonade(), cfg.modelId, cfg.contextSize);
                 }
                 if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
@@ -3361,6 +3361,7 @@ private:
     std::mutex sessionsMu_;
     std::map<std::string, std::shared_ptr<Session>> sessions_;
     std::string lemonadeKey_;
+    Agent::HostedWindowCache hostedWindows_;
     std::mutex runsMu_;
     std::map<std::string, std::shared_ptr<Run>> runs_;
     std::set<std::string> earlyCancels_;
