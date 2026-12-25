@@ -40,6 +40,24 @@ protected:
     }
 };
 
+TEST_F(ToolRegistryTest, CompositeCallsUseTheExecutingRegistryAfterCopyAndMove) {
+    registerEchoTool();
+    ToolInfo wrapper;
+    wrapper.name = "relay";
+    wrapper.compositeCallback = [](const json& args, const ToolDispatch& dispatch) {
+        return dispatch("echo", args);
+    };
+    registry.registerTool(wrapper);
+    ToolRegistry copy = registry;
+    ASSERT_TRUE(registry.setEnabled("echo", false));
+    ToolRegistry moved = std::move(copy);
+    EXPECT_EQ(moved.executeTool("relay", {{"message", "local"}}).value("echoed", ""), "local");
+    EXPECT_FALSE(registry.executeTool("relay", {{"message", "blocked"}}).contains("echoed"));
+    wrapper.name = "conflicting";
+    wrapper.callback = [](const json&) { return json::object(); };
+    EXPECT_THROW(registry.registerTool(wrapper), std::invalid_argument);
+}
+
 TEST_F(ToolRegistryTest, RegisterAndFind) {
     registerEchoTool();
 

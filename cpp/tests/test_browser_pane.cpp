@@ -415,8 +415,9 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     registerOp("navigate", [](const gaia::json& b) -> gaia::json {
         return {{"tabId", "tab-1"}, {"url", b.value("to", "")}, {"title", "Example Feed"}};
     });
-    registerOp("origin", [](const gaia::json&) -> gaia::json {
-        return {{"tabId", "tab-1"}, {"url", "https://example.com/feed"}, {"origin", "https://example.com"}};
+    std::atomic<bool> noTab{false};
+    registerOp("origin", [&](const gaia::json&) -> gaia::json {
+        return {{"tabId", noTab ? "" : "tab-1"}, {"url", "https://example.com/feed"}, {"origin", "https://example.com"}};
     });
     registerOp("act", [](const gaia::json&) -> gaia::json {
         return {{"ok", true}, {"url", "https://example.com/feed"}};
@@ -490,6 +491,53 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
         out << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
     }
     EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    // A batch must not start a read before site approval or give
+    // adjacent actions the standalone snapshot's confirmation.
+    {
+        auto reader = std::make_shared<gaia::BrowserPaneSession>("batch-reader");
+        gaia::ToolRegistry pages;
+        int prompts = 0;
+        pages.setConfirmCallback([&](const std::string& tool, const gaia::json& args) {
+            ++prompts;
+            EXPECT_EQ(tool, "browser_snapshot");
+            EXPECT_EQ(args.at("origin"), "https://example.com");
+            return gaia::ToolConfirmResult::DENY;
+        });
+        gaia::BrowserPaneSession::registerTools(pages, reader);
+        noTab = true;
+        const auto unidentified = pages.executeTool("browser_snapshot", gaia::json::object());
+        EXPECT_EQ(unidentified.value("status", ""), "error");
+        EXPECT_NE(unidentified.value("error", "").find("could not be identified"), std::string::npos);
+        EXPECT_EQ(prompts, 0);
+        noTab = false;
+        const gaia::json read = {{"tool", "snapshot"}};
+        const gaia::json blocked = pages.executeTool("browser_batch", {{"steps",
+            gaia::json::array({read, {{"tool", "click"}, {"args", {{"ref", "g1e1"}}}}})}});
+        EXPECT_EQ(blocked.value("status", ""), "error");
+        EXPECT_EQ(blocked.value("completed_steps", -1), 0);
+        EXPECT_EQ(blocked.value("stopped_at_step", -1), 1);
+        EXPECT_NE(blocked.value("error", "").find("browser_snapshot"), std::string::npos);
+        EXPECT_EQ(prompts, 0);
+        const gaia::json single = {{"steps", gaia::json::array({read})}};
+        const auto refused = pages.executeTool("browser_batch", single);
+        EXPECT_EQ(refused.value("status", ""), "denied");
+        EXPECT_EQ(refused.value("completed_steps", -1), 0);
+        EXPECT_EQ(prompts, 1);
+        EXPECT_FALSE(reader->isOriginAllowed("https://example.com"));
+        reader->allowOrigin("https://example.com");
+        gaia::ToolRegistry copy = pages;
+        ASSERT_TRUE(copy.setEnabled("browser_snapshot", false));
+        gaia::ToolRegistry moved = std::move(copy);
+        EXPECT_EQ(moved.executeTool("browser_batch", single).value("completed_steps", -1), 0);
+        auto forged = single;
+        forged["steps"][0]["args"] = {{"origin", "https://elsewhere.example"}};
+        EXPECT_EQ(moved.executeTool("browser_batch", forged).value("completed_steps", -1), 0);
+        EXPECT_EQ(prompts, 1);
+        std::lock_guard<std::mutex> lock(reqMu);
+        for (const auto& call : calls) EXPECT_EQ(call.first, "origin");
+        calls.clear();
+    }
 
     auto session = std::make_shared<gaia::BrowserPaneSession>("chat-p1");
     auto store = std::make_shared<gaia::AllowedToolsStore>("");
@@ -3362,6 +3410,9 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
     std::atomic<int> evalCount{0};
 
     httplib::Server bridge;
+    bridge.Post("/v1/origin", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"origin":"https://example.com"})", "application/json");
+    });
     bridge.Post("/v1/evaluate", [&](const httplib::Request&, httplib::Response& res) {
         const int n = ++evalCount;
         const bool userInteracted = n == 2 || n == 7;
@@ -3412,6 +3463,7 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
     EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
 
     auto session = std::make_shared<gaia::BrowserPaneSession>("chat-ui");
+    session->allowOrigin("https://example.com");
     const gaia::json snap1 = session->snapshot();
     EXPECT_EQ(snap1.value("status", ""), "ok");
     EXPECT_FALSE(snap1.value("user_interacted", false));

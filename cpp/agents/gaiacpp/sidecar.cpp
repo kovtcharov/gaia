@@ -1409,14 +1409,7 @@ private:
             const std::string url = visible(args.value("url", ""), Shown::Line);
             browserSummary = url.empty() ? "Open GAIA Browser" : "Open " + url + " in GAIA Browser";
         } else if (tool == "browser_snapshot") {
-            std::string origin;
-            if (s.agent && s.agent->browserPane()) {
-                try {
-                    origin = visible(s.agent->browserPane()->currentOrigin(), Shown::Line);
-                } catch (...) {
-                    origin.clear();
-                }
-            }
+            const std::string origin = visible(args.value("origin", ""), Shown::Line);
             browserSummary = origin.empty() ? "Read the page in GAIA Browser" : "Read " + origin + " in GAIA Browser";
         } else if ((tool == "browser_click" || tool == "browser_type") && s.agent && s.agent->browserPane()) {
             browserSummary = s.agent->browserPane()->actSummary(tool, args);
