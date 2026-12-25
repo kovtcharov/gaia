@@ -423,6 +423,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     registerOp("evaluate", [](const gaia::json& b) -> gaia::json {
         if (b.value("frames", "") == "main") {
             return {{"tabId", "tab-1"}, {"url", "https://example.com/feed"},
+                    {"userInteracted", b.at("args").at(0) == "Interrupted"},
                     {"frames", gaia::json::array({
                         {{"frameId", nullptr}, {"ok", true},
                          {"value", {{"url", "https://example.com/feed"}, {"title", "Example Feed"},
@@ -585,6 +586,14 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
         EXPECT_EQ(scrollDeltas[1], -5000);
     }
 
+    const auto edits = reg.executeTool("browser_batch", {
+        {"steps", gaia::json::array({
+            {{"tool", "type"}, {"args", {{"ref", "g1e8"}, {"text", "AMD"}}}},
+        })},
+    });
+    EXPECT_EQ(edits.value("completed_steps", -1), 1);
+    EXPECT_EQ(edits.value("next_step", ""), review);
+
     // 4. browser_batch runs sequential steps and stops cleanly before unapproved origin or destructive click.
     auto batchUnapproved = reg.executeTool("browser_batch", {
         {"steps", gaia::json::array({
@@ -607,6 +616,33 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_EQ(batchDestructive.value("completed_steps", 0), 1);
     EXPECT_EQ(batchDestructive.value("stopped_at_step", 0), 2);
     EXPECT_NE(batchDestructive.value("stopped_reason", "").find("Delete account"), std::string::npos);
+
+    const auto clicks = [&]() {
+        std::lock_guard<std::mutex> lock(reqMu);
+        return std::count_if(calls.begin(), calls.end(), [](const auto& call) {
+            return call.first == "act" && call.second.at("action").value("kind", "") == "click";
+        });
+    };
+    const auto before = clicks();
+    const auto interrupted = session->batch(gaia::json::array({
+        {{"tool", "type"}, {"args", {{"ref", "g1e8"}, {"text", "AMD"}}}},
+        {{"tool", "find"}, {"args", {{"text", "Interrupted"}}}},
+        {{"tool", "click"}, {"args", {{"ref", "g1e1"}}}},
+    }));
+    EXPECT_EQ(clicks(), before);
+    EXPECT_EQ(interrupted.value("completed_steps", -1), 2);
+    EXPECT_EQ(interrupted.value("stopped_at_step", -1), 3);
+    EXPECT_TRUE(interrupted.value("user_interacted", false));
+    EXPECT_TRUE(interrupted.contains("note"));
+    EXPECT_FALSE(interrupted.contains("next_step"));
+
+    gaia::json many = gaia::json::array();
+    for (int i = 0; i < 21; ++i) many.push_back({{"tool", "snapshot"}});
+    const auto capped = session->batch(many);
+    EXPECT_EQ(capped.value("completed_steps", -1), 20);
+    EXPECT_EQ(capped.value("total_steps", -1), 21);
+    EXPECT_EQ(capped.value("stopped_at_step", -1), 21);
+    EXPECT_FALSE(capped.contains("next_step"));
 
     // 5. activeTabSummary returns "<title> (<url>)".
     EXPECT_EQ(session->activeTabSummary(), "Example Feed (https://example.com/feed)");
@@ -2625,6 +2661,8 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginFailsFastWhenPausedTabClosedAndTim
 TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFreshSnapshotWhenGoneOrAmbiguous) {
     const std::string token = "stale-ref-click-tok";
     int snapPhase = 0;
+    std::atomic<bool> userActive{false};
+    std::atomic<int> generation{0};
     std::vector<std::string> actSelectors;
 
     httplib::Server bridge;
@@ -2638,6 +2676,7 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
     bridge.Post("/v1/evaluate", [&](const httplib::Request& req, httplib::Response& res) {
         auto body = gaia::json::parse(req.body);
         const int gen = body["args"].value("gen", 1);
+        generation = gen;
         gaia::json elements = gaia::json::array();
         if (snapPhase == 0) {
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "link"},
@@ -2674,6 +2713,7 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
         res.set_content(gaia::json({
             {"tabId", "tab-1"},
             {"url", "https://x.com/home"},
+            {"userInteracted", userActive.load()},
             {"frames", gaia::json::array({
                 {{"frameId", nullptr}, {"url", "https://x.com/home"}, {"ok", true},
                  {"value", {
@@ -2805,6 +2845,10 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
     EXPECT_EQ(batchRes.value("stopped_at_step", 0), 1);
     EXPECT_EQ(batchRes["steps"].size(), 1u);
     EXPECT_EQ(batchRes["steps"][0].value("status", ""), "page_changed");
+    EXPECT_EQ(batchRes.value("completed_steps", -1), 0);
+    EXPECT_FALSE(batchRes.value("acted", true));
+    EXPECT_TRUE(batchRes.value("page_changed", false));
+    EXPECT_FALSE(batchRes.contains("next_step"));
     EXPECT_EQ(actSelectors.size(), 1u);
 
     // 7. Non-element_not_found errors (e.g. not_actionable) still fail loudly.
@@ -2836,6 +2880,24 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
     EXPECT_TRUE(background.value("page_changed", false));
     ASSERT_EQ(actSelectors.size(), 1u);
     EXPECT_EQ(actSelectors.front(), "[data-gaia-ref=\"g17e2\"]");
+
+    // A unique rematch is no longer permission to retry if the user
+    // takes over between the stale action and its refresh.
+    for (bool typing : {false, true}) {
+        userActive = false;
+        snapPhase = 0;
+        session->snapshot();
+        const auto gen = "g" + std::to_string(generation.load());
+        userActive = true;
+        snapPhase = typing ? 4 : 1;
+        actFailCount = 1;
+        actSelectors.clear();
+        const auto result = typing ? session->type(gen + "e4", "Draft") : session->click(gen + "e1");
+        EXPECT_EQ(actSelectors.size(), 1u);
+        EXPECT_FALSE(result.value("acted", true));
+        EXPECT_TRUE(result.value("user_interacted", false));
+        EXPECT_FALSE(result.contains("next_step"));
+    }
 
     std::error_code ec;
     fs::remove(discFile, ec);
@@ -3051,8 +3113,14 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
     EXPECT_FALSE(snap1.contains("note"));
     EXPECT_NE(snap1.value("next_step", "").find("already open"), std::string::npos);
 
-    const gaia::json snap2 = session->snapshot();
+    const gaia::json snap2 = session->batch(gaia::json::array({
+        {{"tool", "snapshot"}},
+        {{"tool", "snapshot"}},
+    }));
     EXPECT_EQ(snap2.value("status", ""), "ok");
+    EXPECT_EQ(snap2.value("completed_steps", -1), 1);
+    EXPECT_EQ(snap2.value("stopped_at_step", -1), 2);
+    EXPECT_EQ(snap2.at("steps").size(), 1u);
     EXPECT_TRUE(snap2.value("user_interacted", false));
     EXPECT_FALSE(snap2.contains("next_step"));
     EXPECT_EQ(snap2.value("note", ""),
@@ -3261,7 +3329,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseHandlesUnactedClickAndTypeHonestlyAndSu
     EXPECT_EQ(res.value("steps_taken", 0), 4);
     ASSERT_EQ(llmUserPrompts.size(), 4u);
     EXPECT_EQ(llmUserPrompts[1].find("Clicked g1e1"), std::string::npos);
-    EXPECT_NE(llmUserPrompts[1].find("The page updated before that action ran"), std::string::npos);
+    EXPECT_NE(llmUserPrompts[1].find("The user interacted with this tab before the action ran"), std::string::npos);
     EXPECT_NE(llmUserPrompts[1].find("user recently interacted"), std::string::npos);
     EXPECT_EQ(llmUserPrompts[2].find("Typed into g2e1"), std::string::npos);
     EXPECT_NE(llmUserPrompts[2].find("The page updated before that action ran"), std::string::npos);
@@ -3281,7 +3349,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseHandlesUnactedClickAndTypeHonestlyAndSu
     EXPECT_EQ(traces[0].value("ref", ""), "g1e1");
     EXPECT_FALSE(traces[0].value("ok", true));
     EXPECT_EQ(traces[0].value("feedback", "").find("Clicked g1e1"), std::string::npos);
-    EXPECT_NE(traces[0].value("feedback", "").find("The page updated before that action ran"), std::string::npos);
+    EXPECT_NE(traces[0].value("feedback", "").find("The user interacted with this tab before the action ran"), std::string::npos);
     EXPECT_EQ(traces[1].value("action", ""), "type");
     EXPECT_EQ(traces[1].value("ref", ""), "g2e1");
     EXPECT_FALSE(traces[1].value("ok", true));
