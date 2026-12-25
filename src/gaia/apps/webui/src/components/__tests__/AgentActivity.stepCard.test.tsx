@@ -100,9 +100,10 @@ describe('browser activity while the agent finishes a step', () => {
         vi.useFakeTimers();
         const { rerender } = render(live([fields]));
         advance(850);
-        expect(line()).toContain('Region, Queue');
+        expect(line()).toContain('Editing 2 fields');
+        expect(document.querySelector('.flow-live-row')!.getAttribute('title')).toBe('Editing Region, Queue');
         rerender(live([fields, { ...click, active: true, success: undefined }]));
-        expect(line()).toContain('Apply filters');
+        expect(line()).toContain('Clicking Apply filters');
         rerender(live([fields, click]));
         advance(700);
         rerender(live([fields, click], false));
@@ -117,11 +118,24 @@ describe('browser activity while the agent finishes a step', () => {
         expect(document.querySelector('.flow-live-row')).toBeNull();
     });
 
+    it('keeps long field names in the details and leaves failures and approval visible', () => {
+        vi.useFakeTimers();
+        const group = { ...fields, narration: 'Editing fields: Product or stock code, Country, Entry type' };
+        const { rerender } = render(live([{ ...group, active: true, success: undefined }]));
+        expect(line()).toContain('Editing 3 fields');
+        expect(line()).not.toContain('Product');
+        rerender(live([{ ...group, active: true, success: undefined }], true, true));
+        expect(line()).toContain('Waiting');
+        rerender(live([group, { ...click, success: false, result: 'The page changed before the action ran.' }]));
+        expect(line()).toContain('The page changed');
+        expect(line()).not.toContain('Clicking');
+    });
+
     it('lets a long decision show and starts fresh even for actions that finish in one render', () => {
         vi.useFakeTimers();
         const { rerender } = render(live([fields]));
         advance(4500);
-        expect(line()).toContain('Region, Queue');
+        expect(line()).toContain('Editing 2 fields');
         advance(1600);
         expect(line()).toContain('Thinking about the result');
         rerender(live([fields, click]));
@@ -139,7 +153,7 @@ describe('browser activity while the agent finishes a step', () => {
         vi.useFakeTimers();
         const { rerender } = render(live([fields]));
         advance(3200);
-        expect(line()).toContain('Region, Queue');
+        expect(line()).toContain('Editing 2 fields');
         rerender(<AgentActivity steps={[fields]} isActive running modelWorking livePhase="tool"
             liveLine={<span>Connecting to the page</span>} />);
         advance(550);
