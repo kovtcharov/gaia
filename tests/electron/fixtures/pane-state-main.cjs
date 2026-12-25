@@ -231,6 +231,62 @@ app.whenReady().then(async () => {
   await assert.rejects(chooseSeat("Desk"), { code: "not_actionable" });
   assert.equal(await run("seat.selectedIndex"), 1);
   assert.deepEqual(await run("picks.slice()"), ["input", "change"]);
+  // Use real CDP input. The target can disappear during the click, and
+  // the page can focus a different field between insertion and Enter.
+  delete ctx.cursor;
+  await run(`document.body.innerHTML = \`
+    <input id="first" value="before"><input id="other" value="untouched">
+    <button id="apply">Apply</button>
+    <dialog><button id="different" style="position:fixed;inset:0">Different</button></dialog>\`;
+    const firstBox = document.querySelector("#first"), otherBox = document.querySelector("#other");
+    const submissions = [];
+    document.addEventListener("keydown", e => submissions.push(e.key));
+    document.querySelector("#different").onclick = () => submissions.push("wrong button");
+    true;`);
+  const debuggerApi = win.webContents.debugger;
+  debuggerApi.attach("1.3");
+  ctx.send = (method, params) => debuggerApi.sendCommand(method, params);
+  ctx.focusedFrame = () => win.webContents.focusedFrame || frame;
+  const fillField = (text, pressEnter = false) =>
+    perform({ ctx, frame, selector: "#first", action: { kind: "fill", text, pressEnter } });
+  await fillField("ok");
+  assert.equal(await run("firstBox.value"), "ok");
+  await run("firstBox.addEventListener('click', () => firstBox.autocomplete = 'current-password', { once: true }); true");
+  await assert.rejects(fillField("private"), { code: "not_actionable" });
+  assert.equal(await run("firstBox.value"), "ok");
+  await run("firstBox.removeAttribute('autocomplete'); firstBox.addEventListener('input', () => firstBox.setAttribute('aria-label', 'Password'), { once: true }); true");
+  await assert.rejects(fillField("still ok", true), { code: "not_actionable" });
+  assert.deepEqual(await run("submissions.slice()"), []);
+  await run("firstBox.removeAttribute('aria-label'); firstBox.value = 'ok'; true");
+  await run("firstBox.addEventListener('click', () => otherBox.focus(), { once: true }); true");
+  await assert.rejects(fillField("private"), { code: "not_actionable" });
+  assert.deepEqual(await run("[firstBox.value, otherBox.value]"), ["ok", "untouched"]);
+  await run("firstBox.addEventListener('input', () => otherBox.focus(), { once: true }); true");
+  await assert.rejects(fillField("typed", true), { code: "not_actionable" });
+  assert.deepEqual(await run("[firstBox.value, otherBox.value, ...submissions]"), ["typed", "untouched"]);
+  await run("firstBox.addEventListener('click', () => { firstBox.remove(); otherBox.focus(); }, { once: true }); true");
+  await assert.rejects(fillField("private"), { code: "not_actionable" });
+  assert.equal(await run("otherBox.value"), "untouched");
+  ctx.cursor = { moveTo: () => run("document.querySelector('dialog').showModal(); true"), pulse: async () => {} };
+  await assert.rejects(perform({ ctx, frame, selector: "#apply", action: { kind: "click" } }), { code: "not_actionable" });
+  assert.deepEqual(await run("submissions.slice()"), []);
+  delete ctx.cursor;
+  await run(`document.body.innerHTML = \`
+    <label id="choice" style="display:block;position:relative;margin-top:160px;width:160px">
+      <input id="box" type="checkbox"> Add note
+      <a id="overlay" href="#other" style="display:none;position:absolute;inset:0"><span>More details</span></a>
+    </label>\`;
+    const choice = document.querySelector("#choice"), overlay = document.querySelector("#overlay");
+    overlay.onclick = e => { e.preventDefault(); submissions.push("wrong link"); };
+    choice.addEventListener("mousemove", () => { overlay.style.display = "block"; }, { once: true });
+    true;`);
+  const clickBox = () => perform({ ctx, frame, selector: "#box", action: { kind: "click" } });
+  await assert.rejects(clickBox(), { code: "not_actionable" });
+  assert.deepEqual(await run("[document.querySelector('#box').checked, ...submissions]"), [false]);
+  await run("overlay.remove(); true");
+  await clickBox();
+  assert.equal(await run("document.querySelector('#box').checked"), true);
+  debuggerApi.detach();
   win.destroy();
   console.log("FIXTURE state verified");
   app.quit();
