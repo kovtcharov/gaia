@@ -3964,7 +3964,7 @@ class ControlProvider(Provider):
             r"(?: display)? (?:reads|shows)|(?:what (?:does|is) (?:the )?stopwatch"
             r"(?: display)? (?:read|show|showing)|read (?:the )?stopwatch(?: display| time)?)"
             r"(?: (?:in|on) (?:the )?(?:windows )?clock(?: window| app)?)?)"
-            r"(?: right now)?[?.!]?(?: (?:please )?(?:do not|don't|don’t) click anything[.!]?)?",
+            r"(?: right now)?[?.!]?(?: (?:please )?(?:do not|don['’]?t) click anything[.!]?)?",
             question.strip(),
             re.I,
         ):

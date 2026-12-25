@@ -394,6 +394,8 @@ def test_last_capture_checks_both_address_and_formula_when_row_fields_unchanged(
     "question",
     [
         "In Dispatch East.xlsx, which cell is selected and what are its formula and value? Don’t change it.",
+        "In Sales.xlsx, which cell is selected and what are its formula and value? Dont change it.",
+        "Im checking Orders.xlsx. Read the cell address, formula, and value for the current selection. Please dont edit it.",
         "I’m checking Revenue.ods. Read the cell address, formula, and value for the current selection. Leave it as is.",
         "Tell me the selected cell, its formula and its value in Orders.xlsx, the one without Old or New. Leave the workbook unchanged.",
         "In the Orders.xlsx window, what is the selected cell address, formula and value?",
@@ -415,6 +417,7 @@ def test_formula_and_value_are_one_cell_read(question):
         "What are the selected cell formula, value and color?",
         "Read the current selection, give me the formula and value and click Data.",
         "What are the formula and value of the selected cell? Change it.",
+        "What are the formula and value of the selected cell? Dont change it. Save a copy.",
         "What are the formula and value of the selected cell? Then open the Data menu.",
         "Compare the selected cell, formula, value to yesterday.",
         "Read the value and formula for C78.",

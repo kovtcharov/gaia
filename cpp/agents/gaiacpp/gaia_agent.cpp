@@ -1736,7 +1736,7 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     // drop an additional request (for example "then edit...") from the turn.
     static const std::regex readOnly(
         R"([?.!] +(?:(?:please +)?just (?:check|read)(?: it)?|(?:please +)?(?:read[- ]only|no (?:changes|edits|clicks))|)"
-        R"((?:just (?:check|read)(?: it)?[,.;]? +)?(?:please +)?(?:don't|don’t|do not) (?:(?:edit|change) (?:anything|it)|click anything))[.!]?$)",
+        R"((?:just (?:check|read)(?: it)?[,.;]? +)?(?:please +)?(?:don(?:'|’)?t|do not) (?:(?:edit|change) (?:anything|it)|click anything))[.!]?$)",
         std::regex::icase);
     text = std::regex_replace(text, readOnly, "?");
     // Match contractions only at the start of a question. A word such
@@ -1852,7 +1852,7 @@ std::string selectionQuestionApp(const std::string& text, std::string* replaceme
     // A toolbar selection can be visible only as a highlighted glyph. Bind
     // one app and leave the user's original question intact for the reader.
     static const std::regex toolbarSelection(
-        R"(^(?:(?:can|could) you (?:tell me )?|please )?(?:in (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: app| window)?,? )?(?:which|what) (?:toolbar )?(?:tool|button|icon) is (?:currently )?(?:selected|active|highlighted)(?: (?:in|on) (?:the )?(?:(?:left|right|top|bottom|main) )?toolbar)?(?: (?:in|on) (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: app| window)?)?(?: right now)?[?.!]?(?: (?:just look,? )?(?:please )?(?:do not|don't|don’t) (?:click|change|touch) anything[.!]?)?$)",
+        R"(^(?:(?:can|could) you (?:tell me )?|please )?(?:in (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: app| window)?,? )?(?:which|what) (?:toolbar )?(?:tool|button|icon) is (?:currently )?(?:selected|active|highlighted)(?: (?:in|on) (?:the )?(?:(?:left|right|top|bottom|main) )?toolbar)?(?: (?:in|on) (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: app| window)?)?(?: right now)?[?.!]?(?: (?:just look,? )?(?:please )?(?:do not|don(?:'|’)?t) (?:click|change|touch) anything[.!]?)?$)",
         std::regex::icase);
     std::smatch tool;
     if (std::regex_match(text, tool, toolbarSelection) && tool[1].matched != tool[2].matched) {
@@ -1955,7 +1955,7 @@ std::string visualQuestionApp(const std::string& request) {
     // A foreground dialog belongs to its document window. Ask the local
     // worker for the verified title instead of listing every control.
     static const std::regex dialog(
-        R"(^(?:please )?(?:what|which) (?:dialog|dialog box|popup) is (?:open|visible) in (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: window| app)?(?: right now)?[?.!]?(?: (?:just look at the window, )?(?:do not|don't|don’t) click anything[.!]?)?$)",
+        R"(^(?:please )?(?:what|which) (?:dialog|dialog box|popup) is (?:open|visible) in (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})??)(?: window| app)?(?: right now)?[?.!]?(?: (?:just look at the window, )?(?:do not|don(?:'|’)?t) click anything[.!]?)?$)",
         std::regex::icase);
     std::smatch dialogMatch;
     if (std::regex_match(text, dialogMatch, dialog)) {
@@ -1966,7 +1966,7 @@ std::string visualQuestionApp(const std::string& request) {
     // A request for a display value is a read, even when it explicitly
     // forbids clicking. Keep mixed instructions on the general path.
     static const std::regex stopwatch(
-        R"(^(?:please )?(?:(?:look at|check|read) (?:the )?(?:windows )?clock(?: window| app)? and (?:tell me|read) what (?:the )?stopwatch(?: display)? (?:reads|shows)|what (?:does|is) (?:the )?stopwatch(?: display)? (?:read|show|showing)(?: (?:in|on) (?:the )?(?:windows )?clock(?: window| app)?)?|read (?:the )?stopwatch(?: display| time)?(?: (?:in|on) (?:the )?(?:windows )?clock(?: window| app)?)?)(?: right now)?[?.!]?(?: (?:please )?(?:do not|don't|don’t) click anything[.!]?)?$)",
+        R"(^(?:please )?(?:(?:look at|check|read) (?:the )?(?:windows )?clock(?: window| app)? and (?:tell me|read) what (?:the )?stopwatch(?: display)? (?:reads|shows)|what (?:does|is) (?:the )?stopwatch(?: display)? (?:read|show|showing)(?: (?:in|on) (?:the )?(?:windows )?clock(?: window| app)?)?|read (?:the )?stopwatch(?: display| time)?(?: (?:in|on) (?:the )?(?:windows )?clock(?: window| app)?)?)(?: right now)?[?.!]?(?: (?:please )?(?:do not|don(?:'|’)?t) click anything[.!]?)?$)",
         std::regex::icase);
     if (std::regex_match(text, stopwatch)) return "Clock";
     static const std::regex visual(
@@ -1978,7 +1978,7 @@ std::string visualQuestionApp(const std::string& request) {
     // Strip only a trailing read-only qualifier for classification. The
     // image reader still receives the original, unmodified user request.
     static const std::regex qualifier(
-        R"([,.?!]? +(?:please +)?(?:do not|don't|don’t) +(?:change|click|touch|edit) +anything[.!]?$)",
+        R"([,.?!]? +(?:please +)?(?:do not|don(?:'|’)?t) +(?:change|click|touch|edit) +anything[.!]?$)",
         std::regex::icase);
     static const std::regex imageOnly(
         R"([,.?!]? +(?:please +)?(?:check +(?:the +)?window +image +)?without +clicking(?: +anything)?[.!]?$)",
@@ -2120,7 +2120,7 @@ std::string overviewApp(const std::string& request) {
     if (const auto app = visualQuestionApp(request); !app.empty()) return app;
     if (request.empty() || request.size() > 180) return {};
     static const std::regex pattern(
-        R"(^(?:please )?(?:what (?:can you|do you) see (?:in|on)|what(?:'s| is|’s) (?:visible |shown )?(?:in|on)|what (?:labels|tools|options|controls) (?:are visible|can you see|do you see) (?:in|on)|describe|look at) (?:the )?(?:current |open |live )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?) (?:window|screenshot)(?: and (?:describe|tell me) what you see)?[?.!]?(?: (?:do not|don't|don’t) click anything[.!]?)?$)",
+        R"(^(?:please )?(?:what (?:can you|do you) see (?:in|on)|what(?:'s| is|’s) (?:visible |shown )?(?:in|on)|what (?:labels|tools|options|controls) (?:are visible|can you see|do you see) (?:in|on)|describe|look at) (?:the )?(?:current |open |live )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?) (?:window|screenshot)(?: and (?:describe|tell me) what you see)?[?.!]?(?: (?:do not|don(?:'|’)?t) click anything[.!]?)?$)",
         std::regex::icase);
     const auto text = detail::trim(request);
     std::smatch m;
@@ -7567,9 +7567,9 @@ bool desktopImageRequest(const std::string& text) {
     static const std::regex image(
         R"(\b(use|using|from|in|look at|inspect) +(the +|a +)?([a-z0-9-]+(?:'s)? +)?(window image|window screenshot|screen image)\b|\bvisually +(find|locate|check)\b)");
     static const std::regex negative(
-        R"(\b(never|avoid|without|do not|don't|don’t|no) +((use|using|take|taking) +)?(the +|a +)?([a-z0-9-]+(?:'s)? +)?(window image|window screenshot|screen image|visually)\b)");
+        R"(\b(never|avoid|without|do not|don(?:'|’)?t|no) +((use|using|take|taking) +)?(the +|a +)?([a-z0-9-]+(?:'s)? +)?(window image|window screenshot|screen image|visually)\b)");
     static const std::regex noCapture(
-        R"(\b(?:never|avoid|without|do not|don't|don’t|no)\b[^.?!]{0,64}\bscreenshot\b)");
+        R"(\b(?:never|avoid|without|do not|don(?:'|’)?t|no)\b[^.?!]{0,64}\bscreenshot\b)");
     return (std::regex_search(text, image) ||
             (namedWindowImage(text) && !std::regex_search(text, noCapture))) &&
            !std::regex_search(text, negative);
@@ -7754,7 +7754,7 @@ DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<
     const bool drawingTool = std::regex_search(text, paintApp) &&
         (std::regex_search(text, paintTool) || std::regex_search(text, paintShape));
     // A trailing no-save constraint on a canvas gesture needs no file tools.
-    static const std::regex leaveUnsaved(R"(\b(?:do not|don't|don’t) +save(?: +it)?[.! ]*$)");
+    static const std::regex leaveUnsaved(R"(\b(?:do not|don(?:'|’)?t) +save(?: +it)?[.! ]*$)");
     // A title can contain a filename or the word "GAIA". Only remove
     // the explicit window name, leaving other file and web tasks intact.
     const auto requestedMenu = documentMenu(text);

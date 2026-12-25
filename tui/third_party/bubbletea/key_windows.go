@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"time"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/erikgeiser/coninput"
 	localereader "github.com/mattn/go-localereader"
@@ -22,7 +24,58 @@ func readInputs(ctx context.Context, msgs chan<- Msg, input io.Reader) error {
 	return readAnsiInputs(ctx, msgs, localereader.NewReader(input))
 }
 
+// GAIA patch: ConPTY can deliver a pasted character as Alt+numpad
+// events with the actual UTF-16 code unit on Alt release. A surrogate
+// pair can cross two reads. Keep that state on this reader alone.
+type consoleKeys struct{ high rune }
+
+func (keys *consoleKeys) appendEvent(msgs []Msg, e coninput.KeyEventRecord) []Msg {
+	code := e.VirtualKeyCode
+	menu := code == coninput.VK_MENU || code == coninput.VK_LMENU || code == coninput.VK_RMENU
+	alt := e.ControlKeyState.Contains(coninput.LEFT_ALT_PRESSED | coninput.RIGHT_ALT_PRESSED)
+	if !e.KeyDown {
+		if !menu || unicode.IsControl(e.Char) {
+			return msgs
+		}
+		alt = false
+	} else if code == coninput.VK_SHIFT || menu ||
+		(alt && e.Char == 0 && code >= coninput.VK_NUMPAD0 && code <= coninput.VK_NUMPAD9) {
+		return msgs
+	}
+
+	kind := KeyRunes
+	if e.KeyDown {
+		kind = keyType(e)
+	}
+	for i := 0; i < int(e.RepeatCount); i++ {
+		ch := e.Char
+		if keys.high != 0 {
+			pair := utf16.DecodeRune(keys.high, ch)
+			keys.high = 0
+			if kind == KeyRunes && pair != unicode.ReplacementChar {
+				ch = pair
+			} else {
+				msgs = append(msgs, KeyMsg{Type: KeyRunes, Runes: []rune{unicode.ReplacementChar}})
+			}
+		}
+		key := KeyMsg{Type: kind, Alt: alt}
+		if kind == KeyRunes {
+			if 0xd800 <= ch && ch <= 0xdbff {
+				keys.high = ch
+				continue
+			}
+			if utf16.IsSurrogate(ch) {
+				ch = unicode.ReplacementChar
+			}
+			key.Runes = []rune{ch}
+		}
+		msgs = append(msgs, key)
+	}
+	return msgs
+}
+
 func readConInputs(ctx context.Context, msgsch chan<- Msg, con *conInputReader) error {
+	var keys consoleKeys
 	var ps coninput.ButtonState                 // keep track of previous mouse state
 	var ws coninput.WindowBufferSizeEventRecord // keep track of the last window size event
 	for {
@@ -34,27 +87,7 @@ func readConInputs(ctx context.Context, msgsch chan<- Msg, con *conInputReader) 
 		for _, event := range events {
 			switch e := event.Unwrap().(type) {
 			case coninput.KeyEventRecord:
-				if !e.KeyDown || e.VirtualKeyCode == coninput.VK_SHIFT {
-					continue
-				}
-
-				for i := 0; i < int(e.RepeatCount); i++ {
-					eventKeyType := keyType(e)
-					var runes []rune
-
-					// Add the character only if the key type is an actual character and not a control sequence.
-					// This mimics the behavior in readAnsiInputs where the character is also removed.
-					// We don't need to handle KeySpace here. See the comment in keyType().
-					if eventKeyType == KeyRunes {
-						runes = []rune{e.Char}
-					}
-
-					msgs = append(msgs, KeyMsg{
-						Type:  eventKeyType,
-						Runes: runes,
-						Alt:   e.ControlKeyState.Contains(coninput.LEFT_ALT_PRESSED | coninput.RIGHT_ALT_PRESSED),
-					})
-				}
+				msgs = keys.appendEvent(msgs, e)
 			case coninput.WindowBufferSizeEventRecord:
 				if e != ws {
 					ws = e
