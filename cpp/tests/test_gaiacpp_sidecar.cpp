@@ -8179,7 +8179,11 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
             EXPECT_EQ(system.find("The user's own folders"), std::string::npos);
         }
         EXPECT_EQ(names.count("search_tools"), !focused || discovery ? 1u : 0u);
-        if (focused) EXPECT_EQ(system.find("title names the app") != std::string::npos, discovery);
+        if (focused) {
+            EXPECT_EQ(system.find("title names the app") != std::string::npos, discovery);
+            EXPECT_NE(system.find("For facts alone, read visible rows"), std::string::npos);
+            EXPECT_NE(system.find("Finish requested actions before answering"), std::string::npos);
+        }
         if (focused) {
             for (const char* tool : {"browser_snapshot", "browser_tabs", "browser_type", "browser_click",
                                      "browser_scroll", "browser_find", "browser_batch", "browser_back"})
@@ -8237,6 +8241,22 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     check("Check Dispatch Center I. How many cases are open?", false);
     named("Show open tickets in Dispatch Center and give me the count.");
     named("Search Dispatch Center for pending orders.");
+    named("Search Dispatch Center for orders. Show the first order's details in the app and tell me the total.");
+    named("Count open records in Dispatch Center. Don't open any individual row.");
+    named("Open cases in Dispatch Center. Give me the first ticket number in chat.");
+    named("Read the first invoice in Dispatch Center and reply in chat.");
+    check("Check the pending tickets in Dispatch Center. Compare them to the last chat.", false);
+    check("Check orders in Dispatch Center. Tell me what we discussed in chat.", false);
+    check("Check orders in Dispatch Center. Show them in the desktop app.", false);
+    check("Do not open Dispatch Center. Find my tickets.", false);
+    check("Check orders in Dispatch Center. Search in chat.", false);
+    check("Check the current browser page. Tell me what I said in chat.", false);
+    check("Read the current browser page. Give me the last thing we said in chat.", false);
+    check("Check orders in Dispatch Center. Reply in chat and review chat history.", false);
+    check("Don't open records in Dispatch Center.", false);
+    check("Read the current browser page. Check their answer in chat.", false);
+    check("Check the current browser page. Show me my previous answer in chat.", false);
+    check("Check Dispatch Center orders. Give me the previous invoice number in chat.", false);
     named("Search Dispatch Center for cancellations.");
     check("Search orders in Dispatch Center. Update Salesforce.", false);
     named("Show cancellations in Dispatch Center. Check payments in QuickBooks.");
