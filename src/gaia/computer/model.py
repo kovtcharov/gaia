@@ -180,6 +180,9 @@ class Provider:
     #: True when every resource belongs to an app (windows, apps, controls). A
     #: resource whose app cannot be named is then refused, never assumed safe.
     app_bound: bool = False
+    #: A query includes the owner. Retrying individual words or an empty query
+    #: could drop the owner and search a different application.
+    scoped_query: bool = False
     #: Set by the engine: ``app -> bool``, whether the user granted that app.
     #: A provider checks it before reading anything out of an app's window.
     visible_to: Optional[Callable[[str], bool]] = None

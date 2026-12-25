@@ -175,9 +175,12 @@ def tier_of(app: str) -> str:
     key = app_key(app)
     if key in _NEVER or any(word in key for word in _NEVER_WORDS):
         return TIER_NEVER
-    if key in _VIEW_ONLY:
+    # A process-qualified AT-SPI grant carries the restriction resolved
+    # from both the executable and the display name. These prefixes only
+    # narrow access. A deny above always wins.
+    if key in _VIEW_ONLY or key.startswith("atspi-view."):
         return TIER_VIEW
-    if key in _CLICK_ONLY:
+    if key in _CLICK_ONLY or key.startswith("atspi-click."):
         return TIER_CLICK
     if key in _CONFIRM:
         return TIER_CONFIRM

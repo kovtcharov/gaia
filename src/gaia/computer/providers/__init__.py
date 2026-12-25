@@ -3,9 +3,9 @@
 
 """Providers: what answers the computer-use verbs on each operating system.
 
-GAIA offers computer use only where it has been proven. Today that is Windows;
-:func:`platform_providers` returns nothing elsewhere, and the caller reports
-that computer use is not available on this system.
+Windows supplies the desktop backend by default. On Linux a process can
+explicitly opt in to controls in running AT-SPI applications. Other unsupported
+platforms report that computer use is unavailable.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import os
 import sys
 from typing import Callable, List, Optional
 
+import gaia
 from gaia.computer.model import Provider
 
 #: Set to "sim" to drive the simulated PC instead of the real one (tests, evals).
@@ -33,8 +34,19 @@ def simulated() -> bool:
     return os.environ.get(BACKEND_ENV, "").strip().lower() == "sim"
 
 
+def _atspi_requested() -> bool:
+    """Opt in at process startup only. Project .env files cannot enable input."""
+    return (
+        sys.platform == "linux"
+        and gaia.pre_dotenv_env(BACKEND_ENV) == "atspi"
+        and os.environ.get(BACKEND_ENV) == "atspi"
+    )
+
+
 def platform_providers(
     hint_fn: Optional[Callable[[str], Optional[str]]] = None,
+    *,
+    cancelled: Callable[[], bool] = lambda: False,
 ) -> List[Provider]:
     """The providers for this machine, API providers first.
 
@@ -45,6 +57,10 @@ def platform_providers(
         from gaia.computer.providers.sim import sim_providers
 
         return sim_providers(state_file=os.environ.get(SIM_STATE_ENV) or None)
+    if _atspi_requested():
+        from gaia.computer.providers.atspi import providers
+
+        return providers(cancelled)
     if sys.platform == "win32":
         from gaia.computer.providers.windows import windows_providers
 
@@ -54,4 +70,8 @@ def platform_providers(
 
 def supported() -> bool:
     """Whether computer use has a proven backend on this operating system."""
+    if _atspi_requested():
+        from gaia.computer.providers.atspi import available
+
+        return available()
     return sys.platform == "win32" or simulated()

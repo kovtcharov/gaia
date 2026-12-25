@@ -49,7 +49,7 @@ def build(
 
         providers = app_providers(hint_fn, defer_uia=True)
     else:
-        providers = platform_providers(hint_fn)
+        providers = platform_providers(hint_fn, cancelled=cancelled)
     if apps_only:
         providers = [p for p in providers if {"app", "control"}.intersection(p.kinds)]
     before_change = None
