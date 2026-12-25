@@ -750,6 +750,10 @@ function browserFormSummary(rows: ActivityRow[], t: Translate): string | undefin
         else button = target;
     }
     if (!button || fields.length > 3) return;
+    // Summarize the observed action once. Field names stay in the
+    // expanded steps. A successful click cannot verify the number of applied filters.
+    if (fields.length > 1)
+        return t('activity.formEdits', { n: fields.length, target: button });
     return t.compose(say => {
         const click = say('activity.clickedSection', { target: button });
         if (!fields.length) return click;

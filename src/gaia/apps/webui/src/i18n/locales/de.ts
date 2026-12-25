@@ -1185,6 +1185,7 @@ const messages: Messages = {
     'activity.nightLightChanging': 'Nachtmodus wird geändert',
     'activity.nightLightChanged': 'Nachtmodus geändert',
     'activity.checkingSection': 'Prüfe {target}',
+    'activity.formEdits': '{n} Felder bearbeitet · {target} angeklickt',
     'activity.clickedSection': '{target} angeklickt',
     'activity.sectionInApp': '{label} in {app}',
     'activity.desktopRead': 'Lese {app}',
