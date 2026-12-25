@@ -173,10 +173,22 @@ TEST(BrowserPaneBridgeTest, DrivesMockBridgeOverLoopbackHttp) {
                      {"value", {
                          {"url", "https://example.com"},
                          {"title", "Example Domain"},
-                         {"elements", gaia::json::array({{{"ref", "g1e1"}, {"role", "link"}, {"name", "More information"}}})},
+                         {"modal", true},
+                         {"statusText", "46 filtered results"},
+                         {"elements", gaia::json::array({
+                             {{"ref", "g1e1"}, {"role", "link"}, {"name", "More information"}},
+                             {{"ref", "g1e2"}, {"role", "select"}, {"name", "Region"},
+                              {"value", "East"}, {"options", "East, West"}},
+                         })},
                          {"truncated", false},
                          {"text", "Example Domain body text"},
                          {"text_truncated", false},
+                     }}},
+                    {{"frameId", "frame-behind-dialog"}, {"url", "https://example.com/sidebar"}, {"ok", true},
+                     {"value", {
+                         {"elements", gaia::json::array({
+                             {{"ref", "g1e1"}, {"role", "button"}, {"name", "Background frame action"}},
+                         })},
                      }}}
                 })}};
     });
@@ -232,6 +244,17 @@ TEST(BrowserPaneBridgeTest, DrivesMockBridgeOverLoopbackHttp) {
     EXPECT_EQ(confirmCalls, 1);
     EXPECT_NE(openRes.value("snapshot", "").find("UNTRUSTED PAGE CONTENT"), std::string::npos);
     EXPECT_NE(openRes.value("snapshot", "").find("[g1e1] link \"More information\""), std::string::npos);
+    const auto page = openRes.value("snapshot", "");
+    EXPECT_EQ(page.find("Background frame action"), std::string::npos);
+    const auto heading = page.find("Active dialog (background unavailable)");
+    const auto status = page.find("Page status: 46 filtered results");
+    const auto choice = page.find("[g1e2] select \"Region\" value=\"East\" options=[East, West]");
+    EXPECT_LT(page.find("[UNTRUSTED PAGE CONTENT"), heading);
+    EXPECT_LT(heading, status);
+    EXPECT_LT(status, choice);
+    EXPECT_LT(choice, page.find("Page text:"));
+    EXPECT_LT(page.find("Page text:"), page.rfind("[/UNTRUSTED PAGE CONTENT"));
+    EXPECT_NE(page.rfind("[/UNTRUSTED PAGE CONTENT"), std::string::npos);
 
     // Click and find work through the bridge.
     auto clickRes = reg.executeTool("browser_click", {{"ref", "g1e1"}});
@@ -2597,6 +2620,9 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
         } else if (snapPhase == 4) {
             // Textbox moved to e7 in the new generation.
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e7"}, {"role", "textbox"}, {"name", "Reply"}});
+        } else if (snapPhase == 6 || snapPhase == 7) {
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "button"}, {"name", "Delete"}});
+            elements.push_back({{"ref", "g" + std::to_string(gen) + "e2"}, {"role", "textbox"}, {"name", "Reason"}});
         } else {
             // Element genuinely gone.
             elements.push_back({{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "link"},
@@ -2611,6 +2637,7 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
                  {"value", {
                      {"url", "https://x.com/home"},
                      {"title", "Home / X"},
+                     {"modal", snapPhase == 7},
                      {"elements", elements},
                      {"truncated", false},
                      {"text", "Feed text"},
@@ -2744,6 +2771,29 @@ TEST(BrowserPaneStaleRefTest, ClickAutoRecoversUnambiguousRematchAndReturnsFresh
     actErrorCode = "not_actionable";
     actFailCount = 1;
     EXPECT_THROW(session->click("g15e1"), std::runtime_error);
+
+    // A dialog can have exactly the same controls as the page behind it.
+    // Stale actions in either direction must stop with the fresh observation.
+    actErrorCode = "element_not_found";
+    snapPhase = 6;
+    session->snapshot();  // gen 16, page
+    snapPhase = 7;
+    actSelectors.clear();
+    actFailCount = 1;
+    const auto dialog = session->click("g16e1");
+    EXPECT_FALSE(dialog.value("acted", true));
+    EXPECT_TRUE(dialog.value("page_changed", false));
+    EXPECT_NE(dialog.value("snapshot", "").find("Active dialog"), std::string::npos);
+    ASSERT_EQ(actSelectors.size(), 1u);
+    EXPECT_EQ(actSelectors.front(), "[data-gaia-ref=\"g16e1\"]");
+    snapPhase = 6;
+    actSelectors.clear();
+    actFailCount = 1;
+    const auto background = session->type("g17e2", "No longer needed");
+    EXPECT_FALSE(background.value("acted", true));
+    EXPECT_TRUE(background.value("page_changed", false));
+    ASSERT_EQ(actSelectors.size(), 1u);
+    EXPECT_EQ(actSelectors.front(), "[data-gaia-ref=\"g17e2\"]");
 
     std::error_code ec;
     fs::remove(discFile, ec);
