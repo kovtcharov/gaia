@@ -3398,7 +3398,8 @@ std::vector<std::pair<std::string, json>> Agent::stepCallsLeft() const {
     return left;
 }
 
-json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {
+json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId,
+                        const std::set<std::string>* fixedSelection) {
     // Too deep to copy or print: the registry refuses the call, and the record keeps no arguments.
     const bool deepArgs = !jsonDepthWithin(rawToolArgs);
     const ToolInfo* tool = nullptr;
@@ -3422,8 +3423,10 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     if (resolvedName == "call_tool" && !deepArgs && rawToolArgs.is_object() &&
         rawToolArgs.contains("name") && rawToolArgs["name"].is_string() && rawToolArgs.contains("arguments") &&
         rawToolArgs["arguments"].is_object()) {
-        unwrappedName = tools_.resolveName(rawToolArgs["name"].get<std::string>());
-        if (unwrappedName.empty()) unwrappedName = rawToolArgs["name"].get<std::string>();
+        const auto& requested = rawToolArgs["name"].get_ref<const std::string&>();
+        // Dispatch prefers an exact tool over another provider's suffix match.
+        unwrappedName = tools_.findTool(requested) ? requested : tools_.resolveName(requested);
+        if (unwrappedName.empty()) unwrappedName = requested;
         if (const ToolInfo* inner = tools_.findTool(unwrappedName)) {
             unwrapped = true;
             unwrappedArgs = rawToolArgs["arguments"];
@@ -3432,6 +3435,14 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     }
     const std::string recordedName =
         unwrapped ? unwrappedName : (resolvedName.empty() ? toolName : resolvedName);
+    // A model can invent a call even when the native schema was omitted.
+    // Check both the resolved entry point and any wrapped tool before
+    // handing it to the host, prompting for permission or touching a file.
+    // An unresolved, nested or string-encoded wrapper could be coerced
+    // into a different call by the registry after this check.
+    const bool unresolvedWrapper = resolvedName == "call_tool" && (!unwrapped || recordedName == "call_tool");
+    const bool outsideSelection = fixedSelection &&
+        (unresolvedWrapper || !fixedSelection->count(resolvedName) || !fixedSelection->count(recordedName));
     const int limitSec = turnDeadline_ ? config().timeLimitSec : 0;
     json limited;
     if (!deepArgs) {
@@ -3470,7 +3481,12 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
             CommandOutputScope showOutput([&live](const std::string& piece) { live.take(piece); });
             return tools_.executeTool(toolName, toolArgs);
         };
-        result = toolRunner_ ? toolRunner_(tool, run) : run();
+        if (outsideSelection) {
+            result = {{"status", "error"}, {"executed", false},
+                      {"error", "That tool is unavailable for this request. Use a listed tool or explain what is missing."}};
+        } else {
+            result = toolRunner_ ? toolRunner_(tool, run) : run();
+        }
     } catch (const std::exception& e) {
         result = json{{"status", "error"}, {"error", std::string("Tool '") + toolName + "' failed: " + e.what()}};
     }
@@ -3482,8 +3498,10 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     if (result.is_object() && result.contains("cancelled") && result["cancelled"] == true) nameBudgetStop(result);
     // Masked here, before the console, the step log and the model read it.
     result = redactToolResult(recordedName, std::move(result));
-    onToolResult(recordedName, recordedArgs, result);
-    stampFileSource(recordedArgs, callId);
+    if (!outsideSelection) {
+        onToolResult(recordedName, recordedArgs, result);
+        stampFileSource(recordedArgs, callId);
+    }
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
     // A long result keeps its head and its tail: a test runner's summary is at the end.
@@ -3507,15 +3525,22 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
         }
         return true;
     }();
-    turnToolCalls_.push_back({recordedName, deepArgs ? json::object() : recordedArgs,
-                              !failure.has_value(), turnStep_, wall, startedOnDisk,
-                              std::move(output), std::min(toolApprovalWait_, wall),
-                              executed, failure.value_or(""),
-                              failure ? "" : shellCommandFailure(recordedName, result).value_or("")});
-    onToolCallRecorded(turnToolCalls_.back());
+    ToolCallRecord call{recordedName, deepArgs ? json::object() : recordedArgs,
+                        !failure.has_value(), turnStep_, wall, startedOnDisk,
+                        std::move(output), std::min(toolApprovalWait_, wall),
+                        executed, failure.value_or(""),
+                        failure ? "" : shellCommandFailure(recordedName, result).value_or("")};
+    if (outsideSelection) {
+        // Keep the refused attempt in diagnostics without turning it into a
+        // previous action for the next tool or an observation for memory.
+        turnUnlisted_.emplace_back(turnToolCalls_.size() + turnUnlisted_.size(), std::move(call));
+    } else {
+        turnToolCalls_.push_back(std::move(call));
+        onToolCallRecorded(turnToolCalls_.back());
+    }
     if (stepLogger_) {
-        const ToolCallRecord& call = turnToolCalls_.back();
-        stepLogger_(toolStepLine(call.step, call.name, call.args, call.output, wall, call.ok()));
+        const auto& logged = outsideSelection ? turnUnlisted_.back().second : turnToolCalls_.back();
+        stepLogger_(toolStepLine(logged.step, logged.name, logged.args, logged.output, wall, logged.ok()));
     }
     return result;
 }
@@ -4710,6 +4735,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // A cancel ends a shell command a tool is running, not only the next step.
     CommandCancelScope stopCommands([this] { return cancelRequested(); });
     turnToolCalls_.clear();
+    turnUnlisted_.clear();
     turnStep_ = 0;
     turnLlmRetries_ = 0;
     turnRateLimited_ = 0;
@@ -4910,6 +4936,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     size_t promptOverheadBytes = 0;
     bool foldsHistory = false;
     const auto* selection = cfg.useNativeToolCalls() ? nativeToolSelection() : nullptr;
+    const auto* fixedSelection = selection && fixedToolSelection() ? selection : nullptr;
     size_t selectedCount = selection ? selection->size() : 0;
     const auto promptBytes = [&] {
         size_t bytes = composeSystemPromptFor(cfg).size();
@@ -6205,7 +6232,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
                 announceTool(tc.name, toolArgs);
 
-                json toolResult = executeTool(tc.name, toolArgs, tc.id);
+                json toolResult = executeTool(tc.name, toolArgs, tc.id, fixedSelection);
 
                 console_->stopProgress();
                 console_->printToolComplete();
@@ -6556,7 +6583,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
             announceTool(toolName, toolArgs);
 
-            json toolResult = executeTool(toolName, toolArgs);
+            json toolResult = executeTool(toolName, toolArgs, "", fixedSelection);
 
             console_->stopProgress();
             console_->printToolComplete();
@@ -6942,7 +6969,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // A failed command isn't a tool error to the loop, but it is a failed call to the record.
         {"tool_errors", errorCount + std::count_if(turnToolCalls_.begin(), turnToolCalls_.end(),
                                                    [](const ToolCallRecord& c) { return !c.commandFailure.empty(); })},
-        {"tool_calls", turnToolCalls_.size()},
+        {"tool_calls", turnToolCalls_.size() + turnUnlisted_.size()},
         {"llm_calls", llmCallLog.size()},
         {"llm_retries", turnLlmRetries_},
         {"rate_limited", turnRateLimited_},
@@ -6956,7 +6983,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (failed && replyCut.is_object()) result["reply_cut"] = replyCut;
     if (budgetStopped) result["stop_reason"] = RunBudget::reason(budgetStop);
     json toolCallLog = json::array();
-    for (const auto& call : turnToolCalls_) {
+    auto unlisted = turnUnlisted_.begin();
+    auto dispatched = turnToolCalls_.begin();
+    while (dispatched != turnToolCalls_.end() || unlisted != turnUnlisted_.end()) {
+        const auto& call = unlisted != turnUnlisted_.end() && unlisted->first == toolCallLog.size()
+            ? (unlisted++)->second : *dispatched++;
         // Arguments are what make a trace readable; capped so one huge write can't bloat the log.
         std::string args = MemoryStore::isMemoryCall(call.name, call.args) ? kMemoryNotLogged : maskedArgsText(call.args);
         constexpr size_t kMaxLoggedArgs = 2000;

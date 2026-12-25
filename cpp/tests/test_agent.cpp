@@ -642,6 +642,64 @@ TEST(AgentTest, FollowupRefusedOnFinalAllowedStep) {
     EXPECT_EQ(mock.requestCount(), 1);
 }
 
+TEST(AgentTest, FixedNativeSelectionRefusesUnlistedToolsBeforeHostAndRecovers) {
+    class SelectedAgent final : public MockAgent {
+    public:
+        using MockAgent::MockAgent;
+        bool fixed = true;
+        std::set<std::string> exposed{"add", "call_tool"};
+        const std::set<std::string>* nativeToolSelection() const override { return &exposed; }
+        bool fixedToolSelection() const override { return fixed; }
+    };
+    const auto request = [](const std::string& name, const json& args, const std::string& id) {
+        const json call = {{"id", id}, {"type", "function"}, {"function", {{"name", name}, {"arguments", args.dump()}}}};
+        const json message = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+        return json{{"choices", json::array({{{"message", message}, {"finish_reason", "tool_calls"}}})}}.dump();
+    };
+    for (bool fixed : {true, false}) {
+        SCOPED_TRACE(fixed);
+        bench::MockLlmServer mock;
+        mock.pushResponse(request("echo", {{"message", "outside"}}, "a"));
+        if (fixed) {
+            const json wrapped = {{"name", "echo"}, {"arguments", {{"message", "outside"}}}};
+            mock.pushResponse(request("call_tool", wrapped, "wrapped"));
+            mock.pushResponse(request("call_tool", {{"name", "echo"}, {"arguments", wrapped.at("arguments").dump()}}, "encoded"));
+            mock.pushResponse(request("call_tool", {{"name", "call_tool"}, {"arguments", wrapped}}, "nested"));
+        }
+        mock.pushResponse(request("add", {{"a", 1}, {"b", 2}}, "b"));
+        mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", "Three."}}}}})}}.dump());
+        AgentConfig cfg = mockLoopConfig(mock, 8);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        SelectedAgent agent(cfg);
+        agent.fixed = fixed;
+        agent.tools().registerTool("call_tool", "Call a tool", [&agent](const json& args) {
+            return agent.tools().callHeldBackTool(args.at("name").get<std::string>(), args.at("arguments"));
+        }, {makeParam("name", ToolParamType::STRING, true, "Name"),
+            makeParam("arguments", ToolParamType::OBJECT, true, "Arguments")});
+        agent.tools().setListed("echo", false);
+        std::vector<std::string> seen;
+        agent.setToolRunner([&](const ToolInfo* tool, const std::function<json()>& run) {
+            seen.push_back(tool ? tool->name : "unknown");
+            return run();
+        });
+        const json result = agent.processQuery("Add one and two.");
+        ASSERT_EQ(result.at("status"), "success");
+        ASSERT_EQ(seen.size(), fixed ? 1u : 2u);
+        EXPECT_EQ(seen.back(), "add");
+        EXPECT_EQ(agent.toolCallLog.size(), seen.size());
+        const auto& calls = result.at("telemetry").at("tool_calls");
+        ASSERT_EQ(calls.size(), fixed ? 5u : 2u);
+        EXPECT_EQ(result.at("tool_calls"), calls.size());
+        EXPECT_EQ(agent.turnToolCallCounts().calls, static_cast<int>(calls.size()));
+        EXPECT_EQ(agent.turnToolCallCounts().errors, fixed ? 4 : 0);
+        for (size_t i = 0; i + 1 < calls.size(); ++i) {
+            EXPECT_EQ(calls[i].at("refused"), fixed);
+            EXPECT_EQ(calls[i].at("ok"), !fixed);
+        }
+        EXPECT_EQ(calls.back().at("ok"), true);
+    }
+}
+
 TEST(AgentTest, ToolRunnerReceivesResolvedInfoAndExcludesRunnerWaitFromWallTime) {
     bench::MockLlmServer mock;
     mock.pushResponse(bench::kToolCall);

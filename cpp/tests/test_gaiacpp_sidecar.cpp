@@ -12601,6 +12601,50 @@ TEST_F(GaiacppSidecar, DesktopLookupReadNamedWindowBindsObservationToOriginalDoc
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupReadNamedWindowRejectsUnlistedFileCallsAndRecovers) {
+    const fs::path note = work_ / "unrelated.txt";
+    std::ofstream(note) << "Unrelated content sentinel";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:scalc","source":"Windows OCR","observation":"C4 is 13,750."})"}
+    }));
+    int i = 0;
+    for (const std::string name : {"file_read", "FILE_READ", "call_tool"}) {
+        SCOPED_TRACE(name);
+        const auto id = "bounded-read-" + std::to_string(++i);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "fireworks.some-model"},
+                           {"allowed_paths", json::array({work_.string()})}};
+        json args = {{"path", note.string()}};
+        if (name == "call_tool") args = {{"name", "file_read"}, {"arguments", args}};
+        mock().pushResponse(nativeToolReply(name, args));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Document window"},
+                                                       {"query", "visual question"}}));
+        Turn run(port_, queryBody(id, "How was the selected cell in Budget.xlsx calculated? Give me its formula and value.", opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto events = run.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
+        const int denied = indexOf(events, "tool_result");
+        ASSERT_GE(denied, 0);
+        EXPECT_LT(denied, indexOf(events, "needs_confirmation"));
+        const auto data = events[denied].at("data");
+        EXPECT_EQ(data.value("status", ""), "error");
+        EXPECT_FALSE(data.value("executed", true));
+        ASSERT_GT(indexOf(events, "tool_result", denied + 1), denied);
+        const auto requests = modelRequests();
+        EXPECT_EQ(events.back().value("answer", ""), "C4 is 13,750.");
+        ASSERT_EQ(requests.size(), static_cast<size_t>(2 * i));
+        EXPECT_NE(requests.back().dump().find("unavailable for this request"), std::string::npos);
+        for (const auto& request : requests) {
+            EXPECT_EQ(request.at("tools").size(), 1u);
+            EXPECT_EQ(request.dump().find("Unrelated content sentinel"), std::string::npos);
+        }
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionBindsAppFirstAndTitledImages) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
