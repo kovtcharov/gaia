@@ -12667,7 +12667,10 @@ TEST_F(GaiacppSidecar, DesktopLookupWorkbookPairUsesOneApprovedReadAndChecksTheR
     for (const auto* question : {
             "Compare the selected cells in West.xlsx and East.xlsx.",
             "Which selected cell is higher in East.xlsx or West.xlsx?",
-            "Check the formula bars in West.xlsx and East.xlsx. Do they match?"}) {
+            "Check the formula bars in West.xlsx and East.xlsx. Do they match?",
+            "In Calc, compare the selected cells in West and East. Which one is higher?",
+            "Compare the selected cells in West and Eastern.",
+            "Compare the selected cells in East and West."}) {
         SCOPED_TRACE(question);
         const std::string id = "read-pair";
         ++turns;
@@ -12682,7 +12685,7 @@ TEST_F(GaiacppSidecar, DesktopLookupWorkbookPairUsesOneApprovedReadAndChecksTheR
         ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
         auto final = run.waitType("final");
         ASSERT_TRUE(final);
-        if (turns == 1) EXPECT_EQ(final->value("answer", ""), answer);
+        if (turns == 1 || turns == 4) EXPECT_EQ(final->value("answer", ""), answer);
         else EXPECT_NE(final->value("answer", "").find("couldn't verify both selected cells"), std::string::npos);
         ASSERT_EQ(modelRequests().size(), static_cast<size_t>(turns));
         const auto sent = modelRequests().back();
@@ -12705,7 +12708,7 @@ TEST_F(GaiacppSidecar, DesktopLookupWorkbookPairUsesOneApprovedReadAndChecksTheR
         const auto result = run.waitType("tool_result");
         ASSERT_TRUE(result) << run.describe();
         const auto& data = result->at("data");
-        if (turns == 1) {
+        if (turns == 1 || turns == 4) {
             EXPECT_EQ(data.at("observation"), answer);
         } else {
             EXPECT_EQ(data.at("status"), "error");
