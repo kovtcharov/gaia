@@ -236,8 +236,10 @@ struct TurnTally {
 // Describe a short group of independent edits only when the page supplied
 // every label. The model's text, refs and any partial list stay off the line.
 std::string browserEditLabels(const BrowserPaneSession& pane, const json& args) {
-    if (!args.contains("steps") || !args.at("steps").is_array()) return {};
-    const auto& steps = args.at("steps");
+    const auto form = args.size() == 1 && args.contains("fields")
+        ? pane.filterSteps(args.at("fields")) : std::nullopt;
+    if (!form && (!args.contains("steps") || !args.at("steps").is_array() || args.contains("fields"))) return {};
+    const auto& steps = form ? *form : args.at("steps");
     if (steps.empty() || steps.size() > 3) return {};
     std::string text;
     std::set<std::string> seen;

@@ -431,11 +431,37 @@ app.whenReady().then(async () => {
   assert.deepEqual(await emptySearches(57), [], "populated search and unrelated blanks");
   await run("document.querySelector('#answer').value = ''; true");
   assert.deepEqual(await emptySearches(58), ["Search"]);
+  const groupedFields = async gen =>
+    (await readStatus(gen)).elements.filter(el => el.filterOrder).map(el => [el.name, el.filterOrder]);
+  assert.deepEqual(await groupedFields(58), [["Search", 1], ["Team", 2]], "exclude Notes and global search");
   await run("document.querySelector('#answer').readOnly = true; true");
   assert.deepEqual(await emptySearches(59), [], "read-only search");
+  assert.deepEqual(await groupedFields(59), []);
   await run(`document.querySelector('#answer').readOnly = false;
     document.querySelector('form').insertAdjacentHTML('beforeend', '<input role="searchbox" aria-label="Another">'); true;`);
   assert.deepEqual(await emptySearches(60), [], "ambiguous search fields");
+  assert.deepEqual(await groupedFields(60), []);
+  await run(`document.body.innerHTML = '<form><select aria-label="Team"><option>All</option></select>' +
+    '<input aria-label="Title" type="search"></form><form><select aria-label="Other"><option>All</option></select></form>'; true;`);
+  assert.deepEqual(await groupedFields(61), [["Team", 2], ["Title", 1]], "search before choices across DOM order");
+  await run("document.querySelector('select').multiple = true; true");
+  assert.deepEqual(await groupedFields(62), [], "skip multiple selection");
+  await run("document.querySelector('select').multiple = false; document.querySelector('select').disabled = true; true");
+  assert.deepEqual(await groupedFields(63), [], "skip disabled selection");
+  await run(`document.querySelector('select').disabled = false;
+    document.querySelector('select').innerHTML =
+      '<option disabled>Off</option><option hidden>Secret</option><option>North, East</option>' +
+      '<option style="display:none">Lost</option><option style="visibility:hidden">Gone</option>' +
+      '<optgroup style="display:none"><option>Gone too</option></optgroup>' +
+      '<optgroup style="visibility:hidden"><option style="visibility:visible">Hidden team</option></optgroup>' +
+      Array.from({length: 25}, (_, i) => '<option>Area ' + i + '</option>').join(''); true;`);
+  const regions = (await readStatus(64)).elements.find(e => e.name === 'Team');
+  assert.equal(regions.filterChoices[0], 'North, East');
+  assert.equal(regions.filterChoices.at(-1), 'Area 24');
+  assert.equal(regions.filterChoices.length, 26, "only selectable labels, including those beyond the display cap");
+  assert.ok(!regions.options.includes('Area 24'));
+  await run("document.querySelector('select').innerHTML = '<option>Same</option><option>same</option>'; true");
+  assert.deepEqual(await groupedFields(65), [], "ambiguous dropdown labels");
 
   // Use the native role for standalone search fields without reclassifying
   // explicit roles, password-like inputs or fields with suggestions.

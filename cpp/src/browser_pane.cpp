@@ -247,7 +247,7 @@ constexpr const char* kSnapshotJs = R"JS(
   const previous = sameView && args.formObservation === 'edit' ? state.fields : null;
   const fields = new WeakMap();
 )JS"
-R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [];
+R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choices = [];
   const formRef = (el, role, name, fresh) => {
     if (!state || !name || name.length >= maxNameChars || isDisabled(el) || el.readOnly ||
         !['textbox', 'searchbox', 'select'].includes(role) || el.multiple) return fresh;
@@ -354,9 +354,12 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [];
       rec.strictField = true;
       if (el.form && !isDisabled(el)) {
         if (role === 'textbox' || role === 'searchbox') textForms.add(el.form);
-        if (role === 'select') selectForms.add(el.form);
+        if (role === 'select') {
+          selectForms.add(el.form);
+          choices.push({ rec, form: el.form, stable: fields.has(el), options: el.options });
+        }
         if (role === 'searchbox' || (role === 'textbox' && el.type === 'search'))
-          searches.push({ rec, form: el.form });
+          searches.push({ rec, form: el.form, stable: fields.has(el) });
       }
     }
     // A textbox's accessible name may be its existing text (textarea,
@@ -407,8 +410,28 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [];
   // Empty text boxes may be unrelated to filtering. Only single out a
   // search control when it shares a form with a choice and is unambiguous.
   const filterSearches = searches.filter(s => selectForms.has(s.form));
-  if (!truncated && filterSearches.length === 1 && filterSearches[0].rec.empty)
-    filterSearches[0].rec.emptySearch = true;
+  if (!truncated && filterSearches.length === 1 && filterSearches[0].rec.empty) {
+    const search = filterSearches[0];
+    search.rec.emptySearch = true;
+    // Only controls eligible for identity checks can be edited as a group.
+    const group = [search, ...choices.filter(c => c.form === search.form)];
+    if (group.length <= 5 && search.rec.role === 'searchbox' && group.every(c => c.stable)) {
+      // Match the native select executor, including CSS-hidden optgroups.
+      const visibleChoice = node => {
+        const style = getComputedStyle(node);
+        return style.display !== 'none' && style.visibility === 'visible';
+      };
+      group.forEach(({ rec, options }, i) => {
+        rec.filterOrder = i + 1;
+        // The display list can stop at 20. Validate against the actual
+        // bounded select, without parsing the comma-separated display text.
+        if (options) rec.filterChoices = Array.from(options)
+          .filter(o => !o.matches(':disabled') && !o.closest('[hidden], [inert], [aria-disabled="true"]'))
+          .filter(o => visibleChoice(o) && (o.parentElement.tagName !== 'OPTGROUP' || visibleChoice(o.parentElement)))
+          .map(o => o.label.trim()).filter(Boolean);
+      });
+    }
+  }
   // Custom buttons can mirror the selection or a typed value as their name.
   const values = Array.from(fieldValues);
   for (const rec of elements) {
@@ -1251,6 +1274,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
     {
         std::lock_guard<std::mutex> lock(mu_);
         gen = ++generation_;
+        filterObservation_.reset();
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
     }
     const json originsJson = origins;
@@ -1311,6 +1335,8 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                     modal,
                     el.value("namedControl", false),
                     el.value("strictField", false),
+                    el.value("disabled", false) ? 0 : el.value("filterOrder", 0),
+                    el.value("filterChoices", std::vector<std::string>{}),
                 };
             }
             filteredElements.push_back(el);
@@ -1362,6 +1388,11 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
             });
         prevRefMeta_ = std::move(refMeta_);
         refMeta_ = std::move(nextMeta);
+        filterObservation_.reset();
+        if (gen == generation_ && !url.empty() && !closedDialog && !modal && !merged.value("truncated", false) &&
+            cause != Observation::Activate && !res.value("userInteracted", false)) {
+            filterObservation_ = cause;
+        }
         if (!url.empty() && url != lastSnapshotUrl_) {
             lastSnapshotUrl_ = url;
             lastClickUrl_.clear();
@@ -1400,9 +1431,11 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
         out["next_step"] = blankSearch
             ? "Check the original request, including the first sentence. A keyword, subject or ID "
               "not covered by the options needs browser_type in the matching empty search field. "
-              "If every criterion is already selected, leave it blank. Apply once only if requested."
+              "If every criterion is already selected, leave it blank. Keep matching choices. "
+              "'All' within a category still requires that category. Apply once only if requested."
             : "Check every criterion before submitting. Verify the requested search words as well as the "
-              "dropdown values. Finish any missing edits first. Submit once only if requested and needed.";
+              "dropdown values. Keep matching choices. 'All' within a category still requires that category. "
+              "Finish any missing edits first. Submit once only if requested and needed.";
     } else if (modal) {
         out["next_step"] = "This dialog is already open. If the requested information or view is here, "
                            "leave it visible and report it now. Otherwise use only the controls needed "
@@ -1430,7 +1463,9 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                    !merged.value("statusText", "").empty()) {
             std::string hint = "Check the count against the requested filters and visible results. "
                                "If loading, stale, unrelated or in error, do not claim a result. "
-                               "If verified, keep the filters and report the count, including zero. ";
+                               "If verified, keep the filters and report the count, including zero. "
+                               "Showing all matches in a filtered view does not require listing rows in chat. "
+                               "Leave the requested page in place. Only page through records when requested. ";
             if (std::any_of(fields.begin(), fields.end(), [](const json& el) {
                     return !el.value("within", "").empty();
                 })) {
@@ -1849,7 +1884,10 @@ json BrowserPaneSession::find(const std::string& text) {
         {"url", val.value("url", "")},
         {"result", fenceBrowserPage(val.value("url", ""), val.value("title", ""), body.str())},
     };
-    noteUserInteraction(res, out);
+    if (noteUserInteraction(res, out)) {
+        std::lock_guard<std::mutex> lock(mu_);
+        filterObservation_.reset();
+    }
     return out;
 }
 
@@ -2194,6 +2232,144 @@ std::string BrowserPaneSession::currentOrigin() {
     const std::string sid = requireSessionId();
     json reply = postBridge("origin", {{"sessionId", sid}, {"tabId", nullptr}});
     return reply.contains("origin") && reply["origin"].is_string() ? reply["origin"].get<std::string>() : "";
+}
+
+// Refs come from the isolated snapshot script. Never derive a field list or
+// tool instructions from page text, labels, values or frame content.
+std::vector<std::string> BrowserPaneSession::filterRefsLocked() const {
+    std::vector<std::string> refs;
+    static const std::regex key("g[0-9]{1,10}e[0-9]{1,3}");
+    for (const auto& [ref, meta] : refMeta_) {
+        const int index = meta.filterOrder;
+        if (!index) continue;
+        if (index < 1 || index > 5 || meta.inModal || !meta.strictField ||
+            !meta.frameId.empty() || !std::regex_match(ref, key) ||
+            meta.role != (index == 1 ? "searchbox" : "select")) return {};
+        if (refs.size() < static_cast<size_t>(index)) refs.resize(index);
+        if (!refs[index - 1].empty()) return {};
+        refs[index - 1] = ref;
+    }
+    if (refs.size() < 2 || std::any_of(refs.begin(), refs.end(),
+            [](const auto& ref) { return ref.empty(); })) return {};
+    return refs;
+}
+
+// Options can contain arbitrary page content. Only locate bounded, literal
+// words in the user's own request. Never interpret a label as a pattern or
+// copy the page's text into a next-step instruction.
+std::string BrowserPaneSession::filterHint(const std::string& user, const std::string& url) const {
+    std::vector<std::string> refs;
+    std::vector<std::vector<std::string>> choices;
+    bool review = false;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!filterObservation_ || url.empty() || url != lastSnapshotUrl_) return {};
+        refs = filterRefsLocked();
+        if (refs.empty()) return {};
+        review = *filterObservation_ == Observation::Edit;
+        for (const auto& ref : refs) choices.push_back(refMeta_.at(ref).filterChoices);
+    }
+    json guide = json::object();
+    guide[refs.front()] = "specific topic or ID only, empty for the whole record type";
+    const auto request = detail::lowerAscii(user);
+    auto word = [](unsigned char c) { return std::isalnum(c) || c == '_' || c >= 128; };
+    static const std::regex simple(R"([a-z0-9][a-z0-9 -]{1,44})");
+    static const std::regex exclusion(
+        R"(\b(avoid|except|excluding|exclude|not|no|never|without|either|instead|skip|omit|other than|(?:anything|all|everyone) +but|dont|wont|cant)\b|n(?:'|’)t\b)");
+    const bool plain = !request.empty() && request.size() <= 360 &&
+        request.find_first_of("\r\n<>[]{}") == std::string::npos && !std::regex_search(request, exclusion);
+    struct Mention {
+        size_t field, begin, end;
+        bool exact;
+    };
+    std::vector<Mention> mentions;
+    for (size_t i = 1; i < refs.size(); ++i) {
+        guide[refs[i]] = "exact requested option";
+        if (!plain) continue;
+        for (const auto& raw : choices[i]) {
+            const auto label = detail::lowerAscii(raw);
+            if (label == "all" || label.rfind("all ", 0) == 0 || !std::regex_match(label, simple)) continue;
+            size_t pos = 0;
+            while ((pos = request.find(label, pos)) != std::string::npos) {
+                auto end = pos + label.size();
+                if (end < request.size() && request[end] == 's') ++end;
+                if ((!pos || !word(request[pos - 1])) && (end == request.size() || !word(request[end]))) {
+                    mentions.push_back({i, pos, end, end == pos + label.size()});
+                    break;
+                }
+                ++pos;
+            }
+        }
+    }
+    // Never assign one mention to multiple fields (e.g. origin and destination)
+    // or choose between competing values. Leave those words for the model.
+    std::string remaining = user;
+    for (const auto& hit : mentions) {
+        if (std::any_of(mentions.begin(), mentions.end(), [&](const auto& other) {
+                return &other != &hit && (hit.field == other.field ||
+                    (hit.begin < other.end && other.begin < hit.end));
+            })) continue;
+        const auto len = hit.end - hit.begin;
+        if (hit.exact) guide[refs[hit.field]] = "match " + user.substr(hit.begin, len);
+        remaining.replace(hit.begin, len, len, ' ');
+    }
+    // Draw attention to an explicit research topic without treating an
+    // introductory sentence about the user's circumstances as a command.
+    static const std::regex opening(
+        R"(^i(?:(?:'|’)?m| am) +(?:checking|reviewing|investigating|researching|following up on|looking (?:at|for|into|up)|searching for) +([a-z0-9'-]+(?: [a-z0-9'-]+){0,3})[.!?] +)",
+        std::regex::icase);
+    static const std::regex context(R"(^(a|an|the|our|my|your|their|in|on|out|up|for|with|all|status)\b)",
+                                    std::regex::icase);
+    std::smatch subject;
+    std::string prefix;
+    if (plain && std::regex_search(remaining, subject, opening) &&
+        !std::regex_search(subject[1].str(), context)) {
+        const auto topic = json(subject[1].str()).dump();
+        if (review) return "The search field is empty. Check the opening topic " + topic +
+            ". If it narrows the request beyond the selected options, enter it with browser_type before applying. "
+            "Verify all requested values.";
+        prefix = "Check the opening topic " + topic + ". Use search field " + refs.front() +
+                 " if it narrows the request beyond the selected options. ";
+        guide[refs.front()] = "search topic";
+    }
+    if (review) return {};
+    std::string hint = prefix + "Filter map: " + guide.dump() +
+        ". For filters on an approved site, use ONE browser_batch with fields. Include every ref. "
+        "Map each user criterion, including the subject. Verify edits before applying. Edit dependent fields individually.";
+    if (plain && remaining != user && prefix.empty()) {
+        hint += " After direct option matches, the request reads " +
+                json(detail::trimAllSpace(remaining)).dump() +
+                ". Search for a specific topic, not the generic name of these items. "
+                "'Open shoe orders in Rome' means search 'shoe'. 'Open orders in Rome' means empty.";
+    }
+    return hint;
+}
+
+std::optional<json> BrowserPaneSession::filterSteps(const json& fields) const {
+    if (!fields.is_object() || fields.size() < 2 || fields.size() > 5) return std::nullopt;
+    std::lock_guard<std::mutex> lock(mu_);
+    if (filterObservation_ != Observation::Read) return std::nullopt;
+    const auto refs = filterRefsLocked();
+    if (refs.size() != fields.size()) return std::nullopt;
+    json steps = json::array();
+    for (const auto& ref : refs) {
+        const auto value = fields.find(ref);
+        if (value == fields.end() || !value->is_string()) return std::nullopt;
+        if (*value == "") continue;  // An omitted criterion must never clear a field.
+        const auto& text = value->get_ref<const std::string&>();
+        if (text.size() > 512 || text.find_first_of("\r\n\0", 0, 3) != std::string::npos ||
+            detail::trimAllSpace(text).empty()) return std::nullopt;
+        if (ref != refs.front()) {
+            const auto& choices = refMeta_.at(ref).filterChoices;
+            const auto want = detail::lowerAscii(detail::trim(text));
+            if (std::none_of(choices.begin(), choices.end(), [&](const auto& choice) {
+                    return detail::lowerAscii(choice) == want;
+                })) return std::nullopt;
+        }
+        steps.push_back({{"tool", "type"}, {"args", {{"ref", ref}, {"text", text}}}});
+    }
+    if (steps.empty()) return std::nullopt;
+    return steps;
 }
 
 std::string BrowserPaneSession::labelForRef(const std::string& ref) const {
@@ -2746,8 +2922,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         ToolInfo info;
         info.name = "browser_batch";
         info.description =
-            "Fill multiple independent fields in one call using type steps with args {ref,text}. "
-            "Accepts other browser steps too. Stops before unapproved origins or destructive clicks.";
+            "Fill independent fields using the filter map, or use steps for other forms. Submit separately.";
         json stepsSchema = {
             {"type", "array"},
             {"description", "Ordered list of {tool, args} browser steps to run sequentially."},
@@ -2761,7 +2936,26 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
             }},
         };
         info.parameters = {
-            {"steps", ToolParamType::ARRAY, true, "Ordered list of {tool, args} steps.", stepsSchema},
+            {"steps", ToolParamType::ARRAY, false, "Ordered list of {tool, args} steps.", stepsSchema},
+            {"fields", ToolParamType::OBJECT, false,
+             "Each current field ref in the filter map with its requested value. "
+             "Empty string leaves that field alone.",
+             {{"type", "object"}, {"additionalProperties", {{"type", "string"}}}}},
+        };
+        info.validateArgs = [session, params = info.parameters](const std::string&, const json& input) {
+            auto args = ToolRegistry::coerceArgsToSchema(params, input);
+            const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
+            if (!error.empty()) throw std::invalid_argument(error);
+            if (!args.is_object() || args.size() != 1)
+                throw std::invalid_argument("Supply either steps or fields.");
+            if (args.contains("steps")) return args;
+            if (args.contains("fields")) {
+                auto steps = session->filterSteps(args.at("fields"));
+                if (steps) return json{{"steps", std::move(*steps)}};
+            }
+            throw std::invalid_argument("No edits made. Include every current filter ref. Use exact option "
+                                        "labels and the requested search text. Use an empty string only "
+                                        "for an unrequested field. Inspect again if the form changed.");
         };
         info.policy = ToolPolicy::ALLOW;
         info.callback = [session, isOriginApproved](const json& args) -> json {

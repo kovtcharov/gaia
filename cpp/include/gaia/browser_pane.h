@@ -135,6 +135,13 @@ public:
     /// latest observation qualify. Editable contents and values stay out.
     std::string activityLabelForRef(const std::string& ref) const;
 
+    /// Normalize an entire observed filter form to the existing type steps.
+    /// Returns nullopt for missing, stale, ambiguous or unrelated controls.
+    std::optional<json> filterSteps(const json& fields) const;
+
+    /// Interpret only the user's words against the current filter controls.
+    std::string filterHint(const std::string& user, const std::string& url) const;
+
     /// Role for a ref from the latest snapshot (lowercased, empty if unknown).
     std::string roleForRef(const std::string& ref) const;
 
@@ -176,10 +183,13 @@ private:
         bool inModal = false;
         bool namedControl = false;
         bool strictField = false;  // A field from the host's identity-aware snapshot.
+        int filterOrder = 0;  // Search first, then stable dropdowns in document order.
+        std::vector<std::string> filterChoices = {};  // Enabled labels from bounded selects.
     };
 
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
     std::string requireSessionId() const;
+    std::vector<std::string> filterRefsLocked() const;
     enum class Observation { Read, Activate, Edit };
     json takeSnapshot(const std::string& cursorLabel = "", Observation cause = Observation::Read);
     std::string formatSnapshot(const json& merged) const;
@@ -197,6 +207,7 @@ private:
     std::map<std::string, RefMeta> refMeta_;      // ref -> metadata from latest snapshot
     std::map<std::string, RefMeta> prevRefMeta_;  // ref -> metadata from previous snapshot
     std::string lastSnapshotUrl_;
+    std::optional<Observation> filterObservation_;  // Only a fresh read can supply an editable map.
     std::string lastClickUrl_;
     std::string lastClickSlot_;
     int sameSlotClickStreak_ = 0;
