@@ -8166,9 +8166,10 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
         const std::string system = body.at("messages").front().at("content");
         EXPECT_NE(system.find("## Safety and honesty"), std::string::npos);
         EXPECT_EQ(system.find("## Current browser page") != std::string::npos, focused);
-        EXPECT_EQ(system.find("Enter search words first") != std::string::npos, focused);
-        EXPECT_EQ(system.find("including search text before applying once") != std::string::npos, focused);
-        EXPECT_EQ(system.find("For dependent fields wait") != std::string::npos, focused);
+        EXPECT_EQ(system.find("Enter the search text first") != std::string::npos, focused);
+        EXPECT_EQ(system.find("Check each field before applying once") != std::string::npos, focused);
+        EXPECT_EQ(system.find("single or dependent edits") != std::string::npos, focused);
+        EXPECT_EQ(system.find("explain what the filter matched") != std::string::npos, focused);
         if (focused) {
             EXPECT_EQ(system.find("STAGES (required)"), std::string::npos);
             EXPECT_EQ(system.find("update_plan"), std::string::npos);
@@ -8177,12 +8178,12 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
             EXPECT_EQ(system.find("- OS:"), std::string::npos);
             EXPECT_EQ(system.find("The user's own folders"), std::string::npos);
         }
-        EXPECT_TRUE(names.count("search_tools"));
+        EXPECT_EQ(names.count("search_tools"), focused ? 0u : 1u);
         if (focused) {
             for (const char* tool : {"browser_snapshot", "browser_tabs", "browser_type", "browser_click",
-                                     "browser_scroll", "browser_find", "browser_batch", "call_tool"})
+                                     "browser_scroll", "browser_find", "browser_batch", "browser_back"})
                 EXPECT_TRUE(names.count(tool)) << tool;
-            for (const char* tool : {"browser_browse", "bash_execute", "web_fetch", "web_search", "file_write"})
+            for (const char* tool : {"call_tool", "browser_browse", "bash_execute", "web_fetch", "web_search", "file_write"})
                 EXPECT_FALSE(names.count(tool)) << tool;
         } else {
             EXPECT_TRUE(names.count("file_read") || names.count("pc_app") || names.count("browser_browse"));
@@ -8197,6 +8198,18 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     check("Read this browser tab and save it to summary.md", false);
     check("Read the Gate tab and write the results to my notes.", false);
     check("In GAIA Browser go to example.com.", false);
+    check("Read the total in the open Gate tab.", true);
+    check("Paste the answer from the Gate tab into another app.", false);
+    check("Read the due date on this browser page and remind me tomorrow at 9 AM.", false);
+    check("Read the current browser tab and remind me tomorrow.", false);
+    check("Read the active browser tab and remember the order number.", false);
+    check("Read the Gate tab and store the account name in memory.", false);
+    check("Compare this browser page with our previous conversation.", false);
+    check("Read the active browser tab and compare it to our last chat.", false);
+    check("Check this browser page against what we discussed last week.", false);
+    check("Put the title of this browser tab on the clipboard.", false);
+    check("In GAIA Browser, filter the issues and forward the results.", false);
+    check("Summarize the active web page, then open the folder on my desktop.", false);
     check("Read the total in the open Gate tab.", true);
     check("Which tickets need my attention in the Gate tab?", true);
     check("Read the first row on the Gate page.", true);
@@ -8231,7 +8244,7 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
 
 TEST_F(GaiacppBrowserCards, CurrentPageChecksTheEditedDialogBeforeReportingItsResult) {
     auto form = [](const std::string& prefix, const std::string& value) {
-        return json{{"url", FakePane::kPage}, {"title", "Gate"}, {"modal", true}, {"text", "Options"},
+        return json{{"url", FakePane::kPage}, {"title", "Gate"}, {"modal", true}, {"text", ""},
                     {"elements", json::array({
                         {{"ref", prefix + "e1"}, {"role", "select"}, {"name", "Queue"}, {"namedControl", true},
                          {"value", value}, {"options", "All, Returns"}},
@@ -8274,15 +8287,76 @@ TEST_F(GaiacppBrowserCards, CurrentPageChecksTheEditedDialogBeforeReportingItsRe
             views.push_back(json::parse(msg.at("content").get<std::string>()));
     }
     ASSERT_EQ(views.size(), 3u);
-    EXPECT_NE(views[0].value("next_step", "").find("already open"), std::string::npos);
-    EXPECT_NE(views[1].value("next_step", "").find("Check every criterion"), std::string::npos);
-    EXPECT_NE(views[1].value("next_step", "").find("search words as well as the dropdown values"), std::string::npos);
+    // Each instruction is available when relevant. Old action advice
+    // must not compete with the current result in the final request.
+    EXPECT_NE(requests[requests.size() - 3].at("messages").dump().find("already open"), std::string::npos);
+    EXPECT_NE(requests[requests.size() - 2].at("messages").dump().find("Check every criterion"), std::string::npos);
+    EXPECT_FALSE(views[0].contains("next_step"));
+    EXPECT_FALSE(views[1].contains("next_step"));
     EXPECT_NE(views[1].value("snapshot", "").find("value=\"Returns\""), std::string::npos);
     EXPECT_NE(views[2].value("snapshot", "").find("Page status: 0 matches"), std::string::npos);
     EXPECT_EQ(views[2].dump().find("Returns"), std::string::npos);
     EXPECT_NE(views[2].value("next_step", "").find("preceding field values"), std::string::npos);
     EXPECT_NE(views[2].value("next_step", "").find("Never clear or broaden"), std::string::npos);
     EXPECT_NE(views[2].value("next_step", "").find("do not claim success"), std::string::npos);
+}
+
+TEST_F(GaiacppBrowserCards, CurrentPageNamesOnlyCompleteGroupsOfObservedFields) {
+    const std::string body = "Items for the user " + std::string(300, 'x');
+    auto page = [&](const std::string& text, const std::string& choice) {
+        return json{{"url", FakePane::kPage}, {"title", "Gate"}, {"text", body},
+                    {"elements", json::array({
+                        {{"ref", "g1e1"}, {"role", "textbox"}, {"name", "Owner"}, {"value", text}, {"namedControl", true}},
+                        {{"ref", "g1e2"}, {"role", "select"}, {"name", "Queue"}, {"value", choice}, {"namedControl", true}},
+                        {{"ref", "g1e3"}, {"role", "textbox"}, {"name", "Private input"}},
+                    })}};
+    };
+    FakePane pane(root_ / "home", {page("", "All"), page("Ada", "All"), page("Ada", "Returns"),
+                                   page("Ada", "Returns"), page("Ada", "Returns")});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    const auto edit = [](const char* ref, const char* text) {
+        return json{{"tool", "type"}, {"args", {{"ref", ref}, {"text", text}}}};
+    };
+    mock().pushResponse(nativeToolReply("browser_snapshot", json::object()));
+    mock().pushResponse(nativeToolReply("browser_batch", {
+        {"steps", json::array({edit("g1e1", "Ada"), edit("g1e2", "Returns")})}}));
+    mock().pushResponse(nativeToolReply("browser_batch", {
+        {"steps", json::array({edit("g1e2", "Returns"), edit("g1e3", "Private input")})}}));
+    mock().pushResponse(answerReply("Fields set."));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "edit-group"},
+                       {"model", "accounts/fireworks/models/deepseek-v4p1-flash-1214"}};
+    Turn run(port_, queryBody("edit-group", "On the Gate tab, fill the fields.", opts));
+    auto card = nextCard(run);
+    ASSERT_TRUE(card) << run.describe();
+    ASSERT_EQ(card->value("action", ""), "browser_snapshot");
+    ASSERT_TRUE(decideFor("edit-group", "always", card->at("confirm_id").get<std::string>()));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    EXPECT_EQ(pane.acts, 4);
+    std::vector<json> groups;
+    for (const auto& ev : run.events()) {
+        if (ev.value("type", "") == "tool_call" && ev.value("tool", "") == "browser_batch") groups.push_back(ev);
+    }
+    ASSERT_EQ(groups.size(), 2u);
+    EXPECT_EQ(groups[0].value("control_label", ""), "Owner, Queue");
+    EXPECT_FALSE(groups[1].contains("control_label"));
+    const auto requests = modelRequests();
+    ASSERT_GE(requests.size(), 4u);
+    EXPECT_EQ(requests.back().dump().find("control_label"), std::string::npos);
+    EXPECT_EQ(requests.back().dump().find("namedControl"), std::string::npos);
+    const auto& afterGroup = requests.at(requests.size() - 2).at("messages");
+    std::vector<json> views;
+    for (const auto& msg : afterGroup) {
+        if (msg.value("role", "") == "tool")
+            views.push_back(json::parse(msg.at("content").get<std::string>()));
+    }
+    ASSERT_EQ(views.size(), 2u);
+    EXPECT_FALSE(views[0].contains("next_step"));
+    EXPECT_EQ(views[0].at("snapshot").get<std::string>().find(body), std::string::npos);
+    EXPECT_NE(views[0].at("snapshot").get<std::string>().find("value=\"All\""), std::string::npos);
+    EXPECT_EQ(views[1].value("completed_steps", -1), 2);
+    EXPECT_TRUE(views[1].contains("next_step"));
+    EXPECT_NE(views[1].at("snapshot").get<std::string>().find(body), std::string::npos);
+    EXPECT_NE(views[1].at("snapshot").get<std::string>().find("value=\"Returns\""), std::string::npos);
 }
 
 TEST_F(GaiacppBrowserCards, CurrentPageKeepsControlsAndChangedTextAcrossAFieldEdit) {

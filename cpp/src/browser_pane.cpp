@@ -84,6 +84,7 @@ std::string refSelector(const std::string& ref) {
 }
 
 // Compact ref-stamping snapshot script (mirrors src/gaia/browser/snapshot.py).
+// Split the script into adjacent literals to stay below MSVC's per-literal limit.
 constexpr const char* kSnapshotJs = R"JS(
 (args, state) => {
   const { attr, gen, maxElements, maxNameChars, maxTextChars } = args;
@@ -241,9 +242,11 @@ constexpr const char* kSnapshotJs = R"JS(
   // Several edits can refer to the same observation. Reuse a field ref
   // only for the exact, unchanged DOM node on the next edit in this form.
   // The host supplies state only in the isolated main-frame world.
-  const previous = state && args.formObservation === 'edit' && state.gen + 1 === gen &&
-    state.url === location.href && state.root === root ? state.fields : null;
+  const sameView = state && state.gen + 1 === gen && state.url === location.href && state.root === root;
+  const previous = sameView && args.formObservation === 'edit' ? state.fields : null;
   const fields = new WeakMap();
+)JS"
+R"JS(  const textForms = new Set(), selectForms = new Set();
   const formRef = (el, role, name, fresh) => {
     if (!state || !name || name.length >= maxNameChars || isDisabled(el) || el.readOnly ||
         !['textbox', 'searchbox', 'select'].includes(role) || el.multiple) return fresh;
@@ -346,7 +349,13 @@ constexpr const char* kSnapshotJs = R"JS(
     const ref = formRef(el, role, name, 'g' + gen + 'e' + (++n));
     el.setAttribute(attr, ref);
     const rec = { ref, role, name };
-    if (state && el.matches('input,textarea,select')) rec.strictField = true;
+    if (state && el.matches('input,textarea,select')) {
+      rec.strictField = true;
+      if (el.form && !isDisabled(el)) {
+        if (role === 'textbox' || role === 'searchbox') textForms.add(el.form);
+        if (role === 'select') selectForms.add(el.form);
+      }
+    }
     // A textbox's accessible name may be its existing text (textarea,
     // contenteditable). Do not echo that or an input value in chat activity.
     if (name && source.plain && !el.isContentEditable && role !== 'password' &&
@@ -383,6 +392,9 @@ constexpr const char* kSnapshotJs = R"JS(
       const v = clean(el.value);
       const noisy = rec.role === 'password' || rec.role === 'checkbox' || rec.role === 'radio';
       if (v && !noisy) rec.value = v;
+      if (tag === 'input' && ['text', 'search'].includes(el.type) &&
+          ['textbox', 'searchbox'].includes(role) && el.value === '' && !el.readOnly && !rec.disabled)
+        rec.empty = true;
       if (v && !noisy && role !== 'button') rememberValue(v);
     } else if (el.isContentEditable) {
       rememberValue(el.innerText);
@@ -397,25 +409,63 @@ constexpr const char* kSnapshotJs = R"JS(
     if (omitNames || truncated || values.some(value => title.includes(value))) delete rec.namedControl;
   }
   const status = [];
+  let region;
   for (const el of root.querySelectorAll('[role=status],[role=alert],[aria-live=polite],[aria-live=assertive]')) {
     if (!visible(el)) continue;
     const full = squash(el.innerText);
     const value = full.length > 180 ? full.slice(0, 179) + '…' : full;
-    if (value && !status.includes(value)) status.push(value);
+    if (value && !status.includes(value)) {
+      status.push(value);
+      region = el;
+    }
     if (status.length === 2) break;
   }
-  if (state) Object.assign(state, { root, gen, url: location.href, fields });
+  // Offer a count check only after the same filter form was submitted and
+  // the leading number changed in the same, unambiguous status region.
+  // Notifications or a "saved" suffix are not evidence of updated results.
+  const statusText = status.join(' | ');
+  const forms = [...textForms].filter(form => selectForms.has(form));
+  const form = forms.length === 1 ? forms[0] : null;
+  const count = status.length === 1 && statusText.match(/^\d+(?:[.,]\d+)*/)?.[0];
+  const refreshed = Boolean(sameView && form && state.submitted && state.filter?.has(form) &&
+    count && state.count && state.count !== count && state.region?.has(region));
+  if (state) {
+    if (!state.tracksSubmit) {
+      document.addEventListener('submit', e => {
+        if (e.isTrusted && state.filter?.has(e.target)) state.submitted = true;
+      }, true);
+      state.tracksSubmit = true;
+    }
+    Object.assign(state, { root, gen, url: location.href, fields, submitted: false, count,
+      filter: form && new WeakSet([form]), region: count && new WeakSet([region]) });
+  }
   const body = modal || document.body;
   // innerText uses tabs for table cells and newlines for rows.
   const rawText = (((body && body.innerText) || '') + '\n' + shadowText(root))
     .replace(/[^\S\n\t]+/g, ' ').replace(/ *\t */g, ' | ').replace(/ *\n[ \n]*/g, '\n').trim();
+  // Show an observed substring collision next to the field inside the page
+  // fence. It is a clue, not a count. Scan only the bounded, visible table text.
+  if (refreshed && !modal) {
+    const terms = elements.filter(el => el.strictField && !el.disabled &&
+      (el.role === 'textbox' || el.role === 'searchbox') && el.value &&
+      /^[\p{L}]{2,40}$/u.test(el.value));
+    if (terms.length === 1) {
+      const term = terms[0].value.toLowerCase();
+      const rows = rawText.slice(0, maxTextChars).split('\n').filter(line => line.includes(' | '));
+      for (const row of rows) {
+        const part = (row.match(/\p{L}+/gu) || []).find(word =>
+          word.length <= 48 && word.toLowerCase() !== term && word.toLowerCase().includes(term));
+        if (part) { terms[0].within = part; break; }
+      }
+    }
+  }
   return {
     modal: Boolean(modal),
     // A summary is appropriate only for an intact text view. A form,
     // embedded surface or clipped result may require another operation.
     dialogTextComplete: Boolean(modal && !truncated && rawText && rawText.length <= maxTextChars &&
       !modal.isContentEditable && !embeddedOrEditable && !elements.some(el => INPUT_ROLES.has(el.role))),
-    statusText: status.join(' | '),
+    statusText, refreshed,
     url: window.location.href,
     title: document.title || '',
     elements,
@@ -1318,6 +1368,16 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
         {"snapshot", formatSnapshot(merged)},
     };
     if (noteUserInteraction(res, out)) return out;
+    // Suggest edits only where the page offers a choice. A page may mix
+    // unrelated controls, so the hint is conditional on the user's task.
+    const auto& fields = merged["elements"];
+    const bool dropdown = std::any_of(fields.begin(), fields.end(), [](const json& el) {
+        return el.value("role", "") == "select" && !el.value("disabled", false);
+    });
+    const bool mixedForm = dropdown && std::any_of(fields.begin(), fields.end(), [](const json& el) {
+        const std::string role = el.value("role", "");
+        return (role == "textbox" || role == "searchbox") && !el.value("disabled", false);
+    });
     // The observation may be the goal or a step toward it. These hints
     // are independent of any instructions printed by the page.
     if (modal && merged.value("dialogTextComplete", false)) {
@@ -1325,19 +1385,22 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                            "organization or category is listed. 'Leave open' means keep this view untouched. "
                            "Pinning, saving or closing is a separate action. Do it only if explicitly "
                            "requested. Once the requested work is complete, answer without another click.";
-    } else if (cause == Observation::Edit && !closedDialog &&
-               std::any_of(merged["elements"].begin(), merged["elements"].end(), [](const json& el) {
-                   return el.value("role", "") == "select";
-               })) {
-        out["next_step"] = "Check every criterion before submitting. Have you entered the requested search "
-                           "words as well as the dropdown values? Finish any missing edits first. Use the latest "
-                           "refs. Submit once only if requested and needed.";
+    } else if (cause == Observation::Edit && !closedDialog && dropdown) {
+        const bool blank = std::any_of(fields.begin(), fields.end(), [](const json& el) {
+            return el.value("empty", false);
+        });
+        out["next_step"] = blank
+            ? "A text field is still empty. Dropdowns alone do not filter by a subject, phrase or ID. "
+              "Enter any missing requested search words now with browser_type before clicking. "
+              "If the dropdowns cover the whole request, keep the field blank. Submit once only if requested."
+            : "Check every criterion before submitting. Verify the requested search words as well as the "
+              "dropdown values. Finish any missing edits first. Submit once only if requested and needed.";
     } else if (modal) {
         out["next_step"] = "This dialog is already open. If the requested information or view is here, "
                            "leave it visible and report it now. Otherwise use only the controls needed "
                            "to complete the requested task, respecting existing permissions.";
     } else if (closedDialog && !merged.value("statusText", "").empty()) {
-        if (cause == Observation::Click) {
+        if (cause == Observation::Activate) {
             out["next_step"] = "Check the preceding field values and the new page status. A verified empty "
                                "result is a complete answer. Preserve the user's criteria. Never clear or broaden "
                                "them to get matches unless asked. If done, answer now without reopening the form. "
@@ -1347,6 +1410,26 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                                "matches the requested filters. If verified, report it now, including zero "
                                "matches. Keep the requested view in place. If cancelled, stale or unclear, "
                                "do not claim success.";
+        }
+    } else if (mixedForm && !closedDialog) {
+        if (cause == Observation::Read) {
+            out["next_step"] = "For a filter request, a subject plus two dropdown choices needs THREE edits. "
+                               "On an approved site put independent edits in one browser_batch of type steps. "
+                               "First type the requested search term, then set the dropdowns. "
+                               "No click or Enter in the batch. Check values before applying once. "
+                               "Edit dependent fields individually.";
+        } else if (cause == Observation::Activate && merged.value("refreshed", false) &&
+                   !merged.value("statusText", "").empty()) {
+            std::string hint = "Check the count against the requested filters and visible results. "
+                               "If loading, stale, unrelated or in error, do not claim a result. "
+                               "If verified, keep the filters and report the count, including zero. ";
+            if (std::any_of(fields.begin(), fields.end(), [](const json& el) {
+                    return !el.value("within", "").empty();
+                })) {
+                hint += "The keyword appears inside longer words. If unrelated words inflate the count, "
+                        "give a visible example and explain the limitation. ";
+            }
+            out["next_step"] = hint + "Never resubmit or substitute search terms to verify a count.";
         }
     }
     return out;
@@ -1367,6 +1450,9 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
             if (!href.empty()) body << " -> " << href;
             const std::string val = el.value("value", "");
             if (!val.empty()) body << " value=\"" << val << "\"";
+            else if (el.value("empty", false)) body << " (empty)";
+            const auto within = el.value("within", "");
+            if (!within.empty()) body << " (also appears inside \"" << within << "\" in visible table text)";
             const std::string choices = el.value("options", "");
             if (!choices.empty()) body << " options=[" << choices << "]";
             if (el.value("checked", false)) body << " (checked)";
@@ -1522,7 +1608,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
     try {
         performClick(ref, frameId, origins);
         commitClickStreak();
-        return takeSnapshot("Observing page...", Observation::Click);
+        return takeSnapshot("Observing page...", Observation::Activate);
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
 
@@ -1546,7 +1632,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
                 try {
                     performClick(matchedRef, matchedFrameId, retryOrigins);
                     commitClickStreak();
-                    return takeSnapshot("Observing page...", Observation::Click);
+                    return takeSnapshot("Observing page...", Observation::Activate);
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
                     freshSnap = takeSnapshot("Refreshing page...");
@@ -1672,6 +1758,8 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
     // A same-label replacement must never receive a queued edit.
     if (changedField) return unperformedBrowserAction(takeSnapshot("Refreshing page..."));
 
+    // Filling a native select never sends Enter, even when requested.
+    const bool activates = pressEnter && (!targetMeta || targetMeta->role != "select");
     auto performFill = [&](const std::string& targetRef, const json& targetFrameId,
                            const std::vector<std::string>& allowed) {
         json act = {{"kind", "fill"}, {"text", text}, {"pressEnter", pressEnter}};
@@ -1687,7 +1775,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
 
     try {
         performFill(ref, frameId, origins);
-        return takeSnapshot("Observing page...", pressEnter ? Observation::Read : Observation::Edit);
+        return takeSnapshot("Observing page...", activates ? Observation::Activate : Observation::Edit);
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
 
@@ -1710,7 +1798,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
             if (!matchedRef.empty()) {
                 try {
                     performFill(matchedRef, matchedFrameId, retryOrigins);
-                    return takeSnapshot("Observing page...", pressEnter ? Observation::Read : Observation::Edit);
+                    return takeSnapshot("Observing page...", activates ? Observation::Activate : Observation::Edit);
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
                     freshSnap = takeSnapshot("Refreshing page...");

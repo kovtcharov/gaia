@@ -45,6 +45,7 @@
 #include <gaia/skill_library.h>
 
 #include "bash_tools.h"
+#include "browser_batch.h"
 #include "cli_setup.h"
 #include "daemon_watch.h"
 #include "delegation.h"
@@ -232,6 +233,30 @@ struct TurnTally {
     long outputTokens = 0;
 };
 
+// Describe a short group of independent edits only when the page supplied
+// every label. The model's text, refs and any partial list stay off the line.
+std::string browserEditLabels(const BrowserPaneSession& pane, const json& args) {
+    if (!args.contains("steps") || !args.at("steps").is_array()) return {};
+    const auto& steps = args.at("steps");
+    if (steps.empty() || steps.size() > 3) return {};
+    std::string text;
+    std::set<std::string> seen;
+    for (const auto& item : steps) {
+        const auto step = browser_batch::parseStep(item);
+        if (!step || step->tool != "type" || !step->args.contains("ref") || !step->args.at("ref").is_string() ||
+            (step->args.contains("press_enter") && step->args.at("press_enter") != false)) return {};
+        const auto& ref = step->args.at("ref").get_ref<const std::string&>();
+        const auto role = pane.roleForRef(ref);
+        if (role != "textbox" && role != "searchbox" && role != "select") return {};
+        const auto label = pane.activityLabelForRef(ref);
+        if (label.empty() || label.find(',') != std::string::npos || !seen.insert(label).second) return {};
+        if (!text.empty()) text += ", ";
+        text += label;
+        if (text.size() > 56) return {};
+    }
+    return text;
+}
+
 // Agent console output -> the UI's canonical SSE events.
 class SidecarConsole : public OutputHandler {
 public:
@@ -289,12 +314,14 @@ public:
         if (tool == kPlanTool) return;
         if (title == "Tool Args") {
             json call = {{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? data : json::object()}};
-            if ((tool == "browser_type" || tool == "browser_click") && data.contains("ref") && data["ref"].is_string()) {
-                if (auto* pane = owner_.browserPane()) {
-                    // Only the renderer needs the name. Never add it to model arguments or the approval.
-                    const auto name = pane->activityLabelForRef(data.at("ref").get<std::string>());
-                    if (!name.empty()) call["control_label"] = name;
-                }
+            if (auto* pane = owner_.browserPane()) {
+                // Only the renderer needs the name. Never add it to model arguments or the approval.
+                std::string name;
+                if ((tool == "browser_type" || tool == "browser_click") && data.contains("ref") && data["ref"].is_string())
+                    name = pane->activityLabelForRef(data.at("ref").get<std::string>());
+                else if (tool == "browser_batch")
+                    name = browserEditLabels(*pane, data);
+                if (!name.empty()) call["control_label"] = name;
             }
             emit(call);
         } else if (title == "Tool Result") {

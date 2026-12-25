@@ -255,12 +255,30 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
+/** Only the native sidecar's complete, vetted list describes a group of edits. */
+function browserEditGroup(step: AgentStep): string[] | undefined {
+    const prefix = 'Editing fields: ';
+    if (step.tool !== 'browser_batch' || step.modelTitle || step.mcpServer || !step.narration?.startsWith(prefix)) return;
+    const names = step.narration.slice(prefix.length);
+    if (names.length > 56 || /[<>\r\n]/.test(names)) return;
+    const fields = names.split(', ').map(name => markStrayDirection(name.trim()));
+    if (fields.length > 3 || fields.some(name => !name || name.includes(',')) || new Set(fields).size !== fields.length) return;
+    return fields;
+}
+
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 /** `settled` words a finished step in the past tense; the live line keeps its words while the next step starts. */
 export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true): string {
     const failure = desktopConnectorFailure(step, t);
     if (failure) return failure;
     if (step.tool === 'pc_app') return desktopRowText(step, t);
+    if (step.tool === 'browser_batch' && !step.modelTitle && !step.mcpServer) {
+        const fields = browserEditGroup(step);
+        if (!fields || (!step.active && !ranFine(step))) return toolFallbackLabel(step, t);
+        return t.compose(say => say(settled && !step.active ? 'activity.cmdDone.edit' : 'activity.cmd.edit', {
+            target: fields.join(say('activity.summarySep')),
+        }));
+    }
     if (step.tool === 'browser_type' || step.tool === 'browser_click' || step.tool === 'browser_snapshot') {
         if (!step.active && step.success === false && step.result === tEn('activity.browserPageChanged'))
             return t('activity.browserPageChanged');
@@ -717,6 +735,12 @@ function browserFormSummary(rows: ActivityRow[], t: Translate): string | undefin
         if (row.type !== 'tool' || row.success !== true || row.active || row.timedOut || declinedCall(row)) return;
         if (row.tool === 'browser_snapshot') continue;
         if (button || (row.count ?? 1) > 1 || row.modelTitle || row.mcpServer) return;
+        if (row.tool === 'browser_batch') {
+            const group = browserEditGroup(row);
+            if (!group || group.some(name => fields.includes(name))) return;
+            fields.push(...group);
+            continue;
+        }
         if (row.tool !== 'browser_type' && row.tool !== 'browser_click') return;
         const prefix = tEn(row.tool === 'browser_type' ? 'tool.browser_type.active' : 'tool.browser_click.active') + ': ';
         if (!row.narration?.startsWith(prefix)) return;
@@ -853,7 +877,7 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
         // "Wrote 5 files, 4 failed" would claim four files nobody has.
         const onlyMade = !!k.made && !allFailed(k);
         // A refreshed page is not an extra edit. Count only actions that ran.
-        const browserInput = (k.tool === 'browser_type' || k.tool === 'browser_click') && !allFailed(k);
+        const browserInput = (k.tool === 'browser_type' || k.tool === 'browser_click' || k.tool === 'browser_batch') && !allFailed(k);
         const count = onlyMade || browserInput ? k.count - k.failures : k.count;
         const things = (onlyMade ? k.made : k.targets)?.size ?? count;
         let text: string;
@@ -1842,7 +1866,7 @@ function FlowToolCard({ step, alongsideAnswer, isExpanded, onToggle, now, awaiti
                     // Desktop narration describes the pending call and may include a private label.
                     // The visible result already describes what actually happened.
                     : step.tool === 'pc_app' || step.tool === 'browser_type' ||
-                        step.tool === 'browser_click' || step.tool === 'browser_snapshot' ? undefined
+                        step.tool === 'browser_click' || step.tool === 'browser_snapshot' || step.tool === 'browser_batch' ? undefined
                     : step.narration && step.narration !== line ? markStrayDirection(step.narration) : undefined
                 }
             >

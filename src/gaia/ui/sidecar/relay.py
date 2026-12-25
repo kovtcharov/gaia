@@ -813,7 +813,12 @@ def _dispatch_one(
         derived = derive_narration(
             tool, args_dict, control_label=event.get("control_label")
         )
-        if tool in ("browser_click", "browser_type", "browser_snapshot"):
+        if tool in (
+            "browser_click",
+            "browser_type",
+            "browser_snapshot",
+            "browser_batch",
+        ):
             # Older sidecars may have used a raw field value or an internal ID.
             narration = derived
         elif tool in MEMORY_WRITE_TOOLS:

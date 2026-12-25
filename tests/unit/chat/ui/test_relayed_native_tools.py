@@ -162,6 +162,9 @@ class TestActivityLines:
     @pytest.mark.parametrize(
         "tool, label, expected",
         [
+            ("browser_batch", "Search, Region", "Editing fields: Search, Region"),
+            ("browser_batch", None, "Running actions in the browser"),
+            ("browser_batch", "Bad\nName", "Running actions in the browser"),
             ("browser_type", "Borough", "Editing field: Borough"),
             ("browser_click", "Apply filters", "Clicking on page: Apply filters"),
             ("browser_snapshot", "unused", "Reading page"),
