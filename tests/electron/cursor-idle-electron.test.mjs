@@ -65,3 +65,8 @@ test("the pointer stays above dialogs and popovers without taking focus or appea
     component: true, componentAgain: true,
   })));
 });
+
+test("a browser batch can preview its next field without acting or blocking handoff", async () => {
+  const actual = await run("drawn", "pane-field-preview-main.cjs");
+  assert.deepEqual(actual, { prepared: 1, handoff: true, retired: true });
+});

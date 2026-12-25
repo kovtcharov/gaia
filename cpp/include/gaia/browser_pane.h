@@ -193,6 +193,8 @@ private:
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
     std::string requireSessionId() const;
     std::vector<std::string> filterRefsLocked() const;
+    json fillField(const std::string& ref, const std::string& text, bool pressEnter,
+                   const std::string& cursorLabel, const std::string& nextField);
     enum class Observation { Read, Activate, Edit, FilterEdit };
     json takeSnapshot(const std::string& cursorLabel = "", Observation cause = Observation::Read);
     std::string formatSnapshot(const json& merged) const;

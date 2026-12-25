@@ -408,6 +408,18 @@ describe("byte caps", () => {
 describe("parsing", () => {
   const requests = fixture("requests.json");
 
+  test("a non-submitting fill can cue a second field by reference only", () => {
+    const fill = (nextFieldRef, pressEnter = false) => parseRequest("act", {
+      ...requests.act_fill, action: { kind: "fill", text: "West", pressEnter, nextFieldRef },
+    }).req.action;
+    expect(fill("g17e3")).toEqual({ kind: "fill", text: "West", pressEnter: false, nextFieldRef: "g17e3" });
+    expect(fill(undefined)).not.toHaveProperty("nextFieldRef");
+    for (const ref of [null, 17, {}, "#other", 'g1e2"]', "g42e1000", "g12345678901e3"]) {
+      expect(() => fill(ref)).toThrow(/nextFieldRef/);
+    }
+    expect(() => fill("g17e3", true)).toThrow(/nextFieldRef/);
+  });
+
   test.each(Object.keys(requests).filter((k) => !k.startsWith("_")))("the shared %s body parses", (key) => {
     const op = key.split("_")[0];
     expect(() => parseRequest(op, requests[key])).not.toThrow();
