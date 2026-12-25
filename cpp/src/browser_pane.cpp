@@ -1480,6 +1480,10 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                         "give a visible example and explain the limitation. ";
             }
             out["next_step"] = hint +
+                "A category question followed by a full count across another field asks for ONE "
+                "count in the original category. State the scope with the count. "
+                "Do not broaden to a second total unless explicitly asked. "
+                "Use browser_type for a requested filter change. "
                 "For multiple categories check the dropdown. If All covers exactly those categories, "
                 "use its total once unless the user asked for a breakdown. Explain unclear coverage. "
                 "Leave the results on screen unless another action was requested. "
