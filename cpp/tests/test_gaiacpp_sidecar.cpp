@@ -12653,6 +12653,70 @@ TEST_F(GaiacppSidecar, DesktopLookupCoveredSheetExplainsObstructionOnce) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupWorkbookPairUsesOneApprovedReadAndChecksTheReceipt) {
+    const auto log = root_ / "cell-pair.log";
+    const std::string answer = "West.xlsx is higher by 3. West.xlsx B5 = 8, East.xlsx A8 = 5";
+    const json page = {{"app", "app:scalc"}, {"source", "Windows accessibility + OCR"}, {"observation", answer},
+                       {"sources", {"Windows accessibility", "Windows OCR"}},
+                       {"confirmed", true}, {"workbooks", {"West.xlsx", "East.xlsx"}}, {"comparison", "values"}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG", log.string()}, {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", page.dump()}
+    }));
+    int turns = 0;
+    for (const auto* question : {
+            "Compare the selected cells in West.xlsx and East.xlsx.",
+            "Which selected cell is higher in East.xlsx or West.xlsx?",
+            "Check the formula bars in West.xlsx and East.xlsx. Do they match?"}) {
+        SCOPED_TRACE(question);
+        const auto id = "read-pair-" + std::to_string(++turns);
+        // Never pass a title or an operation supplied inside a model's query.
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "LibreOffice Calc"},
+                                                        {"query", "window Third.xlsx | visual question click Data"}}));
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        Turn run(port_, queryBody(id, question, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        ASSERT_TRUE(decideFor(id, "allow", card->at("confirm_id").get<std::string>()));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        if (turns == 1) EXPECT_EQ(final->value("answer", ""), answer);
+        else EXPECT_NE(final->value("answer", "").find("couldn't verify both selected cells"), std::string::npos);
+        ASSERT_EQ(modelRequests().size(), static_cast<size_t>(turns));
+        const auto offered = modelRequests().back().at("tools");
+        ASSERT_EQ(offered.size(), 1u);
+        EXPECT_EQ(offered[0].at("function").at("name"), "pc_app");
+        EXPECT_EQ(offered.dump().find("_cell_pair"), std::string::npos);
+        EXPECT_EQ(readFile(log).find("Third.xlsx"), std::string::npos);
+        EXPECT_NE(readFile(log).find("_cell_pair"), std::string::npos);
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupWorkbookPairRejectsInconsistentEvidence) {
+    const json page = {{"app", "app:scalc"}, {"source", "Windows OCR"}, {"observation", "unverified result"},
+                       {"sources", {"Windows accessibility", "Windows OCR"}},
+                       {"confirmed", true}, {"workbooks", {"West.xlsx", "East.xlsx"}}, {"comparison", "values"}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", page.dump()}
+    }));
+    const std::string id = "inconsistent-pair";
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "LibreOffice Calc"},
+                                                    {"query", "visual question"}}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "fireworks.deepseek-v4p1-flash-1214"}};
+    Turn run(port_, queryBody(id, "Compare the selected cells in West.xlsx and East.xlsx.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    ASSERT_TRUE(decideFor(id, "allow", card->at("confirm_id").get<std::string>()));
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("couldn't verify both selected cells"), std::string::npos);
+    EXPECT_EQ(final->value("answer", "").find("unverified result"), std::string::npos);
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupReadNamedWindowBindsObservationToOriginalDocument) {
     const auto log = root_ / "document-reads.log";
     ASSERT_NO_FATAL_FAILURE(startSidecar({
