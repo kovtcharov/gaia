@@ -814,7 +814,10 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
         EXPECT_EQ(hint.find("opening topic"), std::string::npos) << request;
     }
     const auto audience = session->filterHint("Our returns team needs the count of North orders.", url);
-    EXPECT_NE(audience.find("The requester is \"Our returns team\""), std::string::npos);
+    EXPECT_EQ(audience.find("Our returns team"), std::string::npos);
+    EXPECT_NE(audience.find("After the requester"), std::string::npos);
+    EXPECT_NE(audience.find("Leave search field g1e8 empty"), std::string::npos);
+    EXPECT_EQ(audience.find("Fill in missing criteria"), std::string::npos);
     EXPECT_NE(audience.find("the count of North orders."), std::string::npos);
     EXPECT_EQ(draftFields(audience).at("g1e8"), "");
     EXPECT_EQ(draftFields(audience).at("g1e10"), "North");
@@ -824,7 +827,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_EQ(draftFields(session->filterHint("The East team needs East orders.", url)).at("g1e10"), "East");
     EXPECT_EQ(draftFields(session->filterHint("The East team needs all orders.", url)).at("g1e10"), "");
     for (const auto* q : {"Find the team office.", "The desk is full.", "We want to check all orders. Show all."})
-        EXPECT_EQ(session->filterHint(q, url).find("The requester is"), std::string::npos);
+        EXPECT_EQ(session->filterHint(q, url).find("After the requester"), std::string::npos);
     auto editsInOrder = session->filterSteps(form);
     ASSERT_TRUE(editsInOrder);
     ASSERT_EQ(editsInOrder->size(), 2u);
@@ -934,6 +937,18 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     const auto allProducts = session->filterHint(wholeList, reviewUrl);
     EXPECT_NE(allProducts.find("across all products"), std::string::npos);
     EXPECT_EQ(draftFields(allProducts).at("g1e8"), "");
+    const auto allForGroup = session->filterHint(
+        "The department handling 227 needs all North orders, regardless of product.", reviewUrl);
+    EXPECT_NE(allForGroup.find("Leave search field g1e8 empty"), std::string::npos);
+    EXPECT_EQ(allForGroup.find("Fill in missing criteria"), std::string::npos);
+    EXPECT_EQ(allForGroup.find("227"), std::string::npos);
+    EXPECT_EQ(draftFields(allForGroup).at("g1e10"), "North");
+    const auto dualRole = session->filterHint(
+        "Our North team needs all orders requested by North, regardless of product.", reviewUrl);
+    EXPECT_NE(dualRole.find("Keep explicit record filters"), std::string::npos);
+    EXPECT_EQ(dualRole.find("Never search for the requester"), std::string::npos);
+    EXPECT_EQ(draftFields(dualRole).at("g1e10"), "North");
+    EXPECT_EQ(draftFields(dualRole).at("g1e8"), "");
     for (const auto* text : {"Show items regardless of tag.", "Show orders across every product?"})
         EXPECT_NE(session->filterHint(text, reviewUrl).find("empty for the requested scope"), std::string::npos);
     for (const auto* text : {"Show orders across every department.", "Find 'all products' in East.",
