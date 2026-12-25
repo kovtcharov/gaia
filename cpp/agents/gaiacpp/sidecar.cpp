@@ -363,7 +363,9 @@ public:
     void stopProgress() override {}
     void printFinalAnswer(const std::string&, const UsageStats&) override {}
     void printCompletion(int, int) override {}
-    void printStreamToken(const std::string& token) override { emit({{"type", "token"}, {"delta", token}}); }
+    void printStreamToken(const std::string& token) override {
+        if (!owner_.awaitingDesktopAction()) emit({{"type", "token"}, {"delta", token}});
+    }
     void printAnswerRetracted(const std::string&) override {
         emit({{"type", "status"},
               {"phase", "answer_check"},
