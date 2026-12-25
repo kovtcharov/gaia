@@ -478,6 +478,7 @@ async function toMainFrame(ctx, frame, x, y) {
  * @returns {Promise<{ x: number, y: number, tag: string, type: string, editable: boolean }>}
  */
 async function locate(ctx, frame, selector) {
+  ctx.checkInput?.();
   const found = await ctx.exec(frame, call(PROBE_JS, selector), "Finding the element");
   if (!found || found.fail === "gone") {
     throw new BridgeError("element_not_found", "That element is not on the page any more. Call browser_snapshot() to get current refs, then retry.");
@@ -551,6 +552,7 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
       await ctx.cursor.moveTo(at.x, at.y, { label });
     }
     if (frame.parent) await checkTargetFrame(ctx, frame, at);
+    ctx.checkInput?.();
     const res = await ctx.exec(frame, call(CHOOSE_OPTION_JS, [selector, text, at.localX, at.localY]));
     if (res && res.fail === "covered") {
       throw new BridgeError("not_actionable", "The dropdown moved or was covered before the selection. Nothing was changed.");
@@ -578,6 +580,7 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
     throw new BridgeError("not_actionable", "That element doesn't take typing (it is a button, link, checkbox or similar). Use browser_click on it instead.");
   }
   await clickIn(ctx, frame, at, selector, label);
+  ctx.checkInput?.();
   if (!(await ctx.exec(frame, call(SELECT_TEXT_JS, selector)))) {
     throw new BridgeError("not_actionable", "The field changed or lost focus after the click. Nothing was typed.");
   }
@@ -633,14 +636,19 @@ async function clickIn(ctx, frame, at, selector, label = "Clicking") {
   if (!(await ctx.exec(frame, call(ARM_PRESS_JS, [key, selector, at.localX, at.localY])))) {
     throw new BridgeError("not_actionable", "The target moved or was covered. Nothing was pressed.");
   }
-  await clickAt(ctx, at);
-  if (ctx.pointer) void ctx.pointer.command("pulse");
   let seen;
   try {
-    seen = await ctx.exec(frame, call(PRESS_SEEN_JS, key));
-  } catch {
-    // The press navigated the frame away or opened a box on the page, so it landed.
-    seen = null;
+    await clickAt(ctx, at);
+    ctx.checkInput?.();
+    if (ctx.pointer) void ctx.pointer.command("pulse");
+  } finally {
+    // Even an interrupted press must remove the page's temporary listeners.
+    try {
+      seen = await ctx.exec(frame, call(PRESS_SEEN_JS, key));
+    } catch {
+      // A navigation or dialog can make the original frame unavailable.
+      seen = null;
+    }
   }
   if (seen === false) {
     if (ctx.windowHidden && ctx.windowHidden()) throw windowHiddenError();
@@ -818,6 +826,7 @@ async function perform({ ctx, action, frame, selector }) {
     keyFor(action.key);
     if (frame) {
       await previewTarget(ctx, frame, selector, "Press key");
+      ctx.checkInput?.();
       if (!(await ctx.exec(frame, call(FOCUS_JS, selector)))) {
         throw new BridgeError("not_actionable", "The control did not receive focus. No key was pressed.");
       }
@@ -844,6 +853,7 @@ async function perform({ ctx, action, frame, selector }) {
       else await ctx.cursor.moveTo(center.x, center.y, { label: action.label || "Scrolling", showRing: false, eyes: "tool", mode: "scroll" });
     }
     if (targetFrame) {
+      ctx.checkInput?.();
       await ctx.exec(targetFrame, call(SCROLL_JS, action.deltaY), "Scrolling the page");
     } else {
       await ctx.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 512, y: 384, deltaX: 0, deltaY: action.deltaY });

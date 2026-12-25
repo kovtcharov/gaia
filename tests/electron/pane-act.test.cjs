@@ -912,6 +912,7 @@ describe("the user takes over", () => {
         navDone = true;
         return r;
       });
+      const busy = expect(pendingNav).rejects.toMatchObject({ code: "user_active" });
       for (let t = 1000; t < USER_YIELD_MAX_MS; t += 1000) {
         await jest.advanceTimersByTimeAsync(1000);
         expect(navDone).toBe(false);
@@ -920,8 +921,12 @@ describe("the user takes over", () => {
       await jest.advanceTimersByTimeAsync(999);
       expect(navDone).toBe(false);
       await jest.advanceTimersByTimeAsync(1);
-      await expect(pendingNav).resolves.toMatchObject({ tabId: tab.state.id });
-      expect(navDone).toBe(true);
+      await busy;
+      expect(navDone).toBe(false);
+      expect(wc.getURL()).not.toContain("next.html");
+      await jest.advanceTimersByTimeAsync(USER_PAUSE_MS);
+      await expect(host.agentNavigate("chat-1", null, "http://127.0.0.1:5000/next.html", APP))
+        .resolves.toMatchObject({ tabId: tab.state.id });
     } finally {
       jest.useRealTimers();
     }
@@ -1017,6 +1022,146 @@ describe("the user takes over", () => {
     tab.userTouchedSinceEval = false;
     input({ type: "keyDown", key: "Enter" });
     expect(tab.userTouchedSinceEval).toBe(false);
+  });
+
+  test.each([
+    ["move", { type: "mouseMove", x: 53, y: 25, movementX: 4, movementY: -2 }],
+    ["scroll", { type: "mouseWheel" }],
+    ["click", { type: "mouseDown", x: 42, y: 66, button: "left" }],
+    ["touch", { type: "touchStart" }],
+    ["keypress", { type: "rawKeyDown", key: "e", code: "KeyE" }],
+  ])("a user %s between hover and press prevents the click and clears the press listener", async (_, event) => {
+    const { host, tab, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    cdp.send.mockImplementation(async (_method, params) => {
+      if (params?.type === "mouseMoved") wc.emit("input-event", {}, event);
+    });
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({ code: "user_active" });
+    expect(inputSent(cdp).map(([, p]) => p.type)).toEqual(["mouseMoved"]);
+    expect(tab.userTouchedSinceEval).toBe(true);
+    expect(tab.state.control).toBe("shared");
+    expect(wc.mainFrame.executeJavaScript.mock.calls.some(([s]) => s.includes("typeof window[key]"))).toBe(true);
+  });
+
+  test("input after mouse down still releases the press but never overwrites the field", async () => {
+    const { host, tab, wc, cdp } = makeHost();
+    pageSays(wc, { ...POINT, tag: "input", type: "text" });
+    cdp.send.mockImplementation(async (_method, p) => {
+      if (p?.type !== "mousePressed") return;
+      wc.emit("input-event", {}, { type: "mouseDown", x: p.x, y: p.y, button: "right" });
+    });
+    await expect(host.agentAct("chat-1", null, { kind: "fill", text: "Agent", pressEnter: true }, TARGET, APP))
+      .rejects.toMatchObject({ code: "user_active" });
+    expect(inputSent(cdp).map(([, p]) => p.type)).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
+    expect(tab.userTouchedSinceEval).toBe(true);
+    expect(tab.userGestureAt).toBeFalsy();
+  });
+
+  test("key up is still sent when a user moves during a key press", async () => {
+    const { host, tab, wc, cdp } = makeHost();
+    cdp.send.mockImplementation(async (_method, p) => {
+      if (p?.type === "rawKeyDown" || p?.type === "keyDown") {
+        wc.emit("input-event", {}, { type: "mouseMove", x: 46, y: 39, movementX: -2 });
+      }
+    });
+    await host.agentAct("chat-1", null, { kind: "press", key: "Tab" }, null, APP);
+    const sent = inputSent(cdp).map(([, p]) => p.type);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toBe("keyUp");
+    expect(tab.userTouchedSinceEval).toBe(true);
+  });
+
+  test("the host ignores only its own movement and passes the next motion through during settle", async () => {
+    const { host, tab, wc } = makeHost();
+    pageSays(wc, POINT);
+    const echo = { type: "mouseMove", x: POINT.x + 0.4, y: POINT.y, movementX: 4 };
+    const settle = jest.spyOn(host, "settle").mockImplementation(async () => {
+      wc.emit("input-event", {}, echo);
+      expect(tab.userTouchedSinceEval).toBe(false);
+      wc.emit("input-event", {}, echo);
+      expect(tab.userTouchedSinceEval).toBe(true);
+    });
+    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    expect(settle).toHaveBeenCalled();
+  });
+
+  test("a user can interrupt the dropdown while the marker is moving", async () => {
+    const { host, tab, wc, cdp } = makeHost();
+    pageSays(wc, { ...POINT, tag: "select" });
+    jest.spyOn(tab.cursor, "moveTo").mockImplementation(async () => {
+      wc.emit("input-event", {}, { type: "mouseWheel" });
+    });
+    await expect(host.agentAct("chat-1", null, { kind: "fill", text: "Pro" }, TARGET, APP))
+      .rejects.toMatchObject({ code: "user_active" });
+    expect(inputSent(cdp)).toEqual([]);
+    expect(wc.mainFrame.executeJavaScript.mock.calls.some(([s]) => s.includes("selectedIndex ="))).toBe(false);
+  });
+
+  test("taking over and resuming during a glide never authorizes an old click", async () => {
+    const { host, tab, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    cdp.pointer = { command: jest.fn(async (op) => {
+      if (op === "move") {
+        host.setControl(tab.state.id, "user");
+        host.setControl(tab.state.id, "shared");
+      }
+      return 0;
+    }) };
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({ code: "user_active" });
+    expect(inputSent(cdp)).toEqual([]);
+  });
+
+  test.each(["click", "navigate", "login"])("explicit handoff while waiting on activity revokes a queued %s", async (kind) => {
+    jest.useFakeTimers();
+    try {
+      const { host, tab, wc, cdp } = makeHost();
+      pageSays(wc, POINT);
+      wc.emit("input-event", {}, { type: "mouseWheel" });
+      const pending = kind === "navigate"
+        ? host.agentNavigate("chat-1", null, "http://127.0.0.1:5000/next.html", APP)
+        : host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+      const check = expect(pending).rejects.toMatchObject({ code: "user_active" });
+      await jest.advanceTimersByTimeAsync(50);
+      if (kind === "login") host.agentPauseForLogin("chat-1", null);
+      else host.setControl(tab.state.id, "user");
+      host.setControl(tab.state.id, "shared");
+      await jest.advanceTimersByTimeAsync(USER_PAUSE_MS);
+      await check;
+      expect(inputSent(cdp)).toEqual([]);
+      expect(wc.getURL()).not.toContain("next.html");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test.each(["click", "navigate"])("a private handoff during %s settle withholds completion metadata", async (kind) => {
+    const { host, wc, tab } = makeHost();
+    pageSays(wc, POINT);
+    const title = jest.spyOn(wc, "getTitle");
+    const settle = jest.spyOn(host, "settle").mockImplementation(async () => {
+      host.setControl(tab.state.id, "private");
+      jest.spyOn(wc, "getURL").mockReturnValue("http://127.0.0.1:5000/private.html");
+      title.mockClear();
+      title.mockReturnValue("Private work");
+    });
+    const action = kind === "navigate"
+      ? host.agentNavigate("chat-1", null, "http://127.0.0.1:5000/next.html", APP)
+      : host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    await expect(action).rejects.toMatchObject({ code: "no_such_tab" });
+    expect(settle).toHaveBeenCalled();
+    expect(title).not.toHaveBeenCalled();
+  });
+
+  test.each(["mouse", "wheel", "private"])("a %s handoff while checking an address prevents navigation", async (change) => {
+    const { host, wc, tab } = makeHost();
+    jest.spyOn(host, "checkAgentAddress").mockImplementation(async () => {
+      if (change === "private") host.setControl(tab.state.id, "private");
+      else if (change === "wheel") wc.emit("input-event", {}, { type: "mouseWheel" });
+      else wc.emit("input-event", {}, { type: "mouseDown", x: 9, y: 13 });
+    });
+    await expect(host.agentNavigate("chat-1", null, "http://127.0.0.1:5000/next.html", APP))
+      .rejects.toMatchObject({ code: change === "private" ? "no_such_tab" : "user_active" });
+    expect(wc.getURL()).not.toContain("next.html");
   });
 
   test("a user can take over with a different key while the page settles after Tab", async () => {

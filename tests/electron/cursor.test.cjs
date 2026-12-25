@@ -685,7 +685,8 @@ describe("PaneHost cursor lifecycle", () => {
       const hide = jest.spyOn(cdp.pointer, "hide");
       const move = () => wc.emit("input-event", {}, { type: "mouseMove", movementX: 5, movementY: -3 });
       tab.dispatching = true;
-      move();
+      host.recordAgentEcho(tab, { type: "mouseMove", x: 39, y: 48 });
+      wc.emit("input-event", {}, { type: "mouseMove", x: 39, y: 48, movementX: 5, movementY: -3 });
       tab.dispatching = false;
       wc.emit("input-event", {}, { type: "mouseMove", movementX: 0, movementY: 0 });
       expect(hide).not.toHaveBeenCalled();
