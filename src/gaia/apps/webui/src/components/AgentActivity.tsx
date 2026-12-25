@@ -6,7 +6,7 @@ import {
     ChevronRight,
     Wrench,
     Eye, MousePointer2,
-    PauseCircle,
+    PauseCircle, HelpCircle,
     Hourglass,
     ListChecks,
     AlertCircle,
@@ -50,7 +50,7 @@ import {
     formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
     skillName, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
-    desktopConnectorFailure, desktopMenuReceipt, desktopPaused, desktopProgress, desktopVisualRead, desktopSetup, pausedDesktopRun, toolRowText as desktopRowText, stepsSummary as desktopSummary,
+    desktopChoice, desktopChoiceRun, desktopConnectorFailure, desktopMenuReceipt, desktopPaused, desktopProgress, desktopVisualRead, desktopSetup, pausedDesktopRun, toolRowText as desktopRowText, stepsSummary as desktopSummary,
 } from '../utils/agentActivity.core';
 import { plainTranslator, tEn, useT, type Translate } from '../i18n/useT';
 import { TOOL_ACTION_ALIASES, localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
@@ -1619,6 +1619,8 @@ function TurnSummary({ rows, open, controls, workedMs, glyph, hostsMood, answere
 /** A folded line's mark: an error or a run where every call failed, a step the user declined, where it stopped, else a check. */
 function SummaryMark({ rows, stopped }: { rows: ActivityRow[]; stopped: boolean }) {
     if (rows.some(isTurnError)) return <StatusRing status="failed" size={14} />;
+    if (!stopped && desktopChoiceRun(rows))
+        return <HelpCircle size={14} className="flow-steps-pending" aria-hidden="true" />;
     if (!stopped && pausedDesktopRun(rows))
         return <PauseCircle size={14} className="flow-steps-paused" aria-hidden="true" />;
     if (allCallsFailed(rows)) return <StatusRing status="failed" size={14} />;
@@ -1863,6 +1865,7 @@ function FlowToolCard({ step, alongsideAnswer, isExpanded, onToggle, now, awaiti
     // A call held for the user's answer hasn't started, so it neither runs nor times.
     const waiting = !!step.active && awaitingUser;
     const paused = desktopPaused(step);
+    const choice = desktopChoice(step);
     const live = !waiting && step.tool !== 'pc_app' && !!step.active && status ? localizeLiveStatus(t, status) : '';
     // The answer supplies the outcome. A standalone row must still say what happened.
     const menu = alongsideAnswer ? desktopMenuReceipt(step, t) : undefined;
@@ -1872,7 +1875,7 @@ function FlowToolCard({ step, alongsideAnswer, isExpanded, onToggle, now, awaiti
     const count = step.count ?? 1;
     const notRun = (!!step.declined || !!step.timedOut || !!step.refused || !!step.autoDeclined || !!step.skipped) && !step.active;
     // A missing vision model is said by the offer under the row, not by a failure mark.
-    const failed = !paused && step.success === false && !notRun && !step.needsModel;
+    const failed = !choice && !paused && step.success === false && !notRun && !step.needsModel;
     // Desktop arguments may include private text. Only reveal them on expansion.
     const ran = step.modelTitle && step.tool !== 'pc_app' ? stepInput(step) : undefined;
 
@@ -1915,6 +1918,7 @@ function FlowToolCard({ step, alongsideAnswer, isExpanded, onToggle, now, awaiti
                         host={host}
                         watchMood={onLine}
                         settled={paused ? <PauseCircle size={13} className="flow-tool-icon" />
+                            : choice ? <HelpCircle size={13} className="flow-tool-icon" />
                             : notRun ? <Ban size={13} className="flow-tool-icon" />
                             : failed && step.tool === 'pc_app' ? <AlertCircle size={13} className="flow-tool-icon is-error" />
                             : <Icon size={13} className="flow-tool-icon" />}

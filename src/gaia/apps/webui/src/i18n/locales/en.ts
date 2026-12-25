@@ -1483,6 +1483,7 @@ export const enMessages = {
     'activity.iconUnverified': 'Icon unverified · No click',
     'activity.menuUnclear': 'Couldn’t identify the menu',
     'activity.paneUnclear': 'Couldn’t identify one scroll area',
+    'activity.needWorkbookNames': 'Needs both filenames',
     'activity.multipleWindows': 'Found multiple windows',
     'activity.cellUnclear': 'Found the row · Cell unclear',
     'activity.windowUnclear': 'Couldn’t identify the window',

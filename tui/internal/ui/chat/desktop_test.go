@@ -559,6 +559,40 @@ func TestDesktopReadClarificationKeepsRawFailureInDetails(t *testing.T) {
 	}
 }
 
+func TestWorkbookClarificationOnlyLabelsMatchedComparisons(t *testing.T) {
+	const reason = "No unique open Calc workbook matches that name."
+	ok := false
+	for _, tc := range []struct {
+		app, marker, receipt string
+		clarify              bool
+	}{
+		{"LibreOffice Calc", "workbook_values", reason, true},
+		{"LibreOffice Calc", "workbook_formulas", reason, true},
+		{"LibreOffice Calc", "workbook_values", reason + " Other failure", false},
+		{"LibreOffice Calc", "selection", reason, false},
+		{"Paint", "workbook_values", reason, false},
+	} {
+		args, err := json.Marshal(map[string]string{
+			"operation": "controls", "app": tc.app, "query": "visual question", "display_read": tc.marker,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		call := desktopCall(args)
+		item := ActivityItem{Kind: "tool", Tool: "pc_app", Content: call.Derived, Call: call,
+			Done: true, Success: &ok, Detail: "failed: " + tc.receipt}
+		entry := workEntry{kind: "act", text: item.Content, items: []ActivityItem{item}}
+		m := ChatModel{}
+		folded := strings.Join(m.renderAct(entry, true, false, 110), " ")
+		if strings.Contains(folded, "needs both filenames") != tc.clarify {
+			t.Errorf("wrong workbook state for %+v: %s", tc, folded)
+		}
+		if !strings.Contains(strings.Join(m.renderActExpanded(entry, false, 140), " "), tc.receipt) {
+			t.Errorf("lost expanded reason: %s", tc.receipt)
+		}
+	}
+}
+
 func TestDesktopTakeoverKeepsFailureInDetailsOnly(t *testing.T) {
 	for _, tc := range []struct {
 		tool, reason string

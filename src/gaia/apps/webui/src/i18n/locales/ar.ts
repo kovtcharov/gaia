@@ -1481,6 +1481,7 @@ const messages: Messages = {
     'activity.iconUnverified': 'تعذّر التحقق من الأيقونة · لم يتم النقر',
     'activity.menuUnclear': 'تعذّر تحديد القائمة',
     'activity.paneUnclear': 'تعذّر تحديد منطقة التمرير',
+    'activity.needWorkbookNames': 'يلزم اسمَا الملفين',
     'activity.multipleWindows': 'عُثر على عدة نوافذ',
     'activity.cellUnclear': 'عُثر على الصف · الخلية غير واضحة',
     'activity.windowUnclear': 'تعذّر تحديد النافذة',

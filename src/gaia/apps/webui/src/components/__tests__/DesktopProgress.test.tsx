@@ -530,6 +530,36 @@ it.each([
     }
 });
 
+it.each(['workbook_values', 'workbook_formulas'])('shows a request for filenames without a failure badge (%s)', (marker) => {
+    const args = { operation: 'controls', app: 'LibreOffice Calc', query: 'visual question', display_read: marker };
+    const result = 'error: No unique open Calc workbook matches that name.';
+    for (const detail of [JSON.stringify(args), Object.entries(args).map(([k, v]) => k + ': ' + v).join('\n')]) {
+        const row = { ...reads[0], success: false, detail, result };
+        const { container, unmount } = render(<AgentActivity isActive={false} steps={[row]} />);
+        expect(screen.getByText('Needs both filenames')).toBeInTheDocument();
+        expect(container.querySelector('.flow-tool.error, .is-error')).toBeNull();
+        expect(container.querySelector('.flow-tool-icon, .flow-steps-pending')).toBeTruthy();
+        expect(container.textContent).not.toContain('No unique');
+        expect(transcriptSummary([row])).toBe('Needs both filenames');
+        expect(desktopProgress([row], false)).toMatchObject({ urgent: true, label: 'Needs both filenames' });
+        expect(row.success).toBe(false);
+        unmount();
+        for (const change of [{ result: result + ' Other failure' }, { detail: '{}' }, { timedOut: true },
+            { active: true }, { declined: true }, { refused: true }, { success: true }])
+            expect(desktopToolText({ ...row, ...change })).not.toBe('Needs both filenames');
+        expect(transcriptSummary([{ ...row, id: 1, result: 'Read failed' }, row])).not.toBe('Needs both filenames');
+    }
+});
+
+it('keeps an unrelated failed comparison visible', () => {
+    const row = { ...reads[0], success: false, result: 'error: Unreadable cell', detail: JSON.stringify({
+        operation: 'controls', app: 'LibreOffice Calc', query: 'visual question', display_read: 'workbook_values',
+    }) };
+    const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(container.querySelector('.flow-tool.error, .is-error')).toBeTruthy();
+    expect(container.textContent).toContain('failed');
+});
+
 it('distinguishes a named document read from a full desktop capture', () => {
     const row = { ...reads[0], result: 'Private', detail: JSON.stringify({
         operation: 'controls', app: 'Document window', query: 'visual question',
@@ -819,6 +849,7 @@ it.each([
     const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
     expect(screen.getByText(label)).toBeInTheDocument();
     expect(container.querySelector('.flow-tool-failure')).toBeNull();
+    if (label === 'Found multiple windows') expect(container.querySelector('.flow-tool.error, .is-error')).toBeNull();
 });
 
 it('shows one explanation when an overview cannot identify the app', () => {

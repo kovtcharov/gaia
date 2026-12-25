@@ -80,6 +80,7 @@ type callInfo struct {
 	// Only for matching steps. Never display the raw desktop app identifier.
 	desktopTarget string
 	desktopStep   string
+	workbookPair  bool
 	desktopTab    string
 	desktopTool   string
 
@@ -210,8 +211,10 @@ func desktopCall(args json.RawMessage) callInfo {
 				if target == "libreoffice calc" && argValue(args, "query") == "visual question" && len(decodeObject(args)) == 4 {
 					switch argValue(args, "display_read") {
 					case "workbook_values":
+						info.workbookPair = true
 						info.Derived = "Compare selected values in two workbooks"
 					case "workbook_formulas":
+						info.workbookPair = true
 						info.Derived = "Compare formulas in two workbooks"
 					}
 				}
