@@ -3417,6 +3417,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
     {
         ToolInfo info;
         info.name = "browser_batch";
+        info.checkSubtools = browser_batch::unavailableAction;
         info.description =
             "Fill independent fields using the filter map, or use steps for other forms. Submit separately.";
         json stepsSchema = {
@@ -3534,6 +3535,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
 
         ToolInfo info;
         info.name = "browser_wait_for_login";
+        info.checkSubtools = browser_batch::unavailableAction;
         info.description =
             "Hand control of GAIA's browser pane to the user so they can sign in (password, Google/GitHub SSO, "
             "passkey, or 2FA). Pass url to open a login page and hand off in one step, or omit url when the login "

@@ -8059,7 +8059,10 @@ public:
         on("origin", [this](const json&, int&) {
             return json{{"tabId", switched ? "t2" : "t1"}, {"origin", site.load()}};
         });
-        on("navigate", [](const json&, int&) { return json{{"tabId", "t1"}, {"url", kPage}}; });
+        on("navigate", [this](const json&, int&) {
+            ++navigations;
+            return json{{"tabId", "t1"}, {"url", kPage}};
+        });
         on("dialog", [](const json&, int&) { return json{{"released", true}}; });
         on("evaluate", [this, reads, frames](const json& args, int&) {
             if (args.contains("tabId") && args.at("tabId") == "t1") firstTabRead = true;
@@ -8094,7 +8097,7 @@ public:
         if (thread_.joinable()) thread_.join();
     }
 
-    std::atomic<int> acts{0}, evaluations{0};
+    std::atomic<int> acts{0}, evaluations{0}, navigations{0};
     std::atomic<bool> firstTabRead{false};
     std::atomic<bool> windowHidden{false}, windowNeeded{false};
     std::atomic<bool> secondTab{false}, switched{false};
@@ -8385,6 +8388,38 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     check("How many people live in New York?", false);
     EXPECT_EQ(pane.evaluations, 0);
     EXPECT_EQ(pane.acts, 0);
+}
+
+TEST_F(GaiacppBrowserCards, PageTaskRejectsUnobservedNavigationBeforeAnyEdits) {
+    FakePane pane(root_ / "home", {json::array()}, json::array(), "Dispatch Center");
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "page-scope"},
+                       {"model", "accounts/fireworks/models/deepseek-v4p1-flash-1214"}};
+    const auto args = json{{"url", FakePane::kPage}};
+    mock().pushResponse(nativeToolReply("browser_batch", {{"steps", json::array({
+        {{"tool", "type"}, {"args", {{"ref", "g1e1"}, {"text", "North"}}}},
+        {{"tool", " Browser_OPEN "}, {"args", args}}
+    })}}));
+    mock().pushResponse(nativeToolReply("browser_wait_for_login", args));
+    mock().pushResponse(nativeToolReply("browser_open", args));
+    mock().pushResponse(answerReply("I could not verify the total in that view."));
+    Turn run(port_, queryBody("scope-test", "In Dispatch Center, count the rows in North.", opts));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    EXPECT_EQ(pane.acts, 0);
+    EXPECT_EQ(pane.evaluations, 0);
+    const auto requests = modelRequests();
+    EXPECT_EQ(pane.navigations, 0);
+    for (const auto& e : run.events()) EXPECT_NE(e.value("type", ""), "needs_confirmation");
+    ASSERT_EQ(requests.size(), 4u);
+    const auto offered = requests.front().at("tools").dump();
+    EXPECT_NE(offered.find("search_tools"), std::string::npos);
+    EXPECT_NE(offered.find("browser_batch"), std::string::npos);
+    EXPECT_NE(offered.find("browser_wait_for_login"), std::string::npos);
+    EXPECT_EQ(offered.find("\"open\""), std::string::npos);
+    EXPECT_EQ(offered.find("\"url\""), std::string::npos);
+    EXPECT_NE(requests[1].at("messages").dump().find("No steps ran"), std::string::npos);
+    EXPECT_NE(requests[2].at("messages").dump().find("without a URL"), std::string::npos);
+    EXPECT_NE(requests.back().at("messages").dump().find("Opening a new URL"), std::string::npos);
 }
 
 TEST_F(GaiacppBrowserCards, NamedAppKeepsDiscoveryAndExpandsOnlyWhenRequested) {

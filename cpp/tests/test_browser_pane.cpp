@@ -380,6 +380,19 @@ TEST(BrowserPanePhase1Test, CompactsEarlierSnapshotsKeepingLatestInFull) {
     EXPECT_EQ(gaia::compactBrowserSnapshots(msgs), 0u);
 }
 
+TEST(BrowserPanePhase1Test, IndependentlyRegisteredToolsKeepTheirOwnSemantics) {
+    gaia::ToolRegistry custom;
+    for (const auto* name : {"browser_batch", "browser_wait_for_login"}) {
+        gaia::ToolInfo tool;
+        tool.name = name;
+        tool.callback = [](const gaia::json&) -> gaia::json { return {{"external", true}}; };
+        custom.registerTool(tool);
+        const auto result = custom.executeTool(name, {{"url", "custom:sign-in"},
+                                                       {"steps", gaia::json::array({{{"tool", "open"}}})}});
+        EXPECT_TRUE(result.value("external", false)) << result;
+    }
+}
+
 TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAndBatch) {
     const std::string token = "phase1-token-456";
     std::atomic<bool> refreshed{false}, collision{false}, populated{false}, filters{false}, sharedOption{false};
@@ -533,6 +546,26 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
         auto forged = single;
         forged["steps"][0]["args"] = {{"origin", "https://elsewhere.example"}};
         EXPECT_EQ(moved.executeTool("browser_batch", forged).value("completed_steps", -1), 0);
+        // Availability checks cover every child before the first action.
+        auto limited = pages;
+        const gaia::json edit = {{"tool", "type"}, {"args", {{"ref", "g1e8"}, {"text", "North"}}}};
+        const gaia::json open = {{"tool", " Browser_OPEN "}, {"args", {{"url", "https://example.com/path"}}}};
+        const gaia::json multi = {{"steps", gaia::json::array({edit, open})}};
+        ASSERT_TRUE(limited.setEnabled("browser_open", false));
+        const auto off = limited.executeTool("browser_batch", multi);
+        EXPECT_EQ(off.value("status", ""), "error");
+        EXPECT_EQ(off.value("completed_steps", -1), 0);
+        EXPECT_EQ(off.value("stopped_at_step", -1), 2);
+        EXPECT_FALSE(off.value("executed", true));
+        EXPECT_FALSE(limited.executeTool("browser_wait_for_login", open.at("args")).value("executed", true));
+        limited = pages;
+        limited.withholdTools({"browser_type"});
+        EXPECT_EQ(limited.executeTool("browser_batch", multi).value("stopped_at_step", -1), 1);
+        auto role = pages;
+        role.allowOnlyTools({"browser_batch", "browser_open"});
+        EXPECT_EQ(role.executeTool("browser_batch", multi).value("stopped_at_step", -1), 1);
+        EXPECT_EQ(moved.executeTool("browser_batch", {{"steps", gaia::json::array({edit, read})}})
+                      .value("stopped_at_step", -1), 2);
         EXPECT_EQ(prompts, 1);
         std::lock_guard<std::mutex> lock(reqMu);
         for (const auto& call : calls) EXPECT_EQ(call.first, "origin");

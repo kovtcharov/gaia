@@ -489,6 +489,14 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     }
 
     if (argRewrite_) argRewrite_(*tool, effectiveArgs);
+    if (tool->checkSubtools) {
+        // Resolve against the executing registry, even after a copy or move.
+        const auto available = [this](const std::string& key) {
+            const auto* child = findTool(key);
+            return child && child->enabled && child->policy != ToolPolicy::DENY && !isWithheld(key);
+        };
+        if (auto error = tool->checkSubtools(resolvedName, effectiveArgs, available)) return *error;
+    }
     if (preCheck_) {
         if (auto refused = preCheck_(*tool, effectiveArgs)) return *refused;
     }
