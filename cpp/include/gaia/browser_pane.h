@@ -136,7 +136,8 @@ public:
     std::string activityLabelForRef(const std::string& ref) const;
 
     /// Normalize an entire observed filter form to the existing type steps.
-    /// Returns nullopt for missing, stale, ambiguous or unrelated controls.
+    /// Only a verified empty search may be left out when every dropdown
+    /// is explicitly filled. Reject missing, stale or unrelated controls.
     std::optional<json> filterSteps(const json& fields) const;
 
     /// Interpret only the user's words against the current filter controls.
@@ -186,6 +187,7 @@ private:
         int filterOrder = 0;  // Search first, then stable dropdowns in document order.
         std::vector<std::string> filterChoices = {};  // Enabled labels from bounded selects.
         std::string filterValue = {};  // Visible label in the same snapshot.
+        bool emptyFilterSearch = false;  // The isolated reader verified this field is empty.
     };
 
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
