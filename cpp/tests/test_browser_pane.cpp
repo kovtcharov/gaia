@@ -591,6 +591,8 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_EQ(resultHint.find("unrelated words"), std::string::npos);
     EXPECT_NE(resultHint.find("stale"), std::string::npos);
     EXPECT_NE(resultHint.find("Never resubmit"), std::string::npos);
+    EXPECT_NE(resultHint.find("If All covers exactly those categories"), std::string::npos);
+    EXPECT_NE(resultHint.find("unless the user asked for a breakdown"), std::string::npos);
     EXPECT_EQ(resultHint.find("browser_batch"), std::string::npos);
     {
         std::lock_guard<std::mutex> lock(reqMu);
@@ -639,6 +641,34 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_NE(hint.find("parcels"), std::string::npos);
     EXPECT_NE(hint.find("match North"), std::string::npos);
     EXPECT_EQ(hint.find("Redirect"), std::string::npos);
+    EXPECT_NE(hint.find(R"("g1e10":"North")"), std::string::npos);
+    EXPECT_NE(hint.find(R"("g1e8":"parcels")"), std::string::npos);
+    EXPECT_NE(hint.find("Keep all 2 keys"), std::string::npos);
+    const auto draftFields = [](const std::string& text) {
+        const auto begin = text.find(R"({"fields":{)");
+        const auto end = text.find("}}", begin);
+        if (begin == std::string::npos || end == std::string::npos) return gaia::json();
+        return gaia::json::parse(text.substr(begin, end + 2 - begin)).at("fields");
+    };
+    const auto allNorth = session->filterHint("North orders first.", "https://example.com/feed");
+    const auto draft = draftFields(allNorth);
+    EXPECT_EQ(draft, (gaia::json{{"g1e8", ""}, {"g1e10", "North"}}));
+    const auto planned = session->filterSteps(draft);
+    ASSERT_TRUE(planned);
+    EXPECT_EQ(*planned, *noTopic);
+    const auto repeated = session->filterHint("I'm reviewing ORDERS. Find all orders in North.",
+                                               "https://example.com/feed");
+    EXPECT_EQ(draftFields(repeated), draft);
+    EXPECT_EQ(session->filterSteps(draftFields(repeated)), noTopic);
+    const auto heading = session->filterHint("North garden chair orders first. How many?", "https://example.com/feed");
+    EXPECT_NE(heading.find(R"("g1e8":"garden chair")"), std::string::npos) << heading;
+    EXPECT_NE(heading.find(R"("g1e10":"North")"), std::string::npos);
+    for (const auto* request : {"North orders first.", "North all orders.", "North and East garden orders.",
+                                "North orders with chairs.", "Exclude North garden orders.", "North <page> orders."}) {
+        const auto suggestion = session->filterHint(request, "https://example.com/feed");
+        EXPECT_EQ(draftFields(suggestion).at("g1e8"), "") << request;
+    }
+    EXPECT_EQ(fillCount(), countBefore);
     EXPECT_EQ(session->filterHint("North", "https://other.example/"), "");
     for (const auto* request : {"Northern", "Exclude North", "Everyone except North", "all but not North",
                                 "Don't select North", "Don’t include North", "Avoid North", "No North",
@@ -3212,7 +3242,7 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
             {"statusText", n <= 2 ? "" : "0 results"},
             {"elements", gaia::json::array({
                 {{"ref", "g" + std::to_string(n) + "e2"}, {"role", "searchbox"}, {"name", "Lookup"},
-                 {"strictField", true}, {"filterOrder", 1}, {"emptySearch", true}},
+                 {"strictField", true}, {"filterOrder", 1}, {"emptySearch", true}, {"empty", n == 8}},
                 {{"ref", "g" + std::to_string(n) + "e3"}, {"role", "select"}, {"name", "Origin"}, {"disabled", n == 4},
                  {"strictField", true}, {"filterOrder", 2}, {"filterChoices", gaia::json::array({"North", "West"})}},
                 {{"ref", "g" + std::to_string(n) + "e4"}, {"role", "select"}, {"name", "Destination"}, {"disabled", n == 4},
@@ -3300,6 +3330,22 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
     EXPECT_FALSE(session->filterSteps(form(7)));
     session->snapshot();
     EXPECT_TRUE(session->filterSteps(form(8)));
+    const gaia::json both = {{"g8e3", "West"}, {"g8e4", "North"}};
+    auto explicitBlank = both;
+    explicitBlank["g8e2"] = "";
+    auto planned = session->filterSteps(both);
+    ASSERT_TRUE(planned);
+    EXPECT_EQ(planned, session->filterSteps(explicitBlank));
+    ASSERT_EQ(planned->size(), 2u);
+    EXPECT_EQ(planned->front().at("args").at("ref"), "g8e3");
+    EXPECT_EQ(planned->back().at("args").at("ref"), "g8e4");
+    for (const auto& invalid : std::vector<gaia::json>{
+             {{"g8e3", "West"}, {"g8e4", ""}},
+             {{"g8e3", "West"}, {"g8e4", "Unknown"}},
+             {{"g8e2", "Item"}, {"g8e4", "North"}},
+             {{"g8e3", "West"}, {"g8e1", "North"}},
+             {{"g8e3", "West"}, {"g7e4", "North"}}})
+        EXPECT_FALSE(session->filterSteps(invalid));
     EXPECT_NE(session->filterHint("Show West", url).find("match West"), std::string::npos);
     for (const auto* request : {"Show departures from North", "Show arrivals in North West"}) {
         const auto guidance = session->filterHint(request, url);
@@ -3308,6 +3354,9 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
         EXPECT_EQ(guidance.find("match West"), std::string::npos);
         EXPECT_EQ(guidance.find("After direct option matches"), std::string::npos);
     }
+    session->snapshot();  // No empty value confirmation on the next snapshot.
+    EXPECT_FALSE(session->filterSteps(both));
+    EXPECT_FALSE(session->filterSteps({{"g9e3", "West"}, {"g9e4", "North"}}));
 
     std::error_code ec;
     fs::remove(discFile, ec);

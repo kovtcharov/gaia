@@ -1339,6 +1339,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                     el.value("disabled", false) ? 0 : el.value("filterOrder", 0),
                     el.value("filterChoices", std::vector<std::string>{}),
                     el.value("filterOrder", 0) > 1 ? el.value("value", "") : "",
+                    el.value("emptySearch", false) && el.value("empty", false),
                 };
             }
             filteredElements.push_back(el);
@@ -1475,7 +1476,11 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                 hint += "The keyword appears inside longer words. If unrelated words inflate the count, "
                         "give a visible example and explain the limitation. ";
             }
-            out["next_step"] = hint + "Never resubmit or substitute search terms to verify a count.";
+            out["next_step"] = hint + "Never resubmit or substitute search terms to verify a count. "
+                "For combined counts, compare the requested categories to the visible dropdown options. "
+                "If All covers exactly those categories, leave it selected and give the displayed total once. "
+                "Do not run separate searches for subtotals unless the user asked for a breakdown. "
+                "If coverage is unclear, explain the limitation.";
         }
     }
     return out;
@@ -2280,6 +2285,9 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
     }
     json guide = json::object();
     guide[refs.front()] = "specific topic or ID only, empty for the whole record type";
+    json fields = json::object();
+    for (const auto& ref : refs) fields[ref] = "";
+    bool leadingChoice = false;
     const auto request = detail::lowerAscii(user);
     auto word = [](unsigned char c) { return std::isalnum(c) || c == '_' || c >= 128; };
     static const std::regex simple(R"([a-z0-9][a-z0-9 -]{1,44})");
@@ -2322,6 +2330,8 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
         const auto len = hit.end - hit.begin;
         if (hit.exact) {
             guide[refs[hit.field]] = "match " + user.substr(hit.begin, len);
+            fields[refs[hit.field]] = user.substr(hit.begin, len);
+            if (!hit.begin) leadingChoice = true;
             // A valid option may not be selected. Quote only the user's
             // original words when the latest visible value agrees too.
             if (review && selected[hit.field] == request.substr(hit.begin, len))
@@ -2347,6 +2357,11 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
         prefix = "Check the opening topic " + topic + ". Use search field " + refs.front() +
                  " if it narrows the request beyond the selected options. ";
         guide[refs.front()] = "search topic";
+        // A repeated topic may just name the record type, as in
+        // "I'm reviewing orders. Find all orders in North." Keep that
+        // subject advisory and leave the search value empty.
+        if (request.find(detail::lowerAscii(subject[1].str()), subject.length()) == std::string::npos)
+            fields[refs.front()] = subject[1].str();
     }
     if (review) {
         if (matches.empty()) return {};
@@ -2364,7 +2379,27 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
                 ". Search for a specific topic, not the generic name of these items. "
                 "'Open shoe orders in Rome' means search 'shoe'. 'Open orders in Rome' means empty.";
     }
-    return hint;
+    // A heading such as "North garden chair orders" can put a topic
+    // between a dropdown choice and the name of the records. Only suggest
+    // literal words from the user. The model still decides what to enter.
+    if (leadingChoice) {
+        static const std::regex heading(
+            R"(^ *([a-z0-9][a-z0-9-]{1,23}(?: [a-z0-9][a-z0-9-]{1,23}){0,2}) +[a-z]{3,23}s)"
+            R"((?:[.,!?]| +(?:only|first|please)\b|$))", std::regex::icase);
+        static const std::regex filler(
+            R"(\b(a|an|the|or|and|to|all|any|by|for|from|in|of|on|with|my|our|only|every|first|please|show|count|how|many|just)\b)",
+            std::regex::icase);
+        std::smatch phrase;
+        if (std::regex_search(remaining, phrase, heading) && !std::regex_search(phrase[1].str(), filler)) {
+            fields[refs.front()] = phrase[1].str();
+            hint += " Check whether the opening phrase " + json(phrase[1].str()).dump() +
+                    " identifies a specific topic for search.";
+        }
+    }
+    const json draft = {{"fields", fields}};
+    return hint + " Review the proposed options. Fill in missing criteria, including a specific keyword or ID "
+           "for search. Keep all " + std::to_string(refs.size()) +
+           " keys even when a field is unused (\"\"). Draft from literal matches: " + draft.dump();
 }
 
 std::optional<json> BrowserPaneSession::filterSteps(const json& fields) const {
@@ -2372,12 +2407,21 @@ std::optional<json> BrowserPaneSession::filterSteps(const json& fields) const {
     std::lock_guard<std::mutex> lock(mu_);
     if (filterObservation_ != Observation::Read) return std::nullopt;
     const auto refs = filterRefsLocked();
-    if (refs.size() != fields.size()) return std::nullopt;
+    // The model may supply only the dropdowns. Omitting a search we
+    // observed empty is equivalent to explicitly leaving it untouched.
+    // Require a real choice for every other ref. Never invent an edit.
+    const bool choicesOnly = refs.size() == fields.size() + 1 && !fields.contains(refs.front()) &&
+                             refMeta_.at(refs.front()).emptyFilterSearch;
+    if (!choicesOnly && refs.size() != fields.size()) return std::nullopt;
     json steps = json::array();
     for (const auto& ref : refs) {
+        if (choicesOnly && ref == refs.front()) continue;
         const auto value = fields.find(ref);
         if (value == fields.end() || !value->is_string()) return std::nullopt;
-        if (*value == "") continue;  // An omitted criterion must never clear a field.
+        if (*value == "") {
+            if (choicesOnly) return std::nullopt;
+            continue;  // Never clear a field as a side effect.
+        }
         const auto& text = value->get_ref<const std::string&>();
         if (text.size() > 512 || text.find_first_of("\r\n\0", 0, 3) != std::string::npos ||
             detail::trimAllSpace(text).empty()) return std::nullopt;
