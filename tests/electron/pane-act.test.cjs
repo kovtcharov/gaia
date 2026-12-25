@@ -286,6 +286,47 @@ describe("trusted input", () => {
     expect(host.deps.onShowRequest).toHaveBeenCalled();
   });
 
+  test("the end of a turn releases the strip and cursor without waiting for the between-step timer", async () => {
+    jest.useFakeTimers();
+    try {
+      const { host, tab, wc } = makeHost();
+      tab.cursor.glideMs = 0;
+      tab.cursor.pulseMs = 0;
+      jest.spyOn(host, "settle").mockResolvedValue(undefined);
+      const hide = jest.spyOn(tab.cursor, "hide").mockResolvedValue(undefined);
+      const publish = jest.spyOn(host, "publish");
+      pageSays(wc, POINT);
+      await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+      expect(tab.state.agentActing).toBe(true);
+      expect(tab.state.agentBusy).toBe(true);
+      publish.mockClear();
+      host.releaseDialogs("chat-1");
+      expect(tab.state.agentActing).toBe(false);
+      expect(tab.state.agentBusy).toBe(false);
+      expect(tab.awake).toBe(false);
+      expect(hide).toHaveBeenCalledWith({ immediate: false });
+      expect(publish).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(ACT_LINGER_MS + 1);
+      expect(hide).toHaveBeenCalledTimes(1);
+      expect(publish).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("releasing another chat or an in-flight operation cannot clear this tab's activity", async () => {
+    const { host, tab } = makeHost();
+    await host.withAgent(tab, APP, async () => {
+      host.releaseDialogs("chat-1");
+      expect(tab.state.agentBusy).toBe(true);
+      expect(tab.state.agentActing).toBe(true);
+    }, { acting: true });
+    host.releaseDialogs("chat-2");
+    expect(tab.state.agentActing).toBe(true);
+    host.releaseDialogs("chat-1");
+    expect(tab.state.agentActing).toBe(false);
+  });
+
   test("the live cursor lingers after agentAct and hides when ACT_LINGER_MS elapses or control switches", async () => {
     jest.useFakeTimers();
     try {
