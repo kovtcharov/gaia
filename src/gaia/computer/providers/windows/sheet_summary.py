@@ -818,8 +818,8 @@ def _visible_table(info, selection):
     if anchor.accRole[0] == 10 and anchor.accName[0] == info.title:
         return None
     address = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]{0,6})", anchor.accName[0] or "")
-    if not address or address[2] == "1":
-        raise Refused("Select one cell below the headings.")
+    if not address:
+        raise Refused("Select one spreadsheet cell.")
     if not (anchor.accState[0] & (0x2 | 0x4)):
         raise Refused("The selected spreadsheet cell changed.")
 
@@ -853,6 +853,63 @@ def _visible_table(info, selection):
     return title, address[1], address[2], read
 
 
+def selected_cell(provider, info, frame, origin, recapture):
+    """Verify address and value on both sides of the formula-bar read."""
+    from . import grid_ocr
+
+    def read(image, height):
+        bars = sheet._formula_boxes(image)
+        if len(bars) != 1:
+            raise Refused("Cannot identify a unique spreadsheet address field.")
+        bar = bars[0]
+        bounds = sheet._selected(image, bar[3] + 4, check_lower_edge=True)
+        top, bottom, left, right = bounds
+
+        def accessible(ui):
+            ui.cancel.check()
+            binding = _visible_table(info, (image, origin, bar, bounds))
+            if binding is None:
+                return None
+            tab, column, row, hit = binding
+            found, value = hit((left + right) // 2, (top + bottom) // 2, row)
+            if found != column:
+                raise Refused("The spreadsheet address changed.")
+            return tab, column, row, value
+
+        result = provider._com(accessible)
+        if result is None:
+            # Only the name, row and cell itself. Adjacent text often touches
+            # the amount, so keep the selection border outside the OCR tile.
+            boxes = grid_ocr.cell_boxes(image, bar, bounds)
+            row, column, value = grid_ocr.read_cell(image, boxes, height)
+            result = (None, column.upper(), row, value)
+        tab, column, row, value = result
+        if not (
+            re.fullmatch(r"[A-Z]{1,3}", column)
+            and re.fullmatch(r"[1-9][0-9]{0,6}", row)
+            and isinstance(value, str)
+            and value.strip()
+            and value.isprintable()
+            and len(value) <= 300
+            and not value.lstrip().startswith("=")
+            and not re.fullmatch(r"#+", value.strip())
+        ):
+            raise Refused("Cannot verify the selected cell's address and value.")
+        return bounds, tab, column + row, value
+
+    first = read(frame, 27)
+
+    def final_frame():
+        fresh = recapture()
+        if fresh.size != frame.size or first != read(fresh, 34):
+            raise Refused("The selected cell changed while I was reading it.")
+        return fresh
+
+    formula = sheet.selected_formula(frame, final_frame)
+    _, _, address, value = first
+    return f"{address} · Formula {formula} · Value {value}", "Windows OCR"
+
+
 def selected_row(provider, info, frame, origin, fields, recapture):
     """Read just the named fields from the highlighted row, without navigating."""
     from . import grid_ocr
@@ -864,6 +921,8 @@ def selected_row(provider, info, frame, origin, fields, recapture):
         if binding is None:
             return None
         tab, col, row, cell = binding
+        if row == "1":
+            raise Refused("Select one cell below the headings.")
         image, _, bar, bounds = selection
         boxes, _ = grid_ocr._grid(image, bar, bounds)
         labels, centers = {}, {}
