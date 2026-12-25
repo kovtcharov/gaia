@@ -9519,8 +9519,10 @@ bool currentPageRequest(const std::string& text, const std::string& tab) {
     // about the open page. Look for an identifiable record or control.
     static const std::regex object(
         R"(\b(cases?|records?|orders?|rows?|entries|entry|requests?|tickets?|invoices?|results?|buttons?|fields?|filters?|forms?|dialogs?|queues?)\b)");
-    if (!namedPage && (std::regex_search(q, outside) || !std::regex_search(q, task) ||
-                       !std::regex_search(q, object))) return false;
+    const bool record = std::regex_search(q, object);
+    static const std::regex additionalRecord(R"(\b(line items?|cancellations?)\b)");
+    if (!namedPage && (std::regex_search(q, outside) ||
+                       (!record && !std::regex_search(q, additionalRecord)))) return false;
     std::string title = detail::lowerAscii(tab.substr(0, (std::min)(end, size_t{256})));
     static const std::regex separator(R"( (?:[-|]|·|–|—|::) )");
     const std::sregex_token_iterator last;
@@ -9543,8 +9545,37 @@ bool currentPageRequest(const std::string& text, const std::string& tab) {
         const bool endsPhrase = after == q.size() ||
             std::string_view(".,?!;:").find(q[after]) != std::string_view::npos ||
             std::regex_match(q.substr(after), countClause);
-        if (endsPhrase && name.size() >= 6 && name.find(' ') != std::string::npos &&
-            std::regex_search(q.substr(0, pos), inApp)) return true;
+        if (name.size() < 6 || name.find(' ') == std::string::npos) continue;
+        const auto prefix = q.substr(0, pos);
+        const bool located = std::regex_search(prefix, inApp);
+        if (endsPhrase && located && record && std::regex_search(q, task)) return true;
+        // Also accept one filter or record lookup explicitly addressed
+        // to this app. Keep multi-step work on the full tool set.
+        static const std::regex direct(
+            R"(^\s*(?:(?:can|could|would) you )?(?:please )?(?:check|filter|search) (?:the )?$)");
+        static const std::regex lookup(
+            R"(^\s*(?:(?:can|could|would) you )?(?:how many|which|find|show|count|list|filter|read|check) [\w -]{1,90} (?:in|on|from) (?:the )?$)");
+        if (!std::regex_match(prefix, direct) && !std::regex_match(prefix, lookup)) continue;
+        static const std::regex compound(
+            R"([,;:\n]|\b(and|or|plus|also|then|another|other|compare|against|elsewhere|external|web|switch|update|add|create|post|delete|edit|share|move|launch)\b)");
+        if (std::regex_search(q, compound)) continue;
+        // Consume the entire qualifier and only allow short follow-up
+        // clauses about the requested keyword, count or resulting view.
+        static const std::regex filter(R"( (?:for|to|by|where|with) [\w -]{1,100})");
+        static const std::regex destination(R"(\b(in|on|at|from|with|within|across|through|via|using|against|outside)\b)");
+        static const std::regex followup(
+            R"((?:how many(?: [\w-]+){0,4} (?:match|remain|are (?:there|shown|open|closed|pending))|what(?:'s| is) the (?:count|total))"
+            R"(|i need the (?:number|count) of (?:[\w-]+ ){0,2}(?:orders|records|items|lines|tickets|entries|invoices|cancellations)(?: for [\w-]+)?)"
+            R"(|use (?:the )?(?:keyword|term) [\w -]{1,32}|(?:keep|leave) (?:the )?(?:list|filters|results|view)(?: filtered| applied| open| up)?))");
+        static const std::regex stop(R"([.!?]+)");
+        const auto tail = q.substr(after);
+        std::sregex_token_iterator clause(tail.begin(), tail.end(), stop, -1);
+        if (clause != last && !clause->str().empty() && !std::regex_match(clause->str(), filter)) continue;
+        if (clause != last) ++clause;
+        if (std::all_of(clause, last, [](const auto& part) {
+                const auto value = detail::trimAllSpace(part.str());
+                return value.empty() || (!std::regex_search(value, destination) && std::regex_match(value, followup));
+            })) return true;
     }
     return false;
 }
