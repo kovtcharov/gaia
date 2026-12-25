@@ -9735,8 +9735,12 @@ BrowserScope currentPageRequest(const std::string& text, const std::string& tab)
     // topic, so a location or an ordinary question on its own is insufficient.
     static const std::regex records(
         R"(\b(cases?|records?|orders?|rows?|entries|entry|requests?|tickets?|invoices?|results?|buttons?|fields?|filters?|filtered|forms?|dialogs?|queues?|lines?|items?|cancellations?|complaints?|reports?|issues?|matches|status|counts?|totals?)\b)");
-    if (std::regex_search(q, outside)) return BrowserScope::None;
-    const bool lookup = std::regex_search(q, records);
+    // A preface about needing an update is context for a lookup, not an
+    // instruction to edit. Leave every other verb on the discovery path.
+    static const std::regex preface(R"(\b(?:needs?|wants?|requested|asked for) (?:an|a status) update[.!?] +)");
+    const auto intent = std::regex_replace(q, preface, " ");
+    if (std::regex_search(intent, outside)) return BrowserScope::None;
+    const bool lookup = std::regex_search(intent, records);
     std::string title = detail::lowerAscii(tab.substr(0, (std::min)(end, size_t{256})));
     static const std::regex separator(R"( (?:[-|]|·|–|—|::) )");
     const auto word = [](unsigned char c) { return c == '_' || c >= 128 || std::isalnum(c); };
@@ -9757,10 +9761,14 @@ BrowserScope currentPageRequest(const std::string& text, const std::string& tab)
                 }
                 // Don't shorten a longer proper name ("Dispatch Center Pro").
                 // No constraints on punctuation, word order or follow-up clauses.
+                // A capital I can also start the user's next clause.
+                static const std::regex firstPerson(
+                    R"(^i(?:(?:'|’)(?:m|ve|ll|d)| +(?:am|want|need|have|would|can|see))\b)");
                 const auto next = text.find_first_not_of(" \t", after);
                 const bool longerName = next != std::string::npos && next != after &&
                     (std::isupper(static_cast<unsigned char>(text[next])) ||
-                     std::isdigit(static_cast<unsigned char>(text[next])));
+                     std::isdigit(static_cast<unsigned char>(text[next]))) &&
+                    !std::regex_search(q.substr(next), firstPerson);
                 if (app && lookup && !longerName) return BrowserScope::NamedApp;
             }
             pos = after;
