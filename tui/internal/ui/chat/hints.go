@@ -82,7 +82,15 @@ func (m ChatModel) statusHints() []hint {
 	// The banner is the primary indicator; this is the belt to its braces, on
 	// the one row that is always drawn.
 	if m.fullAccess {
-		hints = append(hints, hint{text: "/full-access off", rank: rankFullAccess})
+		// A bare "/full-access off" looks like the current state.
+		text := "Full access ON" + hintSeparator + "/full-access off to stop"
+		if m.hintBudget() < ansi.StringWidth(text) {
+			text = "ON" + hintSeparator + "/full-access off"
+		}
+		if m.hintBudget() < ansi.StringWidth(text) {
+			text = "Full access ON"
+		}
+		hints = append(hints, hint{text: text, rank: rankFullAccess})
 	}
 	// A /models download running in the background, so the user can keep
 	// chatting and still see how far it is.
