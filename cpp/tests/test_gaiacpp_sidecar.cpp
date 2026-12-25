@@ -8528,6 +8528,11 @@ TEST_F(GaiacppSidecar, DesktopLookupNarrowsNamedAppMouseClicksOnly) {
     for (const auto& [prompt, narrow] : std::vector<std::pair<std::string, bool>>{
              {"Click Home in Slack with the mouse and tell me if it worked. Leave my chats alone.", true},
              {"Please click Files in Slack using the mouse.", true},
+             {"Open Sound Panel. Use the buttons to switch to the next track.", true},
+             {"In Acme Player, use the on-screen controls to pause playback.", true},
+             {"Open Sound Panel. Use the buttons to save the file.", false},
+             {"Find shirt buttons in the catalog.", false},
+             {"Explain how to use the buttons in Sound Panel.", false},
              {"In Paint, use the mouse to select the five-point star. Tell me which shape is selected now. Don't draw anything.", true},
              {"Use the mouse to click Home in Slack.", true},
              {"Using the mouse in Paint, choose Rounded rectangle, then switch to Rectangle. Check which one is selected. Leave the canvas alone.", true},
@@ -10463,6 +10468,11 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionScopesContentAcrossEditors) {
         {"What's in the sidebar of this app?", ""},
         {"In Writer, what is visible in the right sidebar and click it?", ""},
         {"What is on the toolbar in Editor and save it?", ""},
+        {"What are the active accounts in Budget.xlsx?", ""},
+        {"In Orders.xlsx, what are the selected suppliers?", ""},
+        {"In the attached Orders.xlsx, what is the formula in the active cell?", ""},
+        {"In Orders.xlsx, what formula is in the selected cell and edit it?", ""},
+        {"In the saved Budget.ods, what is the value of the active cell?", ""},
         {"Look at my slide in Impress. Which of the two red dots is closer to the bottom edge? Just tell me, leave the slide alone.", "Impress"},
         {"Inspect the timeline in Video Studio, how many tracks are visible?", "Video Studio"},
         {"Can you check the handoff I have open in Notepad and tell me who's responsible for S-507 and when it's due?", "Notepad"},
@@ -11617,6 +11627,118 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionResumesOnlyPairedWindowChoice)
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupNamedReadIsFreshAndResumesOnlyItsOwnInterruptedObservation) {
+    const std::string question = "In the Orders.xlsx window, what does the formula bar show? Just read it.";
+    const json args = {{"operation", "controls"}, {"app", "Document window"}, {"query", "visual question"}};
+    const auto fn = json{{"name", "pc_app"}, {"arguments", args.dump()}};
+    const json call = {{"id", "read"}, {"type", "function"}, {"function", fn}};
+    const json response = {{"app", "app:scalc"}, {"source", "Windows OCR"}, {"observation", "The formula is =B2-C2."}};
+    const json pages = {{"by_query", {{"window Orders.xlsx | visual question " + question, response}}}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", pages.dump()}
+    }));
+    for (const std::string mode : {"fresh", "resumed", "twice", "unpaired", "wrong-app", "click", "changed", "mixed"}) {
+        SCOPED_TRACE(mode);
+        const auto id = "read-again-" + mode;
+        const bool valid = mode == "fresh" || mode == "resumed" || mode == "twice";
+        json prior = json::array({
+            {{"role", "user"}, {"content", mode == "mixed" ? question + " Then close it." : question}},
+            {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+            {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "unpaired" ? "wrong" : "read"},
+             {"content", R"({"error":"The user resumed control. Recheck the target when idle."})"}},
+            {{"role", "assistant"}, {"content", "Paused for your input. Say or type resume when you're ready."}}
+        });
+        if (mode == "wrong-app" || mode == "click") {
+            json different = args;
+            if (mode == "wrong-app") different["app"] = "Other";
+            else different["operation"] = "click";
+            prior[1]["tool_calls"][0]["function"]["arguments"] = different.dump();
+        }
+        if (mode == "changed") prior[3]["content"] = "Done.";
+        json turns = json::array({json::array({
+            {{"role", "user"}, {"content", "Read the other workbook."}},
+            {{"role", "assistant"}, {"content", "STALE_FORMULA_724"}}
+        })});
+        if (mode != "fresh") turns.push_back(prior);
+        if (mode == "twice") {
+            prior[0]["content"] = "Resume.";
+            prior[1]["tool_calls"][0]["id"] = prior[2]["tool_call_id"] = "again";
+            turns.push_back(prior);
+        }
+        json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "fireworks.deepseek-v4p1-flash"},
+                     {"turns_complete", true}, {"turns", turns}};
+        const auto before = modelRequests().size();
+        mock().pushResponse(valid ? nativeToolReply("pc_app", args) : answerReply("Ready."));
+        Turn run(port_, queryBody(id, mode == "fresh" ? question : "Resume.", opts));
+        if (valid) {
+            auto card = run.waitType("needs_confirmation");
+            ASSERT_TRUE(card) << run.describe();
+            auto d = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+            ASSERT_TRUE(d && d->status == 200);
+        }
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        const auto requests = modelRequests();
+        ASSERT_EQ(requests.size(), before + 1) << run.describe();
+        const auto& request = requests.back();
+        const bool bound = request.at("tools").dump().find("Inspect the named window image locally") != std::string::npos;
+        EXPECT_EQ(bound, valid);
+        if (valid) {
+            EXPECT_EQ(final->value("answer", ""), "The formula is =B2-C2.") << run.describe();
+            EXPECT_EQ(request.at("messages").dump().find("STALE_FORMULA_724"), std::string::npos);
+            EXPECT_NE(request.at("messages").dump().find("Orders.xlsx"), std::string::npos);
+        }
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupReadNamedWindowBindsObservationToOriginalDocument) {
+    const auto log = root_ / "document-reads.log";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG", log.string()}, {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:scalc","source":"Windows OCR","observation":"The formula is =C5-D5."})"}
+    }));
+    int i = 0;
+    const std::pair<const char*, const char*> cases[] = {
+        {"In the Orders.xlsx window, what formula is in the selected cell? Just read it, don't edit anything.", "Orders.xlsx"},
+        {"In the open Tickets.xlsx in LibreOffice Calc, what formula is in the active cell?", "Tickets.xlsx"},
+        {"In the Budget.ods window, what does the formula bar show?", "Budget.ods"},
+        {"In Orders.xlsx, what’s the formula in the selected cell?", "Orders.xlsx"},
+        {"In Dispatch Audit East.xlsx, whats the formula in the selected cell?", "Dispatch Audit East.xlsx"},
+        {"In Whats New.xlsx, whats the formula in the selected cell?", "Whats New.xlsx"},
+        {"In What Is New.xlsx, what's the formula in the active cell?", "What Is New.xlsx"},
+        {"In The Orders.xlsx, what is the formula in the active cell?", "The Orders.xlsx"},
+        {"What's the selected cell in The Orders.xlsx?", "The Orders.xlsx"},
+        {"What’s the selected cell in Whats New.xlsx?", "Whats New.xlsx"},
+        {"What formula is in the active cell in Orders.xlsx?", "Orders.xlsx"},
+        {"What's the selected tool in Design.blend?", "Design.blend"},
+        {"Please look at the Notes.txt window. What heading is visible? Don't click anything.", "Notes.txt"}
+    };
+    for (const auto& [question, expected] : cases) {
+        SCOPED_TRACE(question);
+        const auto id = "read-doc-" + std::to_string(++i);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app",
+            std::string(question).find("LibreOffice Calc") != std::string::npos ? "LibreOffice Calc" : "Document window"},
+                                                       {"query", "visual question"}}));
+        Turn run(port_, queryBody(id, question, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_EQ(final->value("answer", ""), "The formula is =C5-D5.");
+        ASSERT_EQ(modelRequests().size(), static_cast<size_t>(i));
+        EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
+        // Check the literal worker target, not just the model's echoed answer.
+        const auto dispatched = std::string("window ") + expected + " | visual question " + question;
+        EXPECT_NE(readFile(log).find(json(dispatched).dump()), std::string::npos);
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionBindsAppFirstAndTitledImages) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
@@ -11912,6 +12034,26 @@ TEST_F(GaiacppSidecar, DesktopLookupLayoutRejectsUnexpectedWindowData) {
     ASSERT_TRUE(result) << run.describe();
     EXPECT_EQ(result->value("answer", ""), "I couldn't verify the desktop layout.") << run.describe();
     ASSERT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupReportsRecoveryAndNeverRepeatsLaunch) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"status":"error","confirmed":false,"unconfirmed_change":true,"needs_attention":"document_recovery","error":"Private title"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "recovery"}, {"model", "fireworks.deepseek-v4p1-flash"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "open"}, {"query", "LibreOffice Calc"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("recovery", "Open LibreOffice Calc.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("recovery", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "The app is waiting for you to review Document Recovery. I left the dialog untouched.");
+    EXPECT_EQ(modelRequests().size(), 1u);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupOpensCalculatorWithOneModelCall) {
@@ -12839,6 +12981,21 @@ TEST_F(GaiacppSidecar, DesktopLookupReadsMenusBeforeOfferingActions) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupCalculatorCanCorrectOneRejectedPlanBeforeAnyClick) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "calc-correct"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    for (const auto* value : {"68*23", "68*24"})
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "calculate"}, {"app", "Calculator"}, {"value", value}}));
+    mock().pushResponse(answerReply("Stopped."));
+    Turn run(port_, queryBody("calc-correct", "In Calculator, click Clear, then multiply 68 by 24.", opts));
+    const auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    EXPECT_EQ(modelRequests().size(), 2u);
+    const auto decision = decideFor("calc-correct", "deny", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupLimitsCalculatorSchemaToOneTurn) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json options = {{"session_id", "calc-schema"}, {"model", "Qwen4-35B-A3B-GGUF"}};
@@ -13010,7 +13167,9 @@ TEST_F(GaiacppSidecar, DesktopLookupCalculatorResumeUsesOnlyTheOriginalUserExpre
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"calculate","app":"Calculator","value":"58*16"})"}};
     const json call = {{"id", "calc"}, {"type", "function"}, {"function", fn}};
-    for (const std::string mode : {"match", "different", "wrong-id", "twice", "unrelated", "regressed"}) {
+    for (const std::string mode : {"match", "different", "wrong-id", "twice", "unrelated", "regressed",
+                                   "before-clear", "without-clear", "missing-state", "different-state", "formatted",
+                                   "corrected", "denied", "executed", "wrong-correction", "substituted"}) {
         std::string request = mode == "different" ? "Calculate 22 plus 3 in Calculator." :
             "In Calculator, click Clear, then use the buttons to calculate 58 times 16. Leave the result visible.";
         request += "\n\n[GAIA Memory Context — added by GAIA, not by the user, whose message ends above]\n"
@@ -13022,26 +13181,58 @@ TEST_F(GaiacppSidecar, DesktopLookupCalculatorResumeUsesOnlyTheOriginalUserExpre
              {"content", R"({"confirmed_clicks":["Clear","Five"],"error":"The user resumed control. Recheck the target when idle.","status":"error"})"}},
             {{"role", "assistant"}, {"content", "Paused for your input. Say or type resume when you're ready."}}
         });
+        if (mode == "before-clear" || mode == "without-clear" || mode == "missing-state" || mode == "different-state") {
+            auto result = json::parse(prior[2]["content"].get<std::string>());
+            result["confirmed_clicks"] = json::array();
+            if (mode != "missing-state") result["resume_state"] = std::string(64, 'a');
+            if (mode == "without-clear")
+                prior[0]["content"] = "In Calculator, use the buttons to calculate 58 times 16.";
+            prior[2]["content"] = result.dump();
+        }
+        if (mode == "formatted" || mode == "substituted" || mode == "corrected") {
+            json args = {{"operation", "calculate"}, {"app", "Calculator"},
+                         {"value", mode == "substituted" ? "Clear: 58 × 17" : "Clear: 58 × 16"}};
+            prior[1]["tool_calls"][0]["function"]["arguments"] = args.dump();
+        }
+        if (mode == "corrected" || mode == "denied" || mode == "executed" || mode == "wrong-correction") {
+            auto first = prior[1];
+            first["tool_calls"][0]["id"] = "attempt";
+            const json args = {{"operation", "calculate"}, {"app", "Calculator"},
+                               {"value", mode == "wrong-correction" ? "58*16" : "58*17"}};
+            first["tool_calls"][0]["function"]["arguments"] = args.dump();
+            json failure = {{"status", "error"}, {"error",
+                "Argument validation failed: Use only the requested arithmetic, e.g. 12*3. Clear is handled separately."}};
+            if (mode == "denied") failure["status"] = "denied";
+            if (mode == "executed") failure["confirmed_clicks"] = {"Clear"};
+            const json firstResult = {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", "attempt"},
+                                      {"content", failure.dump()}};
+            prior.insert(prior.begin() + 1, firstResult);
+            prior.insert(prior.begin() + 1, first);
+        }
         json turns = json::array({prior});
-        if (mode == "twice" || mode == "unrelated" || mode == "regressed") {
+        if (mode == "twice" || mode == "unrelated" || mode == "regressed" || mode == "different-state") {
             auto again = prior;
             again[0]["content"] = mode == "unrelated" ? "Read my calendar" : "Resume.";
             again[1]["tool_calls"][0]["id"] = "calc2";
             again[2]["tool_call_id"] = "calc2";
             auto result = json::parse(again[2]["content"].get<std::string>());
             if (mode == "regressed") result["confirmed_clicks"] = json::array({"Clear"});
+            else if (mode == "different-state") result["resume_state"] = std::string(64, 'b');
             else result["confirmed_clicks"].push_back("Eight");
             again[2]["content"] = result.dump();
             turns.push_back(again);
         }
         json chat = {{"session_id", "calc-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
                      {"turns_complete", true}, {"turns", turns}};
+        const auto priorRequests = modelRequests().size();
         mock().pushResponse(answerReply("Ready."));
         Turn t(port_, queryBody("calc-" + mode, "Resume.", chat));
         ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_GT(modelRequests().size(), priorRequests) << mode << t.describe();
         const auto latest = modelRequests().back();
         EXPECT_EQ(latest.at("messages").dump().find("Resume using pc_app once") != std::string::npos,
-                  mode == "match" || mode == "twice") << mode;
+                  mode == "match" || mode == "twice" || mode == "before-clear" ||
+                  mode == "formatted" || mode == "corrected") << mode;
     }
 }
 

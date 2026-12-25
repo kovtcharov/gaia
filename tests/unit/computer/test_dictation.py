@@ -41,7 +41,7 @@ def test_full_minute_keeps_final_instruction(monkeypatch, post):
     transcribe.assert_called_once_with(pcm)
 
 
-def test_local_transcript_and_cleanup(monkeypatch, post):
+def test_local_transcript_and_cleanup(monkeypatch, post, caplog):
     seen = []
 
     def transcribe(path, language, require_timestamps):
@@ -61,8 +61,13 @@ def test_local_transcript_and_cleanup(monkeypatch, post):
         available_models=lambda: ["asr"],
         transcribe=transcribe,
     )
-    monkeypatch.setattr(lemonade_asr, "LemonadeASRClient", lambda **kwargs: model)
-    assert post(bytes(32000)).json() == {"text": "Open Calculator"}
+    recognizer = Mock(return_value=model)
+    monkeypatch.setattr(lemonade_asr, "LemonadeASRClient", recognizer)
+    with caplog.at_level("INFO", logger=speech.__name__):
+        assert post(bytes(32000)).json() == {"text": "Open Calculator"}
+    assert 60 <= recognizer.call_args.kwargs["timeout"] <= 120
+    assert "Local dictation completed" in caplog.text
+    assert "Open Calculator" not in caplog.text
     assert not seen[0].exists()
     model.available_models = lambda: []
     assert post(bytes(32000)).status_code == 409
@@ -193,7 +198,7 @@ def test_recognizer_preparation_requires_all_local_parts_and_empty_slot(monkeypa
         f"{base}/load",
         {"model_name": client.model},
         what="dictation preparation",
-        timeout=10,
+        timeout=75,
     )
 
 

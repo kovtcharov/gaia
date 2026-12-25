@@ -166,6 +166,35 @@ def test_find_pages_cover_everything_once():
     assert len(seen) == total == len(set(seen))
 
 
+def test_find_exact_names_filters_before_paging_and_preserves_ambiguity(monkeypatch):
+    items = {f"k{i:03}": {"value": i} for i in range(60)}
+    provider = FakeProvider(items=items)
+    computer, _ = make(providers=[provider])
+    hits = provider.find("thing", "")
+    hits[-2].name = hits[-1].name
+    calls = []
+    monkeypatch.setattr(
+        provider, "find", lambda kind, query: calls.append(query) or hits
+    )
+    names = ["fake k001", "fake k059", "fake k01"]
+    result = computer.find("thing", exact_names=names, limit=2)
+    assert calls == [""]
+    assert result["total"] == 3 and "more" in result
+    assert [item["address"] for item in result["results"]] == [
+        "thing:k001",
+        "thing:k058",
+    ]
+    assert (
+        computer.find("thing", exact_names=names, offset=2)["results"][0]["address"]
+        == "thing:k059"
+    )
+    assert computer.find("thing", exact_names=[])["results"] == []
+    for invalid in ("label", (1,), 42):
+        with pytest.raises(ValueError, match="exact_names"):
+            computer.find("thing", exact_names=invalid)
+    assert len(calls) == 3
+
+
 def test_find_limit_is_capped_and_says_more():
     items = {f"k{i:03}": {"value": i} for i in range(60)}
     computer, _ = make(providers=[FakeProvider(items=items)])

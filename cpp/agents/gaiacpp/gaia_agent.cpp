@@ -1643,32 +1643,87 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     // Preserve the original question for the worker. Normalize only the
     // window binding so a filename in a screen read doesn't trigger file search.
     auto text = detail::trim(request);
+    // Only a complete read-only suffix can follow the question. Do not
+    // drop an additional request (for example "then edit...") from the turn.
+    static const std::regex readOnly(
+        R"([?.!] +(?:just read it[.!]?|(?:just read it, +)?(?:please +)?(?:don't|don’t|do not) (?:edit|change|click) anything[.!]?)$)",
+        std::regex::icase);
+    text = std::regex_replace(text, readOnly, "?");
+    // Match contractions only at the start of a question. A word such
+    // as "Whats" in a title must never be expanded to a different title.
+    static const std::string file = R"(([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}))";
+    static const std::string app = R"(([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?))";
+    static const std::string question =
+        R"(((?:what(?:(?:'|’)?s)?|which|who|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100}))";
+    static const std::string end =
+        R"([?.!]?(?: +leave (?:it|the [a-z0-9-]{2,24}) (?:alone|unchanged)[.!]?)?$)";
     static const std::regex appFirst(
-        R"(^(?:please )?in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?), +([a-z0-9 ,'-]{1,100}) in ([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8})[?.!]?$)",
-        std::regex::icase);
+        "^(?:please )?in " + app + ", +" + question + " in " + file + end, std::regex::icase);
     static const std::regex titled(
-        R"(^(?:please )?(?:look at|inspect) the (?:open )?window titled ([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) - ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +([a-z0-9 ,'-]{1,100})[?.!]?$)",
-        std::regex::icase);
-    std::smatch binding;
-    if (std::regex_match(text, binding, appFirst))
-        text = binding.format("In $3 in $1, $2");
-    else if (std::regex_match(text, binding, titled))
-        text = binding.format("In $1 in $2, $3");
+        "^(?:please )?(?:look at|inspect) the (?:open )?window titled " + file +
+        " - " + app + "[.,] +" + question + end, std::regex::icase);
     static const std::regex scope(
-        R"(^(?:please )?(?:look at|inspect|in) (?:the open )?([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}) in ([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?)[.,] +((?:what|which|who|how many|where|is|are|describe) [a-z0-9 ,'-]{1,100})[?.!]?(?: +leave (?:it|the [a-z0-9-]{2,24}) (?:alone|unchanged)[.!]?)?$)",
+        "^(?:please )?(?:look at|inspect|in) " + file + " (?:window|in " + app +
+        ")[.,] +" + question + end, std::regex::icase);
+    // Only an explicit window phrase uses an article. Preserve the entire
+    // literal name in "In The Orders.xlsx, ..." and in trailing filenames.
+    static const std::regex first("^(?:please )?in " + file + ", +" + question + end, std::regex::icase);
+    static const std::regex last("^(?:please )?" + question + " in " + file + "( window)?" + end,
+                                  std::regex::icase);
+    static const std::regex live(
+        R"(\b(?:(?:active|selected|highlighted|focused) (?:cell|tab|tool|layer|button|control|field|menu item|panel|slide|worksheet)|formula bar)\b)",
         std::regex::icase);
+    static const std::regex fileContext(
+        R"(\b(saved|uploaded|attached|previous|earlier|file contents|on disk)\b)", std::regex::icase);
+    const auto windowName = [](const std::string& name) {
+        if (name.rfind("the open ", 0) == 0) return name.substr(9);
+        if (name.rfind("the ", 0) == 0) return name.substr(4);
+        return name;
+    };
     std::smatch m;
-    if (!std::regex_match(text, m, scope)) return {};
+    std::string title, owner, ask;
+    if (std::regex_match(text, m, appFirst)) {
+        owner = m.str(1);
+        ask = m.str(2);
+        title = m.str(3);
+    } else if (std::regex_match(text, m, titled)) {
+        title = m.str(1);
+        owner = m.str(2);
+        ask = m.str(3);
+    } else if (std::regex_match(text, m, scope)) {
+        title = m.str(1);
+        if (!m[2].matched || title.rfind("the open ", 0) == 0) title = windowName(title);
+        owner = m.str(2);
+        ask = m.str(3);
+    } else {
+        // A filename alone might describe a file task. Only infer a live
+        // document if the question itself asks for its current UI state.
+        if (std::regex_match(text, m, first)) {
+            title = m.str(1);
+            ask = m.str(2);
+        } else if (std::regex_match(text, m, last)) {
+            ask = m.str(1);
+            title = m[3].matched ? windowName(m.str(2)) : m.str(2);
+        } else {
+            return {};
+        }
+        if (!std::regex_search(ask, live) || std::regex_search(text, fileContext)) return {};
+    }
+    static const std::regex filename(file, std::regex::icase);
+    if (!std::regex_match(title, filename)) return {};
     static const std::regex mixed(
         R"(\b(app|window|this|that|browser|desktop|then|also|switch|move|create|edit|remove|copy|paste|drag|run|write|print|share|search|folder|click|press|type|delete|send|close|save|select|toggle|change|download|password|token|secret|code)\b)",
         std::regex::icase);
     static const std::regex action(R"(\b(?:and|or|then) +open\b|[,]+ +open\b)", std::regex::icase);
-    if (std::regex_search(m.str(2), mixed) || std::regex_search(m.str(3), mixed) ||
-        std::regex_search(m.str(3), action)) return {};
+    if (std::regex_search(owner, mixed) || std::regex_search(ask, mixed) ||
+        std::regex_search(ask, action)) return {};
     static const std::regex workbook(R"(\.(?:xlsx?|ods|csv)$)", std::regex::icase);
-    if (detail::lowerAscii(m.str(2)) == "calc" && std::regex_search(m.str(1), workbook))
-        return {"LibreOffice Calc", m.str(1)};
-    return {m.str(2), m.str(1)};
+    // The worker resolves the exact caption to a unique HWND and app.
+    // Inferring the editor from the extension could select a different app.
+    if (owner.empty()) return {"Document window", title};
+    if (detail::lowerAscii(owner) == "calc" && std::regex_search(title, workbook))
+        return {"LibreOffice Calc", title};
+    return {owner, title};
 }
 
 std::string selectionQuestionApp(const std::string& text, std::string* replacement = nullptr) {
@@ -1751,7 +1806,8 @@ std::pair<std::string, std::string> verifiedSelection(
             !args.contains("query") || !args.at("query").is_string() ||
             !args.contains("app") || !args.at("app").is_string() ||
             !page.is_object() || page.contains("error") || !page.contains("source") ||
-            (page.at("source") != "local vision" && page.at("source") != "Windows UI Automation") ||
+            (page.at("source") != "local vision" && page.at("source") != "Windows UI Automation" &&
+              page.at("source") != "Windows OCR") ||
             !page.contains("observation") || !page.at("observation").is_string() ||
             page.at("observation").get_ref<const std::string&>().empty()) return {};
         app = args.at("app").get<std::string>();
@@ -2101,6 +2157,50 @@ bool desktopWasPaused(const std::vector<Message>& history) {
     return false;
 }
 
+// Only self-contained inspections can discard earlier screen answers.
+// Keep comparisons and references to previous turns in their original context.
+bool standaloneInspection(const std::string& words) {
+    if (words.size() > 180 || (documentObservation(words).first.empty() &&
+                               selectionQuestionApp(words).empty())) return false;
+    static const std::regex context(
+        R"(\b(previous|earlier|prior|before|last|same|other|above|changed|different|compare|compared|again|versus|instead|those|them|these)\b)",
+        std::regex::icase);
+    return !std::regex_search(words, context);
+}
+
+// A resume can repeat an interrupted observation, never an input. Resolve
+// the user's named window again, keeping no handle, pixels or model query.
+std::string pausedInspection(const std::string& request, const std::vector<Message>& history) {
+    if (!resumeRequest(request) || !desktopWasPaused(history)) return {};
+    std::string app;
+    for (auto end = history.size(); end >= 4; end -= 4) {
+        const auto& original = history[end - 4];
+        const auto& plan = history[end - 3];
+        const auto& result = history[end - 2];
+        const auto& pause = history[end - 1];
+        if (original.role != MessageRole::USER || plan.role != MessageRole::ASSISTANT ||
+            plan.toolCalls.size() != 1 || result.role != MessageRole::TOOL || result.name != "pc_app" ||
+            pause.role != MessageRole::ASSISTANT || pause.content != kDesktopPause) return {};
+        const auto& call = plan.toolCalls.front();
+        if (call.name != "pc_app" || call.id.empty() || call.id != result.toolCallId) return {};
+        const auto args = json::parse(call.arguments, nullptr, false);
+        const auto page = json::parse(result.content, nullptr, false);
+        if (!page.contains("error") || !desktopInputError(page.at("error")) ||
+            args.size() != 3 || !args.contains("operation") || args.at("operation") != "controls" ||
+            !args.contains("app") || !args.at("app").is_string() ||
+            !args.contains("query") || !args.at("query").is_string()) return {};
+        const auto name = detail::lowerAscii(args.at("app").get<std::string>());
+        if (name.empty() || (!app.empty() && name != app)) return {};
+        app = name;
+        const auto words = priorSheetRequest(original.content);
+        if (resumeRequest(words)) continue;
+        if (standaloneInspection(words) && detail::lowerAscii(visualQuestionApp(words)) == app)
+            return words;
+        return {};
+    }
+    return {};
+}
+
 // Bind a read-only recheck to the immediately interrupted native Clock call.
 // Never reuse its window handle, control reference or click.
 bool pausedStopwatch(const std::string& request, const std::vector<Message>& history) {
@@ -2127,42 +2227,80 @@ std::string stopwatchAnswer(const json& page) {
 struct CalculatorResume {
     std::string expression;
     json clicks = nullptr;
+    std::string beforeClear;
 };
+
+constexpr auto kInvalidArithmetic = "Use only the requested arithmetic, e.g. 12*3. Clear is handled separately.";
+
+bool calculatorPlanPair(const Message& plan, const Message& result, std::string& value) {
+    if (result.role != MessageRole::TOOL || result.name != "pc_app" ||
+        plan.role != MessageRole::ASSISTANT || plan.toolCalls.size() != 1 ||
+        plan.toolCalls.front().name != "pc_app" || plan.toolCalls.front().id.empty() ||
+        plan.toolCalls.front().id != result.toolCallId) return false;
+    const auto args = json::parse(plan.toolCalls.front().arguments, nullptr, false);
+    if (!args.contains("operation") || args.at("operation") != "calculate" ||
+        (args.contains("app") && args.at("app") != "Calculator") ||
+        !args.contains("value") || !args.at("value").is_string()) return false;
+    value = args.at("value").get<std::string>();
+    return true;
+}
 
 CalculatorResume calculatorResume(const std::string& text, const std::vector<Message>& history) {
     if (!resumeRequest(text)) return {};
     CalculatorResume latest;
     json nextClicks;
-    // Each failed continuation records all confirmed clicks, including
-    // earlier turns. Follow only contiguous, matching native tool calls
-    // back to the user's calculation. Never cross an unrelated request.
-    for (size_t end = history.size(); end >= 4; end -= 4) {
+    std::string initialState;
+    // The transcript keeps raw model arguments. Check them against the
+    // original request, including when the model used a Unicode operator.
+    struct Attempt { std::string value; std::optional<std::string> rejected; };
+    std::vector<Attempt> attempts;
+    for (size_t end = history.size(); end >= 4;) {
         const auto& pause = history[end - 1];
         const auto& result = history[end - 2];
-        const auto& plan = history[end - 3];
-        const auto& original = history[end - 4];
+        Attempt attempt;
         if (pause.role != MessageRole::ASSISTANT || pause.content != kDesktopPause ||
-            result.role != MessageRole::TOOL || result.name != "pc_app" ||
-            plan.role != MessageRole::ASSISTANT || plan.toolCalls.size() != 1 ||
-            plan.toolCalls.front().name != "pc_app" || plan.toolCalls.front().id.empty() ||
-            plan.toolCalls.front().id != result.toolCallId || original.role != MessageRole::USER) return {};
-        const auto args = json::parse(plan.toolCalls.front().arguments, nullptr, false);
+            !calculatorPlanPair(history[end - 3], result, attempt.value)) return {};
         const auto page = json::parse(result.content, nullptr, false);
-        if (!args.contains("operation") || args.at("operation") != "calculate" ||
-            !args.contains("value") || !args.at("value").is_string() ||
-            !page.contains("error") || !desktopInputError(page.at("error")) ||
+        if (!page.contains("error") || !desktopInputError(page.at("error")) ||
             !page.contains("confirmed_clicks")) return {};
         const auto& clicks = page.at("confirmed_clicks");
-        if (!clicks.is_array() || clicks.empty() || clicks.size() > 14) return {};
-        if (latest.clicks.is_null()) latest = {args.at("value").get<std::string>(), clicks};
-        if (args.at("value") != latest.expression) return {};
+        if (!clicks.is_array() || clicks.size() > 14) return {};
+        if (clicks.empty()) {
+            if (!page.contains("resume_state") || !validCalculatorCheckpoint(page.at("resume_state"))) return {};
+            if (!initialState.empty() && page.at("resume_state") != initialState) return {};
+            initialState = page.at("resume_state").get<std::string>();
+        }
+        if (latest.clicks.is_null()) latest = {"", clicks, initialState};
         if (!nextClicks.is_null() && (clicks.size() > nextClicks.size() ||
             !std::equal(clicks.begin(), clicks.end(), nextClicks.begin()))) return {};
         nextClicks = clicks;
-        const auto words = history_summary::userWords(original.content);
+        end -= 3;
+        // Only the exact validation-only rejection can precede a correction.
+        // Never skip another tool, a denied request or an executed action.
+        if (end >= 3 && history[end - 1].role == MessageRole::TOOL) {
+            const auto& rejected = history[end - 1];
+            const json expected = {{"status", "error"},
+                                   {"error", std::string("Argument validation failed: ") + kInvalidArithmetic}};
+            if (rejected.toolCallId == result.toolCallId ||
+                !calculatorPlanPair(history[end - 2], rejected, attempt.rejected.emplace()) ||
+                json::parse(rejected.content, nullptr, false) != expected) return {};
+            end -= 2;
+        }
+        if (history[end - 1].role != MessageRole::USER) return {};
+        const auto words = history_summary::userWords(history[--end].content);
+        attempts.push_back(std::move(attempt));
         if (resumeRequest(words)) continue;
-        if (!latest.expression.empty() && calculatorExpression(words) == latest.expression) return latest;
-        return {};
+        latest.expression = calculatorExpression(words);
+        const bool clear = detail::lowerAscii(words).find("click clear") != std::string::npos;
+        if (latest.expression.empty() || (!initialState.empty() && !clear) ||
+            (!latest.clicks.empty() && (latest.clicks.front() == "Clear") != clear)) return {};
+        for (size_t i = 0; i < attempts.size(); ++i) {
+            const bool originalClear = clear && i + 1 == attempts.size();
+            const auto& item = attempts[i];
+            if (!matchesCalculatorPlan(item.value, latest.expression, originalClear) ||
+                (item.rejected && matchesCalculatorPlan(*item.rejected, latest.expression, originalClear))) return {};
+        }
+        return latest;
     }
     return {};
 }
@@ -3825,10 +3963,18 @@ void GaiaAgent::registerTools() {
                             ". Use digits, decimal points and ASCII operators. No spaces or trailing decimal zeros.");
                     expression = plan;
                 }
-                if (!desktopLookup_ || options_.scheduledDesktop || expression.empty() ||
-                    args.value("value", "") != expression || args.value("app", "Calculator") != "Calculator" ||
-                    !turnToolCalls().empty())
-                    throw std::invalid_argument("Use calculate once for the requested Windows Calculator expression.");
+                const bool clear = detail::lowerAscii(turnRequest()).find("click clear") != std::string::npos;
+                const auto& calls = turnToolCalls();
+                // A single rejected plan may be corrected before approval.
+                // A denied, dispatched or partially delivered plan never qualifies.
+                const bool correcting = calls.size() == 1 && !calls[0].succeeded &&
+                    calls[0].name == "pc_app" && calls[0].args.value("operation", "") == "calculate" &&
+                    calls[0].error == std::string("Argument validation failed: ") + kInvalidArithmetic &&
+                    !matchesCalculatorPlan(calls[0].args.value("value", ""), expression, clear);
+                if (!desktopLookup_ || options_.scheduledDesktop ||
+                    !matchesCalculatorPlan(args.value("value", ""), expression, clear) ||
+                    args.value("app", "Calculator") != "Calculator" || (!calls.empty() && !correcting))
+                    throw std::invalid_argument(kInvalidArithmetic);
                 return json{{"operation", op}, {"app", "Calculator"}, {"value", expression}};
             }
             if (!options_.scheduledDesktop && turnToolCalls().empty()) {
@@ -4383,7 +4529,9 @@ void GaiaAgent::registerTools() {
                     }
                 }
                 if (args.at("operation") == "controls" && !visualQuestionApp(inspectionRequest()).empty()) {
-                    const auto title = inspectionTitle_.empty() ? documentObservation(turnRequest()).second : inspectionTitle_;
+                    // A resumed read is bound to its original document, not the word "Resume".
+                    const auto title = inspectionTitle_.empty() ?
+                        documentObservation(inspectionRequest()).second : inspectionTitle_;
                     const auto prefix = title.empty() ? std::string{} : "window " + title + " | ";
                     params["query"] = prefix + "visual question " + detail::trim(inspectionRequest());
                 }
@@ -4536,14 +4684,14 @@ void GaiaAgent::registerTools() {
                     static const std::regex launch(R"(\b(open|launch|start)\b)");
                     const auto resume = resumeRequest(request) ? calculatorResume(request, history()) : CalculatorResume{};
                     const bool clear = resume.clicks.is_null() ? request.find("click clear") != std::string::npos
-                                                               : resume.clicks.front() == "Clear";
+                                                               : resume.clicks.empty() || resume.clicks.front() == "Clear";
                     return clickCalculatorButtons(args.at("value").get<std::string>(),
                         std::regex_search(request, launch), clear,
                         [&](json step) -> json {
                             if (isCancelled()) throw std::runtime_error("Stopped during Calculator input.");
                             step["_turn"] = params.at("_turn");
                             return dispatchApp(step);
-                        }, resume.clicks);
+                        }, resume.clicks, resume.beforeClear);
                 }
                 // A model sometimes supplies just the visible direction. Do
                 // the missing read before any click, never retry a stale ID.
@@ -6175,8 +6323,8 @@ std::string GaiaAgent::getSystemPrompt() const {
         if (!calculatorExpression(request).empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                 safety + "\nUse pc_app exactly once with operation calculate, app Calculator, and value the requested "
-                "expression in digits with one ASCII operator (+ - * /), no spaces or equals. This opens Calculator "
-                "if requested, clears if requested and clicks the real buttons. This is a new request even if "
+                "arithmetic only, e.g. 12*3. Never include Clear in value. The tool handles opening and clearing "
+                "when requested and clicks the real buttons. This is a new request even if "
                 "the expression appeared earlier. Report only this turn's display. On error stop this turn.";
         const bool flights = request.find("google flights") != std::string::npos;
         // A flexible follow-up ranks the grid around the current trip. Starting
@@ -7055,7 +7203,8 @@ void GaiaAgent::compactNativePrompt(json& messages) const {
         messages.back().value("role", "") == "user" &&
         turnToolCalls().empty() &&
         (!documentTab(turnRequest()).title.empty() || !regionalIcon(imageRequest()).first.empty() ||
-         !inspectionFollowUp_.empty() || !sheetRow(sheetRequest()).app.empty()) &&
+         !inspectionFollowUp_.empty() || standaloneInspection(turnRequest()) ||
+         !calculatorExpression(turnRequest()).empty() || !sheetRow(sheetRequest()).app.empty()) &&
         messages.back().contains("content") && messages.back()["content"].is_string() &&
         priorSheetRequest(messages.back()["content"].get<std::string>()) == detail::trim(turnRequest())) {
         messages.erase(messages.begin() + 1, messages.end() - 1);
@@ -7260,7 +7409,13 @@ DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<
     // Keep mixed work on the general route via the exclusions below.
     static const std::regex namedClick(
         R"(^(?:please +)?(?:click +[^,;.!?]{1,64} +(?:in|on) +[a-z0-9]|in +[a-z0-9][a-z0-9 +_-]{0,48}, +click +\S))");
-    const bool pointer = std::regex_search(text, namedClick) ||
+    // A spoken launch or app selector can be a sentence of its own.
+    // Scope only a named app plus an explicit UI gesture. The same mixed
+    // work exclusions still apply after this match.
+    static const std::regex appGesture(
+        R"(^(?:please +)?(?:open|launch|start|in) +[a-z0-9][a-z0-9 +_-]{0,48}[.,]? +(?:and |then )?)"
+        R"(use +(?:the |its )?(?:on-screen +)?(?:buttons|controls) +to +\S)");
+    const bool pointer = std::regex_search(text, namedClick) || std::regex_search(text, appGesture) ||
                          (std::regex_search(text, mouseGesture) &&
                           (std::regex_search(text, mouseClick) || std::regex_search(text, appFirst)) &&
                           std::regex_search(text, appContext)) ||
@@ -8127,6 +8282,7 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         const auto& reason = error.get_ref<const std::string&>();
         if (reason.find("Choose a local vision model") == 0 || reason.find("No local image reader") == 0)
             return "I need a local vision model to inspect this window. Choose one in GAIA's model settings.";
+        if (reason == "I couldn't verify the formula bar. Show the full formula and try again.") return reason;
         if (reason.find("Local vision ") == 0 || reason.find("The local image reader ") == 0 ||
             reason.find("Could not reach the local image reader") == 0)
             return reason;
@@ -8273,6 +8429,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "I couldn't reach the tab. Nothing moved. Uncover both tabs and try again.";
     if (error == "Choose two tabs in the same window.")
         return "Those tabs are in different windows. I can only reorder tabs within one window.";
+    if (result.contains("needs_attention") && result.at("needs_attention") == "document_recovery")
+        return "The app is waiting for you to review Document Recovery. I left the dialog untouched.";
     if (result.contains("unconfirmed_change") && result.at("unconfirmed_change") == true) {
         if (flightLookup_ && !options_.scheduledDesktop && result.contains("listing_prices_usd")) {
             const auto partial = listingRangeAnswer(currentListingTrips(), result);
@@ -8638,7 +8796,8 @@ std::string GaiaAgent::completedToolAnswer() const {
             if (screen && (!page.is_object() || page["source"] != "local vision" ||
                            page["scope"] != "primary display")) return unknown;
             if (!page.is_object() || page.contains("error") ||
-                (page["source"] != "local vision" && page["source"] != "Windows UI Automation") ||
+                (page["source"] != "local vision" && page["source"] != "Windows UI Automation" &&
+                  page["source"] != "Windows OCR") ||
                 !page["observation"].is_string()) return unknown;
             const auto text = detail::trim(page["observation"].get<std::string>());
             if (text.empty() || text.size() > 1200 || text.find_first_of("\r\n<>[]`") != std::string::npos ||
@@ -9124,6 +9283,8 @@ void GaiaAgent::onTurnStart() {
                           windowReadContinuation(turnRequest(), priorMessages, inspectionTitle_);
     if (!options_.scheduledDesktop && inspectionFollowUp_.empty())
         inspectionFollowUp_ = selectionContinuation(turnRequest(), priorMessages);
+    if (!options_.scheduledDesktop && inspectionFollowUp_.empty())
+        inspectionFollowUp_ = pausedInspection(turnRequest(), priorMessages);
     sheetFollowUp_ = options_.scheduledDesktop ? std::string{} :
                      sheetContinuation(turnRequest(), priorMessages, sheetReceipt_);
     optionEditApp_ = options_.scheduledDesktop || inspectDesktopOnly(inspectionRequest())
@@ -9156,6 +9317,7 @@ void GaiaAgent::onTurnStart() {
         if (!listingReply_.empty())
             route = DesktopRoute::Flights;
         else if (desktopLesson_ || paneReply || !optionEditApp_.empty() || !paletteFollowUp_.empty() ||
+                 !inspectionFollowUp_.empty() ||
                  (!options_.scheduledDesktop && !documentTab(turnRequest()).title.empty()) ||
                  (!options_.scheduledDesktop && !documentPointerScope(turnRequest()).first.empty()))
             route = DesktopRoute::Native;

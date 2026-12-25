@@ -47,6 +47,10 @@ TRANSCRIPTION_RESPONSE_FORMAT = "verbose_json"
 # A 46-minute meeting is ~5 minutes of ASR at the measured ~9x realtime, and a
 # first call may also pull model weights.
 DEFAULT_TRANSCRIBE_TIMEOUT = 1800
+# First use on an NPU may spend tens of seconds preparing a local graph.
+# Keep the model lease until that load completes so the queued recording
+# does not race the same load. This is a deadline, not a sleep.
+DICTATION_STARTUP_TIMEOUT = 75
 
 DEFAULT_CONFIDENCE_THRESHOLD = 0.6
 DEFAULT_CONTEXT_WORDS = 6
@@ -659,7 +663,7 @@ class LemonadeASRClient(LemonadeAudioService):
                 f"{self.base_url}/load",
                 {"model_name": self.model},
                 what="dictation preparation",
-                timeout=10,
+                timeout=DICTATION_STARTUP_TIMEOUT,
             )
         return True
 

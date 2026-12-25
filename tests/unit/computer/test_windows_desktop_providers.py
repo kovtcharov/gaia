@@ -407,6 +407,56 @@ def test_office_component_launch_and_host_match(monkeypatch, tmp_path):
     launch.assert_called_once_with(program)
 
 
+@pytest.mark.parametrize("already_open", [True, False])
+def test_office_recovery_is_not_a_successful_launch(
+    monkeypatch, tmp_path, already_open
+):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from gaia.computer.errors import DocumentRecovery
+
+    provider = _apps()
+    entry = A.AppEntry(
+        "scalc",
+        "LibreOffice Calc",
+        "TheDocumentFoundation.LibreOffice.Calc",
+        "scalc",
+        None,
+    )
+    program = tmp_path / "scalc.exe"
+    dialog = SimpleNamespace(
+        app="soffice.bin",
+        hwnd=8,
+        title="LibreOffice 26.8 Document Recovery",
+        focused=True,
+    )
+    frames = [[dialog]] if already_open else [[], [dialog]]
+    monkeypatch.setattr(provider, "_windows", Mock(side_effect=frames))
+    monkeypatch.setattr(A, "_running_processes", lambda: {})
+    monkeypatch.setattr(A.libreoffice, "launcher", lambda *args: program)
+    launch = Mock()
+    monkeypatch.setattr(A.app_launch, "open_program", launch)
+    with pytest.raises(DocumentRecovery):
+        provider._launch(entry, 30)
+    assert launch.call_count == (0 if already_open else 1)
+
+
+def test_recovery_dialog_must_belong_to_the_target_application():
+    from types import SimpleNamespace
+
+    window = SimpleNamespace(app="editor", title="Document Recovery")
+    assert A.recovery_pending("editor", [window])
+    assert not A.recovery_pending("another", [window])
+    for title in (
+        "Document Recovery.txt",
+        "Document Recovery - Editor",
+        "Recovery notes",
+    ):
+        window.title = title
+        assert not A.recovery_pending("editor", [window])
+
+
 def test_direct_launch_uses_desktop_shell_without_arguments(tmp_path, monkeypatch):
     import ctypes
     import sys

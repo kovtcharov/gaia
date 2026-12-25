@@ -281,6 +281,21 @@ class _Transition:
         return self.level
 
 
+class PointerArrival(threading.Event):
+    """Time the final, fully visible frame for this target only."""
+
+    shown_at = None
+
+    def shown(self):
+        self.shown_at = time.monotonic()
+        self.set()
+
+    def remaining(self):
+        if self.shown_at is None:
+            return 0.04
+        return max(0.0, self.shown_at + 0.04 - time.monotonic())
+
+
 class TargetPointer:
     """One overlay worker per provider. Only the latest verified target matters."""
 
@@ -301,7 +316,7 @@ class TargetPointer:
     def show(self, x, y, marker, *, duration=None, label="GAIA"):
         if duration is None:
             duration = math.inf if self.hold else 1.35
-        arrived = threading.Event()
+        arrived = PointerArrival()
         self._target = (x, y, marker, time.monotonic(), duration, label, arrived)
         if self._thread is None or not self._thread.is_alive():
             self._thread = threading.Thread(
@@ -458,7 +473,7 @@ class TargetPointer:
                         and transition.interrupted is None
                         and self._target is target
                     ):
-                        arrived.set()
+                        arrived.shown()
                     self._wake.wait(max(0, 1 / 60 - (time.monotonic() - now)))
         finally:
             gui.DestroyWindow(hwnd)

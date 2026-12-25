@@ -29,6 +29,7 @@ unit-tested on any operating system.
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import math
 import os
@@ -37,7 +38,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from typing import (
     Any,
@@ -75,7 +76,11 @@ from gaia.computer.model import (
 )
 from gaia.computer.providers.windows._com import COM
 from gaia.computer.providers.windows.date_arrows import DayStep
-from gaia.computer.providers.windows.pointer import TargetPointer, WindowOutline
+from gaia.computer.providers.windows.pointer import (
+    PointerArrival,
+    TargetPointer,
+    WindowOutline,
+)
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -1126,6 +1131,49 @@ def _structure(rows: Sequence[FpRow]) -> Counter:
     return Counter((r[0], r[1], r[2]) for r in rows if r[0] in INTERACTIVE_TYPES)
 
 
+def _tree_digest(rows: Sequence[FpRow]) -> bytes:
+    # Retain no labels, text or COM objects from another observation.
+    return hashlib.sha256(repr(rows).encode("utf-8", "backslashreplace")).digest()
+
+
+@dataclass
+class _ButtonSequence:
+    turn: object
+    app: str
+    check: Callable[[], None]
+    before_clear: Optional[str] = None
+    release: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class _ClickReceipt:
+    scope: tuple
+    observed: float
+    digest: bytes
+
+
+def _click_samples(sample, previous, scope):
+    """Compare one fresh read with the preceding click's final observation.
+
+    Only reuse an identical tree from this uninterrupted button sequence.
+    A moving or stale window gets two fresh observations as usual.
+    """
+    now = time.monotonic()
+    first = sample()
+    if (
+        scope is not None
+        and previous is not None
+        and previous.scope == scope
+        and BASELINE_GAP <= now - previous.observed
+        and time.monotonic() - previous.observed <= 0.35
+        and first
+        and _tree_digest(first) == previous.digest
+    ):
+        return first, first
+    time.sleep(BASELINE_GAP)
+    return first, sample()
+
+
 def press_effect(
     first: Sequence[FpRow], second: Sequence[FpRow], after: Sequence[FpRow]
 ) -> Optional[List[str]]:
@@ -2081,7 +2129,9 @@ def _wait_for_preview(arrived: threading.Event):
     """Hold the final frame briefly. A stalled overlay keeps the old time budget."""
     deadline = time.monotonic() + 0.42
     if arrived.wait(0.42):
-        time.sleep(max(0, min(0.04, deadline - time.monotonic())))
+        hold = arrived.remaining() if isinstance(arrived, PointerArrival) else 0.04
+        if hold:
+            time.sleep(max(0, min(hold, deadline - time.monotonic())))
     else:
         logger.debug("Pointer preview timed out before target revalidation")
 
@@ -2150,13 +2200,17 @@ def _preview_click(aim, show, check, can_reaim, initial=None, during_preview=Non
         if during_preview is not None:
             during_preview()
             check()
-            # Reject even a transient layout change while sampling. The
-            # final hit test below is still needed after the glide ends.
+            # If the final frame already had its full dwell time, this live
+            # hit test is also the post-glide check. A moving overlay still
+            # needs an independent check after it lands.
+            settled = isinstance(arrived, PointerArrival) and not arrived.remaining()
             if aim() != point:
                 raise ComputerError(
                     "The control moved during the preview. Did not click."
                 )
             check()
+            if settled:
+                return point
         _wait_for_preview(arrived)
         check()
         current = aim()
@@ -2548,6 +2602,9 @@ class ControlProvider(Provider):
         self._uia: Optional[_Uia] = None
         self._table = SnapshotTable()
         self._last_display = None
+        self._click_receipt: Optional[_ClickReceipt] = None
+        self._button_sequence: Optional[_ButtonSequence] = None
+        self._button_step: Optional[_ButtonSequence] = None
         self.bags_dialog = False
         self.input_guard = None
         self.expected_visual_label = None
@@ -2596,7 +2653,15 @@ class ControlProvider(Provider):
             self._uia = _Uia()
         return self._uia
 
-    def focus_window(self, hwnd, check, *, native_only=False, activation_only=False):
+    def focus_window(
+        self,
+        hwnd,
+        check,
+        *,
+        native_only=False,
+        activation_only=False,
+        on_focus_input=None,
+    ):
         """Activate only the requested window, without a synthetic click or key."""
         win = self.win
         pid = win.pid(hwnd)
@@ -2671,6 +2736,8 @@ class ControlProvider(Provider):
                             check()
                         else:
                             self.input_guard.check_since(marker)
+                            if on_focus_input:
+                                on_focus_input(marker)
                     return True
                 check()
                 time.sleep(0.02)
@@ -2720,6 +2787,9 @@ class ControlProvider(Provider):
         return True
 
     def close(self) -> None:
+        self._click_receipt = None
+        self._button_sequence = None
+        self._button_step = None
         self._pointer.close()
         self._outline.close()
         if self._uia is not None:
@@ -2808,6 +2878,7 @@ class ControlProvider(Provider):
     # -- find ----------------------------------------------------------------
 
     def find(self, kind: str, query: str) -> List[Resource]:
+        self._click_receipt = None
         win = self.win
         self._table.prune(win.is_window)
         owner, _, label = query.partition(" ")
@@ -3130,6 +3201,63 @@ class ControlProvider(Provider):
             "The selected window or document changed. Inspect its title again."
         )
 
+    def begin_button_sequence(self, turn, app):
+        """Watch from the initial observation, across separate worker calls."""
+        if turn is None or self.input_guard is None:
+            raise Refused("A button sequence needs a live desktop turn.")
+        self._button_sequence = _ButtonSequence(turn, app, self.input_guard.watch())
+
+    @contextmanager
+    def planned_button(self, turn, app, before_clear=None):
+        sequence, self._button_sequence = self._button_sequence, None
+        if (
+            sequence is None
+            or (turn, app) != (sequence.turn, sequence.app)
+            or self.input_guard is None
+            or self._button_step is not None
+        ):
+            raise Refused("Inspect the buttons again before continuing.")
+        sequence.check()
+        sequence.before_clear = before_clear
+        self._button_step = sequence
+        try:
+            yield
+            marker = sequence.release
+            if marker is None:
+                raise NotConfirmed(app, "click", "verified release", "unknown")
+            # Watching from now would miss input during the confirmation read.
+            self._button_sequence = _ButtonSequence(
+                turn, app, lambda: self.input_guard.check_since(marker)
+            )
+        finally:
+            self._button_step = None
+
+    def _check_button_step(self, action, ident):
+        if self._button_step is None:
+            return
+        # The generic engine may have waited for the desktop to become idle.
+        # That does not erase a takeover since the preceding verified release.
+        self._button_step.check()
+        if (
+            action != "click"
+            or ident.control_type != BUTTON
+            or ident.dialog_hwnd
+            or ident.replay
+            or self.input_guard is None
+        ):
+            raise Refused("The requested button changed. No click sent.")
+
+    def _check_before_clear(self, ident):
+        step = self._button_step
+        if step is not None and step.before_clear is not None:
+            if (
+                step.app != "calculatorapp"
+                or ident.name != "Clear"
+                or self.calculator_checkpoint() != step.before_clear
+            ):
+                raise Refused("The calculation changed. No click sent.")
+            step.check()
+
     def begin_calculator_turn(self, turn):
         """Scope keypad lookups to one window, including subsequent display reads."""
         if turn != self._calculator_turn:
@@ -3162,6 +3290,21 @@ class ControlProvider(Provider):
 
     def calculator_state(self):
         """Read the non-interactive display without minting a click target."""
+        return self._calculator_snapshot()[2]
+
+    def calculator_checkpoint(self):
+        """Bind a pause before Clear to the same window, display and expression."""
+        hwnd, pid, state = self._calculator_snapshot()
+        # Keep the previous calculation out of the model context and history.
+        parts = (
+            str(hwnd),
+            str(pid),
+            state["calculator_display"],
+            state["calculator_expression"],
+        )
+        return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
+
+    def _calculator_snapshot(self):
         windows = [
             h for h in self.win.top_windows() if self._window_app(h) == "calculatorapp"
         ]
@@ -3185,7 +3328,13 @@ class ControlProvider(Provider):
         rows = self._com(lambda ui: ui.fingerprint(hwnd))
         verify()
         displays = [row[2] for row in rows if row[2].startswith("Display is ")]
-        expressions = [row[2] for row in rows if row[2].startswith("Expression is ")]
+        # English Windows Calculator exposes the subtraction operator as
+        # "Minus (" in UI Automation, including after Equals.
+        expressions = [
+            row[2].replace(" Minus (", " −")
+            for row in rows
+            if row[2].startswith("Expression is ")
+        ]
         if (
             len(displays) != 1
             or not re.fullmatch(
@@ -3200,10 +3349,14 @@ class ControlProvider(Provider):
             )
         ):
             raise ComputerError("Cannot verify the current Calculator expression.")
-        return {
-            "calculator_display": displays[0],
-            "calculator_expression": expressions[0] if expressions else "",
-        }
+        return (
+            hwnd,
+            pid,
+            {
+                "calculator_display": displays[0],
+                "calculator_expression": expressions[0] if expressions else "",
+            },
+        )
 
     @staticmethod
     def _window_region(rect, origin, size):
@@ -3739,7 +3892,68 @@ class ControlProvider(Provider):
             return selection
         frame, (x, y), check_owner = self._capture_window(info)
         observation = None
-        if info.app == "mspaint" and re.search(
+        source = "local vision"
+        from gaia.computer.providers.windows import spreadsheet
+
+        if info.app == "scalc" and spreadsheet.asks_for_selected_formula(question):
+            check_input = None
+            focus_marker = None
+
+            def on_focus_input(marker):
+                # SetFocus can advance Windows' last-input timestamp. Only
+                # this read may follow its verified event. The original check
+                # stays bound to the prior input for any future action.
+                nonlocal focus_marker
+                focus_marker = marker
+
+            def check_document():
+                if focus_marker is not None:
+                    self.input_guard.check_since(focus_marker)
+                elif check_input:
+                    check_input()
+                check_owner()
+                if self.win.text(info.hwnd) != info.title:
+                    raise ComputerError("The selected window changed.")
+
+            def recapture():
+                check_document()
+                fresh, origin, check = self._capture_window(info)
+                check()
+                check_document()
+                if origin != (x, y) or self.win.foreground() != info.hwnd:
+                    raise ComputerError("The selected window changed.")
+                return fresh
+
+            # Calc can paint the worksheet but leave its input line empty
+            # when another document owns the shared toolbar. Activate this
+            # document only. No key, cell selection or clipboard change.
+            if self.win.foreground() != info.hwnd:
+                if not self.input_guard or self.window_targets.get(info.app) != info:
+                    raise Refused("Bring the requested workbook to the front.")
+                check_input = self.input_guard.watch()
+                check_document()
+                if not self.focus_window(
+                    info.hwnd,
+                    check_document,
+                    activation_only=True,
+                    on_focus_input=on_focus_input,
+                ):
+                    raise Refused("Bring the requested workbook to the front.")
+                check_document()
+                if self.win.foreground() != info.hwnd:
+                    raise Refused("Bring the requested workbook to the front.")
+                self._outline.mark(info.hwnd)
+                # A foreground HWND can precede the first completed paint.
+                for delay in (0, 0.05, 0.1, 0.2):
+                    time.sleep(delay)
+                    frame = recapture()
+                    if spreadsheet._formula_crop(frame):
+                        break
+            formula = spreadsheet.selected_formula(frame, recapture)
+            check_document()
+            observation = f"The formula is {formula}."
+            source = "Windows OCR"
+        elif info.app == "mspaint" and re.search(
             r"\b(canvas|drawing|picture)\b", question, re.I
         ):
             from gaia.computer.providers.windows import paint
@@ -3847,7 +4061,7 @@ class ControlProvider(Provider):
         self._check_window(info.hwnd)
         row = self._visual_resource(info, Identity(name="Window image", visual=True))[0]
         row.properties["value"] = observation
-        row.properties["source"] = "local vision"
+        row.properties["source"] = source
         return [row]
 
     def _visual_overview(self, info):
@@ -5351,6 +5565,7 @@ class ControlProvider(Provider):
 
     def act(self, address: str, action: str, args: Dict[str, Any]) -> Dict[str, Any]:
         self._last_display = None
+        previous, self._click_receipt = self._click_receipt, None
         hwnd, gen, n, ident = self._entry(address)
         if action not in ident.actions:
             raise NotSupported(
@@ -5379,12 +5594,15 @@ class ControlProvider(Provider):
         expected = action_risk(ident, action)
         self._require_visible(hwnd)
         self._check_window(hwnd)
+        self._check_button_step(action, ident)
         if ident.dialog_hwnd:
             return self._dismiss_dialog(self._window_info(hwnd), ident)
         guard = None
         activation_front = None
         if self.input_guard:
             guard = self.input_guard.checkpoint()
+            if self._button_step is not None:
+                self._button_step.check()
             if action == "type" and _classic_search(ident, text):
                 front = self.win.foreground()
                 if not self.focus_window(hwnd, guard[1], native_only=True):
@@ -5464,7 +5682,7 @@ class ControlProvider(Provider):
                 raise Refused("Use one short line of slide text with desktop control.")
             return self._click(hwnd, gen, n, ident, expected, guard, slide_text=text)
         if action == "click":
-            return self._click(hwnd, gen, n, ident, expected, guard)
+            return self._click(hwnd, gen, n, ident, expected, guard, previous=previous)
         insertion = None
         if (
             action == "press"
@@ -6112,6 +6330,18 @@ class ControlProvider(Provider):
                     # state, never infer an Equals click from a stale result.
                     return {"confirmed": True, "calculator_display": display}
             if result is not None:
+                if (
+                    action == "click"
+                    and before.get("click_scope")
+                    and result.get("confirmed")
+                    and now.get("fingerprint")
+                    and not now.get("gone")
+                ):
+                    self._click_receipt = _ClickReceipt(
+                        before["click_scope"],
+                        time.monotonic(),
+                        _tree_digest(now["fingerprint"]),
+                    )
                 if action in ("click", "press") and result.get("visible_text"):
                     self._last_display = (
                         hwnd,
@@ -7448,6 +7678,7 @@ class ControlProvider(Provider):
         guard=None,
         *,
         slide_text=None,
+        previous=None,
     ) -> Dict[str, Any]:
         win = self.win
         if not win.ensure_dpi_aware():
@@ -7688,14 +7919,27 @@ class ControlProvider(Provider):
         )
         before = {}
 
+        scope = None
+        if (
+            guard
+            and not managed
+            and not activation
+            and not ident.replay
+            and slide_text is None
+            and ident.control_type == BUTTON
+            and win.foreground() == hwnd
+            and self._table.owner(hwnd) == (win.pid(hwnd), win.class_name(hwnd))
+        ):
+            scope = (hwnd, gen, self._table.owner(hwnd), guard[0])
+
         def capture_baseline():
             # The overlay animates on its own thread without moving the
             # OS cursor. Sample the window while that animation runs.
-            fp1 = self._com(lambda ui: ui.fingerprint(hwnd))
-            time.sleep(BASELINE_GAP)
-            fp2 = self._com(lambda ui: ui.fingerprint(hwnd))
+            samples = _click_samples(
+                lambda: self._com(lambda ui: ui.fingerprint(hwnd)), previous, scope
+            )
             before.update(
-                state=state, windows=self._pid_windows(hwnd), baseline=(fp1, fp2)
+                state=state, windows=self._pid_windows(hwnd), baseline=samples
             )
 
             if (
@@ -7743,6 +7987,16 @@ class ControlProvider(Provider):
                 ),
             )
             check()
+            if (
+                self._button_step is not None
+                and self._button_step.before_clear is not None
+            ):
+                # The display may have changed between the snapshot and this
+                # dispatch. Compare it again after the glide and recheck the hit.
+                self._check_before_clear(ident)
+                if self._com(aim)[:2] != (x, y):
+                    raise Refused("Clear moved. No click sent.")
+                check()
         self.step_check = None
         if managed and self.invoke_date_grid and ident.name == "Date grid" and guard:
             # Results can repaint *after* the final hit test and put a flight
@@ -7792,6 +8046,10 @@ class ControlProvider(Provider):
         if guard:
             if isinstance(release, int) and not isinstance(release, bool):
                 self.input_guard.note_click(release)
+                if self._button_step is not None:
+                    self._button_step.release = release
+                if scope is not None:
+                    before["click_scope"] = (*scope[:-1], release)
             if ident.date_step or (managed and ident.name == "OK" and selected):
                 self.step_check = self.input_guard.watch()
         if navigation:

@@ -2073,6 +2073,35 @@ TEST(ComputerUseAgentTest, CalculatorAcceptsOnlyExplicitSimpleTasks) {
     EXPECT_TRUE(calculatorExpression("Calculate 58 times 16 in Calculator and email it").empty());
 }
 
+TEST(ComputerUseAgentTest, CalculatorAcceptsSpokenOperationsWithoutChangingOperandOrder) {
+    EXPECT_EQ(calculatorExpression("Open Windows Calculator. Use the buttons to multiply 58 by 16. Leave the result visible."), "58*16");
+    EXPECT_EQ(calculatorExpression("Please launch the calculator, then divide 512 by 8."), "512/8");
+    EXPECT_EQ(calculatorExpression("Add 75 and 28 in Calculator."), "75+28");
+    EXPECT_EQ(calculatorExpression("In Calculator, subtract 32 from 105."), "105-32");
+    EXPECT_EQ(calculatorExpression("Start Calculator. Click Clear. Then multiply 7 and 23."), "7*23");
+    EXPECT_EQ(calculatorExpression("Use Windows Calculator to calculate 13 x 34."), "13*34");
+    EXPECT_EQ(calculatorExpression("Use the Calculator buttons to divide 144 by 12."), "144/12");
+    EXPECT_EQ(calculatorExpression("Please use Windows Calculator's buttons to subtract 14 from 51."), "51-14");
+    EXPECT_EQ(calculatorExpression("Use Calculator on-screen buttons to add 23 and 48."), "23+48");
+    EXPECT_TRUE(calculatorExpression("Use Calculator buttons to add 6 and 3 then send it.").empty());
+    EXPECT_EQ(calculatorExpression("What is 25 divided by 5 in Calculator?"), "25/5");
+    EXPECT_EQ(calculatorExpression("Open Calculator. What's 97 minus 41?"), "97-41");
+    for (const auto* mixed : {
+             "Show me how to multiply 8 by 4 in Calculator.",
+             "Don't multiply 8 by 4 in Calculator.",
+             "Multiply 8 by 4 in Calculator, then send the result.",
+             "Multiply 8 by 4 in Calculator. Copy it.",
+             "Open Calculator. Multiply 8 by 4 and divide by 2.",
+             "In Calculator, subtract 8 and 4.",
+             "Open Calculator. Divide 18 and 3.",
+             "Open Calculator. Divide 200 by 0.",
+             "Use Calculator to add 15 by 30.",
+             "Open Calculator. Click memory clear. Multiply 2 by 3.",
+             "In Calculator multiply 1234567 by 2.",
+             "Open Calendar. Calculate 20 plus 5."})
+        EXPECT_TRUE(calculatorExpression(mixed).empty()) << mixed;
+}
+
 TEST(ComputerUseAgentTest, TargetsOnlyAnExplicitSingleDocumentWindow) {
     EXPECT_EQ(desktopWindowTitle("Check View in the GAIA-Review.txt window."), "GAIA-Review.txt");
     EXPECT_EQ(desktopWindowTitle("In the \"Budget draft\" window, check View."), "Budget draft");
@@ -2108,6 +2137,91 @@ TEST(ComputerUseAgentTest, CalculatorMoneyAnswersPreserveObservedPrecision) {
     EXPECT_EQ(calculatorMoneyAnswer("1/8", "0.125"), "**$0.125**\n\n1 ÷ 8 = 0.125");
 }
 
+static json calculatorTestPage(const json& args, const std::string& mode = "") {
+    if (args.value("_checkpoint", false))
+        return {{"app", "app:calculatorapp"}, {"resume_state", std::string(64, 'a')}};
+    json rows = json::array();
+    for (const auto& name : args.at("_exact_names")) {
+        const auto label = name.get<std::string>();
+        if (mode == "missing" && label == "Equals") continue;
+        rows.push_back({{"name", label}, {"address", label + " [123456abcdef]"},
+                        {"actions", {"click"}}, {"properties", {{"enabled", true}, {"role", "button"}}}});
+    }
+    if (mode == "duplicate") rows.push_back(json(rows.front()));
+    json page = {{"app", "app:calculatorapp"}, {"results", rows}};
+    if (mode == "truncated") page["more"] = "another page";
+    return page;
+}
+
+TEST(ComputerUseAgentTest, CalculatorPlanFormattingDoesNotGrantAnExtraClearOrChangeAnOperand) {
+    for (const auto* value : {"clear68*24", "Clear: 68 × 24", "68x24", "68 * 24"})
+        EXPECT_TRUE(matchesCalculatorPlan(value, "68*24", true)) << value;
+    EXPECT_TRUE(matchesCalculatorPlan("144÷12", "144/12", false));
+    EXPECT_TRUE(matchesCalculatorPlan("63−19", "63-19", false));
+    EXPECT_FALSE(matchesCalculatorPlan("clear68*24", "68*24", false));
+    EXPECT_FALSE(matchesCalculatorPlan("", "", true));
+    for (const auto* value : {"Clear Clear 68*24", "68*23", "6 8*24", "68*24=", "68*24;send", "24*68"})
+        EXPECT_FALSE(matchesCalculatorPlan(value, "68*24", true)) << value;
+}
+
+TEST(ComputerUseAgentTest, CalculatorPreflightsOneTreeAndNeverClicksAmbiguousButtons) {
+    for (const std::string mode : {"duplicate", "truncated", "missing", "ok"}) {
+        int scans = 0, clicks = 0;
+        const auto result = clickCalculatorButtons("11+1", false, false, [&](const json& args) -> json {
+            if (args.at("operation") == "controls") {
+                ++scans;
+                EXPECT_EQ(args.at("_exact_names"), json::array({"Equals", "One", "Plus"}));
+                return calculatorTestPage(args, mode);
+            }
+            ++clicks;
+            const std::vector<std::string> changes{"Display is 1","Display is 11","Expression is 11 +",
+                                                   "Display is 1","Display is 12"};
+            return {{"confirmed", true}, {"address", args.at("control")}, {"changed", {changes.at(clicks - 1)}}};
+        });
+        EXPECT_EQ(scans, 1);
+        EXPECT_EQ(clicks, mode == "ok" ? 5 : 0);
+        EXPECT_EQ(result.value("confirmed", false), mode == "ok");
+    }
+}
+
+TEST(ComputerUseAgentTest, CalculatorCanResumeBeforeClearOnlyWithSameWindowAndState) {
+    const std::string paused = "The user resumed control. Recheck the target when idle.";
+    const auto checkpoint = std::string(64, 'a');
+    const auto empty = json::array();
+    for (const std::string mode : {"first", "unknown delivery", "same", "moved", "lost", "again", "malformed", "not clear"}) {
+        int clicks = 0;
+        const bool fresh = mode == "first" || mode == "unknown delivery";
+        const auto result = clickCalculatorButtons("1+2", false, mode != "not clear", [&](const json& args) -> json {
+            if (args.at("operation") == "controls") {
+                if (args.value("_checkpoint", false)) {
+                    if (mode == "moved") return {{"app", "app:calculatorapp"}, {"resume_state", std::string(64, 'b')}};
+                    if (mode == "lost") return {{"error", "missing window"}};
+                }
+                if (mode == "again") return {{"error", paused}};
+                return calculatorTestPage(args);
+            }
+            ++clicks;
+            EXPECT_TRUE(args.value("_planned_button", false));
+            if (clicks == 1) EXPECT_EQ(args.at("_before_clear"), checkpoint);
+            else EXPECT_FALSE(args.contains("_before_clear"));
+            if (mode == "first") return {{"error", paused}};
+            if (mode == "unknown delivery") return {{"confirmed", true}, {"observation_error", paused}};
+            const std::vector<std::string> changes{"Display is 0","Display is 1","Expression is 1 +",
+                                                   "Display is 2","Display is 3"};
+            return {{"confirmed", true}, {"address", args.at("control")}, {"changed", {changes.at(clicks - 1)}}};
+        }, fresh ? json(nullptr) : empty, fresh ? "" : mode == "malformed" ? "stray" : checkpoint);
+        EXPECT_EQ(clicks, fresh ? 1 : mode == "same" ? 5 : 0) << mode;
+        if (mode == "same") {
+            EXPECT_TRUE(result.value("confirmed", false));
+            EXPECT_EQ(result.at("display"), "3");
+        } else {
+            EXPECT_EQ(result.at("confirmed_clicks"), empty);
+            EXPECT_EQ(result.value("resume_state", ""), mode == "first" || mode == "again" ? checkpoint : "");
+            if (mode == "lost" || mode == "moved") EXPECT_EQ(result.at("error"), kCalculatorCheckpointMismatch);
+        }
+    }
+}
+
 TEST(ComputerUseAgentTest, CalculatorChecksTheIntermediateAndFinalEquations) {
     for (const std::string mode : {"ok", "wrong digit", "wrong subtotal", "other window", "missing"}) {
         const std::vector<std::string> labels{"One","Four","Eight","Multiply by","One",
@@ -2118,10 +2232,7 @@ TEST(ComputerUseAgentTest, CalculatorChecksTheIntermediateAndFinalEquations) {
         size_t sent = 0;
         const auto result = clickCalculatorButtons("148*1.2/4", false, false, [&](const json& args) -> json {
             if (args.at("operation") == "controls") {
-                const auto name = args.at("query").get<std::string>();
-                json row = {{"name", name}, {"address", name + " [123456abcdef]"},
-                            {"actions", {"click"}}, {"properties", {{"enabled", true}, {"role", "button"}}}};
-                return {{"app", "app:calculatorapp"}, {"results", json::array({row})}};
+                return calculatorTestPage(args);
             }
             EXPECT_EQ(args.at("control"), labels.at(sent) + " [123456abcdef]");
             auto changes = json::array({states.at(sent++)});
@@ -2145,10 +2256,7 @@ TEST(ComputerUseAgentTest, CalculatorAcceptsFreshUnchangedDisplayWithoutReplayin
         int clicks = 0;
         const auto result = clickCalculatorButtons("1*2", false, true, [&](const json& args) -> json {
             if (args.at("operation") == "controls") {
-                const auto name = args.at("query").get<std::string>();
-                json row = {{"name", name}, {"address", name + " [123456abcdef]"},
-                            {"actions", {"click"}}, {"properties", {{"enabled", true}, {"role", "button"}}}};
-                return {{"app", "app:calculatorapp"}, {"results", json::array({row})}};
+                return calculatorTestPage(args);
             }
             const std::vector<std::string> states{"Clear", "Display is 1", "Expression is 1 ×",
                                                   "Display is 2", "Expression is 1 × 2="};
@@ -2172,15 +2280,12 @@ TEST(ComputerUseAgentTest, CalculatorResumeChecksDisplayAndSkipsDeliveredButtons
         std::vector<std::string> sent;
         auto result = clickCalculatorButtons("12+3", false, true, [&](const json& args) -> json {
             if (args.at("operation") == "controls") {
-                const auto name = args.at("query").get<std::string>();
-                if (name == "Display") {
+                if (args.value("query", "") == "Display") {
                     if (state == "unknown") return {{"error", "Not available"}};
                     return {{"app", "app:calculatorapp"}, {"calculator_display", state == "different" ? "Display is 9" : "Display is 1"},
                             {"calculator_expression", state == "pending" ? "Expression is 1 +" : ""}};
                 }
-                json row = {{"name", name}, {"address", name + " [123456abcdef]"},
-                            {"actions", {"click"}}, {"properties", {{"enabled", true}, {"role", "button"}}}};
-                return {{"app", "app:calculatorapp"}, {"results", json::array({row})}};
+                return calculatorTestPage(args);
             }
             const std::vector<std::string> displays{"Display is 12", "Expression is 12 +", "Display is 3", "Display is 15"};
             sent.push_back(args.at("control").get<std::string>());
@@ -2208,10 +2313,7 @@ TEST(ComputerUseAgentTest, CalculatorPreservesUserInterruptionsBetweenButtons) {
             }
             if (args.at("operation") == "controls") {
                 if (phase == "controls") return {{"error", reason}};
-                const auto name = args.at("query").get<std::string>();
-                json row = {{"name", name}, {"address", name + " [123456abcdef]"},
-                            {"actions", {"click"}}, {"properties", {{"enabled", true}, {"role", "button"}}}};
-                return {{"app", "app:calculatorapp"}, {"results", json::array({row})}};
+                return calculatorTestPage(args);
             }
             json reply = {{"address", args.at("control")}, {"confirmed", true}, {"changed", {"Display is 1"}}};
             if (++clicks == 2) reply[phase == "click" ? "error" : "observation_error"] = reason;
@@ -2231,12 +2333,7 @@ TEST(ComputerUseAgentTest, CalculatorChecksAllTargetsAndStopsAtUnconfirmedInput)
         const auto result = clickCalculatorButtons(mode == "minus" ? "31-12" : "31+12", false, false, [&](const json& args) -> json {
             if (args.at("operation") == "controls") {
                 EXPECT_EQ(clicks, 0);
-                const auto label = args.at("query").get<std::string>();
-                json rows = json::array();
-                if (mode != "missing" || label != "Equals")
-                    rows.push_back({{"name", label}, {"address", label + " [123456abcdef]"},
-                                    {"actions", {"click"}}, {"properties", {{"enabled", true}, {"role", "button"}}}});
-                return {{"app", "app:calculatorapp"}, {"results", rows}};
+                return calculatorTestPage(args, mode);
             }
             ++clicks;
             const std::vector<std::string> states{"Display is 3", "Display is 31", "Expression is 31 +",

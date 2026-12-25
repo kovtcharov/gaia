@@ -655,6 +655,23 @@ def test_approved_settings_launch_is_scoped_to_one_attempt(failed):
         original.close()
 
 
+def test_launch_blocked_by_recovery_never_retries_or_exposes_window_text(
+    app, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from gaia.computer.errors import DocumentRecovery
+
+    blocker = Mock(side_effect=DocumentRecovery("private draft"))
+    monkeypatch.setattr(Computer, "act", blocker)
+    result = app("open", query="Settings")
+    assert result["status"] == "error"
+    assert result["needs_attention"] == "document_recovery"
+    assert not result["confirmed"]
+    assert "private draft" not in str(result)
+    assert blocker.call_count == 1
+
+
 def test_discover_launch_interact_and_read_back(app):
     result = app("find", query="settings")
     assert result["results"][0]["address"] == "app:settings"
@@ -781,6 +798,23 @@ def test_open_preserves_active_window_without_launching_again(app, monkeypatch):
     result = app("open", query="settings")
     assert result["reused"] and result["confirmed"]
     assert result["window"] == "window:12"
+
+
+def test_exact_control_names_remain_bound_to_one_app(app):
+    app("open", query="settings")
+    rows = app("controls")["results"]
+    names = [rows[0]["name"], rows[-1]["name"]]
+    assert len(set(names)) == 2
+    page = app("controls", _exact_names=names)
+    assert page["app"] == "app:settings"
+    assert [r["name"] for r in page["results"]] == names
+    with pytest.raises(ComputerError):
+        app("toggle", target="app:notepad", control=page["results"][0]["address"])
+    for bad in ([], "night light", [1], ["x" * 81], ["a"] * 26):
+        with pytest.raises(ComputerError, match="exact control names"):
+            app("controls", _exact_names=bad)
+    with pytest.raises(ComputerError, match="exact control names"):
+        app("controls", _exact_names=names, query="other")
 
 
 def test_missing_label_never_returns_a_partial_action_target(app):
@@ -2856,8 +2890,11 @@ def test_frozen_desktop_worker_starts_without_importing_cli(monkeypatch):
 
 
 @pytest.mark.parametrize("changed", [False, True])
-def test_document_menu_checks_owner_and_handle_before_listing(
-    app, monkeypatch, changed
+@pytest.mark.parametrize(
+    "operation", ["visual menu View", "visual question What is visible?"]
+)
+def test_document_read_checks_owner_and_handle_before_listing(
+    app, monkeypatch, changed, operation
 ):
     from gaia.computer import app_worker
     from gaia.computer.providers.windows.controls import WindowInfo
@@ -2889,11 +2926,24 @@ def test_document_menu_checks_owner_and_handle_before_listing(
 
     def lookup(pc, kind, query, **kwargs):
         assert not changed
-        assert query == "settings visual menu View"
+        assert query == "settings " + operation
+        if operation.startswith("visual question"):
+            return {
+                "results": [
+                    {
+                        "properties": {
+                            "source": "Windows OCR",
+                            "app": "settings",
+                            "value": "Demo",
+                        },
+                        "actions": [],
+                    }
+                ]
+            }
         return find(pc, kind, "night light", **kwargs)
 
     monkeypatch.setattr(Computer, "find", lookup)
-    query = "window Demo.txt | visual menu View"
+    query = "window Demo.txt | " + operation
     if changed:
         with pytest.raises(ComputerError, match="document changed"):
             app("controls", "Document window", query=query, _turn=1)
@@ -2901,6 +2951,27 @@ def test_document_menu_checks_owner_and_handle_before_listing(
         page = app("controls", "Document window", query=query, _turn=1)
         assert page["app"] == "app:settings"
         assert scopes == {"settings": original}
+        if operation.startswith("visual question"):
+            assert page["observation"] == "Demo"
+            assert page["source"] == "Windows OCR"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "window Demo.txt | visual label Save | visual menu File",
+        "window Demo.txt | visual question What's open? | visual menu File",
+        "window Demo.txt | visual question ",
+        "window Demo.txt | visual icon confirm",
+    ],
+)
+def test_document_read_rejects_extra_selectors(app, monkeypatch, query):
+    from gaia.computer import app_worker
+
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    monkeypatch.setattr(app_worker.sys, "platform", "win32")
+    with pytest.raises(ComputerError, match="visible document"):
+        app("controls", "Document window", query=query, _turn=1)
 
 
 def test_window_query_binds_one_turn_and_expires_previous_controls(app, monkeypatch):

@@ -54,6 +54,11 @@ function primaryScreen(args: Record<string, unknown>): boolean {
     return typeof args.app === 'string' && args.app.toLowerCase() === 'primary display';
 }
 
+function documentWindowRead(args: Record<string, unknown>): boolean {
+    return args.operation === 'controls' && args.app === 'Document window'
+        && /^visual question(?:\s|$)/i.test(windowQuery(args.query));
+}
+
 function visualLookup(args: Record<string, unknown>): boolean {
     return args.operation === 'controls' && (primaryScreen(args)
         || /^visual (?:label|icon|menu|overview|question)(?:\s|$)/i.test(windowQuery(args.query)));
@@ -493,7 +498,10 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: t(documentTabPair(desktopArgs(last.detail)) ? 'activity.readingTabs' : 'activity.readingTab') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
     }
     if (last.active && desktopVisualRead(last.detail)) {
-        if (primaryScreen(desktopArgs(last.detail)))
+        const args = desktopArgs(last.detail);
+        if (documentWindowRead(args))
+            return { label: t('activity.readingDocumentWindow'), urgent, readingSince: last.timestamp };
+        if (primaryScreen(args))
             return { label: t('activity.primaryScreen'), urgent, readingSince: last.timestamp };
         const app = desktopAppName(last.detail ?? '');
         return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
@@ -681,6 +689,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             label: ref('activity.closedTemplatePicker'), activeLabel: ref('activity.closingTemplatePicker'),
         };
         if (visualLookup(args)) {
+            if (documentWindowRead(args)) return {
+                label: ref('activity.readDocumentWindow'), activeLabel: ref('activity.readingDocumentWindow'),
+            };
             if (primaryScreen(args)) return {
                 label: ref('activity.primaryScreenDone'), activeLabel: ref('activity.primaryScreen'),
             };
@@ -1023,8 +1034,9 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             const argsForImage = desktopArgs(step.detail);
             if (operationKey(argsForImage) === '_open' && !step.reusedWindow) {
                 const opened = knownApp(argsForImage.query ?? argsForImage.app);
-                if (opened) return t('activity.desktop_open.done') + ' · ' + opened;
+                if (opened) return t('activity.desktopOpenedApps', { apps: opened });
             }
+            if (documentWindowRead(argsForImage)) return t('activity.readDocumentWindow');
             const imageApp = knownApp(argsForImage.app);
             if (!primaryScreen(argsForImage) && argsForImage.operation === 'controls' &&
                 /^visual (?:overview$|question(?:\s|$))/i.test(windowQuery(argsForImage.query)))
@@ -1723,6 +1735,21 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         if (last) return t(last);
         const reads = rows.filter(r => r.type === 'tool');
         const operations = reads.map(row => desktopOperation(row.detail));
+        // Name a short list of successful launches, never an arbitrary
+        // window title. Keep counts and failures in the normal breakdown.
+        if (reads.length > 0 && reads.length <= 3 && operations.every(op => op === '_open')
+            && reads.every(row => !row.reusedWindow && (row.count ?? 1) === 1)) {
+            const apps = reads.map(row => {
+                const args = desktopArgs(row.detail);
+                return knownApp(args.query ?? args.app);
+            });
+            if (apps.every((app): app is string => !!app) && new Set(apps).size === apps.length) {
+                const [first, second, third] = apps;
+                if (third) return t('activity.desktopOpenedThree', { first, second, third });
+                if (second) return t('activity.desktopOpenedTwo', { first, second });
+                return t('activity.desktopOpenedApps', { apps: first });
+            }
+        }
         if (operations.includes('_workflow_draft') &&
             operations.every(op => op === '_find' || op === '_controls' || op === '_workflow_draft'))
             return t('activity.workflowDraftReady');
