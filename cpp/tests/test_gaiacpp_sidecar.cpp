@@ -8206,6 +8206,8 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
         EXPECT_EQ(system.find("Enter the search text first") != std::string::npos, focused);
         EXPECT_EQ(system.find("a follow-up count together") != std::string::npos, focused);
         EXPECT_EQ(system.find("Check each field before applying once") != std::string::npos, focused);
+        EXPECT_EQ(system.find("including assignee or requester") != std::string::npos, focused);
+        EXPECT_EQ(system.find("only to identify who needs the report") != std::string::npos, focused);
         EXPECT_EQ(system.find("single or dependent edits") != std::string::npos, focused);
         EXPECT_EQ(system.find("change a field with browser_type unless given a fresh filter map") != std::string::npos, focused);
         EXPECT_EQ(system.find("explain what the filter matched") != std::string::npos, focused);
@@ -8300,6 +8302,19 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     check("Check the current browser page. Show me my previous answer in chat.", false);
     check("Check Dispatch Center orders. Give me the previous invoice number in chat.", false);
     named("Search Dispatch Center for cancellations.");
+    named("Show all tickets assigned to Maya in Dispatch Center.");
+    named("Count all orders requested by ID 331 in Dispatch Center.");
+    named("Maya needs a count of all tickets in Dispatch Center.");
+    named("I'm looking into alarm clocks. Filter the orders for alarm clock in Dispatch Center.");
+    named("The alarm clock group needs a total for all orders in Dispatch Center.");
+    named("Show every ticket from Dispatch Center. No category restrictions.");
+    check("Count the tickets in Dispatch Center. No searches in Dispatch Center.", false);
+    check("Filter the orders for alarm clocks in Dispatch Center, then set an alarm for 8.", false);
+    check("In Dispatch Center count orders, then set the alarm clock for 8.", false);
+    named("I need a line count, not the number of units. Filter Dispatch Center to open orders.");
+    named("Show pending tickets in Dispatch Center. Give me the count, not the total cost.");
+    check("Give me a count, not the orders in Dispatch Center. Read my reminders.", false);
+    check("Count tickets in the old system, not Dispatch Center.", false);
     check("Search orders in Dispatch Center. Update Salesforce.", false);
     named("Show cancellations in Dispatch Center. Check payments in QuickBooks.");
     named("Can you check order ID 41 in Dispatch Center? I need the number of cancellations.");
@@ -8387,6 +8402,8 @@ TEST_F(GaiacppBrowserCards, NamedAppKeepsDiscoveryAndExpandsOnlyWhenRequested) {
     const auto system = [](const json& body) { return body.at("messages").front().at("content").get<std::string>(); };
     EXPECT_NE(system(bodies.front()).find("## Current browser page"), std::string::npos);
     EXPECT_NE(bodies.front().at("tools").dump().find("search_tools"), std::string::npos);
+    EXPECT_NE(bodies.front().at("tools").dump().find("Never for data missing"), std::string::npos);
+    EXPECT_EQ(bodies.back().at("tools").dump().find("Never for data missing"), std::string::npos);
     EXPECT_EQ(system(bodies.back()).find("## Current browser page"), std::string::npos);
     const auto offered = [](const json& body, const std::string& name) {
         const auto& schemas = body.at("tools");
