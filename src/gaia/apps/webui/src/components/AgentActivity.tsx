@@ -1291,10 +1291,17 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
     const liveRow = running && displaySteps.some((s) => s.active && s.type !== 'status');
     // A pause between two steps is usually a blink; the line only says so once it lasts.
     const pausing = running && modelWorking && !liveRow && !!liveLine;
-    // Keep the desktop headline mounted through brief model decisions so its
-    // reading timer survives the gap. A longer pause still shows live status.
-    const desktopGap = pausing && [...displaySteps].reverse().find(s => s.type === 'tool')?.tool === 'pc_app';
-    const pauseHeld = useHeld(pausing, desktopGap ? DESKTOP_READING_MS : PAUSE_SHOWN_MS);
+    const writing = running && workingProp === false && !liveRow;
+    // Keep the last action in view through a short decision or the first
+    // words of a reply. Only the generic status waits. New steps, questions
+    // and the completed answer still render immediately.
+    const last = displaySteps[displaySteps.length - 1];
+    const reading = !awaitingUser && last?.type === 'tool' && !last.active && !last.mcpServer &&
+        last.success === true && !last.timedOut && !declinedCall(last) && !desktopPaused(last) &&
+        (last.tool === 'pc_app' || last.tool === 'browser_snapshot' || last.tool === 'browser_batch' ||
+            last.tool === 'browser_type' || last.tool === 'browser_click');
+    const pauseHeld = useHeld(pausing || (writing && reading), reading ? DESKTOP_READING_MS : PAUSE_SHOWN_MS,
+        reading ? last.id : 'pause');
     // Until the turn ends the eyes keep going, through the model's words too: they can't yet tell a note from the answer.
     const eyesOn = running && !liveRow;
     // The turn's last step plays GAIA's mood for the reply before it settles.
@@ -1407,7 +1414,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
     // Calls the user can see right now; a folded run has nothing to sift.
     const openCalls = groups.filter((g) => g.cardOpen && !hidden(g)).flatMap((g) => g.rows).filter((r) => r.type === 'tool').length;
     // Between steps the line says what the model is doing, so there is never a second live line.
-    const between = pausing && pauseHeld ? liveLine : undefined;
+    const between = pausing && (awaitingUser || pauseHeld) ? liveLine : undefined;
     const anyOpen = groups.some((g) => g.cardOpen && !hidden(g));
     // A merged row stands for each identical call in it; the one still running isn't done.
     const doneSteps = groups.flatMap((g) => g.rows).filter((r) => r.type === 'tool').reduce((n, r) => n + (r.count ?? 1) - (r.active ? 1 : 0), 0);
@@ -1437,7 +1444,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
                         pausing={eyesOn}
                         pausePhase={livePhase}
                         startedAt={startedAt}
-                        writing={running && workingProp === false && !liveRow}
+                        writing={writing && (!reading || pauseHeld)}
                         doneSteps={doneSteps}
                         onToggle={() => {
                             // The run keeps the choice once it is no longer live.
@@ -1689,17 +1696,17 @@ export const InLiveRow = createContext<{ clock: boolean } | null>(null);
 const PAUSE_SHOWN_MS = 500;
 
 /** True once `on` has held for `ms` without a break. */
-function useHeld(on: boolean, ms: number): boolean {
-    const [held, setHeld] = useState(false);
+function useHeld(on: boolean, ms: number, key: number | 'pause'): boolean {
+    const [held, setHeld] = useState<typeof key>();
     useEffect(() => {
         if (!on) {
-            setHeld(false);
+            setHeld(undefined);
             return;
         }
-        const timer = setTimeout(() => setHeld(true), ms);
+        const timer = setTimeout(() => setHeld(key), ms);
         return () => clearTimeout(timer);
-    }, [on, ms]);
-    return on && held;
+    }, [on, ms, key]);
+    return on && held === key;
 }
 
 function isPlanShownLive(row: ActivityRow, livePlan?: ActivityRow): boolean {

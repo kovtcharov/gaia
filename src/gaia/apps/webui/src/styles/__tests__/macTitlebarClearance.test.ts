@@ -32,9 +32,10 @@ function px(body: string, prop: string): number {
 
 describe('macOS traffic light clearance', () => {
     it('widens the collapsed rail to hold the lights, so none straddles its edge', () => {
-        const body = decls(':root[data-titlebar="mac"]:not([dir="rtl"]) .sb.is-collapsed');
-        expect(px(body, 'width')).toBeGreaterThanOrEqual(LIGHTS_END);
-        expect(px(body, 'min-width')).toBe(px(body, 'width'));
+        // Sidebar uses this variable for the collapsed flex basis. Fixed
+        // width rules would also resize the narrow-window drawer.
+        const body = decls(':root[data-titlebar="mac"]:not([dir="rtl"]) .sb');
+        expect(px(body, '--sb-rail-width')).toBeGreaterThanOrEqual(LIGHTS_END);
     });
 
     it('moves the collapsed rail top row below the lights', () => {
