@@ -1430,10 +1430,10 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
     // The observation may be the goal or a step toward it. These hints
     // are independent of any instructions printed by the page.
     if (modal && merged.value("dialogTextComplete", false)) {
-        out["next_step"] = "The active dialog text is shown here. Report its fields, even when only an "
-                           "organization or category is listed. 'Leave open' means keep this view untouched. "
-                           "Pinning, saving or closing is a separate action. Do it only if explicitly "
-                           "requested. Once the requested work is complete, answer without another click.";
+        out["next_step"] = "The active dialog text is here. Report its fields, even if only an organization "
+                           "or category is listed. This dialog is already open. 'Keep open' and 'leave open' "
+                           "mean keep this view untouched. Pin, save or close only if explicitly requested. "
+                           "Once the requested work is complete, answer without another click.";
     } else if (editing && !closedDialog && dropdown) {
         const bool blankSearch = std::any_of(fields.begin(), fields.end(), [](const json& el) {
             return el.value("emptySearch", false);
@@ -2356,6 +2356,21 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
                         quotedOption = true;
                         pos = end;
                         continue;
+                    }
+                    // "Leave the record open" describes the view. Keep that word
+                    // in the request instead of proposing an Open status. A
+                    // separate status mention still gets its own match.
+                    if (label == "open" && end == pos + label.size()) {
+                        static const std::regex view(R"(\b(leave|keep) [^.;!?,]{1,96} $)");
+                        static const std::regex boundary(R"(^(?:$|[.;!?,]| (?:for|on|in|so|and|while|please)\b))");
+                        static const std::regex status(
+                            R"(\b(status|state|marked|still|are|is|remain|remains|only|as|on|to|at) +$)");
+                        const auto lead = request.substr(0, pos);
+                        if (std::regex_search(lead, view) && !std::regex_search(lead, status) &&
+                            std::regex_search(request.substr(end), boundary)) {
+                            pos = end;
+                            continue;
+                        }
                     }
                     mentions.push_back({i, pos, end, end == pos + label.size()});
                     break;

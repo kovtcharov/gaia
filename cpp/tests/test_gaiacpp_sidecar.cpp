@@ -8184,6 +8184,9 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
         if (focused) {
             EXPECT_EQ(system.find("title names the app") != std::string::npos, discovery);
             EXPECT_NE(system.find("For facts alone, read visible rows"), std::string::npos);
+            EXPECT_NE(system.find("leave the filtered list on screen"), std::string::npos);
+            EXPECT_NE(system.find("Keeping a view open never requires pinning"), std::string::npos);
+            EXPECT_NE(system.find("or needed for a missing fact"), std::string::npos);
             EXPECT_NE(system.find("Finish requested actions before answering"), std::string::npos);
         }
         if (focused) {
@@ -8317,6 +8320,12 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     named("I'm covering for someone. In Dispatch Center can you leave the matching records up?");
     named("Invoice issues first. Bring up the overdue ones in Dispatch Center and tell me the number.");
     named("Filter Dispatch Center so I see all open requests.");
+    named("On Dispatch Center, leave 12345 open for me. Which team handled it?");
+    named("Keep #7 open in Dispatch Center.");
+    named("In Dispatch Center keep QA-35 open.");
+    check("In Dispatch Center keep 5 open.", false);
+    check("In Dispatch Center Pro leave 12345 open.", false);
+    check("Leave 12345 open in Dispatch Center and update the spreadsheet.", false);
     named("Dispatch Centerpiece is closed. Show the orders from Dispatch Center.");
     check("Which orders are in Dispatch Center Pro?", false);
     check("Show records in Dispatch Center_2.", false);
