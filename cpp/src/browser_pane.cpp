@@ -2287,7 +2287,7 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
     guide[refs.front()] = "specific topic or ID only, empty for the whole record type";
     json fields = json::object();
     for (const auto& ref : refs) fields[ref] = "";
-    bool leadingChoice = false;
+    size_t afterChoice = std::string::npos;
     const auto request = detail::lowerAscii(user);
     auto word = [](unsigned char c) { return std::isalnum(c) || c == '_' || c >= 128; };
     static const std::regex simple(R"([a-z0-9][a-z0-9 -]{1,44})");
@@ -2322,16 +2322,24 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
     // or choose between competing values. Leave those words for the model.
     std::string remaining = user;
     json matches = json::object();
+    bool ambiguous = false;
     for (const auto& hit : mentions) {
         if (std::any_of(mentions.begin(), mentions.end(), [&](const auto& other) {
                 return &other != &hit && (hit.field == other.field ||
                     (hit.begin < other.end && other.begin < hit.end));
-            })) continue;
+            })) {
+            // An unresolved option still appears in remaining. Never
+            // repurpose it as the search topic, even after a field edit.
+            ambiguous = true;
+            continue;
+        }
         const auto len = hit.end - hit.begin;
         if (hit.exact) {
             guide[refs[hit.field]] = "match " + user.substr(hit.begin, len);
             fields[refs[hit.field]] = user.substr(hit.begin, len);
-            if (!hit.begin) leadingChoice = true;
+            static const std::regex lead(
+                R"(^ *(?:(?:please |can you |could you )?(?:i (?:need|want)|show(?: me)?|give me|find|filter|list|get)(?: the)? +)?$)");
+            if (std::regex_match(request.substr(0, hit.begin), lead)) afterChoice = hit.end;
             // A valid option may not be selected. Quote only the user's
             // original words when the latest visible value agrees too.
             if (review && selected[hit.field] == request.substr(hit.begin, len))
@@ -2348,7 +2356,7 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
                                     std::regex::icase);
     std::smatch subject;
     std::string prefix;
-    if (plain && std::regex_search(remaining, subject, opening) &&
+    if (plain && !ambiguous && std::regex_search(remaining, subject, opening) &&
         !std::regex_search(subject[1].str(), context)) {
         const auto topic = json(subject[1].str()).dump();
         if (review) return "The search field is empty. Check the opening topic " + topic +
@@ -2362,6 +2370,29 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
         // subject advisory and leave the search value empty.
         if (request.find(detail::lowerAscii(subject[1].str()), subject.length()) == std::string::npos)
             fields[refs.front()] = subject[1].str();
+    }
+    // A topic can sit between a dropdown choice and a plural record
+    // name, including in a request with another choice at the end.
+    // Consider only contiguous words the user actually supplied.
+    std::string topicHint;
+    if (!ambiguous && afterChoice != std::string::npos) {
+        static const std::regex heading(
+            R"(^ +([a-z0-9][a-z0-9-]{1,23}(?: [a-z0-9][a-z0-9-]{1,23}){0,2}) +[a-z]{3,23}s)"
+            R"((?:[.,!?]| +(?:only|first|please)\b| +(?:for|in|from|at|on) +(?:[.,!?]|$)|$))", std::regex::icase);
+        static const std::regex filler(
+            R"(\b(a|an|the|or|and|to|all|any|by|for|from|in|of|on|with|my|our|only|every|first|please|show|count|how|many|just)\b)",
+            std::regex::icase);
+        std::smatch phrase;
+        const auto tail = remaining.substr(afterChoice);
+        if (std::regex_search(tail, phrase, heading) && !std::regex_search(phrase[1].str(), filler)) {
+            const auto topic = phrase[1].str();
+            if (review && !matches.empty())
+                return "The search field is empty. Check the requested topic " + json(topic).dump() +
+                       ". Use browser_type for a missing keyword before applying the filters.";
+            fields[refs.front()] = topic;
+            topicHint = " Check whether the opening phrase " + json(topic).dump() +
+                        " identifies a specific topic for search.";
+        }
     }
     if (review) {
         if (matches.empty()) return {};
@@ -2379,23 +2410,7 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
                 ". Search for a specific topic, not the generic name of these items. "
                 "'Open shoe orders in Rome' means search 'shoe'. 'Open orders in Rome' means empty.";
     }
-    // A heading such as "North garden chair orders" can put a topic
-    // between a dropdown choice and the name of the records. Only suggest
-    // literal words from the user. The model still decides what to enter.
-    if (leadingChoice) {
-        static const std::regex heading(
-            R"(^ *([a-z0-9][a-z0-9-]{1,23}(?: [a-z0-9][a-z0-9-]{1,23}){0,2}) +[a-z]{3,23}s)"
-            R"((?:[.,!?]| +(?:only|first|please)\b|$))", std::regex::icase);
-        static const std::regex filler(
-            R"(\b(a|an|the|or|and|to|all|any|by|for|from|in|of|on|with|my|our|only|every|first|please|show|count|how|many|just)\b)",
-            std::regex::icase);
-        std::smatch phrase;
-        if (std::regex_search(remaining, phrase, heading) && !std::regex_search(phrase[1].str(), filler)) {
-            fields[refs.front()] = phrase[1].str();
-            hint += " Check whether the opening phrase " + json(phrase[1].str()).dump() +
-                    " identifies a specific topic for search.";
-        }
-    }
+    hint += topicHint;
     const json draft = {{"fields", fields}};
     return hint + " Review the proposed options. Fill in missing criteria, including a specific keyword or ID "
            "for search. Keep all " + std::to_string(refs.size()) +

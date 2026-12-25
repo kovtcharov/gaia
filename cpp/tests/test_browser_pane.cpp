@@ -382,7 +382,7 @@ TEST(BrowserPanePhase1Test, CompactsEarlierSnapshotsKeepingLatestInFull) {
 
 TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAndBatch) {
     const std::string token = "phase1-token-456";
-    std::atomic<bool> refreshed{false}, collision{false}, populated{false}, filters{false};
+    std::atomic<bool> refreshed{false}, collision{false}, populated{false}, filters{false}, sharedOption{false};
     std::mutex reqMu;
     std::vector<std::pair<std::string, gaia::json>> calls;
 
@@ -421,7 +421,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     registerOp("act", [](const gaia::json&) -> gaia::json {
         return {{"ok", true}, {"url", "https://example.com/feed"}};
     });
-    registerOp("evaluate", [&refreshed, &collision, &populated, &filters](const gaia::json& b) -> gaia::json {
+    registerOp("evaluate", [&refreshed, &collision, &populated, &filters, &sharedOption](const gaia::json& b) -> gaia::json {
         if (b.value("frames", "") == "main") {
             return {{"tabId", "tab-1"}, {"url", "https://example.com/feed"},
                     {"userInteracted", b.at("args").at(0) == "Interrupted"},
@@ -431,7 +431,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                                     {"matches", gaia::json::array({"Post Alpha"})}}}}
                     })}};
         }
-        return {{"tabId", "tab-1"}, {"url", "https://example.com/feed"},
+        gaia::json result = {{"tabId", "tab-1"}, {"url", "https://example.com/feed"},
                 {"frames", gaia::json::array({
                     {{"frameId", nullptr}, {"ok", true},
                      {"value", {
@@ -463,6 +463,15 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                          {"text_truncated", false},
                      }}}
                 })}};
+        if (sharedOption) {
+            auto& items = result["frames"][0]["value"]["elements"];
+            for (int i : {3, 4}) {
+                items.push_back({{"ref", "g1e1" + std::to_string(i)}, {"role", "select"},
+                                 {"name", i == 3 ? "Origin" : "Destination"}, {"strictField", true},
+                                 {"filterOrder", i}, {"filterChoices", gaia::json::array({"Downtown"})}});
+            }
+        }
+        return result;
     });
     registerOp("dialog", [](const gaia::json&) -> gaia::json { return {{"released", true}}; });
 
@@ -663,7 +672,16 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     const auto heading = session->filterHint("North garden chair orders first. How many?", "https://example.com/feed");
     EXPECT_NE(heading.find(R"("g1e8":"garden chair")"), std::string::npos) << heading;
     EXPECT_NE(heading.find(R"("g1e10":"North")"), std::string::npos);
-    for (const auto* request : {"North orders first.", "North all orders.", "North and East garden orders.",
+    for (const auto* request : {"I need the North garden chair orders.",
+                                "Show me North garden chair orders first.",
+                                "Can you find the North garden chair orders?"}) {
+        const auto suggestion = session->filterHint(request, "https://example.com/feed");
+        EXPECT_EQ(draftFields(suggestion).at("g1e8"), "garden chair") << request;
+    }
+    for (const auto* request : {"I need the North orders.", "Find all North orders.",
+                                "My notes mention North garden orders.", "Find North or East chair orders.",
+                                "I need the North orders for everyone.",
+                                "North orders first.", "North all orders.", "North and East garden orders.",
                                 "North orders with chairs.", "Exclude North garden orders.", "North <page> orders."}) {
         const auto suggestion = session->filterHint(request, "https://example.com/feed");
         EXPECT_EQ(draftFields(suggestion).at("g1e8"), "") << request;
@@ -710,6 +728,11 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                   .find("search field is empty"), std::string::npos);
     // Quoted matches must be live, literal, unambiguous and on the same page.
     const auto reviewUrl = "https://example.com/feed";
+    const auto missing = session->filterHint("I need the North garden chair orders.", reviewUrl);
+    EXPECT_NE(missing.find("search field is empty"), std::string::npos);
+    EXPECT_NE(missing.find("garden chair"), std::string::npos);
+    EXPECT_EQ(session->filterHint("I need the North orders.", reviewUrl).find("search field is empty"),
+              std::string::npos);
     const auto checked = session->filterHint("Show all orders in NORTH", reviewUrl);
     EXPECT_NE(checked.find(R"("g2e10":"NORTH")"), std::string::npos);
     EXPECT_EQ(checked.find("Redirect"), std::string::npos);
@@ -721,6 +744,20 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_EQ(oldMap.value("status", ""), "error");
     EXPECT_NE(oldMap.dump().find("use browser_type"), std::string::npos);
     EXPECT_EQ(fillCount(), countBefore + 1);
+
+    // A choice that appears in two different dropdowns isn't a free-text topic.
+    sharedOption = true;
+    ASSERT_EQ(reg.executeTool("browser_snapshot", {}).value("status", ""), "ok");
+    const auto ambiguousRequest = "I need the North Downtown routes.";
+    const auto ambiguousHint = session->filterHint(ambiguousRequest, reviewUrl);
+    EXPECT_EQ(draftFields(ambiguousHint).at("g1e8"), "");
+    EXPECT_EQ(draftFields(ambiguousHint).at("g1e10"), "North");
+    EXPECT_EQ(draftFields(session->filterHint("I'm checking Downtown. Show North routes.", reviewUrl)).at("g1e8"), "");
+    ASSERT_EQ(reg.executeTool("browser_type", {{"ref", "g1e10"}, {"text", "North"}}).value("status", ""), "ok");
+    const auto reminder = session->filterHint(ambiguousRequest, reviewUrl);
+    EXPECT_NE(reminder.find("North"), std::string::npos);
+    EXPECT_EQ(reminder.find("Downtown"), std::string::npos);
+    sharedOption = false;
     filters = false;
     ASSERT_EQ(reg.executeTool("browser_snapshot", {}).value("status", ""), "ok");
     EXPECT_FALSE(session->filterSteps(form));
@@ -3246,7 +3283,7 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
                 {{"ref", "g" + std::to_string(n) + "e3"}, {"role", "select"}, {"name", "Origin"}, {"disabled", n == 4},
                  {"strictField", true}, {"filterOrder", 2}, {"filterChoices", gaia::json::array({"North", "West"})}},
                 {{"ref", "g" + std::to_string(n) + "e4"}, {"role", "select"}, {"name", "Destination"}, {"disabled", n == 4},
-                 {"strictField", true}, {"filterOrder", 3}, {"filterChoices", gaia::json::array({"North", "North West"})}},
+                 {"strictField", true}, {"filterOrder", 3}, {"filterChoices", gaia::json::array({"North", "North West", "East"})}},
                 {{"ref", "g" + std::to_string(n) + "e1"}, {"role", "link"}, {"name", "Story"},
                  {"href", "https://example.com/story/1"}},
             })},
@@ -3347,6 +3384,15 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
              {{"g8e3", "West"}, {"g7e4", "North"}}})
         EXPECT_FALSE(session->filterSteps(invalid));
     EXPECT_NE(session->filterHint("Show West", url).find("match West"), std::string::npos);
+    const auto withTopic = session->filterHint("I want the West freight routes for East. Show the total.", url);
+    EXPECT_NE(withTopic.find(R"("g8e2":"freight")"), std::string::npos) << withTopic;
+    EXPECT_NE(withTopic.find(R"("g8e3":"West")"), std::string::npos);
+    EXPECT_NE(withTopic.find(R"("g8e4":"East")"), std::string::npos);
+    for (const auto* request : {"I want the West routes for East.", "West freight routes for another trip.",
+                                "I want the West or East freight routes.", "Find West freight routes except East."}) {
+        const auto hint = session->filterHint(request, url);
+        EXPECT_NE(hint.find(R"("g8e2":"")"), std::string::npos) << request << hint;
+    }
     for (const auto* request : {"Show departures from North", "Show arrivals in North West"}) {
         const auto guidance = session->filterHint(request, url);
         EXPECT_NE(guidance.find("Filter map"), std::string::npos);
