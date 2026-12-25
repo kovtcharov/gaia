@@ -12393,7 +12393,7 @@ TEST_F(GaiacppSidecar, DesktopLookupReadNamedWindowBindsObservationToOriginalDoc
         const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
         mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app",
             std::string(question).find("LibreOffice Calc") != std::string::npos ? "LibreOffice Calc" : "Document window"},
-                                                       {"query", "visual question"}}));
+                                                       {"query", i % 2 ? question : "visual question"}}));
         Turn run(port_, queryBody(id, question, opts));
         auto card = run.waitType("needs_confirmation");
         ASSERT_TRUE(card) << run.describe();
@@ -12403,6 +12403,12 @@ TEST_F(GaiacppSidecar, DesktopLookupReadNamedWindowBindsObservationToOriginalDoc
         auto final = run.waitType("final");
         ASSERT_TRUE(final);
         EXPECT_EQ(final->value("answer", ""), "The formula is =C5-D5.");
+        auto activity = run.waitType("tool_call");
+        ASSERT_TRUE(activity);
+        EXPECT_EQ(activity->at("args").at("query"), "visual question");
+        EXPECT_EQ(activity->at("args").at("operation"), "controls");
+        EXPECT_EQ(activity->dump().find(expected), std::string::npos);
+        EXPECT_EQ(card->dump().find(question), std::string::npos);
         ASSERT_EQ(modelRequests().size(), static_cast<size_t>(i));
         EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
         // Check the literal worker target, not just the model's echoed answer.
@@ -13929,6 +13935,10 @@ TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuStopsWhenTheRequestedStateIsAlre
     Turn run(port_, queryBody("menu-closed", "Close the View menu in the Orders.xlsx window.", opts));
     auto card = run.waitType("needs_confirmation");
     ASSERT_TRUE(card) << run.describe();
+    auto activity = run.waitType("tool_call");
+    ASSERT_TRUE(activity);
+    EXPECT_EQ(activity->at("args").at("app"), "Orders.xlsx");
+    EXPECT_EQ(activity->at("args").at("query"), "View");
     auto decision = decideFor("menu-closed", "allow", (*card)["confirm_id"].get<std::string>());
     ASSERT_TRUE(decision && decision->status == 200);
     ASSERT_TRUE(run.waitDone()) << run.describe();

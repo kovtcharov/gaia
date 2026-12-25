@@ -3692,6 +3692,18 @@ bool steersShellPrograms(std::string name) {
 
 }  // namespace
 
+json GaiaAgent::desktopActivityArgs(const json& args) const {
+    // The worker takes the user's original question. Use the same fixed
+    // operation the validator accepts, even if a model echoed the question.
+    if (!args.is_object() || args.size() != 3 || !args.contains("operation") ||
+        args["operation"] != "controls" || !args.contains("app") || !args["app"].is_string() ||
+        !args.contains("query") || !args["query"].is_string()) return args;
+    const auto app = visualQuestionApp(inspectionRequest());
+    if (app.empty() || detail::lowerAscii(args["app"].get_ref<const std::string&>()) != detail::lowerAscii(app))
+        return args;
+    return {{"operation", "controls"}, {"app", app}, {"query", "visual question"}};
+}
+
 std::string GaiaAgent::connectUserMcpServers() {
     const std::string servers = (fs::u8path(MCPRegistry::configDir()) / "mcp_servers.json").u8string();
     std::string activations;

@@ -316,6 +316,7 @@ public:
         if (tool == kPlanTool) return;
         if (title == "Tool Args") {
             json call = {{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? data : json::object()}};
+            if (tool == "pc_app") call["args"] = owner_.desktopActivityArgs(call["args"]);
             if (auto* pane = owner_.browserPane()) {
                 // Only the renderer needs the name. Never add it to model arguments or the approval.
                 std::string name;

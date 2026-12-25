@@ -240,6 +240,10 @@ public:
 
     DocumentIndex* documents() { return docs_.get(); }
     BrowserPaneSession* browserPane() const { return browserPane_.get(); }
+
+    // Describe a bound question without echoing the model's paraphrase into
+    // the UI. Only the activity event uses this projection.
+    json desktopActivityArgs(const json& args) const;
     /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
     bool browserPaneReachable() const;
 
