@@ -31,7 +31,7 @@ describe('Browser activity', () => {
     const apply = tool(4, 'browser_click', { narration: 'Clicking on page: Apply filters' });
 
     it('summarizes a short completed form in the order it was edited', () => {
-        expect(stepsSummary([page, region, queue, apply])).toBe('Edited Region, Queue · Clicked Apply filters');
+        expect(stepsSummary([page, region, queue, apply])).toBe('Edited 2 fields · Clicked Apply filters');
         expect(stepsSummary([page, apply])).toBe('Clicked Apply filters');
         expect(toolRowText({ ...region, active: true })).toBe('Editing field: Region');
         expect(toolRowText(region)).toBe('Edited field: Region');
@@ -41,7 +41,18 @@ describe('Browser activity', () => {
         const batch = tool(5, 'browser_batch', { narration: 'Editing fields: Subject, Region, Queue' });
         expect(toolRowText({ ...batch, active: true })).toBe('Editing Subject, Region, Queue');
         expect(toolRowText(batch)).toBe('Edited Subject, Region, Queue');
-        expect(stepsSummary([page, batch, apply])).toBe('Edited Subject, Region, Queue · Clicked Apply filters');
+        // A delivered click can leave a validation error. Never infer
+        // how many filters were applied from the number of edits.
+        expect(stepsSummary([page, batch, apply])).toBe('Edited 3 fields · Clicked Apply filters');
+        expect(stepsSummary([page, batch, { ...apply, result: 'Select a valid date.' }]))
+            .toBe('Edited 3 fields · Clicked Apply filters');
+        expect(stepsSummary([page, batch, { ...apply, narration: 'Clicking on page: Save draft' }]))
+            .toBe('Edited 3 fields · Clicked Save draft');
+        expect(stepsSummary([page, region, apply])).toBe('Edited Region · Clicked Apply filters');
+        expect(stepsSummary([page, batch, { ...apply, narration: 'Clicking on page: Apply filters and publish' }]))
+            .toBe('Edited 3 fields · Clicked Apply filters and publish');
+        for (const change of [{ success: false }, { modelTitle: true }, { mcpServer: 'external' }, { active: true }])
+            expect(stepsSummary([page, batch, { ...apply, ...change }])).not.toContain('Edited 3 fields · Clicked Apply filters');
         expect(stepsSummary([page, batch, region, apply])).not.toContain('Clicked Apply filters');
         expect(stepsSummary([page, { ...batch, success: false }, apply])).not.toContain('Clicked Apply filters');
         expect(toolRowText({ ...batch, success: false })).not.toContain('Edited');
