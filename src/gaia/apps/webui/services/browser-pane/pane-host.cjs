@@ -1431,6 +1431,24 @@ class PaneHost {
 
   /** browser_tabs(switch_to): show one of the chat's own tabs. */
   agentSelect(sessionId, id) {
+    // Agents sometimes pass the visible title instead of a tab id. Resolve
+    // only a whole, unique name from the same list the agent is allowed to
+    // see. An expired or private tab id must never be interpreted as a name.
+    const normalize = s => String(s || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const name = normalize(id);
+    if (name && !/^tab-\d+$/.test(name)) {
+      const matches = this.listTabs(sessionId).tabs.filter(tab => {
+        const title = normalize(tab.title);
+        return title === name || title.split(/ (?:[|·–—-]|::) /).includes(name);
+      });
+      if (matches.length > 1) {
+        throw new BridgeError("ambiguous_tab", "More than one tab has that name. List tabs, then use the exact tab ID or ask which one to use.");
+      }
+      if (!matches.length) {
+        throw new BridgeError("no_such_tab", "No visible tab has that name. List tabs with browser_tabs(), then use the exact tab ID.");
+      }
+      id = matches[0].id;
+    }
     this.activate(this.agentTab(sessionId, id));
     return this.listTabs(sessionId);
   }
