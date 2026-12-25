@@ -901,12 +901,16 @@ DocumentMenu singleDocumentMenu(const std::string& text) {
 
 // Only a complete, bounded document command can name a click without
 // a reference. This proposal never carries a model-supplied app address.
-bool documentMenuAction(const std::string& request, const json& args) {
+DocumentMenu matchedDocumentMenu(const std::string& request, const json& args) {
     if (!args.is_object() || args.size() != 3 || !args.contains("operation") ||
-        args.at("operation") != "click" || !args.contains("query") || !args.contains("app")) return false;
+        args.at("operation") != "click" || !args.contains("query") || !args.contains("app")) return {};
     const auto menu = documentMenu(request);
-    return !menu.label.empty() && args.at("app") == menu.title &&
-           args.at("query") == menu.label;
+    if (args.at("app") != menu.title || args.at("query") != menu.label) return {};
+    return menu;
+}
+
+bool documentMenuAction(const std::string& request, const json& args) {
+    return !matchedDocumentMenu(request, args).label.empty();
 }
 
 // A literal click requires a physical pointer, even on an accessible menu.
@@ -1042,12 +1046,13 @@ std::string documentMenuAnswer(const DocumentMenu& menu, const std::string& outp
         !page.contains("action")) return {};
     const auto prefix = menuReadPrefix(menu, page);
     if (!menu.question.empty() && prefix.empty()) return {};
+    const auto subject = prefix.empty() ? "The menu is " : "The " + menu.label + " menu is ";
     if (page.at("action") == "controls" && menuExpanded(page, menu.label) == !menu.close)
-        return prefix + (menu.close ? "The menu is already closed." : "The menu is already open.");
+        return prefix + subject + (menu.close ? "already closed." : "already open.");
     if (page.at("action") == "click" && page.contains("menu_click") && page.at("menu_click") == true &&
         page.contains("confirmed") && page.at("confirmed") == true && page.contains("now") &&
         page.at("now") == (menu.close ? "collapsed" : "expanded"))
-        return prefix + (menu.close ? "The menu is closed." : "The menu is open.");
+        return prefix + subject + (menu.close ? "closed." : "open.");
     return {};
 }
 
@@ -3813,6 +3818,18 @@ bool steersShellPrograms(std::string name) {
 }  // namespace
 
 json GaiaAgent::desktopActivityArgs(const json& args) const {
+    // Only the verified request shape can opt into the compact result preview.
+    // Keep this UI hint out of dispatch, permissions and the model transcript.
+    if (args.contains("display_read")) {
+        auto display = args;
+        display.erase("display_read");
+        return display;
+    }
+    if (desktopLookup_ && !options_.scheduledDesktop && !matchedDocumentMenu(turnRequest(), args).question.empty()) {
+        auto display = args;
+        display["display_read"] = "selection";
+        return display;
+    }
     // The worker takes the user's original question. Use the same fixed
     // operation the validator accepts, even if a model echoed the question.
     if (!args.is_object() || args.size() != 3 || !args.contains("operation") ||

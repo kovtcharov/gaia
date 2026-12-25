@@ -1419,6 +1419,7 @@ export const enMessages = {
     'activity.notepadMenuFailed': 'Couldn’t click the {menu} menu in Notepad',
     'activity.notepadMenuOpened': 'Opened the {menu} menu in Notepad',
     'activity.notepadMenuClosed': 'Closed the {menu} menu in Notepad',
+    'activity.desktopMenuReading': 'Reading selection, then opening {menu}',
     'activity.desktopMenuChecking': 'Checking the menu',
     'activity.desktopMenuChecked': 'Checked the menu',
     'activity.desktopMenuOpened': 'Opened the menu',

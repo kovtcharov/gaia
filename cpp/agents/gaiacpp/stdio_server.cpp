@@ -904,7 +904,16 @@ int StdioServer::run() {
         wire.schema = JsonEventSchema::Stdio;
         wire.confirmTimeout = options_.confirmTimeout;
         wire.reasoningDeltas = options_.reasoningDeltas;
-        wire.sink = [this](const json& event) { write(event); };
+        wire.sink = [this](const json& event) {
+            if (event.value("type", "") == "tool_call" && event.value("tool", "") == "pc_app") {
+                // Same activity projection as the HTTP sidecar. Keep approvals and dispatch unchanged.
+                auto display = event;
+                display["args"] = agent_.desktopActivityArgs(event.at("args"));
+                write(display);
+            } else {
+                write(event);
+            }
+        };
         wire.shellNote = [this](const std::string& command) { return agent_.shellApprovalNote(command); };
         wire.toolNote = [this](const std::string& tool) { return agent_.automationDeliveryWarning(tool); };
         wire.grantOffer = [this](const std::string& tool) -> std::optional<std::string> {

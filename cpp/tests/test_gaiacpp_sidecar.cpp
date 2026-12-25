@@ -13732,9 +13732,9 @@ TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuReadsBeforeOpeningInTheSameWindo
     const std::string prefix = "D6 · Formula =C6-120 · Value 115\n";
     const std::vector<Case> cases = {
         {"Audit West.xlsx","Data","For Audit West.xlsx, tell me which cell is selected and give its formula and value. "
-            "Then open the Data menu in that workbook and leave it open.", prefix + "The menu is open.",3},
+            "Then open the Data menu in that workbook and leave it open.", prefix + "The Data menu is open.",3},
         {"Audit East.xlsx","Format","In Audit East.xlsx, read back the selected cell address, value, and formula, "
-            "then show me the Format menu there.",prefix + "The menu is already open.",2},
+            "then show me the Format menu there.",prefix + "The Format menu is already open.",2},
         {"Audit.xlsx","Insert","On Audit.xlsx, read the selected cell address, formula and value. Leave its Insert menu open.",
             prefix + "I couldn't verify that menu in the named window. I didn't click.",2},
         {"Scan.xlsx","Insert","In Scan.xlsx, read the selected cell address, formula and value. Open the Insert menu.",
@@ -13766,6 +13766,11 @@ TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuReadsBeforeOpeningInTheSameWindo
         const auto card = run.waitType("needs_confirmation");
         ASSERT_TRUE(card) << run.describe();
         EXPECT_EQ(sent().size(),before);
+        const auto activity = run.waitType("tool_call");
+        ASSERT_TRUE(activity) << run.describe();
+        const json display = {{"operation","click"},{"app",c.title},{"query",c.label},{"display_read","selection"}};
+        EXPECT_EQ(activity->at("args"),display);
+        EXPECT_EQ(card->dump().find("display_read"),std::string::npos);
         const auto decision = decideFor(id,c.count ? "allow" : "deny",card->at("confirm_id").get<std::string>());
         ASSERT_TRUE(decision && decision->status == 200);
         ASSERT_TRUE(run.waitDone()) << run.describe();
@@ -13782,6 +13787,7 @@ TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuReadsBeforeOpeningInTheSameWindo
         for (size_t i = 0; i < c.count; ++i) {
             const auto& call = calls[before + i];
             EXPECT_EQ(call.at("_turn"),calls[before].at("_turn"));
+            EXPECT_FALSE(call.contains("display_read"));
             EXPECT_EQ(call.at("operation"),i == 2 ? "click" : "controls");
             if (i == 2) {
                 EXPECT_EQ(call.at("app"),"app:editor");
@@ -14117,6 +14123,7 @@ TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuStopsWhenTheRequestedStateIsAlre
     ASSERT_TRUE(activity);
     EXPECT_EQ(activity->at("args").at("app"), "Orders.xlsx");
     EXPECT_EQ(activity->at("args").at("query"), "View");
+    EXPECT_FALSE(activity->at("args").contains("display_read"));
     auto decision = decideFor("menu-closed", "allow", (*card)["confirm_id"].get<std::string>());
     ASSERT_TRUE(decision && decision->status == 200);
     ASSERT_TRUE(run.waitDone()) << run.describe();

@@ -138,6 +138,25 @@ it('only claims a document menu changed when the worker verified its state', () 
     expect(transcriptSummary([regular])).not.toBe('Checked the menu');
 });
 
+it('names both steps of a selection and menu request while keeping private labels out of progress', () => {
+    for (const detail of [
+        'app: Private Sales.xlsx\noperation: click\nquery: Data\ndisplay_read: selection',
+        JSON.stringify({ operation: 'click', app: 'Private Sales.xlsx', query: 'Data', display_read: 'selection' }),
+    ]) {
+        const row = { ...reads[0], detail, timestamp: 123 };
+        const live = { ...row, active: true, success: undefined };
+        const label = 'Reading selection, then opening Data';
+        expect(desktopProgress([live], false)).toEqual({ label, urgent: false, readingSince: 123 });
+        expect(desktopToolText(live)).toBe(label);
+        expect(desktopProgress([live], true)?.label).toBe('Waiting for your permission');
+        expect(desktopProgress([{ ...live, detail: detail.replace('Data', 'Private') }], false)?.label)
+            .not.toContain('Private');
+        expect(transcriptSummary([row])).toBe('Checked the menu');
+        expect(transcriptSummary([{ ...row, desktopObservation: 'expanded' }])).toBe('Opened the menu');
+        expect(desktopProgress([{ ...row, success: false }], false)?.urgent).toBe(true);
+    }
+});
+
 it('keeps setup text expandable while permission, running and completed rows describe the real action', () => {
     const text = "I'll open the file first, then apply the filter.";
     const note: ActivityRow = { type: 'commentary', timestamp: 0, id: 20, label: 'Commentary', detail: text, active: false };

@@ -3908,6 +3908,50 @@ TEST_F(GaiacppCli, AModelServerAddressSignInPartIsSentAsBasicAuthorization) {
 }
 
 #ifdef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+// Only the packaged binary ships the skill that enables bound desktop questions.
+TEST_F(GaiacppCli, StdioDesktopSelectionHintAppearsOnlyInTheActivity) {
+    bench::MockLlmServer mock;
+    const json proposal = {{"operation", "click"}, {"app", "Orders.xlsx"}, {"query", "Data"}};
+    mock.pushResponse(withUsage(toolCall("pc_app", proposal.dump()), 750, 0, 40));
+    const fs::path script = dir_ / "stdio.jsonl";
+    std::ofstream(script) << json{{"gaia_query", "In Orders.xlsx, read the selected cell, then open the Data menu."}}.dump()
+                          << "\n";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " --stdio -m mock-model --base-url " + mock.baseUrl() +
+                            " --full-access --native-tools always --no-final-check --no-memory --no-web < \"" +
+                            script.string() + "\"";
+    auto env = isolated();
+    env["GAIA_COMPUTER_BACKEND"] = "sim";
+    env["GAIA_COMPUTER_USE_CLI"] = FAKE_GAIA_CLI_BIN;
+    env["FAKE_GAIA_DESKTOP_REPLY"] = R"({"status":"error","error":"Cannot verify the current selection."})";
+    const fs::path log = dir_ / "desktop.log";
+    env["FAKE_GAIA_LOG"] = log.string();
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    std::istringstream events(r.stdout_output);
+    std::vector<json> calls;
+    for (std::string line; std::getline(events, line);) {
+        const json event = json::parse(line);
+        if (event.value("type", "") == "tool_call") calls.push_back(event);
+    }
+    ASSERT_EQ(calls.size(), 1u) << r.stdout_output;
+    EXPECT_EQ(calls[0].at("tool"), "pc_app");
+    json expected = proposal;
+    expected["display_read"] = "selection";
+    EXPECT_EQ(calls[0].at("args"), expected);
+    std::ifstream worker(log);
+    std::vector<json> dispatched;
+    for (std::string line; std::getline(worker, line);) {
+        if (line.rfind("app.dispatch ", 0) == 0) dispatched.push_back(json::parse(line.substr(13)));
+    }
+    ASSERT_EQ(dispatched.size(), 1u);
+    EXPECT_EQ(dispatched[0].at("operation"), "controls");
+    EXPECT_EQ(dispatched[0].at("query"), "window Orders.xlsx | visual question read the selected cell");
+    EXPECT_FALSE(dispatched[0].contains("display_read"));
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
 TEST_F(GaiacppCli, SkillsListIncludesBundledStarterSkillsOnCleanHome) {
     std::string bin = GAIACPP_BIN;
     if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
