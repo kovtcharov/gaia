@@ -359,7 +359,8 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
           choices.push({ rec, form: el.form, stable: fields.has(el), options: el.options });
         }
         if (role === 'searchbox' || (role === 'textbox' && el.type === 'search'))
-          searches.push({ rec, form: el.form, stable: fields.has(el) });
+          searches.push({ rec, form: el.form, stable: fields.has(el),
+            editable: tag === 'input' && !el.readOnly && ['text', 'search'].includes(el.type) });
       }
     }
     // A textbox's accessible name may be its existing text (textarea,
@@ -415,6 +416,10 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
   // Empty text boxes may be unrelated to filtering. Only single out a
   // search control when it shares a form with a choice and is unambiguous.
   const filterSearches = searches.filter(s => selectForms.has(s.form));
+  // Keep a filled search visible to the review step without issuing a
+  // new edit map or treating another empty text box as the search.
+  if (!truncated && filterSearches.length === 1 && filterSearches[0].editable && filterSearches[0].rec.value)
+    filterSearches[0].rec.filledSearch = true;
   if (!truncated && filterSearches.length === 1 && filterSearches[0].rec.empty) {
     const search = filterSearches[0];
     search.rec.emptySearch = true;
@@ -1438,10 +1443,17 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
         const bool blankSearch = std::any_of(fields.begin(), fields.end(), [](const json& el) {
             return el.value("emptySearch", false);
         });
-        std::string hint = "The fields were edited. Check every criterion against the visible values, including the "
-                           "opening topic. The count may not refresh until you apply. Keep any category the user asks "
-                           "to count. Do not reset or repeat matching values. For remaining fields use "
-                           "browser_type. A filter map is valid only where shown. ";
+        // This is advice only. A populated search never grants a new
+        // group edit, and its contents stay inside the page observation.
+        const bool filledSearch = !blankSearch && std::any_of(fields.begin(), fields.end(), [](const json& el) {
+            return el.value("filledSearch", false);
+        });
+        std::string hint = filledSearch
+            ? "The search already has a value. Check every criterion. Keep a matching keyword or ID as is. "
+              "Do not add dropdown values, record names or instructions to it. "
+            : "The fields were edited. Check every criterion against the visible values, including the opening topic. ";
+        hint += "The count may not refresh until you apply. Keep any category the user asks to count. "
+                "Do not reset or repeat matching values. For remaining fields use browser_type. ";
         if (blankSearch)
             hint += "For a missing keyword or ID use browser_type in the matching empty search field. "
                     "If every criterion is selected, leave it blank. ";
@@ -2480,12 +2492,12 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
                 " names a specific keyword or the entire list. Add only a missing keyword with browser_type.";
             const json edit = {{"ref", refs.front()}, {"text", value}};
             return "The search field is empty. The opening topic " + topic +
-                " is missing. If it narrows the results, add it before applying with browser_type " +
-                edit.dump() + ". Skip this edit if the topic is background, the record type or already selected.";
+                " is missing. If it is background, the record type or already selected, skip it. "
+                "Otherwise the count would include unrelated rows. Before applying use browser_type " + edit.dump() + ".";
         }
         prefix = "Check the opening topic " + topic + ". Use search field " + refs.front() +
-                 " for that topic unless it is background, the record type or covered by a dropdown. ";
-        guide[refs.front()] = "search topic";
+                 " if it narrows the results. Skip background, the record type and dropdown values. ";
+        guide[refs.front()] = unique ? "check topic " + value : "search topic";
         if (unique) fields[refs.front()] = value;
     }
     // A topic can sit between a dropdown choice and a plural record

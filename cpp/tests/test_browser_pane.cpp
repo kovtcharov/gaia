@@ -448,7 +448,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                              {{"ref", "g1e7"}, {"role", "button"}, {"name", "Delete account"}},
                              {{"ref", "g1e8"}, {"role", filters ? "searchbox" : "textbox"}, {"name", "Search"},
                               {"empty", !populated}, {"strictField", filters.load()}, {"filterOrder", filters ? 1 : 0},
-                              {"emptySearch", !populated}, {"value", populated ? "AMD" : ""},
+                              {"emptySearch", !populated}, {"filledSearch", populated.load()}, {"value", populated ? "AMD" : ""},
                               {"within", collision ? "Carton" : ""}},
                              {{"ref", "g1e11"}, {"role", "textbox"}, {"name", "Notes"}, {"empty", true}},
                              {{"ref", b.at("args").value("formObservation", "") == "edit" ? "g2e10" : "g1e10"},
@@ -589,6 +589,9 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_NE(filled.value("snapshot", "").find("textbox \"Notes\" (empty)"), std::string::npos);
     EXPECT_EQ(filled.value("next_step", "").find("empty search field"), std::string::npos);
     EXPECT_NE(filled.value("next_step", "").find("Check every criterion"), std::string::npos);
+    EXPECT_NE(filled.value("next_step", "").find("Keep a matching keyword"), std::string::npos);
+    EXPECT_EQ(filled.value("next_step", "").find("opening topic"), std::string::npos);
+    EXPECT_EQ(filled.value("next_step", "").find("AMD"), std::string::npos);
     EXPECT_NE(filled.value("next_step", "").find("For remaining fields use browser_type"), std::string::npos);
     populated = false;
 
@@ -773,6 +776,8 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     const auto reviewUrl = "https://example.com/feed";
     const auto absent = session->filterHint("I'm checking bolts. Find all orders in North.", reviewUrl);
     EXPECT_NE(absent.find(R"(browser_type {"ref":"g1e8","text":"bolts"})"), std::string::npos) << absent;
+    EXPECT_NE(absent.find("unrelated rows"), std::string::npos);
+    EXPECT_EQ(absent.find("matching keyword"), std::string::npos);
     const auto generic = session->filterHint("I'm reviewing orders. Find all orders in North.", reviewUrl);
     EXPECT_NE(generic.find("entire list"), std::string::npos) << generic;
     EXPECT_EQ(generic.find(R"("text":"orders")"), std::string::npos) << generic;
