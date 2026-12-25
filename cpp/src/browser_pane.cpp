@@ -387,6 +387,11 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
         return text;
       };
       rec.value = labels(el.selectedOptions, 240);
+      // A blank first option can stay untouched. Its label need not mean
+      // "All" and never authorizes selecting it or clearing the field.
+      if (!el.multiple && !el.required && el.selectedIndex === 0 && el.value === '' &&
+          !el.options[0].matches(':disabled') && !el.options[0].closest('[hidden],[inert],[aria-disabled="true"]'))
+        rec.emptyChoice = true;
       if (el.selectedOptions.length > 64) omitNames = true;
       else for (const opt of el.selectedOptions) rememberValue(opt.label);
       if (optionBudget > 8) {
@@ -1339,7 +1344,8 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                     el.value("disabled", false) ? 0 : el.value("filterOrder", 0),
                     el.value("filterChoices", std::vector<std::string>{}),
                     el.value("filterOrder", 0) > 1 ? el.value("value", "") : "",
-                    el.value("emptySearch", false) && el.value("empty", false),
+                    el.value("role", "") == "select" ? el.value("emptyChoice", false)
+                        : el.value("emptySearch", false) && el.value("empty", false),
                 };
             }
             filteredElements.push_back(el);
@@ -2487,19 +2493,22 @@ std::optional<json> BrowserPaneSession::filterSteps(const json& fields) const {
     std::lock_guard<std::mutex> lock(mu_);
     if (filterObservation_ != Observation::Read) return std::nullopt;
     const auto refs = filterRefsLocked();
-    // The model may supply only the dropdowns. Omitting a search we
-    // observed empty is equivalent to explicitly leaving it untouched.
-    // Require a real choice for every other ref. Never invent an edit.
-    const bool choicesOnly = refs.size() == fields.size() + 1 && !fields.contains(refs.front()) &&
-                             refMeta_.at(refs.front()).emptyFilterSearch;
-    if (!choicesOnly && refs.size() != fields.size()) return std::nullopt;
+    // One missing, observed-empty field is an unchanged field. Every
+    // supplied key must still resolve to an explicit, valid edit.
+    const bool partial = refs.size() == fields.size() + 1;
+    if (!partial && refs.size() != fields.size()) return std::nullopt;
+    bool omitted = false;
     json steps = json::array();
     for (const auto& ref : refs) {
-        if (choicesOnly && ref == refs.front()) continue;
         const auto value = fields.find(ref);
-        if (value == fields.end() || !value->is_string()) return std::nullopt;
+        if (value == fields.end()) {
+            if (!partial || omitted || !refMeta_.at(ref).emptyFilter) return std::nullopt;
+            omitted = true;
+            continue;
+        }
+        if (!value->is_string()) return std::nullopt;
         if (*value == "") {
-            if (choicesOnly) return std::nullopt;
+            if (partial) return std::nullopt;
             continue;  // Never clear a field as a side effect.
         }
         const auto& text = value->get_ref<const std::string&>();
