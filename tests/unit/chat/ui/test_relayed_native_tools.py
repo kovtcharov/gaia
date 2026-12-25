@@ -159,6 +159,48 @@ class TestApprovalCards:
 
 
 class TestActivityLines:
+    @pytest.mark.parametrize(
+        "tool, label, expected",
+        [
+            ("browser_type", "Borough", "Editing field: Borough"),
+            ("browser_click", "Apply filters", "Clicking on page: Apply filters"),
+            ("browser_snapshot", "unused", "Reading page"),
+            ("browser_type", None, "Editing field"),
+            ("browser_click", "Hidden\u202e label", "Clicking on page"),
+            ("browser_click", "<unsafe>", "Clicking on page"),
+            ("browser_type", 42, "Editing field"),
+        ],
+    )
+    def test_browser_activity_only_names_observed_controls(self, tool, label, expected):
+        args = {"ref": "g8e4", "text": "private", "path": "/home/a/.gaia/documents"}
+        handler = _relay(
+            {
+                "type": "tool_call",
+                "tool": tool,
+                "args": args,
+                "control_label": label,
+                "narration": "Typing in the browser: private",
+            }
+        )
+        start, details = handler.events[:2]
+        assert start["narration"] == details["narration"] == expected
+        assert details["args"] == args
+
+    @pytest.mark.parametrize("tool", ["browser_click", "browser_type"])
+    def test_a_fresh_page_is_not_a_completed_action(self, tool):
+        changed = {"acted": False, "page_changed": True, "snapshot": "Updated"}
+        handler = _relay(
+            {"type": "tool_call", "tool": tool, "args": {"ref": "g1e1"}},
+            {"type": "tool_result", "tool": tool, "data": changed},
+            {"type": "tool_call", "tool": tool, "args": {"ref": "g2e2"}},
+            {"type": "tool_result", "tool": tool, "data": {"snapshot": "Applied"}},
+        )
+        retry, done = [e for e in handler.events if e["type"] == "tool_result"]
+        assert retry["success"] is False
+        assert retry["data"] == changed
+        assert retry["summary"] == "The page changed before the action ran."
+        assert done["success"] is True
+
     def test_an_edit_step_reads_like_the_python_agents(self):
         handler = _relay(
             {

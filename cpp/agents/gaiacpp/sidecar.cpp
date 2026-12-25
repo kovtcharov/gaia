@@ -235,6 +235,7 @@ struct TurnTally {
 // Agent console output -> the UI's canonical SSE events.
 class SidecarConsole : public OutputHandler {
 public:
+    explicit SidecarConsole(const GaiaAgent& owner) : owner_(owner) {}
     void attach(std::shared_ptr<Run> run, bool reasoning) {
         std::lock_guard<std::mutex> lock(mu_);
         run_ = std::move(run);
@@ -287,7 +288,15 @@ public:
         // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
         if (tool == kPlanTool) return;
         if (title == "Tool Args") {
-            emit({{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? data : json::object()}});
+            json call = {{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? data : json::object()}};
+            if ((tool == "browser_type" || tool == "browser_click") && data.contains("ref") && data["ref"].is_string()) {
+                if (auto* pane = owner_.browserPane()) {
+                    // Only the renderer needs the name. Never add it to model arguments or the approval.
+                    const auto name = pane->activityLabelForRef(data.at("ref").get<std::string>());
+                    if (!name.empty()) call["control_label"] = name;
+                }
+            }
+            emit(call);
         } else if (title == "Tool Result") {
             emit({{"type", "tool_result"}, {"tool", tool}, {"data", data}});
         }
@@ -342,6 +351,8 @@ public:
     }
 
 private:
+    // The agent owns this console. Only consult its cache while it runs a tool.
+    const GaiaAgent& owner_;
     static constexpr const char* kPlanTool = "update_plan";
     std::mutex mu_;
     std::shared_ptr<Run> run_;
@@ -1127,7 +1138,7 @@ private:
             std::lock_guard<std::mutex> lock(raw->currentMu);
             return raw->bypass.load() || (raw->current && raw->current->skipPermissions);
         });
-        auto console = std::make_unique<SidecarConsole>();
+        auto console = std::make_unique<SidecarConsole>(*agent);
         SidecarConsole* consolePtr = console.get();
         agent->setOutputHandler(std::move(console));
         // A chat's tools follow its own switches, so a config glob may match nothing here: said once.

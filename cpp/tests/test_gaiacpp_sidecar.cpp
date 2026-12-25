@@ -8213,7 +8213,7 @@ TEST_F(GaiacppBrowserCards, CurrentPageChecksTheEditedDialogBeforeReportingItsRe
     auto form = [](const std::string& prefix, const std::string& value) {
         return json{{"url", FakePane::kPage}, {"title", "Gate"}, {"modal", true}, {"text", "Options"},
                     {"elements", json::array({
-                        {{"ref", prefix + "e1"}, {"role", "select"}, {"name", "Queue"},
+                        {{"ref", prefix + "e1"}, {"role", "select"}, {"name", "Queue"}, {"namedControl", true},
                          {"value", value}, {"options", "All, Returns"}},
                         pageElement(prefix + "e2", "button", "Apply"),
                     })}};
@@ -8237,6 +8237,17 @@ TEST_F(GaiacppBrowserCards, CurrentPageChecksTheEditedDialogBeforeReportingItsRe
     EXPECT_EQ(pane.acts, 2);
     const auto requests = modelRequests();
     ASSERT_GE(requests.size(), 4u);
+    std::vector<json> calls;
+    for (const auto& ev : run.events()) {
+        if (ev.value("type", "") == "tool_call") calls.push_back(ev);
+    }
+    ASSERT_EQ(calls.size(), 3u);
+    EXPECT_FALSE(calls[0].contains("control_label"));
+    EXPECT_EQ(calls[1].value("control_label", ""), "Queue");
+    EXPECT_FALSE(calls[1].at("args").contains("control_label"));
+    EXPECT_FALSE(calls[2].contains("control_label"));  // no vetted name in this older snapshot
+    EXPECT_EQ(requests.back().dump().find("namedControl"), std::string::npos);
+    EXPECT_EQ(requests.back().dump().find("control_label"), std::string::npos);
     std::vector<json> views;
     for (const auto& msg : requests.back().at("messages")) {
         if (msg.value("role", "") == "tool")
@@ -8260,7 +8271,7 @@ TEST_F(GaiacppBrowserCards, CurrentPageKeepsControlsAndChangedTextAcrossAFieldEd
         return json{{"url", FakePane::kPage}, {"title", "Gate"}, {"text", text},
                     {"elements", json::array({
                         {{"ref", prefix + "e1"}, {"role", "textbox"}, {"name", "Owner"}, {"value", value}},
-                        pageElement(prefix + "e2", "button", "Apply"),
+                        {{"ref", prefix + "e2"}, {"role", "button"}, {"name", "Apply"}, {"namedControl", true}},
                     })}};
     };
     FakePane pane(root_ / "home", {page(1, "Alex", body), page(2, "Ada", body),
@@ -8268,7 +8279,7 @@ TEST_F(GaiacppBrowserCards, CurrentPageKeepsControlsAndChangedTextAcrossAFieldEd
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
     mock().pushResponse(nativeToolReply("browser_snapshot", json::object()));
     mock().pushResponse(nativeToolReply("browser_type", {{"ref", "g1e1"}, {"text", "Ada"}}));
-    mock().pushResponse(nativeToolReply("browser_click", {{"ref", "g2e2"}}));
+    mock().pushResponse(nativeToolReply("browser_click", {{"ref", "g1e2"}}));
     mock().pushResponse(answerReply("The owner filter now shows Ada."));
     const json opts = {{"surface", "agent_ui"}, {"session_id", "page-field"},
                        {"model", "accounts/fireworks/models/deepseek-v4p1-flash-1214"}};
@@ -8279,6 +8290,12 @@ TEST_F(GaiacppBrowserCards, CurrentPageKeepsControlsAndChangedTextAcrossAFieldEd
     ASSERT_TRUE(decideFor("page-field", "always", card->at("confirm_id").get<std::string>()));
     ASSERT_TRUE(run.waitDone()) << run.describe();
     EXPECT_EQ(pane.acts, 2);
+    std::string clickName;
+    for (const auto& ev : run.events()) {
+        if (ev.value("type", "") == "tool_call" && ev.value("tool", "") == "browser_click")
+            clickName = ev.value("control_label", "");
+    }
+    EXPECT_EQ(clickName, "Apply");
     const auto requests = modelRequests();
     ASSERT_GE(requests.size(), 4u);
     const auto& last = requests.back();

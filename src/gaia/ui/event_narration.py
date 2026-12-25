@@ -206,16 +206,16 @@ _NARRATION_OVERRIDES = {
     "browser_back": "Going back in the browser",
     "browser_batch": "Running actions in the browser",
     "browser_browse": "Browsing pages in the browser",
-    "browser_click": "Clicking in the browser",
+    "browser_click": "Clicking on page",
     "browser_find": "Finding on the page",
     "browser_login": "Signing in on a website",
     "app_help": "Checking the app guide",
     "browser_open": "Opening a page in the browser",
     "browser_scroll": "Scrolling in the browser",
     "browser_sessions": "Checking browser sign-ins",
-    "browser_snapshot": "Reading the page in the browser",
+    "browser_snapshot": "Reading page",
     "browser_tabs": "Checking browser tabs",
-    "browser_type": "Typing in the browser",
+    "browser_type": "Editing field",
     "browser_upload": "Uploading files in the browser",
     "browser_wait_for_login": "Waiting for sign-in in browser",
     "capture_skill": "Saving a skill",
@@ -544,12 +544,18 @@ def unasked_mode(message: str) -> Optional[str]:
     return None
 
 
-def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str:
+def derive_narration(
+    tool: str,
+    args: Optional[Mapping[str, Any]] = None,
+    *,
+    control_label: Optional[str] = None,
+) -> str:
     """Return the present-tense phrase for a ``tool_call``.
 
     Args:
         tool: Registered tool name, e.g. ``load_skill``.
         args: Arguments the agent is calling it with. Only one is ever shown.
+        control_label: Optional name of a browser control from the observation.
 
     Returns:
         A non-empty, single-line, user-facing phrase. Never a raw payload, never
@@ -561,6 +567,21 @@ def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str
         return "Running a tool"
     if not isinstance(args, Mapping):
         args = {}
+
+    # An internal ref, workspace path or typed value is never a step title.
+    # Only a separate, observed name can supply detail, including on old calls.
+    if name in ("browser_click", "browser_type", "browser_snapshot"):
+        title = _NARRATION_OVERRIDES[name]
+        if (
+            name != "browser_snapshot"
+            and isinstance(control_label, str)
+            and control_label.strip()
+            and len(control_label) <= 96
+            and not _HIDDEN_CHARS.search(control_label)
+            and not re.search(r"[<>\r\n]", control_label)
+        ):
+            return f"{title}: {_clip(_collapse(control_label), 56)}"
+        return title
 
     audio = _audio_narration(name, args)
     if audio is not None:

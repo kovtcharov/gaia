@@ -125,25 +125,46 @@ constexpr const char* kSnapshotJs = R"JS(
     if (el.tagName !== 'SELECT' || !label.contains(el)) return clean(text);
     return clean(text.replace(el.innerText, ' '));
   };
-  const nameOf = (el) => {
+  // A label can borrow text from an editor or a list of options. Such
+  // names are still useful for locating a control, but not for activity.
+  const fieldSource = 'input,textarea,select,[contenteditable],[role=textbox],[role=combobox]';
+  const plainSource = (source, ownField) => {
+    if (source.isContentEditable || source.closest(fieldSource + ',option')) return false;
+    for (const node of source.querySelectorAll(fieldSource)) {
+      if (node !== ownField) return false;
+    }
+    return true;
+  };
+  const nameOf = (el, source) => {
     const labelledby = el.getAttribute('aria-labelledby');
     if (labelledby) {
-      const parts = labelledby.split(/\s+/).map((id) => document.getElementById(id)).filter(Boolean)
-        .map((n) => n.innerText || n.textContent || '');
-      const joined = clean(parts.join(' '));
-      if (joined) return joined;
+      const nodes = labelledby.split(/\s+/).map((id) => document.getElementById(id)).filter(Boolean);
+      const joined = clean(nodes.map(n => n.innerText || n.textContent || '').join(' '));
+      if (joined) {
+        source.plain = nodes.every(n => plainSource(n));
+        return joined;
+      }
     }
     const aria = clean(el.getAttribute('aria-label'));
     if (aria) return aria;
     if (el.id) {
       const lab = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (lab) { const t = labelText(lab, el); if (t) return t; }
+      if (lab) {
+        const t = labelText(lab, el);
+        if (t) { source.plain = plainSource(lab, el); return t; }
+      }
     }
     const wrapping = el.closest('label');
-    if (wrapping) { const t = labelText(wrapping, el); if (t) return t; }
+    if (wrapping) {
+      const t = labelText(wrapping, el);
+      if (t) { source.plain = plainSource(wrapping, el); return t; }
+    }
     if (el.tagName === 'SELECT') return clean(el.title || el.name);
     const text = clean(el.innerText || el.textContent);
-    if (text) return text;
+    if (text) {
+      source.plain = el.tagName === 'BUTTON' && plainSource(el);
+      return text;
+    }
     for (const a of ['placeholder', 'title', 'alt']) {
       const v = clean(el.getAttribute(a));
       if (v) return v;
@@ -227,9 +248,17 @@ constexpr const char* kSnapshotJs = R"JS(
   let optionBudget = 1200;
   let truncated = false;
   let n = 0;
+  const fieldValues = new Set();
+  let omitNames = false;
+  const rememberValue = value => {
+    const text = clean(value).toLowerCase();
+    if (text && fieldValues.size < 64) fieldValues.add(text);
+    else if (text) omitNames = true;
+  };
   for (const el of collect(root, [])) {
     if (!visible(el)) continue;
-    const name = nameOf(el);
+    const source = { plain: true };
+    const name = nameOf(el, source);
     const role = roleOf(el, name);
     const tag = el.tagName.toLowerCase();
     let href = '';
@@ -280,6 +309,13 @@ constexpr const char* kSnapshotJs = R"JS(
     const ref = 'g' + gen + 'e' + (++n);
     el.setAttribute(attr, ref);
     const rec = { ref, role, name };
+    // A textbox's accessible name may be its existing text (textarea,
+    // contenteditable). Do not echo that or an input value in chat activity.
+    if (name && source.plain && !el.isContentEditable && role !== 'password' &&
+        !el.matches('[aria-haspopup=listbox],[role=combobox]') &&
+        (tag === 'button' || tag === 'select' ||
+         (tag === 'input' && !['submit', 'reset', 'button'].includes(el.type))))
+      rec.namedControl = true;
     if (href) rec.href = href;
     if (isDisabled(el)) rec.disabled = true;
     if (el.checked) rec.checked = true;
@@ -298,6 +334,8 @@ constexpr const char* kSnapshotJs = R"JS(
         return text;
       };
       rec.value = labels(el.selectedOptions, 240);
+      if (el.selectedOptions.length > 64) omitNames = true;
+      else for (const opt of el.selectedOptions) rememberValue(opt.label);
       if (optionBudget > 8) {
         rec.options = labels(el.options, Math.min(240, optionBudget));
         optionBudget -= rec.options.length;
@@ -307,8 +345,18 @@ constexpr const char* kSnapshotJs = R"JS(
       const v = clean(el.value);
       const noisy = rec.role === 'password' || rec.role === 'checkbox' || rec.role === 'radio';
       if (v && !noisy) rec.value = v;
+      if (v && !noisy && role !== 'button') rememberValue(v);
+    } else if (el.isContentEditable) {
+      rememberValue(el.innerText);
     }
     elements.push(rec);
+  }
+  // Custom buttons can mirror the selection or a typed value as their name.
+  const values = Array.from(fieldValues);
+  for (const rec of elements) {
+    if (!rec.namedControl) continue;
+    const title = rec.name.toLowerCase();
+    if (omitNames || truncated || values.some(value => title.includes(value))) delete rec.namedControl;
   }
   const status = [];
   for (const el of root.querySelectorAll('[role=status],[role=alert],[aria-live=polite],[aria-live=assertive]')) {
@@ -1144,6 +1192,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                     detail::trimAllSpace(el.value("href", "")),
                     "",
                     modal,
+                    el.value("namedControl", false),
                 };
             }
             filteredElements.push_back(el);
@@ -1174,6 +1223,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                     detail::trimAllSpace(el.value("href", "")),
                     frameOrigin,
                     val.value("modal", false),
+                    el.value("namedControl", false),
                 };
                 filteredElements.push_back(std::move(copy));
             }
@@ -1998,6 +2048,23 @@ std::string BrowserPaneSession::labelForRef(const std::string& ref) const {
     std::lock_guard<std::mutex> lock(mu_);
     auto meta = lookupRefMetaLocked(ref);
     return meta ? meta->label : std::string();
+}
+
+std::string BrowserPaneSession::activityLabelForRef(const std::string& ref) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    auto it = refMeta_.find(ref);
+    if (it == refMeta_.end()) {
+        // The model may name two fields from one observation. After the
+        // first edit, show a name only if the latest page confirms it.
+        const auto prev = prevRefMeta_.find(ref);
+        if (prev == prevRefMeta_.end() || !prev->second.namedControl) return {};
+        it = refMeta_.find(findMatchingRefLocked(prev->second, false, false));
+    }
+    if (it == refMeta_.end() || !it->second.namedControl || it->second.role == "password") return {};
+    const auto label = detail::trimAllSpace(it->second.label);
+    if (label.size() > 96 || label.find_first_of("<>") != std::string::npos ||
+        visible(label, Shown::Name) != label) return {};
+    return label;
 }
 
 std::string BrowserPaneSession::roleForRef(const std::string& ref) const {
