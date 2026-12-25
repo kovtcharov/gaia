@@ -2520,6 +2520,10 @@ class _Uia:
                     ),
                 )
         if control_type is not None:
+            # A known role already satisfies the full interactive-role filter.
+            # Keep Control View, including disabled and offscreen duplicates.
+            if not listing and not document and control_type in INTERACTIVE_TYPES:
+                condition = self.auto.ControlViewCondition
             condition = self._of_type(condition, control_type)
         found = root.FindAllBuildCache(
             self.U.TreeScope_Descendants,
@@ -7122,9 +7126,18 @@ class ControlProvider(Provider):
             delays = (
                 (0.08, 0.22, 0.25, 0.35, 0.35) if fast else (0.18, 0.22, 0.25, 0.35)
             )
+            menu = ident.menu_open is not None and not ident.settings_navigation
+            if menu:
+                # Check earlier but still give a slow menu a full second plus
+                # query time to open. Reserve one read to confirm a late change.
+                delays = (0.08, 0.22, 0.35, 0.35, 0.35)
             started = time.monotonic()
-            for delay in delays:
-                elapsed = time.monotonic() - started if fast else 0
+            for index, delay in enumerate(delays):
+                if menu and index == len(delays) - 1 and previous is None:
+                    break
+                # Only overlap waits with a menu query after seeing a change.
+                overlap = previous is not None if menu else fast
+                elapsed = time.monotonic() - started if overlap else 0
                 time.sleep(max(0, delay - elapsed))
                 started = time.monotonic()
                 if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
