@@ -17,6 +17,7 @@ function restoredBounds(bounds, area) {
 function desktopDock(win, screen, yieldToForeground) {
   let saved;
   let repaintTimer;
+  let repaintOnFocus = false;
   let rounded;
   const axes = ["x", "y", "width", "height"];
 
@@ -52,11 +53,20 @@ function desktopDock(win, screen, yieldToForeground) {
     contents.invalidate();
   }
 
+  // Windows can keep a restored chat occluded until the next real input.
+  // A queued approval must be visible as soon as the user returns, even
+  // after the short resize timer has expired. No polling while away.
+  if (yieldToForeground) win.on("focus", () => {
+    if (!repaintOnFocus || saved || win.isDestroyed()) return;
+    repaintOnFocus = false;
+    if (win.isVisible() && !win.isMinimized()) repaintAfterResize();
+  });
+
   function restore(beside = false, automatic = false) {
     if (!saved || win.isDestroyed()) return;
     const { bounds, minimum, maximized, pinned } = saved;
     saved = undefined;
-    win.setAlwaysOnTop(pinned);
+    if (!pinned) win.setAlwaysOnTop(false);
     win.setMinimumSize(...minimum);
     restoreBounds(beside === true && !maximized && !pinned && !win.isMinimized()
       ? restoredBounds(bounds, screen.getDisplayMatching(bounds).workArea) : bounds);
@@ -66,6 +76,7 @@ function desktopDock(win, screen, yieldToForeground) {
     // checks the actual Windows foreground immediately before moving us.
     if (automatic && yieldToForeground && !pinned && !win.isMinimized() &&
         win.isVisible()) {
+      repaintOnFocus = true;
       repaintAfterResize();
       yieldToForeground(win.getNativeWindowHandle().readUInt32LE(0));
     }
@@ -96,6 +107,7 @@ function desktopDock(win, screen, yieldToForeground) {
     const area = screen.getDisplayMatching(win.getBounds()).workArea;
     const width = 360, height = 128, gap = 16;
     if (area.width < width + 2 * gap || area.height < height + 2 * gap) return false;
+    repaintOnFocus = false;
     saved = { bounds: normalBounds(), minimum: win.getMinimumSize(),
       maximized: win.isMaximized(), pinned: win.isAlwaysOnTop() };
     try {
@@ -103,7 +115,13 @@ function desktopDock(win, screen, yieldToForeground) {
       win.setMinimumSize(width, height);
       win.setBounds({ width, height, x: area.x + area.width - width - gap,
         y: area.y + area.height - height - gap });
-      win.setAlwaysOnTop(true);
+      // Electron's default Windows level puts the window behind the taskbar.
+      // When the taskbar loses topmost status, ordinary apps can then cover
+      // Stop. The popup level avoids that reorder. Stay inside the work area.
+      if (!saved.pinned) {
+        if (yieldToForeground) win.setAlwaysOnTop(true, "pop-up-menu");
+        else win.setAlwaysOnTop(true);
+      }
       if (yieldToForeground) repaintAfterResize();
       return true;
     } catch (err) {
