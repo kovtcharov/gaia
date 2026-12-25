@@ -1465,19 +1465,22 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                                "No click or Enter. Check values before applying. Edit dependent fields individually.";
         } else if (cause == Observation::Activate && merged.value("refreshed", false) &&
                    !merged.value("statusText", "").empty()) {
-            std::string hint = "Check the count against the requested filters and visible results. "
-                               "If loading, stale, unrelated or in error, do not claim a result. "
-                               "If verified, answer now with the displayed count, including zero. "
-                               "Zero matches is a complete result. Keep the view. Only page through records when asked. ";
+            std::string hint = "The displayed count changed after submission. Verify the fields and results. "
+                               "If loading, stale, unrelated or in error, do not claim a result. ";
             if (std::any_of(fields.begin(), fields.end(), [](const json& el) {
                     return !el.value("within", "").empty();
                 })) {
                 hint += "The keyword appears inside longer words. If unrelated words inflate the count, "
                         "give a visible example and explain the limitation. ";
             }
-            out["next_step"] = hint + "Never resubmit, change or clear filters to verify a count. "
+            out["next_step"] = hint +
                 "For multiple categories check the dropdown. If All covers exactly those categories, "
-                "use its total once unless the user asked for a breakdown. Explain unclear coverage.";
+                "use its total once unless the user asked for a breakdown. Explain unclear coverage. "
+                "Leave the results on screen unless another action was requested. "
+                "Never resubmit, change case or clear filters to verify a count. "
+                "Zero matches is a complete result. If the requested view and count are here "
+                "and no other requested work remains, answer now with the count, including zero, "
+                "without another tool call.";
         }
     }
     return out;
@@ -2412,18 +2415,24 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
     if (prefix.empty() && plain && std::regex_search(remaining, subject, opening) &&
         !overlapsOption(subject.position(1), subject.length(1)) &&
         !std::regex_search(subject[1].str(), context)) {
-        const auto topic = json(subject[1].str()).dump();
-        if (review) return "The search field is empty. The opening topic " + topic +
-            " is missing from search. Unless a selected option covers it or it names the entire list, "
-            "use browser_type on " + refs.front() + " for " + topic + " before applying. Check the other values.";
-        prefix = "Check the opening topic " + topic + ". Use search field " + refs.front() +
-                 " if it narrows the request beyond the selected options. ";
-        guide[refs.front()] = "search topic";
+        const auto value = subject[1].str();
+        const auto topic = json(value).dump();
         // A repeated topic may just name the record type, as in
         // "I'm reviewing orders. Find all orders in North." Keep that
         // subject advisory and leave the search value empty.
-        if (request.find(detail::lowerAscii(subject[1].str()), subject.length()) == std::string::npos)
-            fields[refs.front()] = subject[1].str();
+        const bool unique = request.find(detail::lowerAscii(value), subject.length()) == std::string::npos;
+        if (review) {
+            if (!unique) return "The search field is empty. Check whether " + topic +
+                " names a specific keyword or the entire list. Add only a missing keyword with browser_type.";
+            const json edit = {{"ref", refs.front()}, {"text", value}};
+            return "The search field is empty. The opening topic " + topic +
+                " is missing. If it narrows the results, add it before applying with browser_type " +
+                edit.dump() + ". Skip this edit if the topic is background, the record type or already selected.";
+        }
+        prefix = "Check the opening topic " + topic + ". Use search field " + refs.front() +
+                 " for that topic unless it is background, the record type or covered by a dropdown. ";
+        guide[refs.front()] = "search topic";
+        if (unique) fields[refs.front()] = value;
     }
     // A topic can sit between a dropdown choice and a plural record
     // name, including in a request with another choice at the end.
