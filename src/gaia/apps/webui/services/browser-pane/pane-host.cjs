@@ -866,7 +866,11 @@ class PaneHost {
     tab.state.loginReason = null;
     // Resume means go now, not after the last click's pause runs out.
     if (control === "shared") tab.userInputAt = 0;
-    if (control !== "shared") hideCursor(tab, true);
+    if (control !== "shared") {
+      tab.controlRevision += 1;
+      tab.inputRevision += 1;
+      hideCursor(tab, true);
+    }
     this.publish();
   }
 
@@ -1305,7 +1309,10 @@ class PaneHost {
   }
 
   /** Agent input lands only when the user has not paused the tab (manually or for sign-in). */
-  requireAgentInput(tab) {
+  requireAgentInput(tab, revision = tab.inputRevision) {
+    if (this.tabs.get(tab.state.id) !== tab || tab.state.control === "private") {
+      throw new BridgeError("no_such_tab", "This browser tab is no longer available.");
+    }
     if (tab.state.control === "user") {
       if (tab.state.pauseReason === "login") {
         throw new BridgeError(
@@ -1318,10 +1325,16 @@ class PaneHost {
         "FAILED: this step was not done. The user paused GAIA in this browser tab. Stop using the browser now. Tell the user which steps are not done, and ask how to continue (they can press Resume in the browser pane)."
       );
     }
+    if (revision !== tab.inputRevision) {
+      throw new BridgeError("user_active", "You took over this tab. GAIA stopped further input. Check the page before continuing.");
+    }
   }
 
   /** Wait briefly for recent user clicks or typing to settle before dispatching agent input. */
   async yieldToUserInput(tab) {
+    // Ordinary activity can settle. An explicit handoff revokes pending work
+    // even when the user resumes before the timer fires.
+    const control = tab.controlRevision;
     let waited = 0;
     while (tab.userInputAt > 0) {
       const elapsed = Date.now() - tab.userInputAt;
@@ -1331,6 +1344,11 @@ class PaneHost {
       waited += step;
     }
     this.requireAgentInput(tab);
+    if (control !== tab.controlRevision ||
+        (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS)) {
+      throw new BridgeError("user_active", "GAIA stopped before sending another action because you took over the tab.");
+    }
+    return tab.inputRevision;
   }
 
   requirePage(tab, allowedOrigins) {
@@ -1496,6 +1514,8 @@ class PaneHost {
     this.setAwake(tab, false);
     tab.state.agentBusy = false;
     tab.state.agentActing = false;
+    tab.controlRevision += 1;
+    tab.inputRevision += 1;
     tab.state.control = "user";
     tab.state.pauseReason = "login";
     const trimmedReason = typeof reason === "string" ? reason.trim() : "";
@@ -1520,9 +1540,9 @@ class PaneHost {
   async agentNavigate(sessionId, id, to, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
     this.requireAgentInput(tab);
-    if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
-      await this.yieldToUserInput(tab);
-    }
+    const revision = tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS
+      ? await this.yieldToUserInput(tab) : tab.inputRevision;
+    this.requireAgentInput(tab, revision);
     this.requireNoDialog(tab);
     if (to === "back" || to === "forward" || to === "reload") {
       if (!tab.view) throw new BridgeError("no_page", "This tab has no page yet, so it has no history.");
@@ -1546,9 +1566,11 @@ class PaneHost {
       this.checkAgentUrl(to, allowedOrigins);
       const resolving = this.checkAgentAddress(to);
       if (resolving) await resolving;
+      this.requireAgentInput(tab, revision);
       this.deps.onShowRequest(sessionId);
       await this.withAgent(tab, allowedOrigins, () => this.agentLoad(tab, to));
     }
+    this.requireAgentInput(tab);
     const wc = tab.view.webContents;
     // Where a page lands is the agent's to read only on an approved site.
     if (!inScope(wc.getURL(), allowedOrigins)) throw this.offScopeError(wc.getURL(), "read");
@@ -1820,9 +1842,9 @@ class PaneHost {
     const tab = this.agentTab(sessionId, id);
     this.requireAgentInput(tab);
     if (this.missedWhileHidden && POINTER_ACTIONS.has(action.kind)) throw input.windowHiddenError();
-    if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
-      await this.yieldToUserInput(tab);
-    }
+    const revision = tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS
+      ? await this.yieldToUserInput(tab) : tab.inputRevision;
+    this.requireAgentInput(tab, revision);
     const wc = this.requirePage(tab, allowedOrigins);
     this.requireNoDialog(tab);
     const frame = target ? input.frameFor(wc, target.frameId) : null;
@@ -1838,6 +1860,7 @@ class PaneHost {
       allowedOrigins,
       async () => {
         const stop = { reason: null };
+        const checkInput = () => this.requireAgentInput(tab, revision);
         tab.dispatching = true;
         this.noteGesture(tab);
         let done;
@@ -1845,27 +1868,34 @@ class PaneHost {
           const baseCtx = input.context(tab.cdp, stop);
           const ctx = {
             ...baseCtx,
+            checkInput,
             pointer: tab.cdp.pointer,
             preview: async (x, y, label) => {
               // No agent input is dispatched during a glide. A user gesture wins.
               tab.dispatching = false;
               tab.previewing = true;
-              const started = tab.userInputAt;
               try {
+                checkInput();
                 const delay = await tab.cdp.pointer.command("move", x, y, label);
                 if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-                if (started !== tab.userInputAt) {
-                  throw new BridgeError("user_active", "You took over the tab. No input was sent.");
-                }
-                this.requireAgentInput(tab);
+                checkInput();
               } finally {
                 tab.previewing = false;
                 tab.dispatching = true;
               }
             },
             send: (method, params, sessionId) => {
-              if (method === "Input.dispatchMouseEvent" && params && params.type === "mousePressed") {
-                this.recordAgentEcho(tab, { type: "mouseDown", x: Math.round(params.x), y: Math.round(params.y) });
+              // A press already delivered to Chromium must still be released.
+              const mouse = method === "Input.dispatchMouseEvent";
+              const key = method === "Input.dispatchKeyEvent";
+              const release = (mouse && params?.type === "mouseReleased") || (key && params?.type === "keyUp");
+              if (!release) checkInput();
+              if (mouse && (params?.type === "mousePressed" || params?.type === "mouseMoved")) {
+                this.recordAgentEcho(tab, { type: params.type === "mousePressed" ? "mouseDown" : "mouseMove",
+                  x: Math.round(params.x), y: Math.round(params.y) });
+              } else if (mouse && params?.type === "mouseWheel") {
+                // Electron drops deltas for the two wheel phases in the no-frame CDP path.
+                tab.wheelEchoUntil = Date.now() + AGENT_ECHO_MS;
               } else if (
                 method === "Input.dispatchKeyEvent" &&
                 params &&
@@ -1893,8 +1923,7 @@ class PaneHost {
           const acting = input.perform({ ctx, action, frame, selector: target && target.selector });
           done = await this.raceDialog(tab, acting, ACT_TIMEOUT_MS);
           // The page waits on the box, so the rest of this action must never land after it is answered.
-          // Keep tab.dispatching true through settle() so delayed CDP input-event echoes from heavy
-          // pages (e.g. modals/re-renders taking >100ms) are not mistaken for user input.
+          // A delayed click during settle may yield the tab, but cannot authorize a popup.
           if (done.dialog) stop.reason = STOPPED_FOR_DIALOG;
           else {
             // Only the pointer may move during this wait. The next field
@@ -1906,16 +1935,14 @@ class PaneHost {
               const cancelCue = () => hideCursor(tab, true);
               this.window.on("hide", cancelCue);
               this.window.on("minimize", cancelCue);
-              tab.preparingField = true;
               try {
                 await Promise.all([settling, tab.cdp.pointer.command("prepare", from[1], action.nextFieldRef)]);
               } finally {
-                tab.preparingField = false;
                 this.window.removeListener("hide", cancelCue);
                 this.window.removeListener("minimize", cancelCue);
               }
             } else await settling;
-            if (tab.cursor && tab.state.control === "shared") {
+            if (tab.cursor && tab.state.control === "shared" && revision === tab.inputRevision) {
               tab.cursor.setStatus("Thinking...", { thinking: true, eyes: "think" }).catch(() => {});
             }
           }
@@ -1930,6 +1957,7 @@ class PaneHost {
           tab.dispatching = false;
           if (!done || done.dialog) tab.agentEchoUntil = Date.now() + AGENT_ECHO_MS;
         }
+        this.requireAgentInput(tab);
         const reply = { tabId: tab.state.id, url: wc.getURL(), title: wc.getTitle() };
         const after = this.activeByChat.get(sessionId);
         if (after !== before && after !== undefined) reply.adoptedTabId = after;
@@ -2194,6 +2222,8 @@ class PaneHost {
   /** Remember a CDP input event GAIA just dispatched so its Chromium echo is never mistaken for user input. */
   recordAgentEcho(tab, entry) {
     if (!tab.pendingAgentEchoes) tab.pendingAgentEchoes = [];
+    // Bound the queue even on hosts that omit input echoes.
+    if (tab.pendingAgentEchoes.length >= 64) tab.pendingAgentEchoes.shift();
     tab.pendingAgentEchoes.push({ ...entry, expiresAt: Date.now() + 3000 });
   }
 
@@ -2206,7 +2236,12 @@ class PaneHost {
       if (list[i].expiresAt < now) list.splice(i, 1);
     }
     const idx = list.findIndex((e) => {
+      if (event.type === "mouseMove") {
+        return e.type === "mouseMove" && Number.isFinite(event.x) && Number.isFinite(event.y) &&
+          Math.abs(event.x - e.x) <= 1 && Math.abs(event.y - e.y) <= 1;
+      }
       if (event.type === "mouseDown") {
+        if (event.button && event.button !== "left") return false;
         if (e.type !== "mouseDown") return false;
         if (typeof event.x === "number" && typeof event.y === "number" && typeof e.x === "number" && typeof e.y === "number") {
           return Math.abs(event.x - e.x) <= 4 && Math.abs(event.y - e.y) <= 4;
@@ -2242,6 +2277,7 @@ class PaneHost {
   /** Record user input for brief yielding and evaluate reporting, hiding the agent cursor while active. */
   noteUserInput(tab) {
     tab.userInputAt = Date.now();
+    tab.inputRevision += 1;
     tab.userTouchedSinceEval = true;
     if (tab.previewing || tab.cdp?.pointer?.visible || (tab.state.agentActing && tab.cursor)) hideCursor(tab, true);
   }
@@ -2335,6 +2371,9 @@ class PaneHost {
       actTimer: null,
       scope: null,
       userInputAt: 0,
+      inputRevision: 0,
+      controlRevision: 0,
+      wheelEchoUntil: 0,
       userTouchedSinceEval: false,
       userGestureAt: 0,
       gestureAt: 0,
@@ -2668,14 +2707,13 @@ class PaneHost {
     wc.on("input-event", (_event, event) => {
       const motion = event.type === "mouseWheel" ||
         (event.type === "mouseMove" && (event.movementX || event.movementY));
+      if (event.type === "mouseMove" && this.consumeAgentEcho(tab, event)) return;
+      if (event.type === "mouseWheel" && Date.now() < tab.wheelEchoUntil) return;
       if (tab.previewing && (USER_INPUT.has(event.type) || event.type === "mouseMove" || motion)) {
         this.noteUserInput(tab);
         return;
       }
-      // Between previews a real movement yields the tab, but a stationary
-      // hover event or the browser echo of our own click does not.
-      if (motion && (tab.preparingField ||
-          (tab.state.agentActing && !tab.dispatching && Date.now() >= tab.agentEchoUntil)) && live()) {
+      if (motion && tab.state.control === "shared" && live()) {
         this.noteUserInput(tab);
         return;
       }
@@ -2683,11 +2721,13 @@ class PaneHost {
       if (this.isPassiveKeyEvent(tab, event)) return;
       this.noteGesture(tab);
       if (this.consumeAgentEcho(tab, event)) return;
-      // While the page settles, unrelated keystrokes still belong to
-      // the user. Only pointer input needs the extra echo window.
+      // Yield to a distinct pointer gesture even while the page settles.
+      // It does not authorize popups during an agent action.
       const key = event.type === "keyDown" || event.type === "rawKeyDown";
-      // Let a real gesture cancel a queued glide after matching Chromium echoes.
-      if (!key && !tab.preparingField && (tab.dispatching || Date.now() < tab.agentEchoUntil)) return;
+      if (!key && (tab.dispatching || Date.now() < tab.agentEchoUntil)) {
+        if (live()) this.noteUserInput(tab);
+        return;
+      }
       if (event.type === "mouseDown" || event.type === "keyDown" || event.type === "rawKeyDown") {
         tab.userGestureAt = Date.now();
       }

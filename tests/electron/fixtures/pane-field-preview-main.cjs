@@ -107,7 +107,8 @@ app.whenReady().then(async () => {
     { type: "keyDown", key: "a", code: "KeyA" },
   ]) {
     await start("g1e2", () => {
-      assert.equal(tab.preparingField, true);
+      assert.equal(tab.dispatching, true);
+      assert.equal(point.visible, true);
       wc.emit("input-event", {}, input);
     });
     assert.equal((await observe()).userInteracted, true);
@@ -115,6 +116,30 @@ app.whenReady().then(async () => {
     host.setControl(id, "user");
     host.setControl(id, "shared");
   }
+  // Interrupt between Chromium's real hover and the following mouse press.
+  // Inject at the host boundary so this also works in an unfocused test window.
+  await query("document.body.insertAdjacentHTML('beforeend','<input id=note data-gaia-ref=g1e4 value=Original>'); window.hits=0; note.onclick=()=>window.hits++; true");
+  const send = cdp.send.bind(cdp);
+  for (const phase of ["mouseMoved", "mouseReleased"]) {
+    cdp.send = async (method, params, ...rest) => {
+      const result = await send(method, params, ...rest);
+      if (method === "Input.dispatchMouseEvent" && params.type === phase) {
+        wc.emit("input-event", {}, { type: "mouseMove", x: 315, y: 190, movementX: 64 });
+      }
+      return result;
+    };
+    await assert.rejects(edit("g1e4", "Changed"), { code: "user_active" });
+    assert.equal(await query("window.hits"), phase === "mouseMoved" ? 0 : 1);
+    assert.equal(await query("note.value"), "Original");
+    assert.equal(await query("Object.getOwnPropertyNames(window).some(k => k.startsWith('__gaiaPress'))"), false);
+    assert.equal((await observe()).userInteracted, true);
+    assert.equal(point.visible, false);
+    host.setControl(id, "shared");
+  }
+  cdp.send = send;
+  await edit("g1e4", "After handoff");
+  assert.equal(await query("note.value"), "After handoff");
+  assert.equal(await query("window.hits"), 2);
   await media("reduce");
   await start("g1e2");
   assert.equal(await finish(), 0);
