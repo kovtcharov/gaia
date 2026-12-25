@@ -13308,6 +13308,137 @@ TEST_F(GaiacppSidecar, DesktopLookupClockReportsTakeoverBeforeNavigationFailure)
     EXPECT_EQ(props.at("query").at("enum"), json::array({"Timer"}));
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupAppListPreservesDiscoveryAndAsksBeforeReading) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"total":1,"results":[{"name":"Nimbus Studio Pro","properties":{"running":false}}]})"}
+    }));
+    int i = 0;
+    for (const auto* prompt : {"Can you check my installed apps for Nimbus Studio? Don't open anything.",
+                               "Can you check my installed apps for Nimbus Studio? Tell me its name if you find it. Don't open anything.",
+                               "Is Nimbus Studio here? Just check the installed programs.",
+                               "Which drawing app do I have installed? Look for Nimbus Studio, but leave it closed."}) {
+        const auto id = "check-app-" + std::to_string(++i);
+        const auto before = modelRequests().size();
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "find"}, {"query", "Nimbus Studio"}}));
+        mock().pushResponse(answerReply("I found Nimbus Studio Pro."));
+        Turn turn(port_, queryBody(id, prompt,
+            {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        auto card = turn.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << turn.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(turn.waitDone(seconds(20))) << turn.describe();
+        const auto requests = modelRequests();
+        ASSERT_EQ(requests.size(), before + 2) << turn.describe();
+        EXPECT_NE(requests.back().dump().find("Nimbus Studio Pro"), std::string::npos);
+        const auto& first = requests[before];
+        const auto promptText = first.at("messages").front().at("content").get<std::string>();
+        EXPECT_NE(promptText.find("## App inventory"), std::string::npos);
+        EXPECT_EQ(promptText.find("## Pointer navigation"), std::string::npos);
+        EXPECT_EQ(promptText.find("## Interaction"), std::string::npos);
+        const auto& tools = first.at("tools");
+        ASSERT_EQ(tools.size(), 2u);
+        auto findTool = [&](const char* target) {
+            return std::find_if(tools.begin(), tools.end(), [&](const json& item) {
+                return item.at("function").at("name") == target;
+            });
+        };
+        ASSERT_NE(findTool("search_tools"), tools.end());
+        const auto app = findTool("pc_app");
+        ASSERT_NE(app, tools.end());
+        const auto& params = app->at("function").at("parameters").at("properties");
+        ASSERT_EQ(params.size(), 2u);
+        EXPECT_EQ(params.at("operation").at("enum"), json::array({"find"}));
+        EXPECT_FALSE(params.at("query").contains("enum"));
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupAppListRejectsActionsEvenIfModelIgnoresSchema) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int i = 0;
+    for (const auto& args : std::vector<json>{
+            {{"operation", "open"}, {"query", "Paint"}},
+            {{"operation", "find"}, {"query", "  Desktop LAYOUT  "}},
+            {{"operation", "find"}, {"query", u8"\u00a0Desktop Layout\u00a0"}},
+            {{"operation", "find"}, {"query", "Other Application"}},
+            {{"operation", "find"}, {"query", "   "}},
+            {{"operation", "find"}, {"query", "Paint"}, {"offset", 4}}}) {
+        const auto before = modelRequests().size();
+        const auto id = "invalid-app-" + std::to_string(++i);
+        mock().pushResponse(nativeToolReply("pc_app", args));
+        mock().pushResponse(answerReply("I couldn't verify it."));
+        Turn turn(port_, queryBody(id, "Check the installed apps for Paint.",
+            {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(turn.waitDone(seconds(10))) << turn.describe();
+        const auto requests = modelRequests();
+        ASSERT_GE(requests.size(), before + 2) << args;
+        EXPECT_NE(requests[before + 1].dump().find("Check the app list using find"), std::string::npos);
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupAppListStaysReadOnlyThroughDiscoveryAndResetsNextTurn) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_DYNAMIC_TOOLS", "1"}},
+                                       "", {"--native-tools", "always"}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "inventory-discovery"},
+                       {"model", "fireworks.deepseek-v4p1-flash-1214"}};
+    int i = 0;
+    for (const auto& args : std::vector<json>{
+            {{"operation", "open"}, {"query", "Paint"}},
+            {{"operation", "find"}, {"query", "desktop layout"}}}) {
+        const auto before = modelRequests().size();
+        mock().pushResponse(nativeToolReply("search_tools", {{"query", "get_system_info"}}));
+        mock().pushResponse(nativeToolReply("pc_app", args));
+        mock().pushResponse(answerReply("Not verified."));
+        Turn turn(port_, queryBody("app-list-search-" + std::to_string(++i),
+                                   "Check my installed apps for Paint. Don't open anything.", opts));
+        ASSERT_TRUE(turn.waitDone(seconds(15))) << turn.describe();
+        const auto requests = modelRequests();
+        ASSERT_EQ(requests.size(), before + 3) << turn.describe();
+        const auto& tools = requests[before + 1].at("tools");
+        EXPECT_NE(tools.dump().find("get_system_info"), std::string::npos);
+        EXPECT_NE(tools.dump().find("Check the installed app list by product name"), std::string::npos);
+        EXPECT_NE(requests.back().dump().find("Check the app list using find"), std::string::npos);
+    }
+    mock().pushResponse(answerReply("Ready."));
+    Turn open(port_, queryBody("app-list-next", "Open Paint.", opts));
+    ASSERT_TRUE(open.waitDone(seconds(15))) << open.describe();
+    const auto native = modelRequests().back().at("tools").dump();
+    EXPECT_EQ(native.find("Check the installed app list by product name"), std::string::npos);
+    EXPECT_NE(native.find("Open the requested desktop app."), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupAppListLeavesOtherRequestsAlone) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int i = 0;
+    for (const auto* prompt : {"Check my installed apps for Paint and open it.",
+                               "Find the installed programs and save the list to a file.",
+                               "Check my installed apps for Paint and set a reminder for tomorrow.",
+                               "Check my installed apps for Paint. Take a screenshot.",
+                               "Check my installed apps for Paint. Which windows are visible on my desktop?",
+                               "Check my installed apps for Paint and copy the name to my clipboard.",
+                               "Check my installed apps for Paint. Remember the result.",
+                               "Check my installed apps for Paint tomorrow.",
+                               "Check my installed apps for Paint tonight.",
+                               "Check my installed apps for Paint in 10 minutes.",
+                               "Check my installed apps for Paint on Friday at noon.",
+                               "Check the installed apps for updates and compare versions.",
+                               "What is the difference between installed apps and websites?"}) {
+        const auto id = "other-request-" + std::to_string(++i);
+        const auto before = modelRequests().size();
+        mock().pushResponse(answerReply("Ready."));
+        Turn turn(port_, queryBody(id, prompt, {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(turn.waitDone(seconds(10))) << turn.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), before);
+        const auto& offered = requests[before].at("tools");
+        EXPECT_EQ(offered.dump().find("Check the installed app list by product name"), std::string::npos) << prompt;
+        EXPECT_TRUE(std::any_of(offered.begin(), offered.end(), [](const json& tool) {
+            return tool.at("function").at("name") == "search_tools";
+        })) << prompt;
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupRunningAppUsesOneRead) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
