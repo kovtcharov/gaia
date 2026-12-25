@@ -826,6 +826,14 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_NE(pair.find("requested final view last"), std::string::npos);
     EXPECT_NE(pair.find("one combined count"), std::string::npos);
     EXPECT_EQ(draftFields(pair).at("g1e10"), "");
+    const auto separate = session->filterHint("Count North and East orders separately. Open the first North order.", url);
+    EXPECT_NE(separate.find("requested final view last"), std::string::npos);
+    EXPECT_EQ(separate.find("Count the full list FIRST"), std::string::npos);
+    const auto later = session->filterHint("Count all records. Open the second redirect.", url);
+    EXPECT_EQ(draftFields(later).at("g1e10"), "");
+    EXPECT_NE(later.find("second action"), std::string::npos);
+    EXPECT_EQ(draftFields(session->filterHint("Count North records. Open the first redirect.", url)).at("g1e10"),
+              "North");
     for (const auto* single : {"Count North orders.", "North. Keep North visible.", "Show North but exclude East.",
                                "Find the exact phrase \"East\" in North records."}) {
         EXPECT_EQ(session->filterHint(single, url).find("requested final view last"), std::string::npos) << single;

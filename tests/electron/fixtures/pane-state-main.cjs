@@ -422,6 +422,46 @@ app.whenReady().then(async () => {
   await run("document.querySelector('form').requestSubmit(); document.querySelector('[role=status]').textContent='0 results'; true");
   assert.equal((await readStatus(56)).refreshed, true, "new zero count");
 
+  // Category positions use the actual buttons, not a guessed offset.
+  const grouped = async (change = "", status = "4 records Showing 1–4") => {
+    await run(`document.body.innerHTML = '<form><input aria-label="Find" type="search">' +
+      '<select aria-label="Region"><option>All</option></select>' +
+      '<select aria-label="Kind"><option>All</option><option>Change</option><option>New</option></select>' +
+      '<button>Apply</button></form><div role="status">40 records</div>' +
+      '<table><thead><tr><th>Item</th><th>Kind</th></tr></thead><tbody></tbody></table>';
+      document.querySelector('form').onsubmit = e => e.preventDefault(); true;`);
+    await readStatus(220);
+    await run(`{
+      const f = document.querySelector('form'), rows = document.querySelector('tbody');
+      f.requestSubmit(f.querySelector('button'));
+      document.querySelector('[role=status]').textContent = ${JSON.stringify(status)};
+      rows.innerHTML = ["Change", "New", "New", "Change"].map((value, i) =>
+        "<tr><td><button>" + (i+1) + "</button></td><td>" + value + "</td></tr>").join("");
+      ${change}
+      true;
+    }`);
+    const result = await readStatus(221);
+    return result.elements.filter(el => el.groupPosition).map(el => [el.name, el.groupPosition]);
+  };
+  assert.deepEqual(await grouped(), [
+    ["1", "Change 1 of 2"], ["2", "New 1 of 2"], ["3", "New 2 of 2"], ["4", "Change 2 of 2"],
+  ]);
+  const badge = "rows.rows[3].cells[1].innerHTML = '<span>Change</span>'";
+  assert.deepEqual(await grouped(badge), await grouped());
+  assert.deepEqual(await grouped(badge + "; rows.querySelector('span').hidden = true"), []);
+  assert.deepEqual(await grouped(badge + "; rows.querySelector('span').setAttribute('role','button')"), []);
+  assert.deepEqual(await grouped("", "40 records Showing 1–4"), []);
+  for (const edit of [
+    "rows.querySelectorAll('button').forEach(b => b.textContent = 'Pin')",
+    "rows.rows[1].hidden = true",
+    "rows.rows[0].cells[1].innerText = 'Unknown'",
+    "rows.rows[0].cells[1].style.opacity = '0'",
+    "rows.rows[0].cells[0].insertAdjacentHTML('beforeend','<button>More</button>')",
+    "rows.parentNode.querySelector('th:last-child').innerText = 'Other'",
+    "f.querySelectorAll('select')[1].options[1].disabled = true",
+    "rows.setAttribute('aria-busy','true')",
+  ]) assert.deepEqual(await grouped(edit), [], edit);
+
   // Only an empty, editable search in the filter form is a candidate.
   await run(`document.body.innerHTML = '<form><input aria-label="Search" type="search" value="answer" id="answer">' +
     '<input aria-label="Notes"><select aria-label="Team"><option>All</option></select></form>' +

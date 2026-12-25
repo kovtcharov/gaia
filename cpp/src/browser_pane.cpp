@@ -428,6 +428,13 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
   }
   // Empty text boxes may be unrelated to filtering. Only single out a
   // search control when it shares a form with a choice and is unambiguous.
+  // Match the native select executor, including CSS-hidden optgroups.
+  const visibleChoice = node => {
+    const style = getComputedStyle(node);
+    return style.display !== 'none' && style.visibility === 'visible';
+  };
+  const eligibleOption = o => !o.matches(':disabled') && !o.closest('[hidden], [inert], [aria-disabled="true"]') &&
+    visibleChoice(o) && (o.parentElement.tagName !== 'OPTGROUP' || visibleChoice(o.parentElement));
   const filterSearches = searches.filter(s => selectForms.has(s.form));
   // Keep a filled search visible to the review step without issuing a
   // new edit map or treating another empty text box as the search.
@@ -439,18 +446,12 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
     // Only controls eligible for identity checks can be edited as a group.
     const group = [search, ...choices.filter(c => c.form === search.form)];
     if (group.length <= 5 && search.rec.role === 'searchbox' && group.every(c => c.stable)) {
-      // Match the native select executor, including CSS-hidden optgroups.
-      const visibleChoice = node => {
-        const style = getComputedStyle(node);
-        return style.display !== 'none' && style.visibility === 'visible';
-      };
       group.forEach(({ rec, options }, i) => {
         rec.filterOrder = i + 1;
         // The display list can stop at 20. Validate against the actual
         // bounded select, without parsing the comma-separated display text.
         if (options) rec.filterChoices = Array.from(options)
-          .filter(o => !o.matches(':disabled') && !o.closest('[hidden], [inert], [aria-disabled="true"]'))
-          .filter(o => visibleChoice(o) && (o.parentElement.tagName !== 'OPTGROUP' || visibleChoice(o.parentElement)))
+          .filter(eligibleOption)
           .map(o => o.label.trim()).filter(Boolean);
       });
     }
@@ -551,17 +552,30 @@ R"JS(  let signedSums = '';
             }
             return true;
           };
-          if (rawText.length <= maxTextChars && /(?:^|\s)[+\u2212-]\d/.test(rawText) && complete() &&
+          const canGroup = refreshed && positions.size <= 24 && rowControls.length === positions.size &&
+            count === String(positions.size) && choices.length <= 4 && !document.querySelector('[aria-busy=true]');
+          const signedPage = /(?:^|\s)[+\u2212-]\d/.test(rawText);
+          if (rawText.length <= maxTextChars && (canGroup || signedPage) && complete() &&
               positions.size === section.rows.length && positions.size * width <= 512 &&
               head?.rows.length === 1 && head.rows[0].cells.length === width &&
               !table.tFoot && document.querySelectorAll('table').length === 1) {
             const headers = Array.from(head.rows[0].cells);
             const names = headers.map(h => h.innerText.trim());
             // innerText omits CSS-generated signs and accounting marks.
-            const plain = cell => cell && !cell.childElementCount && !cell.isContentEditable &&
-              cell.colSpan === 1 && cell.rowSpan === 1 && visible(cell) &&
+            const rendered = cell => cell && !cell.isContentEditable && visible(cell) &&
               cell.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
               ['::before', '::after'].every(p => /^(?:none|normal)$/.test(getComputedStyle(cell, p).content));
+            const plain = cell => cell && !cell.childElementCount && cell.colSpan === 1 &&
+              cell.rowSpan === 1 && rendered(cell);
+            // A status badge may wrap the entire cell label. Keep arithmetic
+            // restricted to plain cells and ignore icons or interactive content.
+            const category = cell => {
+              if (plain(cell)) return true;
+              const badge = cell.firstElementChild;
+              return cell.childNodes.length === 1 && badge?.tagName === 'SPAN' &&
+                !badge.childElementCount && !badge.matches('[role],[tabindex],[onclick]') &&
+                rendered(cell) && rendered(badge) && badge.innerText.trim() === cell.innerText.trim();
+            };
             // Some tables put a running total in tbody. Require a detail
             // control on each row and reject explicit summary labels too.
             const details = new Set(rowControls.map(({ row }) => row));
@@ -569,7 +583,40 @@ R"JS(  let signedSums = '';
             const totals = [];
             if (details.size === positions.size && headers.every(h => h.tagName === 'TH' && plain(h)) &&
                 !Array.from(details).some(row => summary.test(row.innerText))) {
-              for (let i = 0; i < width && totals.length < 4; ++i) {
+              // Give the model the position within a visible category next
+              // to its control. A filter label must match the column header
+              // and each cell must be an exact, enabled choice. Never infer
+              // a category from button text, a partial page or a row index.
+              if (canGroup && rowControls.every(({rec}, i) => rec.tableRow === i + 1 &&
+                  !rec.disabled && /^(?:[0-9]{1,16}|open|view|details|view details|open details)$/i.test(rec.name))) {
+                const candidates = [];
+                for (const {rec, options, stable, form: owner} of choices) {
+                  if (owner !== form || !stable || !rec.name || options.length > 64) continue;
+                  const column = names.indexOf(rec.name);
+                  if (column < 0 || column !== names.lastIndexOf(rec.name)) continue;
+                  const labels = new Set(Array.from(options).filter(eligibleOption).map(o => o.label.trim()));
+                  const values = rowControls.map(({row}) => {
+                    const cell = row.cells[column];
+                    const label = cell.innerText.trim();
+                    return /^\p{L}[\p{L}\p{N} _-]{0,30}$/u.test(label) && labels.has(label) &&
+                      category(cell) ? label : '';
+                  });
+                  const distinct = new Set(values);
+                  if (distinct.size > 1 && distinct.size < values.length && !distinct.has(''))
+                    candidates.push(values);
+                }
+                if (candidates.length === 1) {
+                  const values = candidates[0];
+                  const totals = new Map(), seen = new Map();
+                  for (const v of values) totals.set(v, (totals.get(v) || 0) + 1);
+                  rowControls.forEach(({rec}, i) => {
+                    const v = values[i];
+                    seen.set(v, (seen.get(v) || 0) + 1);
+                    rec.groupPosition = v + ' ' + seen.get(v) + ' of ' + totals.get(v);
+                  });
+                }
+              }
+              for (let i = 0; signedPage && i < width && totals.length < 4; ++i) {
                 const name = names[i];
                 if (!/^\p{L}[\p{L}\p{N} _-]{0,35}$/u.test(name) ||
                     names.filter(s => s.toLowerCase() === name.toLowerCase()).length !== 1) continue;
@@ -1624,6 +1671,15 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                 "Your task now is to report the result on the current screen. "
                 "First check the fields and status for errors or incomplete work. ";
             if (std::any_of(fields.begin(), fields.end(), [](const json& el) {
+                    return el.contains("groupPosition");
+                })) {
+                hint = "Check the filters. If asked to open or show a particular record after counting, "
+                       "keep the list count and open the record using only a verified detail control. "
+                       "Positions describe rows, not button actions. Use category positions only when the "
+                       "user counts within that category. Never click a change action to inspect a record. "
+                       "Leave the list unchanged for questions about its contents alone. ";
+            }
+            if (std::any_of(fields.begin(), fields.end(), [](const json& el) {
                     return !el.value("within", "").empty();
                 })) {
                 hint += "The keyword appears inside longer words. If unrelated words inflate the count, "
@@ -1656,7 +1712,12 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
             const std::string name = el.value("name", "");
             if (!name.empty()) body << " \"" << name << "\"";
             const int row = el.value("tableRow", 0);
-            if (row > 0) body << " (row " << row << ")";
+            if (row > 0) {
+                body << " (row " << row;
+                const auto group = el.value("groupPosition", "");
+                if (!group.empty()) body << ", " << group;
+                body << ")";
+            }
             const std::string href = el.value("href", "");
             if (!href.empty()) body << " -> " << href;
             const std::string val = el.value("value", "");
@@ -2440,6 +2501,25 @@ std::vector<std::string> BrowserPaneSession::filterRefsLocked() const {
     return refs;
 }
 
+// The target of "count the rows, then open the first return" is not
+// necessarily a filter for the count. Locate a later view request in the
+// user's words. A request for a field or a list stays with the model.
+static size_t viewAfterCount(const std::string& q) {
+    if (q.size() > 360) return std::string::npos;
+    static const std::regex count(R"(\b(count|total|how many|number of|add up)\b)");
+    static const std::regex view(
+        R"((?:[.?!,] +|\b(?:then|and) +)((?:open|show me|bring up|view|click|display) (?:the )?)"
+        R"((?:first|last|second|third|fourth|fifth|next) ([a-z][a-z-]{1,35})\b))");
+    static const std::regex excluded(
+        R"(\b(no|not|never|without|skip|avoid|except|only read|dont|instead|unless|if)\b|n(?:'|’)t\b)");
+    static const std::regex attribute(
+        R"((?:name|number|date|time|value|price|amount|column|field|word|page|two|three|four|five|ten|[a-z]+s))");
+    std::smatch m;
+    if (!std::regex_search(q, m, view) || std::regex_match(m[2].str(), attribute) ||
+        !std::regex_search(m.prefix().str(), count) || std::regex_search(q, excluded)) return std::string::npos;
+    return static_cast<size_t>(m.position(1));
+}
+
 // Options can contain arbitrary page content. Only locate bounded, literal
 // words in the user's own request. Never interpret a label as a pattern or
 // copy the page's text into a next-step instruction.
@@ -2507,6 +2587,7 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
         size_t field, begin, end;
         bool exact;
     };
+    const auto viewAt = plain && !quoteEnd ? viewAfterCount(request) : std::string::npos;
     std::vector<Mention> mentions;
     for (size_t i = 1; i < refs.size(); ++i) {
         guide[refs[i]] = "exact requested option";
@@ -2515,7 +2596,7 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
             const auto label = detail::lowerAscii(raw);
             if (label == "all" || label.rfind("all ", 0) == 0 || !std::regex_match(label, simple)) continue;
             size_t pos = audienceEnd;
-            while ((pos = request.find(label, pos)) != std::string::npos) {
+            while ((pos = request.find(label, pos)) != std::string::npos && pos < viewAt) {
                 auto end = pos + label.size();
                 if (end < request.size() && request[end] == 's') ++end;
                 // A typographic quote consists of non-ASCII bytes, which
@@ -2758,6 +2839,15 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
         "Map each user criterion, including the subject. Use the wording of the filter request. "
         "A name or code identifying who needs the report is background. Never narrow an unrestricted field. "
         "Verify edits before applying. Edit dependent fields individually.";
+    if (viewAt != std::string::npos && !multiple) {
+        hint += " Count the full list FIRST. Apply only criteria from this part of the request: " +
+                json(user.substr(0, viewAt)).dump() +
+                ". The later record view is a second action. Use only a verified detail control after counting. "
+                "Do not narrow the count to that record's category. "
+                "Keep all " + std::to_string(refs.size()) + " keys. Draft from literal matches: " +
+                json{{"fields", fields}}.dump();
+        return hint;
+    }
     if (prefix.empty() && audienceEnd) {
         // Do not echo a team name next to an invitation to fill a missing
         // keyword. The user still sees their full request and the model
