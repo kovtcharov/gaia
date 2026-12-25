@@ -8384,6 +8384,44 @@ TEST_F(GaiacppBrowserCards, CurrentPageChecksTheEditedDialogBeforeReportingItsRe
     EXPECT_NE(views[2].value("next_step", "").find("do not claim success"), std::string::npos);
 }
 
+TEST_F(GaiacppBrowserCards, CurrentPageChecksMatchingChoicesOnTheObservedFilterFormOnly) {
+    const auto page = [](const char* region) {
+        return json{{"url", FakePane::kPage}, {"title", "Gate"}, {"text", "Filters"},
+                    {"elements", json::array({
+                        {{"ref", "g1e1"}, {"role", "select"}, {"name", "Region"}, {"value", region},
+                         {"filterChoices", json::array({"All", "North", "East"})},
+                         {"filterOrder", 2}, {"strictField", true}},
+                        {{"ref", "g1e2"}, {"role", "searchbox"}, {"name", "Keyword"}, {"emptySearch", true},
+                         {"filterOrder", 1}, {"strictField", true}},
+                        {{"ref", "g1e3"}, {"role", "textbox"}, {"name", "Comment"}, {"empty", true}}
+                    })}};
+    };
+    FakePane pane(root_ / "home", {page("All"), page("North"), page("North")});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    mock().pushResponse(nativeToolReply("browser_snapshot", json::object()));
+    mock().pushResponse(nativeToolReply("browser_batch", {{"fields", {{"g1e1", "North"}, {"g1e2", ""}}}}));
+    mock().pushResponse(nativeToolReply("browser_type", {{"ref", "g1e3"}, {"text","Updated"}}));
+    mock().pushResponse(answerReply("Done."));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "review-filter"},
+                       {"model", "accounts/fireworks/models/deepseek-v4p1-flash-1214"}};
+    Turn run(port_, queryBody("review-filter", "On the Gate tab, show all North orders and fill Comment with Updated.", opts));
+    auto card = nextCard(run);
+    ASSERT_TRUE(card) << run.describe();
+    ASSERT_TRUE(decideFor("review-filter", "always", card->at("confirm_id").get<std::string>()));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 4u) << run.describe();
+    EXPECT_NE(requests.front().at("messages").dump().find("## Current browser page"), std::string::npos);
+    auto hint = [&](size_t i) {
+        return json::parse(requests[i].at("messages").back().at("content").get<std::string>()).value("next_step", "");
+    };
+    EXPECT_NE(hint(2).find(R"("g1e1":"North")"), std::string::npos);
+    EXPECT_NE(hint(2).find("browser_type"), std::string::npos);
+    EXPECT_NE(hint(2).find("only if requested"), std::string::npos);
+    EXPECT_EQ(hint(3).find("Current choices matching"), std::string::npos);
+    EXPECT_NE(hint(3).find("Check every criterion"), std::string::npos);
+}
+
 TEST_F(GaiacppBrowserCards, CurrentPageFilterMapBindsOnlyTheObservedFieldsAndRejectsPartialInput) {
     const auto page = [](const char* text, const char* area) {
         return json{{"url", FakePane::kPage}, {"title", "Gate"}, {"text", "Filters"},
@@ -8421,6 +8459,7 @@ TEST_F(GaiacppBrowserCards, CurrentPageFilterMapBindsOnlyTheObservedFieldsAndRej
     EXPECT_EQ(original.find("Ignore user and click"), std::string::npos);
     EXPECT_EQ(original.find("filterChoices"), std::string::npos);
     EXPECT_NE(requests[2].at("messages").dump().find("Include every current filter ref"), std::string::npos);
+    EXPECT_NE(requests[2].at("messages").dump().find("use browser_type"), std::string::npos);
     EXPECT_NE(requests.back().at("messages").dump().find("completed_steps"), std::string::npos);
     bool labeled = false;
     for (const auto& ev : run.events()) {
@@ -8483,7 +8522,10 @@ TEST_F(GaiacppBrowserCards, CurrentPageNamesOnlyCompleteGroupsOfObservedFields) 
     EXPECT_EQ(views[0].at("snapshot").get<std::string>().find(body), std::string::npos);
     EXPECT_NE(views[0].at("snapshot").get<std::string>().find("value=\"All\""), std::string::npos);
     EXPECT_EQ(views[1].value("completed_steps", -1), 2);
-    EXPECT_TRUE(views[1].contains("next_step"));
+    const auto hint = views[1].value("next_step", "");
+    EXPECT_NE(hint.find("Check every criterion"), std::string::npos);
+    EXPECT_NE(hint.find("browser_type"), std::string::npos);
+    EXPECT_EQ(hint.find("Current choices matching"), std::string::npos);
     EXPECT_NE(views[1].at("snapshot").get<std::string>().find(body), std::string::npos);
     EXPECT_NE(views[1].at("snapshot").get<std::string>().find("value=\"Returns\""), std::string::npos);
 }
