@@ -66,6 +66,59 @@ std::string desktopWindowTitle(const std::string& request) {
     return detail::trim(first.str(1) + first.str(2) + first.str(3) + first.str(4));
 }
 
+WorkbookComparison workbookComparison(const std::string& request) {
+    if (request.size() < 22 || request.size() > 240 || request.find('.') == std::string::npos) return {};
+    const auto text = detail::trim(request);
+    const auto words = detail::lowerAscii(text);
+    if (words.find("cell") == std::string::npos && words.find("formula") == std::string::npos) return {};
+    // Bind both captions from one complete comparison. No paths, invented
+    // extensions, shortened names or follow-on actions. The SDK verifies
+    // both owners and windows before activating either workbook.
+    static const std::string title = R"(([a-z0-9][a-z0-9 _-]{0,55}\.(?:xlsx?|ods)))";
+    static const std::string join = title + " (?:and|or|versus|vs\\.?) " + title;
+    static const std::regex noEdit(
+        R"([.?!,] +(?:leave (?:both|them|(?:the )?(?:two |both )?(?:workbooks|files|sheets|windows)) (?:as is|alone|unchanged)|)"
+        R"((?:please )?(?:read[- ]only|no (?:edits|changes)|(?:do not|don['’]?t) (?:edit|change) (?:anything|them)))[.!]?$)",
+        std::regex::icase);
+    static const std::string relation =
+        R"((?:higher|lower|larger|bigger|smaller|greater))";
+    static const std::string compare =
+        R"((?:which (?:one|cell|value|selection|workbook) is )" + relation +
+        R"((?:,? and by how much)?|(?:what(?:['’]?s| is) (?:the )?|(?:give me )?the )difference)"
+        R"((?: between (?:them|the two|their values))?|(?:do they match|are they (?:equal|the same))))";
+    static const std::string end =
+        "(?:[.?!,] +(?:and )?(?:tell me )?" + compare + "| and (?:tell me )?" + compare + ")?[.?!]?$";
+    static const std::string subject = R"((?:selected|active|highlighted) cell(?:s| values?|['’]s value)?)";
+    static const std::regex values(
+        "^(?:please )?(?:(?:(?:compare|check|read|look at) (?:the )?(?:values? (?:of|in) (?:the )?)?" +
+        subject + " (?:in|from|between))|(?:(?:what(?:['’]?s| is)|tell me) the difference between (?:the )?" +
+        subject + " in)|(?:which " + subject + " is " + relation + " in)) " + join + end,
+        std::regex::icase);
+    static const std::regex selected(
+        R"(^i have a cell selected in )" + title + " and one in " + title + "[.?!,] +" + compare + "[.?!]?$",
+        std::regex::icase);
+    static const std::regex formulas(
+        R"(^(?:please )?(?:compare|read|check) (?:the )?(?:formula bars?|(?:selected|active) cell formulas) (?:in|from) )" +
+        join + R"((?:[.?!,]? (?:and )?(?:tell me (?:if|whether) they match|do they match|are they the same))?[.?!]?$)",
+        std::regex::icase);
+    static const std::regex other(R"(\b(?:attached|uploaded|saved|previous|earlier|on disk|downloaded)\b)");
+    if (std::regex_search(words, other)) return {};
+    const auto task = std::regex_replace(text, noEdit, "");
+    std::smatch pair;
+    const bool formula = std::regex_match(task, pair, formulas);
+    if (!formula && !std::regex_match(task, pair, values) && !std::regex_match(task, pair, selected)) return {};
+    // A second clause can fit the shape of a filename. Never turn
+    // "and the value in B.xlsx" or "and open B.xlsx" into a title,
+    // or silently drop words from a literal name such as "Cost in USD.xlsx".
+    static const std::regex clause(
+        R"(^(?:(?:then |please )?(?:open|save|edit|copy|move|rename|upload|send|delete|print|email|read|check|find|change|show) )"
+        R"(|(?:(?:the|a) )?(?:(?:selected|active|highlighted) )?(?:one|cell|value|row|column|formula|formula bar) (?:in|from|of|for) )"
+        R"(|(?:in|from|to|into|for|that|the open) ))", std::regex::icase);
+    if (std::regex_search(pair.str(1), clause) || std::regex_search(pair.str(2), clause)) return {};
+    if (detail::lowerAscii(pair.str(1)) == detail::lowerAscii(pair.str(2))) return {};
+    return {pair.str(1), pair.str(2), formula ? "formulas" : "values"};
+}
+
 std::string calculatorExpression(const std::string& request) {
     if (request.size() > 256) return {};
     const auto text = detail::lowerAscii(detail::trim(request));
