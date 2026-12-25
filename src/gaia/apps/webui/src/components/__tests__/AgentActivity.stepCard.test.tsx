@@ -120,15 +120,32 @@ describe('browser activity while the agent finishes a step', () => {
     it('lets a long decision show and starts fresh even for actions that finish in one render', () => {
         vi.useFakeTimers();
         const { rerender } = render(live([fields]));
-        advance(2500);
+        advance(4500);
+        expect(line()).toContain('Region, Queue');
+        advance(1600);
         expect(line()).toContain('Thinking about the result');
         rerender(live([fields, click]));
         expect(line()).toContain('Apply filters');
         advance(1700);
         rerender(live([fields, click], false));
         expect(line()).toContain('Apply filters');
-        advance(800);
+        advance(1800);
+        expect(line()).toContain('Apply filters');
+        advance(2700);
         expect(line()).toContain('Writing');
+    });
+
+    it('keeps specific tool status and user prompts responsive during a local decision', () => {
+        vi.useFakeTimers();
+        const { rerender } = render(live([fields]));
+        advance(3200);
+        expect(line()).toContain('Region, Queue');
+        rerender(<AgentActivity steps={[fields]} isActive running modelWorking livePhase="tool"
+            liveLine={<span>Connecting to the page</span>} />);
+        advance(550);
+        expect(line()).toContain('Connecting to the page');
+        rerender(live([fields], true, true));
+        expect(line()).toContain('Waiting for approval');
     });
 
     it('keeps an interruption visible immediately, even as the reply starts', () => {
