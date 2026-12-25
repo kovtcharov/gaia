@@ -1010,6 +1010,25 @@ it.each([
     expect(stepsSummary([{ ...step, detail: JSON.stringify({ ...args, app: 'app:slack' }) }])).toBe('Clicked control');
 });
 
+it('distinguishes teaching from running without exposing control data', () => {
+    const row = { ...reads[0], detail: '{"operation":"workflow","value":"click","control":"Private [123456789abc]"}' };
+    expect(desktopProgress([row], false)?.label).toBe('Added step to draft');
+    const run = { ...row, detail: 'operation: workflow\nvalue: run\nquery: Private' };
+    expect(desktopProgress([{ ...run, active: true }], false)?.label).toBe('Running saved steps');
+    expect(desktopProgress([run], false)?.label).toBe('Verified saved steps');
+    expect(desktopProgress([{ ...run, success: false }], false)?.label).not.toContain('Verified');
+});
+
+it('summarizes a verified teaching turn without hiding a failed or executed step', () => {
+    const draft = { ...reads[0], detail: 'operation: workflow\nvalue: click' };
+    const find = { ...reads[0], detail: '{"operation":"find"}' };
+    const group = [find, ...reads.slice(1, 4), { ...draft, count: 3 }];
+    const headline = 'Prepared workflow for review';
+    expect(transcriptSummary(group)).toBe(headline);
+    expect(transcriptSummary([...group, { ...draft, success: false }])).not.toBe(headline);
+    expect(transcriptSummary([...group, { ...draft, detail: 'operation: click' }])).not.toBe(headline);
+});
+
 it.each([
     ['Volume', 'type', 'Adjusting volume', 'Adjusted volume'],
     ['Night Light', 'toggle', 'Changing Night Light', 'Changed Night Light'],

@@ -42,6 +42,15 @@ struct GAIA_API MemoryEntry {
     std::string updatedAt;
 };
 
+/// A reviewed sequence of native desktop targets, scoped to this memory file
+/// and app. A new workflow has revision zero. No desktop grant is stored.
+struct GAIA_API DesktopWorkflow {
+    std::string app;
+    std::string name;
+    json steps;
+    std::int64_t revision = 0;
+};
+
 /// Rows one clearAll() deleted from each table, as Python's clear_all returns.
 struct GAIA_API MemoryClearCounts {
     std::int64_t knowledge = 0;
@@ -137,6 +146,15 @@ public:
 
     /// How many times the user has erased all of memory.
     std::int64_t eraseCount();
+
+    /// Append a revision only if both the reviewed revision and the erase
+    /// counter are current. A stale edit throws rather than replacing a newer one.
+    std::int64_t saveDesktopWorkflow(const DesktopWorkflow& workflow, std::int64_t eraseCount);
+    /// An empty app resolves a unique name across apps and rejects ambiguity.
+    std::optional<DesktopWorkflow> desktopWorkflow(const std::string& app, const std::string& name);
+    /// Delete the reviewed workflow and its complete history. False for a stale revision.
+    bool forgetDesktopWorkflow(const std::string& app, const std::string& name, std::int64_t revision);
+
     /// Whether the user deleted this chat.
     bool sessionDeleted(const std::string& sessionId);
 

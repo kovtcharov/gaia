@@ -27,8 +27,10 @@ export function DesktopDock({ running, waiting, steps, stop, stopping }: {
     let start = recent.length - 1;
     while (start > 0 && recent[start - 1].tool === 'pc_app') start--;
     const status = step && desktopProgress(recent.slice(start), waiting, t);
-    const active = !!step && !expanded && !waiting && !stopping &&
-        desktopOperation(step.detail) !== '_find' && (step.active || step.success === true);
+    const operation = desktopOperation(step?.detail);
+    const usesDesktop = operation !== '_find' && (!operation.startsWith('_workflow_') || operation === '_workflow_run');
+    const active = !!step && !expanded && !waiting && !stopping && usesDesktop &&
+        (step.active || step.success === true);
 
     // The final stream update can clear steps before the dock effect cleans
     // up. Remember the last confirmed flight observation across that update.

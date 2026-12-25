@@ -726,6 +726,7 @@ private:
         return wheelPane_.empty() ? "scroll area" : "scroll area " + wheelPane_;
     }
     std::atomic<bool> settingsLookup_{false};
+    std::atomic<bool> desktopLesson_{false};
     std::atomic<bool> flightLookup_{false};
     json listingReply_;
     size_t listingStart_ = 0;

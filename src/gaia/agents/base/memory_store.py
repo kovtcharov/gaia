@@ -1214,6 +1214,16 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT
 );
 
+CREATE TABLE IF NOT EXISTS desktop_workflows (
+    revision    INTEGER PRIMARY KEY AUTOINCREMENT,
+    app         TEXT NOT NULL,
+    name_key    TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    format      INTEGER NOT NULL,
+    steps       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_desktop_workflows_lookup
+    ON desktop_workflows(app, name_key, revision DESC);
 -- Tool history
 CREATE TABLE IF NOT EXISTS tool_history (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -6351,6 +6361,7 @@ class MemoryStore:
             try:
                 knowledge_deleted = self._conn.execute("DELETE FROM knowledge").rowcount
                 self._rebuild_knowledge_fts_locked()
+                self._conn.execute("DELETE FROM desktop_workflows")
                 tool_deleted = self._conn.execute("DELETE FROM tool_history").rowcount
                 conv_deleted = self._conn.execute("DELETE FROM conversations").rowcount
                 self._rebuild_conversations_fts_locked()

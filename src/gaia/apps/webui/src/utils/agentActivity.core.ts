@@ -111,6 +111,12 @@ export function desktopVisualRead(detail = ''): boolean {
 
 function operationKey(args: Record<string, unknown>): string {
     const op = args.operation;
+    const action = args.value;
+    if (op === 'workflow') {
+        if (typeof action !== 'string') return '';
+        if (['press', 'click', 'select', 'expand', 'collapse'].includes(action)) return '_workflow_draft';
+        return ['save', 'run', 'discard', 'review', 'forget'].includes(action) ? '_workflow_' + action : '';
+    }
     if (op === 'launch') return '_open';
     return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'type', 'drag', 'scroll', 'reorder', 'dismiss', 'calculate', 'expand', 'collapse'].includes(op)
         ? '_' + op : '';
@@ -1716,6 +1722,10 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             return t('activity.flightCompared');
         if (last) return t(last);
         const reads = rows.filter(r => r.type === 'tool');
+        const operations = reads.map(row => desktopOperation(row.detail));
+        if (operations.includes('_workflow_draft') &&
+            operations.every(op => op === '_find' || op === '_controls' || op === '_workflow_draft'))
+            return t('activity.workflowDraftReady');
         // Fold discovery and checks around one confirmed change in the same app.
         const section = reads.find(row => row.desktopObservation === 'expanded' || row.desktopObservation === 'collapsed');
         if (section && (section.count ?? 1) === 1) {

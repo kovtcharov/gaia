@@ -47,6 +47,7 @@ class AppSession:
     def __init__(self, computer):
         self.pc = computer
         self.apps = set()
+        self.workflow_context = None
         self.pending_gesture = False
         self.interrupted_launch = None
         self.listed = {}
@@ -729,6 +730,67 @@ class AppSession:
             result["slide_bound"] = True
         return result
 
+    def _workflow_step(self, request, address, owner):
+        """Private worker operations. The harness supplies a reviewed record."""
+        from dataclasses import asdict
+
+        from gaia.computer.providers.windows.controls import ControlProvider
+        from gaia.computer.providers.windows.learn import LearnedControl
+
+        providers = self.pc._providers_for("control")
+        if (
+            len(providers) != 1
+            or not isinstance(providers[0], ControlProvider)
+            or owner == "managedchrome"
+        ):
+            raise Refused("Learning needs a Windows desktop app.")
+        provider = providers[0]
+        self.pc.gate.require_app(owner, acting=True, typing=False)
+        if request["operation"] == "capture_target":
+            ref = request.get("control")
+            previous = self.listed.get(ref) if isinstance(ref, str) else None
+            action = request.get("action")
+            if (
+                not previous
+                or previous[:2] != (address, owner)
+                or action not in previous[2]
+            ):
+                raise Refused("Show a listed control and an available action.")
+            hwnd, _, _, item = provider._entry(previous[3])
+            if provider._require_visible(hwnd) != owner:
+                raise Refused("The demonstrated control belongs to another app.")
+            target = LearnedControl.capture(
+                provider, provider._window_info(hwnd), item, action
+            )
+            return {"target": asdict(target)}
+
+        target = LearnedControl.from_record(request.get("target"))
+        if target.app != owner:
+            raise Refused("The learned control belongs to another app.")
+        first = request.get("_first_step")
+        context, self.workflow_context = self.workflow_context, None
+        expected = None
+        if first is False:
+            if context is None or context[0] != self.turn:
+                raise Refused("The previous workflow step is no longer active.")
+            _, expected, check = context
+            check()
+        with target.bind(provider, activate=first is True, expected=expected) as raw:
+            _, _, _, item = provider._entry(raw)
+            if self.pc.needs_person("act", {"address": raw, "action": target.action}):
+                raise Refused("This step needs separate confirmation.")
+            # A partial outcome must never be retried through an old reference.
+            self.listed.clear()
+            result = self.pc.act(raw, target.action)
+            if result.get("confirmed") and first is not None:
+                self.workflow_context = (
+                    self.turn,
+                    item.replay.window,
+                    provider.input_guard.watch(),
+                )
+            result["address"] = target.label
+            return result
+
     def _bind_slide(self, request, owner):
         """Pin the presentation before expanding the menu, then recheck each edit."""
         if (
@@ -1298,7 +1360,7 @@ class AppSession:
             raise Refused(
                 "No managed window in this chat. Open Managed Chrome here before reading it."
             )
-        if address not in self.apps:
+        if address not in self.apps and op != "replay_target":
             raise Refused("Search for this app first with find.")
         owner = (
             "managedchrome"
@@ -1314,6 +1376,9 @@ class AppSession:
         gate = self.pc.gate
         gate.grant_app(owner, approval)
         try:
+            if op in ("capture_target", "replay_target"):
+                return self._workflow_step(request, address, owner)
+
             if "_slide_position" in request:
                 self._bind_slide(request, owner)
             if op == "refresh":

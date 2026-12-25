@@ -543,6 +543,15 @@ func TestDesktopTakeoverKeepsFailureInDetailsOnly(t *testing.T) {
 	}
 }
 
+func TestDesktopWorkflowLabels(t *testing.T) {
+	for action, want := range map[string]string{"run": "Run saved steps", "click": "Add step to draft", "save": "Save workflow"} {
+		args := json.RawMessage(`{"operation":"workflow","query":"Private","value":"` + action + `"}`)
+		if got := desktopCall(args).Derived; got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+}
+
 func TestRegionalIconActivityOmitsPrivateQuery(t *testing.T) {
 	for query, want := range map[string]string{
 		"document tab Private.txt":              "Read the selected tab",
