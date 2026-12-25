@@ -12503,6 +12503,8 @@ TEST_F(GaiacppSidecar, DesktopLookupFlightSampleSpokenSearch) {
     }
 }
 
+// Exercise the simulated worker explicitly, independent of a real system
+// Chrome installation. Implicit selection is tested separately below.
 TEST_F(GaiacppSidecar, DesktopLookupFlexibleMonthOneDecision) {
     const json page = {{"confirmed", true}, {"more", false}, {"summary", "Sampled 150 date pairs."}};
     ASSERT_NO_FATAL_FAILURE(startSidecar({
@@ -12512,7 +12514,7 @@ TEST_F(GaiacppSidecar, DesktopLookupFlexibleMonthOneDecision) {
     const json opts = {{"surface", "agent_ui"}, {"session_id", "fares"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "month_fares"}, {"value", "SEA to LAS"}}));
     mock().pushResponse(answerReply("Unexpected extra model call."));
-    Turn run(port_, queryBody("fares", "Find me a cheap round trip from SeaTac to Vegas on Google Flights. I'm flexible on dates in February. Compare prices in the date grid.", opts));
+    Turn run(port_, queryBody("fares", "Find me a cheap round trip from SeaTac to Vegas on Google Flights in Chrome. I'm flexible on dates in February. Compare prices in the date grid.", opts));
     auto card = run.waitType("needs_confirmation");
     ASSERT_TRUE(card) << run.describe();
     auto decision = decideFor("fares", "allow", (*card)["confirm_id"].get<std::string>());
@@ -12533,7 +12535,7 @@ TEST_F(GaiacppSidecar, DesktopLookupWeekendFaresOneDecision) {
     const json opts = {{"surface", "agent_ui"}, {"session_id", "fares"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "weekend_fares"}, {"value", "SEA to LAS"}}));
     mock().pushResponse(answerReply("Unexpected extra model call."));
-    Turn run(port_, queryBody("fares", "Find me a cheap round trip from SeaTac to Vegas on Google Flights for a long weekend in February. My dates are flexible. Compare prices for three nights.", opts));
+    Turn run(port_, queryBody("fares", "Find me a cheap round trip from SeaTac to Vegas on Google Flights in Chrome for a long weekend in February. My dates are flexible. Compare prices for three nights.", opts));
     auto card = run.waitType("needs_confirmation");
     ASSERT_TRUE(card) << run.describe();
     auto decision = decideFor("fares", "allow", (*card)["confirm_id"].get<std::string>());
@@ -12555,7 +12557,7 @@ TEST_F(GaiacppSidecar, DesktopLookupWeekendFaresRejectsStalePrice) {
     mock().pushResponse(answerReply("The cheapest round trip is USD 93."));
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "weekend_fares"}, {"value", "SEA to LAS"}}));
     mock().pushResponse(answerReply("Unexpected extra model call."));
-    Turn run(port_, queryBody("fares", "Find me a cheap round trip from SeaTac to Vegas on Google Flights for a long weekend in February. My dates are flexible. Compare prices for three nights.", opts));
+    Turn run(port_, queryBody("fares", "Find me a cheap round trip from SeaTac to Vegas on Google Flights in Chrome for a long weekend in February. My dates are flexible. Compare prices for three nights.", opts));
     auto card = run.waitType("needs_confirmation");
     ASSERT_TRUE(card) << run.describe();
     auto decision = decideFor("fares", "allow", (*card)["confirm_id"].get<std::string>());
@@ -12576,7 +12578,7 @@ TEST_F(GaiacppSidecar, DesktopLookupWeekendFaresNoTechnicalErrorDump) {
     const json opts = {{"surface", "agent_ui"}, {"session_id", "fares"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "weekend_fares"}, {"value", "SEA to LAS"}}));
     mock().pushResponse(answerReply("Unexpected extra model call."));
-    Turn run(port_, queryBody("fares", "Find me a cheap round trip from SeaTac to Vegas on Google Flights for a long weekend in February. My dates are flexible. Compare prices for three nights.", opts));
+    Turn run(port_, queryBody("fares", "Find me a cheap round trip from SeaTac to Vegas on Google Flights in Chrome for a long weekend in February. My dates are flexible. Compare prices for three nights.", opts));
     auto card = run.waitType("needs_confirmation");
     ASSERT_TRUE(card) << run.describe();
     auto decision = decideFor("fares", "allow", (*card)["confirm_id"].get<std::string>());
@@ -12597,7 +12599,7 @@ TEST_F(GaiacppSidecar, DesktopLookupWeekendFaresPreservesPartial) {
     const json opts = {{"surface", "agent_ui"}, {"session_id", "fares"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "weekend_fares"}, {"value", "SEA to LAS"}}));
     mock().pushResponse(answerReply("Unexpected extra model call."));
-    Turn run(port_, queryBody("fares", "Find me a cheap round trip from SeaTac to Vegas on Google Flights for a long weekend in February. My dates are flexible. Compare prices for three nights.", opts));
+    Turn run(port_, queryBody("fares", "Find me a cheap round trip from SeaTac to Vegas on Google Flights in Chrome for a long weekend in February. My dates are flexible. Compare prices for three nights.", opts));
     auto card = run.waitType("needs_confirmation");
     ASSERT_TRUE(card) << run.describe();
     auto decision = decideFor("fares", "allow", (*card)["confirm_id"].get<std::string>());
@@ -13797,15 +13799,32 @@ TEST_F(GaiacppSidecar, DesktopLookupInfersChromeOnlyForSupportedFlightSearches) 
     const std::string ask = "Find me a cheap round trip from SeaTac to Vegas on Google Flights. "
                             "I'm flexible on dates. What are my best options? Don't book anything.";
     int index = 0;
-    const auto check = [&](const std::string& request, bool compact) {
+    const auto check = [&](const std::string& request, bool compact, const std::string& comparison = {}) {
         mock().pushResponse(answerReply("Checked."));
         const auto id = "fare-routing-" + std::to_string(++index);
         Turn t(port_, queryBody(id, request, {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
         ASSERT_TRUE(t.waitDone()) << t.describe();
-        const auto body = modelRequests().back().dump();
-        EXPECT_EQ(body.find("==== SKILL: computer-use ====") != std::string::npos, compact) << request;
+        const auto body = modelRequests().back();
+        if (!comparison.empty()) {
+            // Comparisons have a single operation schema instead of the general flight guide.
+            const auto& tools = body.at("tools");
+            const bool projected = std::any_of(tools.begin(), tools.end(), [&](const json& schema) {
+                const auto& fn = schema.at("function");
+                return fn.at("name") == "pc_app" &&
+                       fn.at("parameters").at("properties").at("operation").value("enum", json::array()) ==
+                           json::array({comparison});
+            });
+            EXPECT_EQ(projected, compact) << request;
+        } else {
+            EXPECT_EQ(body.dump().find("==== SKILL: computer-use ====") != std::string::npos, compact) << request;
+        }
     };
     check(ask, gaia::managedFlightSearchAvailable());
+    check("Find me a cheap round trip from SeaTac to Vegas on Google Flights. "
+          "I'm flexible on dates in February. Compare prices in the date grid.",
+          gaia::managedFlightSearchAvailable(), "month_fares");
+    check("Find me a cheap round trip from SeaTac to Vegas on Google Flights for a long weekend in February. "
+          "My dates are flexible. Compare prices for three nights.", gaia::managedFlightSearchAvailable(), "weekend_fares");
     check("Search Google Flights from Seattle to Las Vegas February 25-28, 2027.",
           gaia::managedFlightSearchAvailable());
     const std::string grid = "On Google Flights open Seattle to Las Vegas Feb 8 to 13, 2027. "
