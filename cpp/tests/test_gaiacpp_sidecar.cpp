@@ -8152,7 +8152,7 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     const json opts = {{"surface", "agent_ui"}, {"session_id", "page-chat"},
                        {"model", "fireworks.deepseek-v4p1-flash-1214"}};
     int i = 0;
-    auto check = [&](const std::string& request, bool focused) {
+    auto check = [&](const std::string& request, bool focused, bool discovery = false) {
         SCOPED_TRACE(request);
         mock().pushResponse(answerReply("Checked."));
         Turn run(port_, queryBody("page-" + std::to_string(++i), request, opts));
@@ -8178,7 +8178,8 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
             EXPECT_EQ(system.find("- OS:"), std::string::npos);
             EXPECT_EQ(system.find("The user's own folders"), std::string::npos);
         }
-        EXPECT_EQ(names.count("search_tools"), focused ? 0u : 1u);
+        EXPECT_EQ(names.count("search_tools"), !focused || discovery ? 1u : 0u);
+        if (focused) EXPECT_EQ(system.find("title names the app") != std::string::npos, discovery);
         if (focused) {
             for (const char* tool : {"browser_snapshot", "browser_tabs", "browser_type", "browser_click",
                                      "browser_scroll", "browser_find", "browser_batch", "browser_back"})
@@ -8189,6 +8190,7 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
             EXPECT_TRUE(names.count("file_read") || names.count("pc_app") || names.count("browser_browse"));
         }
     };
+    auto named = [&](const std::string& request) { check(request, true, true); };
     check("How many issues are on the active GAIA Browser tab?", true);
     check("In the orders tab in GAIA Browser, which orders are on hold?", true);
     check("Show overdue accounts on this web page.", true);
@@ -8213,32 +8215,37 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     check("Read the total in the open Gate tab.", true);
     check("Which tickets need my attention in the Gate tab?", true);
     check("Read the first row on the Gate page.", true);
-    check("I'm reviewing a case in Dispatch Center. Show me who handled it.", true);
-    check("From the Dispatch Center, which orders are on hold?", true);
-    check("Show pending orders in Dispatch Center and tell me the total. Keep the filters.", true);
-    check("Check the open requests on Dispatch Center then report their count.", true);
-    check("Show open tickets in Dispatch Center and give me the count.", true);
-    check("Search Dispatch Center for pending orders.", true);
-    check("Search Dispatch Center for cancellations.", true);
+    check("Read the Gate Tab.", true);
+    check("Read the Gate Page.", true);
+    check("Where is Gate? Show page 2 in the guide.", false);
+    named("Check Dispatch Center for orders and list matching invoices on page 2 in QuickBooks.");
+    named("Read the Dispatch Center Tab.");
+    named("I'm reviewing a case in Dispatch Center. Show me who handled it.");
+    named("From the Dispatch Center, which orders are on hold?");
+    named("Show pending orders in Dispatch Center and tell me the total. Keep the filters.");
+    named("Check the open requests on Dispatch Center then report their count.");
+    named("Show open tickets in Dispatch Center and give me the count.");
+    named("Search Dispatch Center for pending orders.");
+    named("Search Dispatch Center for cancellations.");
     check("Search orders in Dispatch Center. Update Salesforce.", false);
-    check("Show cancellations in Dispatch Center. Check payments in QuickBooks.", false);
-    check("Can you check order ID 41 in Dispatch Center? I need the number of cancellations.", true);
+    named("Show cancellations in Dispatch Center. Check payments in QuickBooks.");
+    named("Can you check order ID 41 in Dispatch Center? I need the number of cancellations.");
     check("Check Dispatch Center for pending orders and update Salesforce.", false);
-    check("Check Dispatch Center for open orders and list matching invoices in QuickBooks.", false);
-    check("Filter Dispatch Center by ticket number. List my invoices in QuickBooks.", false);
-    check("Search Dispatch Center for open orders. Open QuickBooks.", false);
-    check("Open QuickBooks. Search Dispatch Center for orders.", false);
-    check("Search Dispatch Center for open orders. How many have invoices in QuickBooks?", false);
-    check("Search Dispatch Center for open orders. How many invoices in QuickBooks are open?", false);
-    check("Check Dispatch Center. How many invoices are in QuickBooks?", false);
-    check("Can you check Dispatch Center? I need the number of active tickets for Melbourne.", true);
-    check("Filter Dispatch Center to active invoices. Use the keyword plant. What's the count?", true);
-    check("Search Dispatch Center for open orders. How many match? Leave the results up.", true);
-    check("How many line items in Dispatch Center for Spain? Leave the list filtered.", true);
-    check("Filter Dispatch Center to all open orders. How many match?", true);
-    check("Search Dispatch Center for Pine. How many entries are open?", true);
-    check("Check Dispatch Center. How many cancellations are there?", true);
-    check("How many line items in Dispatch Center for Australia?", true);
+    named("Check Dispatch Center for open orders and list matching invoices in QuickBooks.");
+    named("Filter Dispatch Center by ticket number. List my invoices in QuickBooks.");
+    named("Search Dispatch Center for open orders. Open QuickBooks.");
+    named("Open QuickBooks. Search Dispatch Center for orders.");
+    named("Search Dispatch Center for open orders. How many have invoices in QuickBooks?");
+    named("Search Dispatch Center for open orders. How many invoices in QuickBooks are open?");
+    named("Check Dispatch Center. How many invoices are in QuickBooks?");
+    named("Can you check Dispatch Center? I need the number of active tickets for Melbourne.");
+    named("Filter Dispatch Center to active invoices. Use the keyword plant. What's the count?");
+    named("Search Dispatch Center for open orders. How many match? Leave the results up.");
+    named("How many line items in Dispatch Center for Spain? Leave the list filtered.");
+    named("Filter Dispatch Center to all open orders. How many match?");
+    named("Search Dispatch Center for Pine. How many entries are open?");
+    named("Check Dispatch Center. How many cancellations are there?");
+    named("How many line items in Dispatch Center for Australia?");
     check("Show open orders in Dispatch Center Pro and give me the count.", false);
     check("Check Dispatch Center Pro. How many cancellations are there?", false);
     check("Search Dispatch Center for open orders and compare against my database.", false);
@@ -8247,7 +8254,7 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     check("Check New York for events.", false);
     check("Search Gate for open orders.", false);
     check("Show open orders in Dispatch Center and email the count.", false);
-    check("Show open orders in Dispatch Center and tell me how many are also in Salesforce.", false);
+    named("Show open orders in Dispatch Center and tell me how many are also in Salesforce.");
     check("Show open orders in Dispatch Center and tell me the total. Compare with Salesforce.", false);
     check("Show open orders in Dispatch Center and tell me the count from a second service.", false);
     check("Which orders are in Dispatch Center and the other app?", false);
@@ -8274,6 +8281,46 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     check("Save the current page to a file.", false);
     check("Research this topic on multiple sites using GAIA Browser.", false);
     check("What tools are installed?", false);
+    named("I'm covering for someone. In Dispatch Center can you leave the matching records up?");
+    named("Invoice issues first. Bring up the overdue ones in Dispatch Center and tell me the number.");
+    named("Filter Dispatch Center so I see all open requests.");
+    named("Dispatch Centerpiece is closed. Show the orders from Dispatch Center.");
+    check("Which orders are in Dispatch Center Pro?", false);
+    check("Show records in Dispatch Center_2.", false);
+    check("What time is it in New York?", false);
+    check("How many people live in New York?", false);
+    EXPECT_EQ(pane.evaluations, 0);
+    EXPECT_EQ(pane.acts, 0);
+}
+
+TEST_F(GaiacppBrowserCards, NamedAppKeepsDiscoveryAndExpandsOnlyWhenRequested) {
+    FakePane pane(root_ / "home", {json::array()}, json::array(), "Projects | Dispatch Center");
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "mixed-page"},
+                       {"model", "fireworks.deepseek-v4p1-flash-1214"}};
+    mock().pushResponse(nativeToolReply("search_tools", {{"query", "get_system_info"}}));
+    mock().pushResponse(answerReply("Please identify the other source."));
+    Turn run(port_, queryBody("mixed-lookup",
+             "Check the open orders in Dispatch Center and tell me the operating system.", opts));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    const auto bodies = modelRequests();
+    ASSERT_EQ(bodies.size(), 2u);
+    const auto system = [](const json& body) { return body.at("messages").front().at("content").get<std::string>(); };
+    EXPECT_NE(system(bodies.front()).find("## Current browser page"), std::string::npos);
+    EXPECT_NE(bodies.front().at("tools").dump().find("search_tools"), std::string::npos);
+    EXPECT_EQ(system(bodies.back()).find("## Current browser page"), std::string::npos);
+    const auto offered = [](const json& body, const std::string& name) {
+        const auto& schemas = body.at("tools");
+        return std::any_of(schemas.begin(), schemas.end(), [&](const json& schema) {
+            return schema.at("function").at("name") == name;
+        });
+    };
+    EXPECT_FALSE(offered(bodies.front(), "get_system_info"));
+    EXPECT_TRUE(offered(bodies.back(), "get_system_info"));
+    for (const char* name : {"browser_snapshot", "browser_batch", "browser_click", "browser_tabs"}) {
+        EXPECT_TRUE(offered(bodies.front(), name)) << name;
+        EXPECT_TRUE(offered(bodies.back(), name)) << name;
+    }
     EXPECT_EQ(pane.evaluations, 0);
     EXPECT_EQ(pane.acts, 0);
 }

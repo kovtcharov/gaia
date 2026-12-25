@@ -1428,14 +1428,13 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
         const bool blankSearch = std::any_of(fields.begin(), fields.end(), [](const json& el) {
             return el.value("emptySearch", false);
         });
-        out["next_step"] = blankSearch
-            ? "Check the original request, including the first sentence. A keyword, subject or ID "
-              "not covered by the options needs browser_type in the matching empty search field. "
-              "If every criterion is already selected, leave it blank. Keep matching choices. "
-              "'All' within a category still requires that category. Apply once only if requested."
-            : "Check every criterion before submitting. Verify the requested search words as well as the "
-              "dropdown values. Keep matching choices. 'All' within a category still requires that category. "
-              "Finish any missing edits first. Submit once only if requested and needed.";
+        std::string hint = "The fields were edited. Check every criterion against the visible values, including the "
+                           "opening topic. The count may not refresh until you apply. Keep any category the user asks "
+                           "to count. Do not reset or repeat matching values. ";
+        if (blankSearch)
+            hint += "For a missing keyword or ID use browser_type in the matching empty search field. "
+                    "If every criterion is selected, leave it blank. ";
+        out["next_step"] = hint + "When the values match, click Apply once only if requested and needed.";
     } else if (modal) {
         out["next_step"] = "This dialog is already open. If the requested information or view is here, "
                            "leave it visible and report it now. Otherwise use only the controls needed "
