@@ -179,6 +179,75 @@ describe('BrowserPane', () => {
         delete window.gaiaBrowserPane;
     });
 
+    it('resizes from the visible width and restores a wider preference after a temporary resize', async () => {
+        const { api } = paneApi(PAGE);
+        const original = window.innerWidth;
+        const width = useBrowserPaneStore.getState().width;
+        const resize = (value: number) => act(() => {
+            Object.defineProperty(window, 'innerWidth', { configurable: true, value });
+            window.dispatchEvent(new Event('resize'));
+        });
+        try {
+            resize(1400);
+            act(() => useBrowserPaneStore.setState({ draftOpen: true, width: 940 }));
+            render(<BrowserPane api={api} />);
+            const divider = await screen.findByRole('separator', { name: 'Resize browser pane' });
+            expect(divider).toHaveAttribute('aria-valuenow', '940');
+            resize(1084);
+            expect(divider).toHaveAttribute('aria-valuenow', '700');
+            expect(divider).toHaveAttribute('aria-valuemax', '700');
+            resize(1400);
+            expect(divider).toHaveAttribute('aria-valuenow', '940');
+            resize(1084);
+            divider.focus();
+            await userEvent.keyboard('{ArrowRight}');
+            expect(divider).toHaveAttribute('aria-valuenow', '684');
+            await userEvent.keyboard('{End}');
+            expect(divider).toHaveAttribute('aria-valuenow', '700');
+        } finally {
+            resize(original);
+            act(() => useBrowserPaneStore.setState({ width }));
+        }
+    });
+
+    it('releases the column when a dashboard replaces the chat and restores it on return', async () => {
+        const { api } = paneApi(PAGE);
+        act(() => useBrowserPaneStore.setState({ draftOpen: true }));
+        const { rerender } = render(<BrowserPane api={api} />);
+        await screen.findByRole('complementary', { name: 'Browser pane' });
+        expect(useBrowserPaneStore.getState().docked).toBe(true);
+        rerender(<div>Dashboard</div>);
+        expect(useBrowserPaneStore.getState().docked).toBe(false);
+        expect(openNow()).toBe(true);
+        rerender(<BrowserPane api={api} />);
+        await screen.findByRole('complementary', { name: 'Browser pane' });
+        expect(useBrowserPaneStore.getState().docked).toBe(true);
+    });
+
+    it('moves the native page on a direction switch with no change in its size', async () => {
+        const { api, raw } = paneApi(PAGE);
+        const { locale, setLocale } = useChatStore.getState();
+        const { dir, lang } = document.documentElement;
+        act(() => useBrowserPaneStore.setState({ draftOpen: true }));
+        const { container } = render(<BrowserPane api={api} />);
+        await screen.findByRole('complementary', { name: 'Browser pane' });
+        const viewport = container.querySelector('.bp-viewport')!;
+        const size = { y: 80, width: 640, height: 720 };
+        viewport.getBoundingClientRect = () => ({
+            ...size, x: document.documentElement.dir === 'rtl' ? 0 : 760,
+        } as DOMRect);
+        try {
+            act(() => setLocale('ar'));
+            expect(raw.setBounds).toHaveBeenLastCalledWith({ ...size, x: 0 });
+            act(() => setLocale('en'));
+            expect(raw.setBounds).toHaveBeenLastCalledWith({ ...size, x: 760 });
+        } finally {
+            act(() => setLocale(locale));
+            document.documentElement.dir = dir;
+            document.documentElement.lang = lang;
+        }
+    });
+
     it('swaps the live page for a still frame while an overlay is open', async () => {
         const { api, raw } = paneApi(PAGE);
         act(() => useBrowserPaneStore.setState({ draftOpen: true }));

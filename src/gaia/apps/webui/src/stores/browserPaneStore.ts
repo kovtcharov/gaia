@@ -46,17 +46,21 @@ function write(key: string, value: string): void {
     }
 }
 
-/** Narrower than this and the composer's controls stop fitting. */
+/** Keep the document pane's existing margin for the chat. */
 export const CHAT_MIN_WIDTH = 560;
+/** The composer wraps its controls when the user widens the browser. */
+export const BROWSER_CHAT_MIN_WIDTH = 384;
 
-/** Leaves the chat column at least CHAT_MIN_WIDTH beside the sidebar, whatever its width. */
+/** Leave room for chat beside the actual sidebar, including its collapsed rail. */
 export function clampPaneWidth(width: number): number {
-    const room = typeof document !== 'undefined' ? window.innerWidth - chatLeftEdge() - CHAT_MIN_WIDTH : PANE_MAX_WIDTH;
+    const room = typeof document !== 'undefined' ? window.innerWidth - chatStartInset() - BROWSER_CHAT_MIN_WIDTH : PANE_MAX_WIDTH;
     return Math.round(Math.max(PANE_MIN_WIDTH, Math.min(width, PANE_MAX_WIDTH, room)));
 }
 
-function chatLeftEdge(): number {
-    return document.querySelector('.main-content')?.getBoundingClientRect().left ?? 0;
+function chatStartInset(): number {
+    const chat = document.querySelector('.main-content')?.getBoundingClientRect();
+    if (!chat) return 0;
+    return document.documentElement.dir === 'rtl' ? window.innerWidth - chat.right : chat.left;
 }
 
 function readOpenChats(): string[] {
@@ -75,6 +79,8 @@ function readOpenChats(): string[] {
 interface BrowserPaneStore {
     /** The last state main pushed. Only connectBrowserPane writes it. */
     pane: PaneState | null;
+    /** The browser is actually taking up a column. A hidden dashboard tab can still remember it. */
+    docked: boolean;
     /** Chats whose pane is open, most recently opened first. Every other chat's is closed. */
     openChats: string[];
     /** The new-chat screen's pane; its first message hands it to the chat it makes. */
@@ -104,6 +110,7 @@ export const useBrowserPaneStore = create<BrowserPaneStore>((set, get) => {
     };
     return {
         pane: null,
+        docked: false,
         openChats: browserPaneApi() !== undefined ? readOpenChats() : [],
         draftOpen: false,
         width: clampPaneWidth(Number(read(WIDTH_KEY)) || PANE_DEFAULT_WIDTH),

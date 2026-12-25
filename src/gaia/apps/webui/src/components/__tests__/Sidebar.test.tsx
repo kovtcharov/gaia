@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Sidebar } from '../Sidebar';
 import { useChatStore } from '../../stores/chatStore';
+import { useBrowserPaneStore } from '../../stores/browserPaneStore';
 import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
 import type { Session } from '../../types';
@@ -361,6 +362,40 @@ describe('Sidebar width', () => {
 
     const handle = () => screen.getByRole('separator', { name: 'Resize sidebar' });
     const width = () => screen.getByRole('complementary', { name: 'Chats' }).style.flexBasis;
+
+    it('makes room for the browser without saving a temporary sidebar width', () => {
+        const oldWidth = window.innerWidth;
+        const resize = (value: number) => {
+            Object.defineProperty(window, 'innerWidth', { configurable: true, value });
+            fireEvent(window, new Event('resize'));
+        };
+        try {
+            localStorage.setItem('gaia-chat-sidebar-width', '420');
+            useChatStore.setState({ currentSessionId: null });
+            useBrowserPaneStore.setState({ draftOpen: true, docked: true });
+            resize(800);
+            render(<Sidebar onNewChat={vi.fn()} />);
+            expect(width()).toBe('200px');
+            expect(handle()).toHaveAttribute('aria-valuemax', '200');
+            fireEvent.keyDown(handle(), { key: 'ArrowRight' });
+            expect(localStorage.getItem('gaia-chat-sidebar-width')).toBe('420');
+            resize(1400);
+            expect(width()).toBe('420px');
+            resize(1024);
+            expect(width()).toBe('280px');
+            act(() => useBrowserPaneStore.setState({ docked: false }));
+            expect(width()).toBe('420px');
+            expect(useBrowserPaneStore.getState().draftOpen).toBe(true);
+            act(() => useBrowserPaneStore.setState({ docked: true }));
+            expect(width()).toBe('280px');
+            fireEvent.keyDown(handle(), { key: 'ArrowLeft' });
+            expect(width()).toBe('264px');
+            expect(localStorage.getItem('gaia-chat-sidebar-width')).toBe('264');
+        } finally {
+            resize(oldWidth);
+            act(() => useBrowserPaneStore.setState({ draftOpen: false, docked: false }));
+        }
+    });
 
     it('resizes from the keyboard and remembers the width', () => {
         const { unmount } = render(<Sidebar onNewChat={vi.fn()} />);

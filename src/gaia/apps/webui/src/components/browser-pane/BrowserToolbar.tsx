@@ -126,41 +126,43 @@ export function BrowserToolbar({ pane, api, onClosePane, addressRef, onOpenChrom
                     inputRef={addressRef}
                     onSubmit={(url) => run('navigate', api.navigate(active.id, url))}
                 />
-                <button
-                    type="button"
-                    className={`btn-icon-sm${pane.picking ? ' active' : ''}`}
-                    aria-label={t('browserPane.select')}
-                    aria-pressed={pane.picking}
-                    title={t.hint(t(pane.picking ? 'browserPane.selectStop' : 'browserPane.selectStart'), formatShortcut(PICK_SHORTCUT))}
-                    disabled={!hasPage}
-                    onClick={() => run('select element', api.togglePicking())}
-                >
-                    <SquareDashedMousePointer size={15} />
-                </button>
-                <button
-                    type="button"
-                    className={`btn-icon-sm${active.devToolsOpen ? ' active' : ''}`}
-                    aria-label={t('browserPane.devTools')}
-                    aria-pressed={active.devToolsOpen}
-                    title={t(active.devToolsOpen ? 'browserPane.devToolsHide' : 'browserPane.devToolsShow')}
-                    disabled={!hasPage}
-                    onClick={() => run('developer tools', api.toggleDevTools(active.id))}
-                >
-                    <SquareCode size={15} />
-                </button>
-                <ResponsiveMenu api={api} tab={active} />
-                <SignedInSitesMenu api={api} activeUrl={active.url} onOpenChromeImport={onOpenChromeImport} importSupported={importSupported} />
-                <DevServersMenu api={api} servers={pane.devServers} />
-                <PaneMenu api={api} tab={active} onOpenChromeImport={onOpenChromeImport} />
-                <button
-                    type="button"
-                    className="btn-icon-sm"
-                    aria-label={t('browserPane.close')}
-                    title={t.hint(t('browserPane.close'), formatShortcut(TOGGLE_SHORTCUT))}
-                    onClick={onClosePane}
-                >
-                    <PanelRight size={15} />
-                </button>
+                <div className="bp-nav-tools">
+                    <button
+                        type="button"
+                        className={`btn-icon-sm${pane.picking ? ' active' : ''}`}
+                        aria-label={t('browserPane.select')}
+                        aria-pressed={pane.picking}
+                        title={t.hint(t(pane.picking ? 'browserPane.selectStop' : 'browserPane.selectStart'), formatShortcut(PICK_SHORTCUT))}
+                        disabled={!hasPage}
+                        onClick={() => run('select element', api.togglePicking())}
+                    >
+                        <SquareDashedMousePointer size={15} />
+                    </button>
+                    <button
+                        type="button"
+                        className={`btn-icon-sm${active.devToolsOpen ? ' active' : ''}`}
+                        aria-label={t('browserPane.devTools')}
+                        aria-pressed={active.devToolsOpen}
+                        title={t(active.devToolsOpen ? 'browserPane.devToolsHide' : 'browserPane.devToolsShow')}
+                        disabled={!hasPage}
+                        onClick={() => run('developer tools', api.toggleDevTools(active.id))}
+                    >
+                        <SquareCode size={15} />
+                    </button>
+                    <ResponsiveMenu api={api} tab={active} />
+                    <SignedInSitesMenu api={api} activeUrl={active.url} onOpenChromeImport={onOpenChromeImport} importSupported={importSupported} />
+                    <DevServersMenu api={api} servers={pane.devServers} />
+                    <PaneMenu api={api} tab={active} onOpenChromeImport={onOpenChromeImport} />
+                    <button
+                        type="button"
+                        className="btn-icon-sm"
+                        aria-label={t('browserPane.close')}
+                        title={t.hint(t('browserPane.close'), formatShortcut(TOGGLE_SHORTCUT))}
+                        onClick={onClosePane}
+                    >
+                        <PanelRight size={15} />
+                    </button>
+                </div>
             </div>
         </div>
     );
