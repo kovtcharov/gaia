@@ -8240,6 +8240,11 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "I couldn't identify one visible window with that title. Which window should I use?";
     if (error == "I need an exact row or identifier lookup to verify that record. Specify the workbook, identifier column and requested fields.")
         return "I can't verify that record from the screen alone. What are the workbook name, ID column and fields to check?";
+    // A covered cell also blocks record lookups and totals. Report it before
+    // offering advice about the user's column names or filter.
+    if (error == "Another window is covering part of the sheet. Move it aside and try again." ||
+        error == "I couldn't verify the cell on screen. Make sure the sheet is visible and try again.")
+        return error.get<std::string>();
     if (error == "Specify the exact identifier column for this record." && !sheetRow(sheetRequest()).key.empty())
         return "I couldn't identify a single ID column in row 1. What's its exact heading?";
     if (error == "Several rows share this identifier." && !sheetRow(sheetRequest()).key.empty())
