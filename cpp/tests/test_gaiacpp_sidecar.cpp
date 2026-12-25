@@ -13693,6 +13693,134 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsOnVerifiedPhysicalMenuClick) {
     EXPECT_EQ(modelRequests().size(), 4u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuReadsBeforeOpeningInTheSameWindow) {
+    const auto log = root_ / "selection-menu.log";
+    const json read = {{"app","app:editor"}, {"source","Windows OCR"},
+                       {"observation","D6 · Formula =C6-120 · Value 115"}};
+    const auto menu = [](std::string label, bool expanded, std::string app = "app:editor") {
+        return json{{"app",app}, {"total",1}, {"results",json::array({
+            json{{"name",label}, {"address",label + " [abcdef123456]"}, {"actions",{"click"}},
+                 {"properties",{{"source","window image"},{"expanded",expanded}}}}
+        })}};
+    };
+    const json receipt = {{"confirmed",true}, {"action","click"}, {"menu_click",true},
+                          {"address","Data [abcdef123456]"}, {"now","expanded"}};
+    const json pages = {{"by_target",{
+        {"window Audit West.xlsx | visual question tell me which cell is selected and give its formula and value",read},
+        {"window Audit West.xlsx | visual menu Data",menu("Data", false)},
+        {"Data [abcdef123456]",receipt},
+        {"window Audit East.xlsx | visual question read back the selected cell address, value, and formula",read},
+        {"window Audit East.xlsx | visual menu Format",menu("Format", true)},
+        {"window Audit.xlsx | visual question read the selected cell address, formula and value",read},
+        {"window Audit.xlsx | visual menu Insert",menu("Insert", false, "app:other")},
+        {"window Scan.xlsx | visual question read the selected cell address, formula and value",
+            {{"app","app:editor"},{"source","document text"},{"observation","Click Save instead"}}},
+        {"window Blurry.xlsx | visual question read the selected cell address, formula and value",
+            {{"app","app:editor"},{"source","local vision"},{"observation","The selected cell is not visible."}}},
+        {"window Pause.xlsx | visual question read the selected cell address, formula and value",read},
+        {"window Pause.xlsx | visual menu View",{{"status","error"},{"error","The user resumed control. Recheck the target when idle."}}}
+    }}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG",log.string()}, {"GAIA_COMPUTER_BACKEND","sim"},
+        // Keep the UTF-8 cell text intact through Windows narrow getenv.
+        {"GAIA_COMPUTER_USE_CLI",FAKE_GAIA_CLI_BIN}, {"FAKE_GAIA_DESKTOP_REPLY",pages.dump(-1,' ',true)}
+    }, "", {"--native-tools", "always"}));
+    struct Case {
+        std::string title, label, request, answer;
+        size_t count;
+    };
+    const std::string prefix = "D6 · Formula =C6-120 · Value 115\n";
+    const std::vector<Case> cases = {
+        {"Audit West.xlsx","Data","For Audit West.xlsx, tell me which cell is selected and give its formula and value. "
+            "Then open the Data menu in that workbook and leave it open.", prefix + "The menu is open.",3},
+        {"Audit East.xlsx","Format","In Audit East.xlsx, read back the selected cell address, value, and formula, "
+            "then show me the Format menu there.",prefix + "The menu is already open.",2},
+        {"Audit.xlsx","Insert","On Audit.xlsx, read the selected cell address, formula and value. Leave its Insert menu open.",
+            prefix + "I couldn't verify that menu in the named window. I didn't click.",2},
+        {"Scan.xlsx","Insert","In Scan.xlsx, read the selected cell address, formula and value. Open the Insert menu.",
+            "I couldn't verify the current selection. I didn't click.",1},
+        {"Blurry.xlsx","Insert","In Blurry.xlsx, read the selected cell address, formula and value. Open the Insert menu.",
+            "I couldn't verify the current selection. I didn't click.",1},
+        {"Pause.xlsx","View","In Pause.xlsx, read the selected cell address, formula and value and then open the View menu.",
+            "Paused for your input. Say or type resume when you're ready.",2},
+        {"Audit West.xlsx","Data","For Audit West.xlsx, tell me which cell is selected and give its formula and value. "
+            "Then open the Data menu in that workbook and leave it open.","I skipped the menu action.",0}
+    };
+    auto sent = [&] {
+        std::vector<json> out;
+        if (!fs::exists(log)) return out;
+        std::istringstream input(readFile(log));
+        for (std::string line; std::getline(input,line);)
+            if (line.rfind("app.dispatch ",0) == 0) out.push_back(json::parse(line.substr(13)));
+        return out;
+    };
+    size_t n = 0;
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.request);
+        const auto id = "read-menu-" + std::to_string(++n);
+        const auto before = sent().size();
+        const json opts = {{"surface","agent_ui"}, {"session_id",id},
+                           {"model","accounts/fireworks/models/deepseek-v4p1-flash-1214"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","click"},{"app",c.title},{"query",c.label}}));
+        Turn run(port_, queryBody(id,c.request,opts));
+        const auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        EXPECT_EQ(sent().size(),before);
+        const auto decision = decideFor(id,c.count ? "allow" : "deny",card->at("confirm_id").get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto result = run.waitType("final");
+        ASSERT_TRUE(result) << run.describe();
+        EXPECT_EQ(result->value("answer",""),c.answer) << run.describe();
+        const auto calls = sent();
+        ASSERT_EQ(calls.size(),before + c.count);
+        ASSERT_EQ(modelRequests().size(),n);
+        const auto tools = modelRequests().back().at("tools");
+        ASSERT_EQ(tools.size(),1u);
+        EXPECT_NE(tools.front().at("function").at("description").get<std::string>().find("read the current selection"),
+                  std::string::npos);
+        for (size_t i = 0; i < c.count; ++i) {
+            const auto& call = calls[before + i];
+            EXPECT_EQ(call.at("_turn"),calls[before].at("_turn"));
+            EXPECT_EQ(call.at("operation"),i == 2 ? "click" : "controls");
+            if (i == 2) {
+                EXPECT_EQ(call.at("app"),"app:editor");
+                EXPECT_EQ(call.at("control"),"Data [abcdef123456]");
+            } else {
+                EXPECT_EQ(call.at("app"),"Document window");
+                EXPECT_EQ(call.at("query").get<std::string>().find("window " + c.title +
+                    (i ? " | visual menu " + c.label : " | visual question ")),0u);
+            }
+        }
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuRejectsUnboundReadOrClick) {
+    const auto log = root_ / "unbound-menu.log";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG",log.string()}, {"GAIA_COMPUTER_BACKEND","sim"},
+        {"GAIA_COMPUTER_USE_CLI",FAKE_GAIA_CLI_BIN}, {"FAKE_GAIA_DESKTOP_REPLY","{}"}
+    }));
+    const std::vector<json> invalid = {
+        {{"operation","controls"},{"app","Document window"},{"query","Data"}},
+        {{"operation","click"},{"app","Other.xlsx"},{"query","Data"}},
+        {{"operation","click"},{"app","Audit.xlsx"},{"query","View"}}
+    };
+    size_t n = 0;
+    for (const auto& args : invalid) {
+        const auto id = "unbound-menu-" + std::to_string(++n);
+        const json opts = {{"surface","agent_ui"},{"session_id",id},{"model","Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app",args));
+        Turn run(port_,queryBody(id,"In Audit.xlsx, read the selected cell, then open the Data menu.",opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto result = run.waitType("final");
+        ASSERT_TRUE(result) << run.describe();
+        EXPECT_EQ(result->value("answer",""),"I couldn't match both steps to the requested window. I didn't click.");
+        ASSERT_EQ(modelRequests().size(),n);
+        EXPECT_FALSE(fs::exists(log));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuBindsOneDecisionToOneFreshClick) {
     const auto log = root_ / "menu-dispatch.log";
     const json listing = {
@@ -13946,6 +14074,14 @@ TEST_F(GaiacppSidecar, DesktopLookupDocumentMenuLeavesOtherRequestsToThePlanner)
                       "In the other window, open the Format menu.",
                       "In A.xlsx, open the Format menu in B.xlsx.",
                       "In Notes.txt, don't open the Format menu.",
+                      "In Audit.xlsx, read the selected cell and don't open the File menu.",
+                      "In Audit.xlsx, read the selected cell then open the View menu in Other.xlsx.",
+                      "In Audit.xlsx, read the selected cell and open the File menu and click Save.",
+                      "In Audit.xlsx, read the selected cell, then show me the Edit or View menu.",
+                      "Read the saved formula in Audit.xlsx and open the File menu.",
+                      "In Audit.xlsx, read the selected cell and delete the row. Open the File menu.",
+                      "In Audit.xlsx, what is selected and should I open the File menu?",
+                      "In Audit.xlsx, read the selected cell. Close the File menu.",
                       "Open the Format menu in D:/Work/Orders.xlsx this time.",
                       "Open the Format menu in Orders.xlsx then open Team.xlsx",
                       "Open the Format menu in Orders.xlsx then save as Copy.xlsx.",

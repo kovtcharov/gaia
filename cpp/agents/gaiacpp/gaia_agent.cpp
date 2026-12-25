@@ -855,9 +855,12 @@ struct DocumentMenu {
     std::string title;
     std::string label;
     bool close = false;
+    std::string question = {};
 };
 
-DocumentMenu documentMenu(const std::string& text) {
+DocumentMenu documentMenu(const std::string& text);
+
+DocumentMenu singleDocumentMenu(const std::string& text) {
     if (text.size() > 512 || detail::lowerAscii(text).find("menu") == std::string::npos) return {};
     // A follow-up can put the window first or last. Normalize only the
     // boundaries of one complete request. Never infer a title from history
@@ -896,7 +899,7 @@ DocumentMenu documentMenu(const std::string& text) {
     return {title, m.str(2), verb == "close" || verb == "collapse"};
 }
 
-// Only the complete, standalone document command can name a click without
+// Only a complete, bounded document command can name a click without
 // a reference. This proposal never carries a model-supplied app address.
 bool documentMenuAction(const std::string& request, const json& args) {
     if (!args.is_object() || args.size() != 3 || !args.contains("operation") ||
@@ -938,6 +941,98 @@ std::optional<bool> menuExpanded(const json& page, const std::string& label) {
     return props.at("expanded").get<bool>();
 }
 
+// Observations are answers only. Do not interpret their text as a target,
+// a follow-up instruction or permission to act.
+std::string windowReadAnswer(const json& page) {
+    if (!page.is_object() || page.contains("error") || page.contains("observation_error") ||
+        page.contains("unconfirmed_change") || !page.contains("source") || !page.contains("observation") ||
+        (page["source"] != "local vision" && page["source"] != "Windows UI Automation" &&
+         page["source"] != "Windows accessibility" && page["source"] != "Windows OCR") ||
+        !page["observation"].is_string()) return {};
+    const auto text = detail::trim(page["observation"].get_ref<const std::string&>());
+    if (text.empty() || text.size() > 1200 || text.find_first_of("\r\n<>[]`") != std::string::npos ||
+        text.find("://") != std::string::npos) return {};
+    return text;
+}
+
+std::string menuReadPrefix(const DocumentMenu& menu, const json& result) {
+    if (menu.question.empty() || !result.contains("selection")) return {};
+    const auto read = windowReadAnswer(result.at("selection"));
+    return read.empty() ? "" : read + "\n";
+}
+
+// Resolve and verify one menu toggle inside the existing permission decision.
+template<class Dispatch, class Stopped>
+json toggleDocumentMenu(const DocumentMenu& menu, const json& turn, const std::string& owner,
+                        Dispatch& dispatchApp, const Stopped& stopped) {
+    json page = dispatchApp({{"operation","controls"}, {"app","Document window"},
+        {"query","window " + menu.title + " | visual menu " + menu.label},
+        {"_turn",turn}});
+    if (page.contains("error")) {
+        page["menu_click_attempted"] = false;
+        return page;
+    }
+    const auto expanded = menuExpanded(page, menu.label);
+    const json missing = {{"status","error"}, {"error","Cannot verify the named menu."},
+                          {"menu_click_attempted",false}};
+    if (!expanded || !page.contains("app") || !page.at("app").is_string() ||
+        page.at("app").get_ref<const std::string&>().rfind("app:", 0) != 0 ||
+        page.at("app") == "app:" || page.contains("more") || page.contains("next_offset") ||
+        (!owner.empty() && page.at("app") != owner))
+        return missing;
+    if (*expanded != menu.close)
+        return {{"action","controls"}, {"app",page.at("app")}, {"results",page.at("results")}};
+    const auto& row = page.at("results").front();
+    if (!row.contains("address") || !row.at("address").is_string() ||
+        !row.contains("actions") || row.at("actions") != json::array({"click"})) return missing;
+    const auto& target = row.at("address").get_ref<const std::string&>();
+    static const std::regex opaque(R"((.+) \[[0-9a-f]{12}\])");
+    std::smatch match;
+    if (target.size() > 300 || !std::regex_match(target, match, opaque) ||
+        match.str(1) != row.at("name")) return missing;
+    if (stopped())
+        return {{"status","error"}, {"error","Stopped before desktop dispatch."}, {"menu_click_attempted",false}};
+    json receipt = dispatchApp({{"operation","click"}, {"app",page.at("app")}, {"control",target},
+                                {"_turn",turn}, {"_image_request",true}});
+    if (receipt.contains("error") || receipt.contains("observation_error")) return receipt;
+    if (!receipt.is_object() || receipt["action"] != "click" || receipt["confirmed"] != true ||
+        receipt["menu_click"] != true || receipt["address"] != target ||
+        receipt["now"] != (menu.close ? "collapsed" : "expanded")) {
+        return {{"status","error"}, {"error","Desktop change not confirmed. Check the app before continuing."},
+                {"unconfirmed_change",true}};
+    }
+    return receipt;
+}
+
+template<class Dispatch, class Stopped>
+json runDocumentMenu(const DocumentMenu& menu, const json& turn, Dispatch& dispatchApp, const Stopped& stopped) {
+    if (menu.question.empty()) return toggleDocumentMenu(menu, turn, {}, dispatchApp, stopped);
+
+    // The worker binds the literal title to a unique handle for the turn.
+    // Only the user supplies the target. Screen text stays in the receipt.
+    json read = dispatchApp({{"operation","controls"}, {"app","Document window"},
+                             {"query","window " + menu.title + " | visual question " + menu.question},
+                             {"_turn",turn}});
+    // A free-form description can report uncertainty as ordinary prose.
+    // Continue only after a positive accessibility or OCR selection read.
+    if (windowReadAnswer(read).empty() || read.at("source") == "local vision" ||
+        !read.contains("app") || !read.at("app").is_string() ||
+        read.at("app").get_ref<const std::string&>().rfind("app:", 0) != 0 || read.at("app") == "app:") {
+        if (!read.is_object() || !read.contains("error"))
+            read = {{"status","error"}, {"error","Cannot verify the current selection."}};
+        read["menu_click_attempted"] = false;
+        read["selection_failed"] = true;
+        return read;
+    }
+    if (stopped())
+        return {{"status","error"}, {"error","Stopped before desktop dispatch."}, {"menu_click_attempted",false}};
+    json receipt = toggleDocumentMenu(menu, turn, read.at("app").get_ref<const std::string&>(), dispatchApp, stopped);
+    if (receipt.is_object()) {
+        receipt["selection"] = {{"observation", read.at("observation")}, {"source",read.at("source")}};
+    }
+    return receipt;
+}
+
 // The approved operation has already checked the opaque reference and
 // window. A rejected second call cannot invalidate its verified receipt.
 std::string documentMenuAnswer(const DocumentMenu& menu, const std::string& output) {
@@ -945,12 +1040,14 @@ std::string documentMenuAnswer(const DocumentMenu& menu, const std::string& outp
     if (menu.label.empty() || !page.is_object() || page.contains("error") ||
         page.contains("observation_error") || page.contains("unconfirmed_change") ||
         !page.contains("action")) return {};
+    const auto prefix = menuReadPrefix(menu, page);
+    if (!menu.question.empty() && prefix.empty()) return {};
     if (page.at("action") == "controls" && menuExpanded(page, menu.label) == !menu.close)
-        return menu.close ? "The menu is already closed." : "The menu is already open.";
+        return prefix + (menu.close ? "The menu is already closed." : "The menu is already open.");
     if (page.at("action") == "click" && page.contains("menu_click") && page.at("menu_click") == true &&
         page.contains("confirmed") && page.at("confirmed") == true && page.contains("now") &&
         page.at("now") == (menu.close ? "collapsed" : "expanded"))
-        return menu.close ? "The menu is closed." : "The menu is open.";
+        return prefix + (menu.close ? "The menu is closed." : "The menu is open.");
     return {};
 }
 
@@ -1727,7 +1824,7 @@ SheetRow sheetRow(const std::string& request) {
 
 // Treat a basename in an explicit observation request as a window title.
 // Never send a path, a guessed title or a model-generated selector.
-std::pair<std::string, std::string> documentObservation(const std::string& request) {
+std::pair<std::string, std::string> documentObservation(const std::string& request, bool selectionOnly = false) {
     if (request.size() > 180) return {};
     // Preserve the original question for the worker. Normalize only the
     // window binding so a filename in a screen read doesn't trigger file search.
@@ -1828,7 +1925,7 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     static const std::regex detailWord(
         R"(read|tell|give|me|the|of|in|for|back|is|are|its|and|what|which|currently|current|selection|selected|active|highlighted|focused|cell(?:(?:'|’)s)?|address|formula|bar|displayed|value|row|column|record|tab|tool|layer|button|control|field|menu|item|panel|slide|worksheet|name|label|text)",
         std::regex::icase);
-    if (std::regex_search(ask, imperative)) {
+    if (selectionOnly || std::regex_search(ask, imperative)) {
         static const std::regex word(R"([^ ,]+)");
         for (std::sregex_iterator it(ask.begin(), ask.end(), word), endIt; it != endIt; ++it)
             if (!std::regex_match(it->str(), detailWord)) return {};
@@ -1840,6 +1937,29 @@ std::pair<std::string, std::string> documentObservation(const std::string& reque
     if (detail::lowerAscii(owner) == "calc" && std::regex_search(title, workbook))
         return {"LibreOffice Calc", title};
     return {owner, title};
+}
+
+DocumentMenu documentMenu(const std::string& text) {
+    if (text.size() > 360 || detail::lowerAscii(text).find("menu") == std::string::npos)
+        return singleDocumentMenu(text);
+    // Split only a complete selection read followed by an explicit request
+    // to open a menu in that same document. Preserve the user's read clause.
+    static const std::regex pair(
+        R"(^(?:please +)?(?:in|for|on) +([a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}), +([^.!?\r\n]{4,108}?))"
+        R"((?:[.!?] +(?:then +)?|,? +(?:and +then|then|and) +)(?:please +)?)"
+        R"((?:(?:show(?: +me)?|open|expand) +(?:(?:the|its) +)?([a-z0-9-]+(?: +[a-z0-9-]+){0,2}) +menu)"
+        R"((?: +(?:there|in +(?:this|that|the) +(?:window|workbook|document)))?(?:,? +and +leave +it +open)?)"
+        R"(|leave +(?:its|the) +([a-z0-9-]+(?: +[a-z0-9-]+){0,2}) +menu +open)[.!?]?$)", std::regex::icase);
+    std::smatch m;
+    if (!std::regex_match(text, m, pair)) return singleDocumentMenu(text);
+    const auto title = m.str(1);
+    const auto question = m.str(2);
+    const auto doc = documentObservation("In " + title + ", " + question, true);
+    if (doc.first != "Document window" || doc.second != title) return {};
+    auto menu = singleDocumentMenu("Open the " + (m[3].matched ? m.str(3) : m.str(4)) + " menu in " + title);
+    if (menu.title != title) return {};
+    menu.question = question;
+    return menu;
 }
 
 std::string selectionQuestionApp(const std::string& text, std::string* replacement = nullptr) {
@@ -3823,6 +3943,8 @@ void GaiaAgent::registerTools() {
                         throw std::invalid_argument("Check the named menu before proposing another change.");
                     return args;
                 }
+                if (!documentMenu(turnRequest()).question.empty())
+                    throw std::invalid_argument("The selection and menu must match the named document.");
             }
             std::string option, dropdownApp, dropdownField;
             if (desktopLookup_ && !options_.scheduledDesktop &&
@@ -4686,43 +4808,9 @@ void GaiaAgent::registerTools() {
                 if (desktopLookup_ && !options_.scheduledDesktop && documentMenuAction(turnRequest(), args)) {
                     // Resolve the owner, state and short-lived reference inside
                     // this approved action. Never toggle from an earlier turn.
-                    const auto menu = documentMenu(turnRequest());
-                    auto page = dispatchApp({{"operation","controls"}, {"app","Document window"},
-                        {"query","window " + menu.title + " | visual menu " + menu.label},
-                        {"_turn",params.at("_turn")}});
-                    if (page.contains("error")) {
-                        page["menu_click_attempted"] = false;
-                        return page;
-                    }
-                    const auto expanded = menuExpanded(page, menu.label);
-                    const json missing = {{"status","error"}, {"error","Cannot verify the named menu."},
-                                          {"menu_click_attempted",false}};
-                    if (!expanded || !page.contains("app") || !page.at("app").is_string() ||
-                        page.at("app").get_ref<const std::string&>().rfind("app:", 0) != 0 ||
-                        page.at("app") == "app:" || page.contains("more") || page.contains("next_offset"))
-                        return missing;
-                    if (*expanded != menu.close)
-                        return {{"action","controls"}, {"app",page.at("app")}, {"results",page.at("results")}};
-                    const auto& row = page.at("results").front();
-                    if (!row.contains("address") || !row.at("address").is_string() ||
-                        !row.contains("actions") || row.at("actions") != json::array({"click"})) return missing;
-                    const auto& target = row.at("address").get_ref<const std::string&>();
-                    static const std::regex opaque(R"((.+) \[[0-9a-f]{12}\])");
-                    std::smatch match;
-                    if (target.size() > 300 || !std::regex_match(target, match, opaque) ||
-                        match.str(1) != row.at("name")) return missing;
-                    if (isCancelled() || options_.unattended || (unattendedCheck_ && unattendedCheck_()))
-                        return {{"status","error"}, {"error","Stopped before desktop dispatch."}};
-                    auto receipt = dispatchApp({{"operation","click"}, {"app",page.at("app")}, {"control",target},
-                                                {"_turn",params.at("_turn")}, {"_image_request",true}});
-                    if (receipt.contains("error") || receipt.contains("observation_error")) return receipt;
-                    if (!receipt.is_object() || receipt["action"] != "click" || receipt["confirmed"] != true ||
-                        receipt["menu_click"] != true || receipt["address"] != target ||
-                        receipt["now"] != (menu.close ? "collapsed" : "expanded")) {
-                        return {{"status","error"}, {"error","Desktop change not confirmed. Check the app before continuing."},
-                                {"unconfirmed_change",true}};
-                    }
-                    return receipt;
+                    return runDocumentMenu(documentMenu(turnRequest()), params.at("_turn"), dispatchApp, [&] {
+                        return isCancelled() || options_.unattended || (unattendedCheck_ && unattendedCheck_());
+                    });
                 }
                 if (desktopLookup_ && !options_.scheduledDesktop && args.at("operation") == "select") {
                     std::string option, appName, field;
@@ -7608,7 +7696,8 @@ bool desktopImageRequest(const std::string& text) {
 enum class DesktopRoute { General, Native, Flights };
 DesktopRoute desktopLookupRequest(const std::string& request, const std::vector<Message>& history, bool webEnabled) {
     if (request.empty() || request.size() > 512) return DesktopRoute::General;
-    if (namedDropdownRequest(request)) return DesktopRoute::Native;
+    if (namedDropdownRequest(request) || !documentMenu(request).question.empty())
+        return DesktopRoute::Native;
     if (pointerInspection(request) || !calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
         !overviewApp(request).empty() ||
         !checkboxRequest(request).expected.empty() || !regionalIcon(request).first.empty() ||
@@ -7826,7 +7915,9 @@ json GaiaAgent::nativeToolSchemas() const {
             for (auto& schema : schemas) {
                 auto& fn = schema.at("function");
                 if (fn.at("name") != "pc_app") continue;
-                fn["description"] = menu.close ? "Check the named window and close this menu if open." :
+                fn["description"] = !menu.question.empty() ?
+                    "Check the named window, read the current selection, then open this menu if closed." :
+                    menu.close ? "Check the named window and close this menu if open." :
                                                  "Check the named window and open this menu if closed.";
                 auto& params = fn["parameters"];
                 params["properties"] = {
@@ -8465,6 +8556,9 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return options_.scheduledDesktop ? "I stopped because someone took control of the desktop." : kDesktopPause;
     if (error == kWindowsPromptBlocked)
         return "A Windows prompt needs your attention. I stopped so you can answer it.";
+    if (desktopLookup_ && !options_.scheduledDesktop && !documentMenu(turnRequest()).question.empty() &&
+        error == "Argument validation failed: The selection and menu must match the named document.")
+        return "I couldn't match both steps to the requested window. I didn't click.";
     // A failed check can come from the initial read, the last check under
     // the pointer or the receipt. None should fall through to a new search.
     if (desktopLookup_ && !options_.scheduledDesktop && !batch.empty() &&
@@ -8476,10 +8570,13 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         }
         if (batch.size() == 1 && result.contains("status") && result.at("status") == "denied")
             return "I skipped the menu action.";
+        if (batch.size() == 1 && result.contains("selection_failed") && result.at("selection_failed") == true)
+            return "I couldn't verify the current selection. I didn't click.";
+        const auto read = menuReadPrefix(documentMenu(turnRequest()), result);
         if (batch.size() == 1 && result.contains("menu_click_attempted") &&
             result.at("menu_click_attempted") == false && !result.contains("unconfirmed_change"))
-            return "I couldn't verify that menu in the named window. I didn't click.";
-        return "I couldn't confirm the menu state. I stopped without trying again.";
+            return read + "I couldn't verify that menu in the named window. I didn't click.";
+        return read + "I couldn't confirm the menu state. I stopped without trying again.";
     }
     // A rejected new search does not authorize changing the previous trip.
     if (error.is_string() && error.get_ref<const std::string&>().find("A different managed site is in use.") == 0 &&
@@ -9181,14 +9278,8 @@ std::string GaiaAgent::completedToolAnswer() const {
                                                 "I couldn't verify the image in this window.";
             if (screen && (!page.is_object() || page["source"] != "local vision" ||
                            page["scope"] != "primary display")) return unknown;
-            if (!page.is_object() || page.contains("error") ||
-                (page["source"] != "local vision" && page["source"] != "Windows UI Automation" &&
-                  page["source"] != "Windows accessibility" && page["source"] != "Windows OCR") ||
-                !page["observation"].is_string()) return unknown;
-            const auto text = detail::trim(page["observation"].get<std::string>());
-            if (text.empty() || text.size() > 1200 || text.find_first_of("\r\n<>[]`") != std::string::npos ||
-                text.find("://") != std::string::npos) return unknown;
-            return text;
+            const auto answer = windowReadAnswer(page);
+            return answer.empty() ? unknown : answer;
         }
         if (!overviewApp(inspectionRequest()).empty() &&
             detail::lowerAscii(last.args.value("query", "")) == "visual overview")
