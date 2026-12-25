@@ -1336,7 +1336,7 @@ json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
 }
 
 json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observation cause,
-                                      const std::string& clickedRef) {
+                                      const std::string& clickedRef, const std::string& tabId) {
     const bool editing = cause == Observation::Edit || cause == Observation::FilterEdit;
     const std::string sid = sessionId_;
     int gen = 0;
@@ -1351,7 +1351,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
 
     json evalBody = {
         {"sessionId", sid},
-        {"tabId", nullptr},
+        {"tabId", tabId.empty() ? json(nullptr) : json(tabId)},
         {"script", kSnapshotJs},
         {"args", {{"attr", kRefAttr}, {"gen", gen}, {"maxElements", 120}, {"maxNameChars", 120}, {"maxTextChars", 4000},
                   {"formObservation", editing ? "edit" : "read"}, {"clickedRef", clickedRef}}},
@@ -2335,6 +2335,15 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
     };
 }
 
+json BrowserPaneSession::activeReadTarget() {
+    const auto page = postBridge("origin", {{"sessionId", requireSessionId()}, {"tabId", nullptr}});
+    if (!page.contains("tabId") || !page.at("tabId").is_string() ||
+        page.at("tabId").get_ref<const std::string&>().empty())
+        throw std::runtime_error("The active browser tab could not be identified.");
+    return {{"tabId", page.at("tabId")},
+            {"origin", page.contains("origin") && page.at("origin").is_string() ? page.at("origin") : json("")}};
+}
+
 std::string BrowserPaneSession::currentOrigin() {
     const std::string sid = requireSessionId();
     json reply = postBridge("origin", {{"sessionId", sid}, {"tabId", nullptr}});
@@ -2961,6 +2970,12 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                 stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "find"}, {"status", "ok"}, {"result", findRes.value("result", "")}});
                 if (findRes.value("user_interacted", false)) latestSnap = std::move(findRes);
             } else if (toolName == "snapshot") {
+                const auto origin = currentOrigin();
+                if (!origin.empty() && !originApproved(origin)) {
+                    stoppedReason = "The site is not approved. Call browser_snapshot directly to request approval.";
+                    stoppedAt = static_cast<int>(i + 1);
+                    break;
+                }
                 latestSnap = snapshot();
                 stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "snapshot"}, {"status", "ok"}, {"url", latestSnap.value("url", "")}});
             } else {
@@ -2993,6 +3008,12 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
     if (!stoppedReason.empty()) {
         out["stopped_reason"] = stoppedReason;
         out["stopped_at_step"] = stoppedAt;
+        // A stale target returns an updated observation for recovery.
+        // Other failures before the first step are not partial successes.
+        if (completed == 0 && (out["steps"].empty() || out["steps"][0].value("status", "") == "error")) {
+            out["status"] = "error";
+            out["error"] = stoppedReason;
+        }
     }
     if (latestSnap.is_object()) {
         out["url"] = latestSnap.value("url", "");
@@ -3090,30 +3111,38 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.policy = ToolPolicy::CONFIRM;
         info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
-        info.needsConfirm = [session](const json&) {
+        // Keep one bridge-provided origin from validation through the
+        // permission card and dispatch. Ignore any model-supplied scope.
+        info.validateArgs = [session](const std::string&, const json&) -> json {
             try {
-                const std::string origin = session->currentOrigin();
-                return !origin.empty() && !session->isOriginAllowed(origin);
-            } catch (...) {
-                return false;
+                return session->activeReadTarget();
+            } catch (const std::exception& e) {
+                throw std::invalid_argument(std::string("Cannot identify the active browser page: ") + e.what());
             }
         };
-        info.grantScope = [session](const json&) -> std::string {
-            try {
-                const std::string origin = session->currentOrigin();
-                return origin.empty() ? "" : "site:" + origin;
-            } catch (...) {
-                return "";
-            }
+        info.needsConfirm = [session](const json& args) {
+            const auto origin = args.value("origin", "");
+            return !origin.empty() && !session->isOriginAllowed(origin);
         };
-        info.callback = [session](const json&) -> json {
-            try {
-                const std::string origin = session->currentOrigin();
-                if (!origin.empty()) session->allowOrigin(origin);
-            } catch (...) {
-                // Let snapshot() surface any bridge/tab error directly.
+        info.grantScope = [](const json& args) -> std::string {
+            const std::string origin = args.is_object() ? args.value("origin", "") : "";
+            return origin.empty() ? "" : "site:" + origin;
+        };
+        info.callback = [session](const json& args) -> json {
+            const auto origin = args.value("origin", "");
+            if (session->cancelCheck_ && session->cancelCheck_())
+                return {{"status", "error"}, {"cancelled", true}, {"error", "Cancelled"}};
+            const auto tabId = args.at("tabId").get<std::string>();
+            const auto now = session->activeReadTarget();
+            if (now.at("origin") != origin || now.at("tabId") != tabId)
+                return {{"status", "error"}, {"executed", false},
+                        {"error", "The active site or tab changed. Use browser_snapshot to check the current page."}};
+            if (!origin.empty()) session->allowOrigin(origin);
+            {
+                std::lock_guard<std::mutex> lock(session->mu_);
+                session->touched_ = true;
             }
-            return session->snapshot();
+            return session->takeSnapshot("Observing page...", Observation::Read, {}, tabId);
         };
         registry.registerTool(std::move(info));
     }
@@ -3273,8 +3302,30 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
                                         "fields. Inspect again if the form changed.");
         };
         info.policy = ToolPolicy::ALLOW;
-        info.callback = [session, isOriginApproved](const json& args) -> json {
-            return session->batch(args.at("steps"), isOriginApproved);
+        info.compositeCallback = [session, isOriginApproved](const json& args, const ToolDispatch& dispatch) -> json {
+            const auto& steps = args.at("steps");
+            // A standalone read has exactly the direct tool's approval,
+            // disabled-tool behavior and site scope. Never extend that
+            // approval to a multi-step sequence or a form submission.
+            if (steps.is_array() && steps.size() == 1) {
+                const auto step = browser_batch::parseStep(steps.front());
+                if (step && step->tool == "snapshot") {
+                    auto result = dispatch("browser_snapshot", json::object());
+                    const bool ok = result.value("status", "") == "ok";
+                    result["completed_steps"] = ok ? 1 : 0;
+                    result["total_steps"] = 1;
+                    result["steps"] = json::array({{{"step", 1}, {"tool", "snapshot"},
+                                                    {"status", result.value("status", "error")}}});
+                    if (ok) {
+                        result["steps"][0]["url"] = result.value("url", "");
+                    } else {
+                        result["stopped_at_step"] = 1;
+                        result["stopped_reason"] = result.value("error", "Could not read the current page.");
+                    }
+                    return result;
+                }
+            }
+            return session->batch(steps, isOriginApproved);
         };
         registry.registerTool(std::move(info));
     }
