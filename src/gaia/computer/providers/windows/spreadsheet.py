@@ -19,10 +19,11 @@ def _runs(values):
             start = None
 
 
-def _selected(frame, below):
+def _selected(frame, below, *, check_lower_edge=False):
     """Find a highlighted row heading joined to an actual cell outline."""
     px = frame.load()
     found = set()
+    scanned = set()
     # Five-digit row numbers may leave just one solid pixel beside the text.
     for x in range(2, min(42, frame.width)):
 
@@ -35,12 +36,39 @@ def _selected(frame, below):
             if not 10 <= bottom - top <= 90:
                 continue
             color = px[x, top]
-            for y in (top - 1, top - 2, top):
-                if y < 0:
+            # Most pixels in a row heading give the same top, bottom and
+            # accent. Only scan across the entire window once per candidate.
+            if (top, bottom, color) in scanned:
+                continue
+            scanned.add((top, bottom, color))
+            edges = (top - 1, top - 2, top)
+            if check_lower_edge:
+                # A frozen header can paint over the upper border. Only a
+                # read that also verifies the cell address may use this edge.
+                edges += (bottom - 1, bottom, bottom + 1)
+            for y in edges:
+                if not 0 <= y < frame.height:
                     continue
                 for l, r in _runs(px[i, y] == color for i in range(frame.width)):
                     if l <= x or r - l < 28:
                         continue
+                    if y >= bottom - 1:
+                        if any(item[:3] == (top, bottom, l) for item in found):
+                            continue
+                        # The fill handle interrupts the lower line a few
+                        # pixels before the right vertical edge at high DPI.
+                        sides = [
+                            k
+                            for k in range(r - 3, min(frame.width, r + 9))
+                            if all(
+                                px[k, j] == color for j in range(top + 1, bottom - 3)
+                            )
+                        ]
+                        # The row number can split the solid highlight.
+                        # A partial run starts partway down the same edge.
+                        if not sides or (top >= 3 and px[sides[0], top - 3] == color):
+                            continue
+                        r = max(sides) + 1
                     if not any(
                         px[(l + r) // 2, k] == color
                         for k in range(bottom - 1, min(bottom + 3, frame.height))
@@ -61,6 +89,11 @@ def _selected(frame, below):
                     ):
                         continue
                     if any(px[k, top + 1] == color for k in range(l + 4, r - 4, 3)):
+                        continue
+                    if y >= bottom - 1 and not any(
+                        all(px[k, j] == color for j in range(top + 1, bottom - 3))
+                        for k in range(max(0, l - 2), l + 3)
+                    ):
                         continue
                     found.add((top, bottom, l, r))
     if len(found) != 1:
@@ -340,20 +373,53 @@ _SELECTED_CELL = r"(?:the )?(?:currently )?(?:selected|active) cell"
 _WHAT_IS = r"what(?:['’]?s| is) (?:the )?"
 _WORKBOOK = r"[a-z0-9][a-z0-9 _-]{0,55}\.[a-z0-9]{1,8}"
 _CALC = r"(?:libreoffice )?calc"
-_FORMULA_QUESTION = re.compile(
-    # Match a complete read. A formula alone cannot answer a second request.
+_QUESTION_PREFIX = (
     r"(?:please )?(?:(?:in|look at|inspect) (?:the (?:open )?)?"
     rf"(?:{_CALC}|{_WORKBOOK}(?: window| in {_CALC})?|window titled {_WORKBOOK} - {_CALC})[.,] +)?"
+)
+_QUESTION_END = (
+    rf"(?: in (?:the )?{_WORKBOOK}(?: window)?)?\s*[?.!]?"
+    r"(?:\s+(?:please )?(?:just (?:check|read)(?: it)?[.,!]?"
+    r"|read[- ]only[.!]?|no (?:edits|changes|clicks)[.!]?))?"
+    r"(?:\s+(?:please )?(?:don't|don’t|do not) (?:edit|change|click) anything[.!]?)?"
+)
+_FORMULA = (
     rf"(?:{_WHAT_IS}formula (?:in|of|for) {_SELECTED_CELL}"
     rf"|(?:which|what) formula (?:is|appears) in {_SELECTED_CELL}"
     rf"|what(?:['’]?s| is) {_SELECTED_CELL}(?:['’]s)? formula"
     rf"|what formula does {_SELECTED_CELL} (?:use|contain)"
     r"|what does (?:the )?formula bar (?:show|say|read))"
-    rf"(?: in (?:the )?{_WORKBOOK}(?: window)?)?\s*[?.!]?"
-    r"(?:\s+just read it[.,!]?)?"
-    r"(?:\s+(?:please )?(?:don't|don’t|do not) (?:edit|change|click) anything[.!]?)?$",
+)
+_FORMULA_QUESTION = re.compile(_QUESTION_PREFIX + _FORMULA + _QUESTION_END, re.I)
+_ROW_QUESTION = re.compile(
+    _QUESTION_PREFIX + rf"(?:(?P<first>{_FORMULA}),? and )?"
+    r"(?:what(?:['’]?s| is| are)?|which) (?:the )?"
+    r"(?P<fields>[\w][\w ,%-]{0,68}?) (?:is |are |appears? )?"
+    r"(?:on|in|for|of) (?:the )?(?:currently )?(?:selected|active|highlighted) (?:row|record)"
+    rf"(?:,? and (?P<last>{_FORMULA}))?" + _QUESTION_END,
     re.I,
 )
+
+
+def selected_fields(question: str) -> tuple[tuple[str, ...], bool] | None:
+    """Match a complete request for named fields and optionally the current formula."""
+    if len(question) > 260:
+        return None
+    match = _ROW_QUESTION.fullmatch(question.strip())
+    if not match or (match["first"] and match["last"]):
+        return None
+    names = tuple(re.split(r", +(?:and +)?| +and +", match["fields"], flags=re.I))
+    if not 1 <= len(names) <= 4 or any(
+        not re.fullmatch(r"[\w][\w %-]{0,39}", name)
+        or re.search(
+            r"\b(?:or|then|select|edit|change|click|delete|save|send|open|copy|paste)\b",
+            name,
+            re.I,
+        )
+        for name in names
+    ):
+        return None
+    return names, bool(match["first"] or match["last"])
 
 
 def asks_for_selected_formula(question: str) -> bool:

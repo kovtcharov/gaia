@@ -2090,7 +2090,12 @@ class AppSession:
                     observation = props.get("value")
                     if (
                         props.get("source")
-                        not in ("local vision", "Windows UI Automation", "Windows OCR")
+                        not in (
+                            "local vision",
+                            "Windows UI Automation",
+                            "Windows accessibility",
+                            "Windows OCR",
+                        )
                         or props.get("app") != owner
                         or not isinstance(observation, str)
                         or not observation

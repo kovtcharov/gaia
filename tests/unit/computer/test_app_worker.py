@@ -2974,10 +2974,15 @@ def test_frozen_desktop_worker_starts_without_importing_cli(monkeypatch):
 
 @pytest.mark.parametrize("changed", [False, True])
 @pytest.mark.parametrize(
-    "operation", ["visual menu View", "visual question What is visible?"]
+    "operation,source",
+    [
+        ("visual menu View", None),
+        ("visual question What is visible?", "Windows OCR"),
+        ("visual question What is visible?", "Windows accessibility"),
+    ],
 )
 def test_document_read_checks_owner_and_handle_before_listing(
-    app, monkeypatch, changed, operation
+    app, monkeypatch, changed, operation, source
 ):
     from gaia.computer import app_worker
     from gaia.computer.providers.windows.controls import WindowInfo
@@ -3015,7 +3020,7 @@ def test_document_read_checks_owner_and_handle_before_listing(
                 "results": [
                     {
                         "properties": {
-                            "source": "Windows OCR",
+                            "source": source,
                             "app": "settings",
                             "value": "Demo",
                         },
@@ -3036,7 +3041,7 @@ def test_document_read_checks_owner_and_handle_before_listing(
         assert scopes == {"settings": original}
         if operation.startswith("visual question"):
             assert page["observation"] == "Demo"
-            assert page["source"] == "Windows OCR"
+            assert page["source"] == source
 
 
 @pytest.mark.parametrize(

@@ -3917,8 +3917,11 @@ class ControlProvider(Provider):
         source = "local vision"
         from gaia.computer.providers.windows import spreadsheet
 
-        if info.app == "scalc" and spreadsheet.asks_for_selected_formula(question):
-            check_input = None
+        fields = spreadsheet.selected_fields(question) if info.app == "scalc" else None
+        if fields or (
+            info.app == "scalc" and spreadsheet.asks_for_selected_formula(question)
+        ):
+            check_input = self.input_guard.watch() if self.input_guard else None
             focus_marker = None
 
             def on_focus_input(marker):
@@ -3952,7 +3955,6 @@ class ControlProvider(Provider):
             if self.win.foreground() != info.hwnd:
                 if not self.input_guard or self.window_targets.get(info.app) != info:
                     raise Refused("Bring the requested workbook to the front.")
-                check_input = self.input_guard.watch()
                 check_document()
                 if not self.focus_window(
                     info.hwnd,
@@ -3971,10 +3973,17 @@ class ControlProvider(Provider):
                     frame = recapture()
                     if spreadsheet._formula_crop(frame):
                         break
-            formula = spreadsheet.selected_formula(frame, recapture)
+            if fields:
+                from . import sheet_summary
+
+                observation, source = sheet_summary.selected_row(
+                    self, info, frame, (x, y), fields, recapture
+                )
+            else:
+                formula = spreadsheet.selected_formula(frame, recapture)
+                observation = f"The formula is {formula}."
+                source = "Windows OCR"
             check_document()
-            observation = f"The formula is {formula}."
-            source = "Windows OCR"
         elif info.app == "mspaint" and re.search(
             r"\b(canvas|drawing|picture)\b", question, re.I
         ):

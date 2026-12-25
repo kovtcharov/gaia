@@ -10471,6 +10471,12 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionScopesContentAcrossEditors) {
         {"What is on the toolbar in Editor and save it?", ""},
         {"What are the active accounts in Budget.xlsx?", ""},
         {"In Orders.xlsx, what are the selected suppliers?", ""},
+        {"In Orders.xlsx, which carrier is on the selected row? No edits.", "Document window"},
+        {"In Orders.xlsx, what is the selected row and sort by price?", ""},
+        {"In Orders.xlsx, what does the selected row show? Just check, then save it.", ""},
+        {"In the attached Orders.xlsx, what is on the active row?", ""},
+        {"In Offers.ods, which item is in the selected row? Don't edit anything. Then export it.", ""},
+        {"In Mockup.fig, what is the highlighted layer? Just check, don't click anything.", "Document window"},
         {"In the attached Orders.xlsx, what is the formula in the active cell?", ""},
         {"In Orders.xlsx, what formula is in the selected cell and edit it?", ""},
         {"In the saved Budget.ods, what is the value of the active cell?", ""},
@@ -11694,6 +11700,27 @@ TEST_F(GaiacppSidecar, DesktopLookupNamedReadIsFreshAndResumesOnlyItsOwnInterrup
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupDocumentMissingHeadingAnswersOnceWithoutRetry) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"error":"Cannot identify a unique column heading.","status":"error"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "row-heading"}, {"model", "fireworks.deepseek-v4p1-flash"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Document window"},
+                                                    {"query", "visual question"}}));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("row-heading", "In Contacts.ods, which carrier is on the selected row?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("row-heading", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_NE(final->value("answer", "").find("one visible heading"), std::string::npos) << run.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupReadNamedWindowBindsObservationToOriginalDocument) {
     const auto log = root_ / "document-reads.log";
     ASSERT_NO_FATAL_FAILURE(startSidecar({
@@ -11707,6 +11734,10 @@ TEST_F(GaiacppSidecar, DesktopLookupReadNamedWindowBindsObservationToOriginalDoc
         {"In the Budget.ods window, what does the formula bar show?", "Budget.ods"},
         {"In Orders.xlsx, what’s the formula in the selected cell?", "Orders.xlsx"},
         {"In Dispatch Audit East.xlsx, whats the formula in the selected cell?", "Dispatch Audit East.xlsx"},
+        {"In Dispatch Audit West.xlsx, which team is on the selected row, and what formula is in the selected cell? "
+         "Just check, don't change anything.", "Dispatch Audit West.xlsx"},
+        {"What is the selected row in Orders.xlsx? Read only.", "Orders.xlsx"},
+        {"In Contacts.ods, what name is on the active row? Just check.", "Contacts.ods"},
         {"In Whats New.xlsx, whats the formula in the selected cell?", "Whats New.xlsx"},
         {"In What Is New.xlsx, what's the formula in the active cell?", "What Is New.xlsx"},
         {"In The Orders.xlsx, what is the formula in the active cell?", "The Orders.xlsx"},
