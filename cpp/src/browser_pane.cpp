@@ -246,7 +246,7 @@ constexpr const char* kSnapshotJs = R"JS(
   const previous = sameView && args.formObservation === 'edit' ? state.fields : null;
   const fields = new WeakMap();
 )JS"
-R"JS(  const textForms = new Set(), selectForms = new Set();
+R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [];
   const formRef = (el, role, name, fresh) => {
     if (!state || !name || name.length >= maxNameChars || isDisabled(el) || el.readOnly ||
         !['textbox', 'searchbox', 'select'].includes(role) || el.multiple) return fresh;
@@ -354,6 +354,8 @@ R"JS(  const textForms = new Set(), selectForms = new Set();
       if (el.form && !isDisabled(el)) {
         if (role === 'textbox' || role === 'searchbox') textForms.add(el.form);
         if (role === 'select') selectForms.add(el.form);
+        if (role === 'searchbox' || (role === 'textbox' && el.type === 'search'))
+          searches.push({ rec, form: el.form });
       }
     }
     // A textbox's accessible name may be its existing text (textarea,
@@ -401,6 +403,11 @@ R"JS(  const textForms = new Set(), selectForms = new Set();
     }
     elements.push(rec);
   }
+  // Empty text boxes may be unrelated to filtering. Only single out a
+  // search control when it shares a form with a choice and is unambiguous.
+  const filterSearches = searches.filter(s => selectForms.has(s.form));
+  if (!truncated && filterSearches.length === 1 && filterSearches[0].rec.empty)
+    filterSearches[0].rec.emptySearch = true;
   // Custom buttons can mirror the selection or a typed value as their name.
   const values = Array.from(fieldValues);
   for (const rec of elements) {
@@ -1386,13 +1393,13 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                            "Pinning, saving or closing is a separate action. Do it only if explicitly "
                            "requested. Once the requested work is complete, answer without another click.";
     } else if (cause == Observation::Edit && !closedDialog && dropdown) {
-        const bool blank = std::any_of(fields.begin(), fields.end(), [](const json& el) {
-            return el.value("empty", false);
+        const bool blankSearch = std::any_of(fields.begin(), fields.end(), [](const json& el) {
+            return el.value("emptySearch", false);
         });
-        out["next_step"] = blank
-            ? "A text field is still empty. Dropdowns alone do not filter by a subject, phrase or ID. "
-              "Enter any missing requested search words now with browser_type before clicking. "
-              "If the dropdowns cover the whole request, keep the field blank. Submit once only if requested."
+        out["next_step"] = blankSearch
+            ? "Check the original request, including the first sentence. A keyword, subject or ID "
+              "not covered by the options needs browser_type in the matching empty search field. "
+              "If every criterion is already selected, leave it blank. Apply once only if requested."
             : "Check every criterion before submitting. Verify the requested search words as well as the "
               "dropdown values. Finish any missing edits first. Submit once only if requested and needed.";
     } else if (modal) {
@@ -1413,11 +1420,11 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
         }
     } else if (mixedForm && !closedDialog) {
         if (cause == Observation::Read) {
-            out["next_step"] = "For a filter request, a subject plus two dropdown choices needs THREE edits. "
-                               "On an approved site put independent edits in one browser_batch of type steps. "
-                               "First type the requested search term, then set the dropdowns. "
-                               "No click or Enter in the batch. Check values before applying once. "
-                               "Edit dependent fields individually.";
+            out["next_step"] = "For filters on an approved site, use ONE browser_batch of type steps. "
+                               "Map every request detail, even a subject mentioned in an earlier sentence. "
+                               "Use a matching search box for the subject unless a dropdown covers it. Then "
+                               "choose exact options. A subject plus two choices needs three steps. "
+                               "No click or Enter. Check values before applying. Edit dependent fields individually.";
         } else if (cause == Observation::Activate && merged.value("refreshed", false) &&
                    !merged.value("statusText", "").empty()) {
             std::string hint = "Check the count against the requested filters and visible results. "
@@ -2653,7 +2660,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
     {
         ToolInfo info;
         info.name = "browser_type";
-        info.description = "Fill an input or choose a select option by its exact visible label in GAIA Browser. Returns the updated page.";
+        info.description = "Edit one field and return the page. For independent edits on an approved site, use browser_batch.";
         info.parameters = {
             {"ref", ToolParamType::STRING, true, "Element ref from browser_snapshot (e.g. g1e5) or a picked element (e.g. p1)."},
             {"text", ToolParamType::STRING, true, "Text to enter or the visible option label."},
@@ -2738,8 +2745,8 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         ToolInfo info;
         info.name = "browser_batch";
         info.description =
-            "Run a sequence of browser steps (open, click, type, scroll, back, find, snapshot) on already-approved origins, "
-            "stopping cleanly before any unapproved origin or destructive button.";
+            "Fill multiple independent fields in one call using type steps with args {ref,text}. "
+            "Accepts other browser steps too. Stops before unapproved origins or destructive clicks.";
         json stepsSchema = {
             {"type", "array"},
             {"description", "Ordered list of {tool, args} browser steps to run sequentially."},
