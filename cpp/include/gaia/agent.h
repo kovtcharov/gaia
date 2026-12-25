@@ -587,6 +587,11 @@ protected:
     /// Native schema projection only. Null keeps every enabled tool. Never grants permission.
     virtual const std::set<std::string>* nativeToolSelection() const { return nullptr; }
 
+    /// A fixed selection cannot discover more tools or handle new requests
+    /// mid-turn. Hosts with a return callback get those requests back in order.
+    /// Use a snapshot here, since prompt readers can run outside the turn thread.
+    virtual bool fixedToolSelection() const { return false; }
+
     /// Narrow the model-facing schema for a turn without changing registered
     /// tools, argument validation or approval. Also used for context accounting.
     virtual json nativeToolSchemas() const {

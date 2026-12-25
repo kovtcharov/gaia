@@ -681,6 +681,8 @@ private:
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
+    std::string fileContext() const;
+    std::string runtimeContext() const;
     std::tm turnLocalTime() const;  // local time as the turn began, or now before the first turn
 
     /// The chat's switches, checked before a tool can ask for approval.
@@ -704,6 +706,11 @@ private:
     Options options_;
     bool dynamicTools_ = true;
     std::atomic<bool> desktopLookup_{false};
+    // The turn thread publishes the projection. System prompt readers never
+    // traverse selectedTools_ while the next turn is preparing its schemas.
+    enum class PromptTools { Discoverable, Fixed, DesktopDecision };
+    std::atomic<PromptTools> promptTools_{PromptTools::Discoverable};
+    bool desktopDecisionPrompt() const { return promptTools_ == PromptTools::DesktopDecision; }
     // Recomputed from this chat at each turn. No prior control reference is reused.
     std::string wheelDirection_, wheelPane_, wheelApp_, wheelTitle_;
     std::string optionEditApp_;
@@ -748,6 +755,7 @@ private:
     void selectChatTools();
     json nativeToolSchemas() const override;
     void compactNativePrompt(json& messages) const override;
+    bool fixedToolSelection() const override { return promptTools_ != PromptTools::Discoverable; }
     const std::set<std::string>* nativeToolSelection() const override {
         // Search can add the discovered native schemas directly. The wrapper
         // is only needed to keep a local model's prompt prefix unchanged.

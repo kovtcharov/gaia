@@ -10178,7 +10178,12 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionStopsWhenLocalReaderIsUnavaila
     auto final = run.waitType("final");
     ASSERT_TRUE(final);
     EXPECT_NE(final->value("answer", "").find("I need a local vision model"), std::string::npos);
-    EXPECT_EQ(modelRequests().size(), 1u);
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    const std::string system = requests.front().at("messages").front().at("content");
+    EXPECT_NE(system.find("Inspect only"), std::string::npos);
+    EXPECT_EQ(system.find("Working directory:"), std::string::npos);
+    EXPECT_EQ(system.find("search_tools"), std::string::npos);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionPreservesBadCell) {
@@ -10714,7 +10719,12 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFilterUsesExactRequestedVal
             "Team filtered to West. 9,495 of 1,000,000 rows are visible. I left the workbook open without saving." :
             "I couldn't verify the filtered rows.");
     }
-    EXPECT_EQ(modelRequests().size(), 4u);
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 4u);
+    const std::string system = requests.front().at("messages").front().at("content");
+    EXPECT_NE(system.find("pc_app filter_rows"), std::string::npos);
+    EXPECT_NE(system.find("Working directory:"), std::string::npos);
+    EXPECT_EQ(system.find("search_tools"), std::string::npos);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupVisualSpreadsheetFilterExplainsHiddenRows) {
@@ -13368,6 +13378,103 @@ TEST_F(GaiacppSidecar, DesktopLookupCalculatorCanCorrectOneRejectedPlanBeforeAny
     ASSERT_TRUE(run.waitDone()) << run.describe();
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupReturnsTheQueuedFileTaskForAFreshTurn) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"address":"app:calculatorapp","confirmed":true})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "desktop-queue"},
+                       {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "open"}, {"query", "Calculator"}}));
+    mock().pushResponse(answerReply("Checked."));
+    Turn run(port_, queryBody("desktop-start", "Open Windows Calculator.", opts));
+    const auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    const std::string task = "Save that result to a file.";
+    auto queued = send("POST", "/v1/gaia/query/desktop-start/followup", bearer(), json{{"text", task}}.dump());
+    ASSERT_TRUE(queued);
+    ASSERT_EQ(queued->status, 200) << queued->body;
+    const auto ok = decideFor("desktop-start", "allow", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(ok && ok->status == 200);
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    const auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->at("answer"), "Calculator is open.");
+    std::vector<std::string> returned;
+    for (const auto& event : run.events()) {
+        EXPECT_NE(event.value("type", ""), "followup_taken");
+        if (event.value("type", "") == "followup_returned") {
+            for (const auto& item : event.at("texts")) returned.push_back(item.get<std::string>());
+        }
+    }
+    ASSERT_EQ(returned, std::vector<std::string>{task}) << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+
+    // Agent UI sends the returned text after the first turn finishes.
+    Turn next(port_, queryBody("desktop-next", returned.front(), opts));
+    ASSERT_TRUE(next.waitDone()) << next.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_NE(requests.back().at("tools").dump().find("file_write"), std::string::npos);
+    EXPECT_NE(requests.back().at("messages").front().at("content").get<std::string>().find("Working directory:"),
+              std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupScopesThePromptToOneDecisionAndRestoresItNextTurn) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "desktop-prompt"},
+                       {"model", "Qwen4-35B-A3B-GGUF"}};
+    const std::vector<std::string> prompts = {
+        "Open the Insert menu in the Audit West.xlsx window.",
+        "Open Windows Calculator.",
+    };
+    size_t step = 0;
+    for (const auto& prompt : prompts) {
+        SCOPED_TRACE(prompt);
+        mock().pushResponse(answerReply("Checked."));
+        Turn run(port_, queryBody("scoped-" + std::to_string(++step), prompt, opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_EQ(requests.size(), step);
+        const auto& request = requests.back();
+        ASSERT_EQ(request.at("tools").size(), 1u);
+        EXPECT_EQ(request.at("tools").front().at("function").at("name"), "pc_app");
+        const auto& messages = request.at("messages");
+        const std::string system = messages.front().at("content");
+        EXPECT_NE(system.find("## Safety and honesty"), std::string::npos);
+        EXPECT_NE(system.find("pc_app"), std::string::npos);
+        EXPECT_NE(messages.back().dump().find("Current time:"), std::string::npos);
+        EXPECT_EQ(system.find("Working directory:"), std::string::npos);
+        EXPECT_EQ(system.find("search_tools"), std::string::npos);
+        EXPECT_EQ(system.find("bash_execute"), std::string::npos);
+        EXPECT_EQ(system.find("web_search"), std::string::npos);
+        EXPECT_EQ(system.find("app_help"), std::string::npos);
+        EXPECT_LT(system.size(), 3000u);
+    }
+
+    mock().pushResponse(answerReply("Checked."));
+    Turn mixed(port_, queryBody("scoped-next", "Read the notes in this folder and save a summary to a file.", opts));
+    ASSERT_TRUE(mixed.waitDone()) << mixed.describe();
+    const auto mixedRequests = modelRequests();
+    ASSERT_GT(mixedRequests.size(), prompts.size());
+    const auto& next = mixedRequests.back();
+    const std::string system = next.at("messages").front().at("content");
+    EXPECT_NE(system.find("Working directory:"), std::string::npos);
+    EXPECT_NE(system.find("Use search_tools"), std::string::npos);
+    EXPECT_NE(system.find("bash_execute"), std::string::npos);
+    EXPECT_NE(next.at("tools").dump().find("file_write"), std::string::npos);
+
+    mock().pushResponse(answerReply("Checked."));
+    Turn restricted(port_, queryBody("scoped-noweb", prompts.front(),
+                                     {{"model", "Qwen4-35B-A3B-GGUF"}, {"no_web", true}}));
+    ASSERT_TRUE(restricted.waitDone()) << restricted.describe();
+    const auto last = modelRequests();
+    ASSERT_EQ(last.size(), mixedRequests.size() + 1);
+    const std::string scoped = last.back().at("messages").front().at("content");
+    EXPECT_NE(scoped.find("Web access is off"), std::string::npos);
+    EXPECT_EQ(scoped.find("Working directory:"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupLimitsCalculatorSchemaToOneTurn) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json options = {{"session_id", "calc-schema"}, {"model", "Qwen4-35B-A3B-GGUF"}};
@@ -13378,6 +13485,10 @@ TEST_F(GaiacppSidecar, DesktopLookupLimitsCalculatorSchemaToOneTurn) {
     ASSERT_TRUE(calc.waitDone()) << calc.describe();
     const auto requests = modelRequests();
     ASSERT_FALSE(requests.empty());
+    const std::string system = requests.front().at("messages").front().at("content");
+    EXPECT_NE(system.find("operation calculate"), std::string::npos);
+    EXPECT_EQ(system.find("Working directory:"), std::string::npos);
+    EXPECT_EQ(system.find("search_tools"), std::string::npos);
     const auto& tools = requests.front().at("tools");
     ASSERT_EQ(tools.size(), 1u);
     const auto& fn = tools.front().at("function");

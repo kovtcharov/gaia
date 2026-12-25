@@ -386,6 +386,25 @@ std::string jsonAnswer(const std::string& text) {
 
 }  // namespace
 
+TEST(AgentTest, TurnStartSeesOnlyTheCurrentTurnsMaterial) {
+    class MaterialAgent : public MockAgent {
+    public:
+        using MockAgent::MockAgent;
+        std::vector<bool> material;
+
+    protected:
+        void onTurnStart() override { material.push_back(hasTurnMaterial()); }
+    };
+    bench::MockLlmServer mock;
+    mock.pushResponse(jsonAnswer("Read."));
+    mock.pushResponse(jsonAnswer("Done."));
+    MaterialAgent agent(mockLoopConfig(mock));
+    agent.setTurnMaterial("Piped table");
+    agent.processQuery("Read this table.");
+    agent.processQuery("What did you read?");
+    EXPECT_EQ(agent.material, (std::vector<bool>{true, false}));
+}
+
 TEST(AgentTest, QueueFollowupRejectedWhenIdleOrBlank) {
     AgentConfig cfg;
     cfg.silentMode = true;
