@@ -7602,21 +7602,22 @@ TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedImageDoesNotOpenHome) {
     }
 }
 
-TEST_F(GaiacppSidecar, AnswerCheckRetractsStreamedDraftWithoutLeakingReviewPrompt) {
-    auto sseChunks = [](const std::vector<std::string>& pieces) {
-        std::string out;
-        for (const auto& p : pieces) {
-            out += "data: " +
-                   json{{"choices", json::array({{{"index", 0}, {"delta", {{"content", p}}}}})}}.dump() +
-                   "\n\n";
-        }
+static std::string sseChunks(const std::vector<std::string>& pieces) {
+    std::string out;
+    for (const auto& p : pieces) {
         out += "data: " +
-               json{{"choices", json::array({{{"index", 0}, {"delta", json::object()}, {"finish_reason", "stop"}}})},
-                    {"usage", {{"prompt_tokens", 50}, {"completion_tokens", 10}, {"total_tokens", 60}}}}
-                   .dump() +
-               "\n\ndata: [DONE]\n\n";
-        return out;
-    };
+               json{{"choices", json::array({{{"index", 0}, {"delta", {{"content", p}}}}})}}.dump() +
+               "\n\n";
+    }
+    out += "data: " +
+           json{{"choices", json::array({{{"index", 0}, {"delta", json::object()}, {"finish_reason", "stop"}}})},
+                {"usage", {{"prompt_tokens", 50}, {"completion_tokens", 10}, {"total_tokens", 60}}}}
+               .dump() +
+           "\n\ndata: [DONE]\n\n";
+    return out;
+}
+
+TEST_F(GaiacppSidecar, AnswerCheckRetractsStreamedDraftWithoutLeakingReviewPrompt) {
     mock().enableSseStreaming(true);
     mock().pushSseStream(sseChunks({"All done: ", "I saved the summary to report.md."}));
     mock().pushSseStream(sseChunks({"I could not save report.md; ", "here is the summary inline."}));
@@ -14636,6 +14637,78 @@ TEST_F(GaiacppSidecar, DesktopLookupReadsMenusBeforeOfferingActions) {
         EXPECT_EQ(params.at("properties").at("operation").at("enum"), json::array({"controls"}));
         EXPECT_FALSE(params.at("properties").contains("control"));
     }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupCalculatorRetryKeepsOnlyThisDecisionAndHidesPrematureSuccess) {
+    mock().enableSseStreaming(true);
+    const std::string draft = "The result of 58 times 16 is 928, which is now displayed in the Calculator.";
+    mock().pushSseStream(sseChunks({draft}));
+    mock().pushSseStream(sseChunks({draft}));
+    const std::string split = "The total is 22.50 each, now displayed in Calculator.";
+    mock().pushSseStream(sseChunks({split}));
+    mock().pushSseStream(sseChunks({split}));
+    mock().pushSseStream(sseChunks({"I remember Quartzfield."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_DYNAMIC_TOOLS", "1"}},
+                                          "", {"--native-tools", "always"}));
+    // Agent UI supplies history with every turn, including after a compact decision.
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "compact-calc"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                       {"context", json::array({{{"role", "user"}, {"content", "Remember project Quartzfield."}},
+                                                {{"role", "assistant"}, {"content", "I remember Quartzfield."}}})}};
+
+    const auto check = [&](const char* id, const std::string& question, const std::string& reply) {
+        const size_t base = modelRequests().size();
+        Turn run(port_, queryBody(id, question, opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto events = run.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << run.describe();
+        for (const auto& event : events) {
+            EXPECT_NE(event.at("type"), "token") << event.dump();
+            EXPECT_EQ(event.dump().find("now displayed"), std::string::npos) << event.dump();
+        }
+        EXPECT_EQ(events.back().at("answer"), "I didn't run Calculator or verify its display.");
+        const auto req = modelRequests();
+        ASSERT_EQ(req.size(), base + 2) << run.describe();
+        const auto& first = req.at(base).at("messages");
+        const auto& retry = req.at(base + 1).at("messages");
+        ASSERT_EQ(first.size(), 2u);
+        ASSERT_EQ(retry.size(), 4u);
+        const auto prompt = first.at(1).at("content").get<std::string>();
+        EXPECT_TRUE(prompt == question || prompt.rfind(question + "\n\n[GAIA Memory Context ", 0) == 0);
+        EXPECT_EQ(retry.at(1), first.at(1));
+        EXPECT_EQ(retry.at(2).at("content"), reply);
+        EXPECT_NE(retry.back().at("content").get<std::string>().find("No Calculator action ran"), std::string::npos);
+        EXPECT_EQ(retry.dump().find("Quartzfield"), std::string::npos);
+        EXPECT_EQ(req.at(base).at("tools"), req.at(base + 1).at("tools"));
+    };
+    ASSERT_NO_FATAL_FAILURE(check("calc-review", "In Calculator, click Clear, then use the buttons to calculate "
+                                                "58 times 16. Leave the result visible.", draft));
+    ASSERT_NO_FATAL_FAILURE(check("split-review", "In Windows Calculator, split $67.50 between three friends", split));
+
+    Turn next(port_, queryBody("calc-next", "What was the old project name?", opts));
+    ASSERT_TRUE(next.waitDone()) << next.describe();
+    EXPECT_NE(modelRequests().back().at("messages").dump().find("Quartzfield"), std::string::npos);
+    std::string visible;
+    for (const auto& event : next.events())
+        if (event.at("type") == "token") visible += event.at("delta").get<std::string>();
+    EXPECT_EQ(visible, "I remember Quartzfield.");
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupCalculatorReviewCanRecoverBeforeApproval) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "calc-recover"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(answerReply("The display now shows 928."));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "calculate"}, {"app", "Calculator"}, {"value", "58*16"}}));
+    mock().pushResponse(answerReply("Stopped."));
+    Turn run(port_, queryBody("calc-recover", "In Calculator, click Clear, then multiply 58 by 16.", opts));
+    const auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    EXPECT_EQ(modelRequests().size(), 2u);
+    const auto decision = decideFor("calc-recover", "deny", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    const auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->at("answer").get<std::string>().find("928"), std::string::npos);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupCalculatorCanCorrectOneRejectedPlanBeforeAnyClick) {
