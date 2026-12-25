@@ -9479,7 +9479,20 @@ bool currentPageRequest(const std::string& text, const std::string& tab) {
     // whole name from the current title, never part of a URL or an app path.
     static const std::regex page(R"(\b(page|tab)\b)");
     const auto end = tab.rfind(" (");
-    if (end == std::string::npos || !std::regex_search(q, page)) return false;
+    if (end == std::string::npos) return false;
+    const bool namedPage = std::regex_search(q, page);
+    // "Show the order in Dispatch Center" can name the open app directly.
+    // Keep generic mentions, desktop directions and mixed work on the full set.
+    static const std::regex outside(
+        R"(\b(desktop|window|app|application|terminal|folder|workspace|pc|settings|local|instead|no|never|not|don(?:'|’)?t|avoid|without|except|ignore|skip|documentation|how do i|how to)\b)");
+    static const std::regex task(
+        R"(\b(show|look up|find|which|who|what|how many|read|check|list|count|filter|select|open|leave|keep)\b)");
+    // A location alone ("the weather in New York") is not a request
+    // about the open page. Look for an identifiable record or control.
+    static const std::regex object(
+        R"(\b(cases?|records?|orders?|rows?|entries|entry|requests?|tickets?|invoices?|results?|buttons?|fields?|filters?|forms?|dialogs?|queues?)\b)");
+    if (!namedPage && (std::regex_search(q, outside) || !std::regex_search(q, task) ||
+                       !std::regex_search(q, object))) return false;
     std::string title = detail::lowerAscii(tab.substr(0, (std::min)(end, size_t{256})));
     static const std::regex separator(R"( (?:[-|]|·|–|—|::) )");
     const std::sregex_token_iterator last;
@@ -9489,7 +9502,14 @@ bool currentPageRequest(const std::string& text, const std::string& tab) {
         const auto pos = q.find(name);
         if (pos == std::string::npos || (pos && std::isalnum(static_cast<unsigned char>(q[pos - 1])))) continue;
         const auto after = pos + name.size();
-        if (after == q.size() || !std::isalnum(static_cast<unsigned char>(q[after]))) return true;
+        if (after < q.size() && std::isalnum(static_cast<unsigned char>(q[after]))) continue;
+        if (namedPage) return true;
+        // A distinctive full, multiword title after a location preposition.
+        // A single common word like "Gate" still needs "page" or "tab".
+        static const std::regex inApp(R"(\b(?:in|on|from) (?:the )?$)");
+        const bool endsPhrase = after == q.size() || std::string_view(".,?!;:").find(q[after]) != std::string_view::npos;
+        if (endsPhrase && name.size() >= 6 && name.find(' ') != std::string::npos &&
+            std::regex_search(q.substr(0, pos), inApp)) return true;
     }
     return false;
 }

@@ -1262,10 +1262,10 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
     // The observation may be the goal or a step toward it. These hints
     // are independent of any instructions printed by the page.
     if (modal && !userInteracted && merged.value("dialogTextComplete", false)) {
-        out["next_step"] = "The active dialog text is shown here. Report what its fields actually say, "
-                           "even if they list only an organization, role or category. If the user wants "
-                           "this view left open and the requested work is complete, answer now. "
-                           "Only take an action still explicitly requested by the user.";
+        out["next_step"] = "The active dialog text is shown here. Report its fields, even when only an "
+                           "organization or category is listed. 'Leave open' means keep this view untouched. "
+                           "Pinning, saving or closing is a separate action. Do it only if explicitly "
+                           "requested. Once the requested work is complete, answer without another click.";
     } else if (!userInteracted && cause == Observation::Edit && !closedDialog &&
                std::any_of(merged["elements"].begin(), merged["elements"].end(), [](const json& el) {
                    return el.value("role", "") == "select";
