@@ -188,6 +188,30 @@ it.each([
     }
 });
 
+it('aligns the two values in the dock and keeps the full result for screen readers', async () => {
+    const detail = JSON.stringify({
+        operation: 'controls', app: 'LibreOffice Calc', query: 'visual question', display_read: 'workbook_values',
+    });
+    const call = { ...step, detail };
+    const text = 'Dispatch East.xlsx is higher by 13635. Dispatch West.xlsx D6 = 115 · Dispatch East.xlsx C4 = 13750';
+    const reply = { ...message, content: text, agentSteps: [{ ...call, active: false, success: true }] };
+    const { rerender } = render(<DesktopDock {...readProps} steps={[call]} />);
+    await waitFor(() => expect(dock).toHaveBeenCalledWith(true));
+    rerender(<DesktopDock {...finished} lastMessage={reply} />);
+    const status = screen.getByRole('status', { name: text });
+    expect([...status.querySelectorAll('bdi')].map(v => v.textContent)).toEqual(['13,635', '115', '13,750']);
+    expect(screen.getByTitle('Dispatch West.xlsx · D6').textContent).toBe('Dispatch West');
+    expect(status.querySelector('.is-higher span')?.textContent).toBe('Dispatch East');
+    const long = text.replace(/Dispatch/g, 'Quarterly Inventory Reconciliation');
+    rerender(<DesktopDock {...finished} lastMessage={{ ...reply, content: long }} />);
+    const labels = [...screen.getByRole('status').querySelectorAll('.dock-distinct')];
+    expect(labels.map(label => label.textContent)).toEqual(['West', 'East']);
+    const updated = { ...reply, content: text + ' Warning.' };
+    rerender(<DesktopDock {...finished} lastMessage={updated} />);
+    expect(screen.getByRole('status').textContent).toBe(updated.content);
+    expect(dock).toHaveBeenCalledTimes(1);
+});
+
 it('keeps the result beside the document without a second native resize, then restores', async () => {
     const { rerender } = render(<DesktopDock {...readProps} />);
     await waitFor(() => expect(dock).toHaveBeenCalledWith(true));

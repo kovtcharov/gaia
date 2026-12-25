@@ -1354,6 +1354,7 @@ export const enMessages = {
     'activity.objectMove.down.active': 'Moving the object down',
     'activity.objectMove.down.done': 'Moved the object down',
     'activity.desktopNoChange': 'Already set · No click needed',
+    'activity.valueDifference': 'Difference',
     'activity.comparingCellValues': 'Comparing selected values in Calc',
     'activity.comparedCellValues': 'Compared selected values in Calc',
     'activity.comparingCellFormulas': 'Comparing formulas in Calc',

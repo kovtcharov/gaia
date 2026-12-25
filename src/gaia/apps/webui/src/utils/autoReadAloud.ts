@@ -3,6 +3,7 @@
 
 import type { AgentStep } from '../types';
 import { desktopOperation, isRowFilter, isWeekendComparison } from './agentActivity.core';
+import { workbookPreview } from './workbookPreview.core';
 
 export { readsAloudWhenDone } from './autoReadAloud.core';
 
@@ -49,6 +50,11 @@ function spokenWeekend(content: string): string {
 export function automaticSpeech(content: string, steps: AgentStep[], request: string): string {
     if (!request || /\b(all|each|every|everything|entire|full|verbatim|exactly|complete|enumerate|list|individually|one by one|read aloud)\b/i.test(request)
         || content.includes('~~~') || content.includes('```')) return content;
+    const pair = workbookPreview(content, steps);
+    if (pair && !/\b(read|recite|details?|breakdown|address(?:es)?|references?|values?|numbers?|lower|smaller|less)\b/i.test(request)) {
+        return pair.higher ? pair.higher.name + ' is higher by ' + pair.difference + '.'
+            : 'Both values are equal at ' + pair.rows[0].amount + '.';
+    }
     const desktop = steps.filter(step => step.type === 'tool' && step.tool === 'pc_app');
     if (desktop.length === 1 && desktop[0].success && !desktop[0].active && !desktop[0].skipped
         && isRowFilter(desktop[0].detail) && !/\b(read|total|save|saving|details|breakdown)\b/i.test(request)) {
