@@ -1304,8 +1304,13 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
         last.success === true && !last.timedOut && !declinedCall(last) && !desktopPaused(last) &&
         (last.tool === 'pc_app' || last.tool === 'browser_snapshot' || last.tool === 'browser_batch' ||
             last.tool === 'browser_type' || last.tool === 'browser_click');
-    const pauseHeld = useHeld(pausing || (writing && reading), reading ? DESKTOP_READING_MS : PAUSE_SHOWN_MS,
-        reading ? last.id : 'pause');
+    // A local decision can take several seconds. Keep the completed
+    // action and running clock instead of flashing generic model states.
+    // Live requests and specific tool statuses use their normal timing.
+    const browserGap = reading && last.tool !== 'pc_app' && (livePhase === 'think' || writing);
+    const pauseMs = browserGap ? BROWSER_DECISION_MS : reading && last.tool === 'pc_app'
+        ? DESKTOP_READING_MS : PAUSE_SHOWN_MS;
+    const pauseHeld = useHeld(pausing || (writing && reading), pauseMs, reading ? last.id : 'pause');
     // Until the turn ends the eyes keep going, through the model's words too: they can't yet tell a note from the answer.
     const eyesOn = running && !liveRow;
     // The turn's last step plays GAIA's mood for the reply before it settles.
@@ -1698,6 +1703,7 @@ export const InLiveRow = createContext<{ clock: boolean } | null>(null);
 
 /** How long the model must sit between two steps before the line says what it is doing. */
 const PAUSE_SHOWN_MS = 500;
+const BROWSER_DECISION_MS = 6000;
 
 /** True once `on` has held for `ms` without a break. */
 function useHeld(on: boolean, ms: number, key: number | 'pause'): boolean {
