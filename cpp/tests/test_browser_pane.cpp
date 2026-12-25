@@ -597,6 +597,8 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_EQ(enterRes.value("status", ""), "ok");
     const auto resultHint = enterRes.value("next_step", "");
     EXPECT_NE(resultHint.find("including zero"), std::string::npos);
+    EXPECT_NE(resultHint.find("Zero matches is a complete result"), std::string::npos);
+    EXPECT_NE(resultHint.find("clear filters"), std::string::npos);
     EXPECT_EQ(resultHint.find("unrelated words"), std::string::npos);
     EXPECT_NE(resultHint.find("stale"), std::string::npos);
     EXPECT_NE(resultHint.find("Never resubmit"), std::string::npos);
@@ -728,11 +730,19 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                   .find("search field is empty"), std::string::npos);
     // Quoted matches must be live, literal, unambiguous and on the same page.
     const auto reviewUrl = "https://example.com/feed";
+    const auto absent = session->filterHint("I'm checking bolts. Find all orders in North.", reviewUrl);
+    EXPECT_NE(absent.find("browser_type on g1e8 for \"bolts\" before applying"), std::string::npos) << absent;
     const auto missing = session->filterHint("I need the North garden chair orders.", reviewUrl);
     EXPECT_NE(missing.find("search field is empty"), std::string::npos);
     EXPECT_NE(missing.find("garden chair"), std::string::npos);
     EXPECT_EQ(session->filterHint("I need the North orders.", reviewUrl).find("search field is empty"),
               std::string::npos);
+    const auto phrase = session->filterHint("Find the exact phrase \"North\" in records.", reviewUrl);
+    EXPECT_NE(phrase.find("requested phrase \"North\""), std::string::npos) << phrase;
+    EXPECT_EQ(phrase.find("g2e10"), std::string::npos) << phrase;
+    for (const auto* text : {"Find 'North' in records.", "Find \"North\" in records.",
+                             u8"Find ‘North’ in records.", u8"Find “North” in records."})
+        EXPECT_TRUE(session->filterHint(text, reviewUrl).empty()) << text;
     const auto checked = session->filterHint("Show all orders in NORTH", reviewUrl);
     EXPECT_NE(checked.find(R"("g2e10":"NORTH")"), std::string::npos);
     EXPECT_EQ(checked.find("Redirect"), std::string::npos);
@@ -3283,7 +3293,7 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
                 {{"ref", "g" + std::to_string(n) + "e3"}, {"role", "select"}, {"name", "Origin"}, {"disabled", n == 4},
                  {"strictField", true}, {"filterOrder", 2}, {"filterChoices", gaia::json::array({"North", "West"})}},
                 {{"ref", "g" + std::to_string(n) + "e4"}, {"role", "select"}, {"name", "Destination"}, {"disabled", n == 4},
-                 {"strictField", true}, {"filterOrder", 3}, {"filterChoices", gaia::json::array({"North", "North West", "East"})}},
+                 {"strictField", true}, {"filterOrder", 3}, {"filterChoices", gaia::json::array({"North", "North West", "East", "Order", "Return"})}},
                 {{"ref", "g" + std::to_string(n) + "e1"}, {"role", "link"}, {"name", "Story"},
                  {"href", "https://example.com/story/1"}},
             })},
@@ -3384,6 +3394,43 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
              {{"g8e3", "West"}, {"g7e4", "North"}}})
         EXPECT_FALSE(session->filterSteps(invalid));
     EXPECT_NE(session->filterHint("Show West", url).find("match West"), std::string::npos);
+    // The record noun can itself be a visible choice. Keep a preceding
+    // keyword and propose only the literal singular form from the user.
+    const auto plural = session->filterHint("West chair orders. Count the rows.", url);
+    EXPECT_NE(plural.find(R"("g8e2":"chair")"), std::string::npos) << plural;
+    EXPECT_NE(plural.find(R"("g8e4":"order")"), std::string::npos);
+    const auto all = session->filterHint("West orders. Count all items.", url);
+    EXPECT_NE(all.find(R"("g8e2":"")"), std::string::npos) << all;
+    EXPECT_NE(all.find(R"("g8e4":"order")"), std::string::npos);
+    const auto bothTypes = session->filterHint("West chair records. Count orders and returns.", url);
+    EXPECT_NE(bothTypes.find(R"("g8e2":"chair")"), std::string::npos) << bothTypes;
+    EXPECT_NE(bothTypes.find(R"("g8e4":"")"), std::string::npos);
+    for (const auto* question : {u8"West sales. Find the exact phrase “box of” and count orders.",
+                                 "Show West orders with the words \"box of\".",
+                                 "Look for 'box of' in West orders."}) {
+        const auto keyword = session->filterHint(question, url);
+        EXPECT_NE(keyword.find(R"("g8e2":"box of")"), std::string::npos) << question << keyword;
+    }
+    for (const auto* request : {"Find 'East' in West orders.", "Find 'blue' or 'red' in West orders.",
+                                "Find 'chair' except in West orders.", "Find '<input>' in West orders."}) {
+        const auto keyword = session->filterHint(request, url);
+        EXPECT_NE(keyword.find(R"("g8e2":"")"), std::string::npos) << request << keyword;
+    }
+    for (const auto* request : {"Find 'orders' in West records.", "Find 'East' in West records.",
+                                "Find \"East\" in West records.", u8"Find ‘East’ in West records.",
+                                u8"Find “orders” in West records."}) {
+        const auto hint = session->filterHint(request, url);
+        EXPECT_NE(hint.find(R"("g8e2":"")"), std::string::npos) << request << hint;
+        EXPECT_NE(hint.find(R"("g8e3":"West")"), std::string::npos) << request << hint;
+        EXPECT_NE(hint.find(R"("g8e4":"")"), std::string::npos) << request << hint;
+    }
+    const auto literal = session->filterHint("Find the exact phrase \"returns\" in West records.", url);
+    EXPECT_NE(literal.find(R"("g8e2":"returns")"), std::string::npos) << literal;
+    EXPECT_NE(literal.find(R"("g8e3":"West")"), std::string::npos) << literal;
+    EXPECT_NE(literal.find(R"("g8e4":"")"), std::string::npos) << literal;
+    const auto twice = session->filterHint(u8"Look for ‘orders’ in West orders.", url);
+    EXPECT_NE(twice.find(R"("g8e2":"orders")"), std::string::npos) << twice;
+    EXPECT_NE(twice.find(R"("g8e4":"order")"), std::string::npos) << twice;
     const auto withTopic = session->filterHint("I want the West freight routes for East. Show the total.", url);
     EXPECT_NE(withTopic.find(R"("g8e2":"freight")"), std::string::npos) << withTopic;
     EXPECT_NE(withTopic.find(R"("g8e3":"West")"), std::string::npos);

@@ -1467,20 +1467,17 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                    !merged.value("statusText", "").empty()) {
             std::string hint = "Check the count against the requested filters and visible results. "
                                "If loading, stale, unrelated or in error, do not claim a result. "
-                               "If verified, keep the filters and report the count, including zero. "
-                               "Showing all matches in a filtered view does not require listing rows in chat. "
-                               "Leave the requested page in place. Only page through records when requested. ";
+                               "If verified, answer now with the displayed count, including zero. "
+                               "Zero matches is a complete result. Keep the view. Only page through records when asked. ";
             if (std::any_of(fields.begin(), fields.end(), [](const json& el) {
                     return !el.value("within", "").empty();
                 })) {
                 hint += "The keyword appears inside longer words. If unrelated words inflate the count, "
                         "give a visible example and explain the limitation. ";
             }
-            out["next_step"] = hint + "Never resubmit or substitute search terms to verify a count. "
-                "For combined counts, compare the requested categories to the visible dropdown options. "
-                "If All covers exactly those categories, leave it selected and give the displayed total once. "
-                "Do not run separate searches for subtotals unless the user asked for a breakdown. "
-                "If coverage is unclear, explain the limitation.";
+            out["next_step"] = hint + "Never resubmit, change or clear filters to verify a count. "
+                "For multiple categories check the dropdown. If All covers exactly those categories, "
+                "use its total once unless the user asked for a breakdown. Explain unclear coverage.";
         }
     }
     return out;
@@ -2293,8 +2290,28 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
     static const std::regex simple(R"([a-z0-9][a-z0-9 -]{1,44})");
     static const std::regex exclusion(
         R"(\b(avoid|except|excluding|exclude|not|no|never|without|either|instead|skip|omit|other than|(?:anything|all|everyone) +but|dont|wont|cant)\b|n(?:'|’)t\b)");
-    const bool plain = !request.empty() && request.size() <= 360 &&
+    bool plain = !request.empty() && request.size() <= 360 &&
         request.find_first_of("\r\n<>[]{}") == std::string::npos && !std::regex_search(request, exclusion);
+    // Reserve the quoted words before option matching. A search for
+    // "orders" must not preselect an Order option, including on review.
+    static const std::regex quotedSearch(
+        R"lit(\b(exact phrase|words|keyword|search for|look for|find) +(?:"([^"]{1,48})"|“(.{1,48}?)”|'([^']{1,48})'|‘(.{1,48}?)’))lit",
+        std::regex::icase);
+    static const std::regex another(R"lit("|“|‘|(?:^| )'[a-z0-9])lit", std::regex::icase);
+    static const std::regex term(R"([a-z0-9][a-z0-9-]*(?: [a-z0-9][a-z0-9-]*){0,4})", std::regex::icase);
+    std::smatch literal;
+    size_t quoteBegin = 0, quoteEnd = 0;
+    bool quotedOption = false;
+    if (plain && std::regex_search(user, literal, quotedSearch)) {
+        if (std::regex_search(literal.prefix().str(), another) ||
+            std::regex_search(literal.suffix().str(), another)) plain = false;
+        for (size_t i = 2; i < literal.size(); ++i) {
+            if (!literal[i].matched) continue;
+            quoteBegin = literal.position(i);
+            quoteEnd = quoteBegin + literal.length(i);
+            break;
+        }
+    }
     struct Mention {
         size_t field, begin, end;
         bool exact;
@@ -2310,7 +2327,15 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
             while ((pos = request.find(label, pos)) != std::string::npos) {
                 auto end = pos + label.size();
                 if (end < request.size() && request[end] == 's') ++end;
-                if ((!pos || !word(request[pos - 1])) && (end == request.size() || !word(request[end]))) {
+                // A typographic quote consists of non-ASCII bytes, which
+                // otherwise count as word characters near an option.
+                if ((!pos || pos == quoteBegin || !word(request[pos - 1])) &&
+                    (end == request.size() || end == quoteEnd || !word(request[end]))) {
+                    if (pos < quoteEnd && quoteBegin < end) {
+                        quotedOption = true;
+                        pos = end;
+                        continue;
+                    }
                     mentions.push_back({i, pos, end, end == pos + label.size()});
                     break;
                 }
@@ -2321,30 +2346,39 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
     // Never assign one mention to multiple fields (e.g. origin and destination)
     // or choose between competing values. Leave those words for the model.
     std::string remaining = user;
+    std::string headingText = user;
     json matches = json::object();
-    bool ambiguous = false;
+    // Conflicting choices elsewhere in the sentence do not invalidate
+    // an independent topic. Never reuse an option mention as a keyword.
+    const auto overlapsOption = [&](size_t pos, size_t size) {
+        return std::any_of(mentions.begin(), mentions.end(), [&](const auto& hit) {
+            return pos < hit.end && hit.begin < pos + size;
+        });
+    };
     for (const auto& hit : mentions) {
         if (std::any_of(mentions.begin(), mentions.end(), [&](const auto& other) {
                 return &other != &hit && (hit.field == other.field ||
                     (hit.begin < other.end && other.begin < hit.end));
-            })) {
-            // An unresolved option still appears in remaining. Never
-            // repurpose it as the search topic, even after a field edit.
-            ambiguous = true;
-            continue;
-        }
+            })) continue;
         const auto len = hit.end - hit.begin;
+        // A requested plural can identify a singular option. Keep it as
+        // the record noun in a heading such as "North chair orders".
+        const auto stem = hit.exact ? len : len - 1;
+        if (!hit.exact && (stem < 3 || request[hit.end - 2] == 's' ||
+            !std::isalpha(static_cast<unsigned char>(request[hit.end - 2])))) continue;
+        const auto value = user.substr(hit.begin, stem);
+        const auto& ref = refs[hit.field];
+        guide[ref] = "match " + value;
+        fields[ref] = value;
         if (hit.exact) {
-            guide[refs[hit.field]] = "match " + user.substr(hit.begin, len);
-            fields[refs[hit.field]] = user.substr(hit.begin, len);
             static const std::regex lead(
                 R"(^ *(?:(?:please |can you |could you )?(?:i (?:need|want)|show(?: me)?|give me|find|filter|list|get)(?: the)? +)?$)");
             if (std::regex_match(request.substr(0, hit.begin), lead)) afterChoice = hit.end;
-            // A valid option may not be selected. Quote only the user's
-            // original words when the latest visible value agrees too.
-            if (review && selected[hit.field] == request.substr(hit.begin, len))
-                matches[refs[hit.field]] = user.substr(hit.begin, len);
+            headingText.replace(hit.begin, len, len, ' ');
         }
+        // A proposed option is distinct from an observed selection.
+        if (review && selected[hit.field] == request.substr(hit.begin, stem))
+            matches[ref] = value;
         remaining.replace(hit.begin, len, len, ' ');
     }
     // Draw attention to an explicit research topic without treating an
@@ -2356,12 +2390,24 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
                                     std::regex::icase);
     std::smatch subject;
     std::string prefix;
-    if (plain && !ambiguous && std::regex_search(remaining, subject, opening) &&
+    // A bare "find" can refer to an option or a search. Leave that
+    // choice to the model unless the user specified a search phrase.
+    if (plain && quoteEnd && (!quotedOption || detail::lowerAscii(literal[1].str()) != "find")) {
+        const auto value = user.substr(quoteBegin, quoteEnd - quoteBegin);
+        if (std::regex_match(value, term)) {
+            if (review) return "The search field " + refs.front() + " is still empty. Verify the requested phrase " +
+                json(value).dump() + " and enter it with browser_type before applying.";
+            fields[refs.front()] = value;
+            prefix = "Check the requested search phrase " + json(value).dump() + ". ";
+        }
+    }
+    if (prefix.empty() && plain && std::regex_search(remaining, subject, opening) &&
+        !overlapsOption(subject.position(1), subject.length(1)) &&
         !std::regex_search(subject[1].str(), context)) {
         const auto topic = json(subject[1].str()).dump();
-        if (review) return "The search field is empty. Check the opening topic " + topic +
-            ". If it narrows the request beyond the selected options, enter it with browser_type before applying. "
-            "Verify all requested values.";
+        if (review) return "The search field is empty. The opening topic " + topic +
+            " is missing from search. Unless a selected option covers it or it names the entire list, "
+            "use browser_type on " + refs.front() + " for " + topic + " before applying. Check the other values.";
         prefix = "Check the opening topic " + topic + ". Use search field " + refs.front() +
                  " if it narrows the request beyond the selected options. ";
         guide[refs.front()] = "search topic";
@@ -2375,7 +2421,7 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
     // name, including in a request with another choice at the end.
     // Consider only contiguous words the user actually supplied.
     std::string topicHint;
-    if (!ambiguous && afterChoice != std::string::npos) {
+    if (prefix.empty() && afterChoice != std::string::npos) {
         static const std::regex heading(
             R"(^ +([a-z0-9][a-z0-9-]{1,23}(?: [a-z0-9][a-z0-9-]{1,23}){0,2}) +[a-z]{3,23}s)"
             R"((?:[.,!?]| +(?:only|first|please)\b| +(?:for|in|from|at|on) +(?:[.,!?]|$)|$))", std::regex::icase);
@@ -2383,8 +2429,10 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
             R"(\b(a|an|the|or|and|to|all|any|by|for|from|in|of|on|with|my|our|only|every|first|please|show|count|how|many|just)\b)",
             std::regex::icase);
         std::smatch phrase;
-        const auto tail = remaining.substr(afterChoice);
-        if (std::regex_search(tail, phrase, heading) && !std::regex_search(phrase[1].str(), filler)) {
+        const auto tail = headingText.substr(afterChoice);
+        if (std::regex_search(tail, phrase, heading) &&
+            !overlapsOption(afterChoice + phrase.position(1), phrase.length(1)) &&
+            !std::regex_search(phrase[1].str(), filler)) {
             const auto topic = phrase[1].str();
             if (review && !matches.empty())
                 return "The search field is empty. Check the requested topic " + json(topic).dump() +
