@@ -602,7 +602,9 @@ class Computer:
         a long list is paged on purpose and never cut silently. Pass
         *exact_names* to select several labels from one observation. Matching
         runs on authorized, visible names before pagination. Duplicate labels
-        stay distinct so a caller can reject ambiguous targets.
+        stay distinct so a caller can reject ambiguous targets. Disable
+        *closest_matches* for scoped lookups. A miss then never retries with
+        individual words or an empty query to suggest other names.
         """
         if exact_names is not None and (
             isinstance(exact_names, str)
@@ -657,7 +659,9 @@ class Computer:
                 if query
                 else f"No {kind} found."
             )
-            if query:
+            # A control query can include the app or window that owns it.
+            # Dropping it here would query a different window on a miss.
+            if query and closest_matches:
                 out["note"] += self._what_exists(providers, kind)
         if not ungranted:
             # Asking for an app is the way on from a hidden one, not a wrong guess.
