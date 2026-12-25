@@ -92,7 +92,7 @@ constexpr const char* kSnapshotJs = R"JS(
     '[role=button]', '[role=link]', '[role=checkbox]', '[role=radio]',
     '[role=tab]', '[role=menuitem]', '[role=option]', '[role=switch]',
     '[role=textbox]', '[role=combobox]', '[role=searchbox]',
-    '[contenteditable=""]', '[contenteditable=true]', '[onclick]',
+    '[contenteditable=""]', '[contenteditable=true]', '[contenteditable=plaintext-only]', '[onclick]',
   ].join(',');
   const squash = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const clean = (s) => squash(s).slice(0, maxNameChars);
@@ -165,7 +165,7 @@ constexpr const char* kSnapshotJs = R"JS(
     if (tag === 'a') return 'link';
     if (tag === 'button') return 'button';
     if (tag === 'select') return 'select';
-    if (tag === 'textarea') return 'textbox';
+    if (tag === 'textarea' || el.isContentEditable) return 'textbox';
     if (tag === 'input') {
       const t = (el.getAttribute('type') || 'text').toLowerCase();
       if (['submit', 'button', 'reset', 'image'].includes(t)) return 'button';
@@ -176,8 +176,12 @@ constexpr const char* kSnapshotJs = R"JS(
     }
     return 'clickable';
   };
+  let embeddedOrEditable = false;
   const collect = (root, out) => {
     for (const el of root.querySelectorAll('*')) {
+      if (modal && !embeddedOrEditable &&
+          (el.isContentEditable || el.matches('iframe,canvas,object,embed,video,input,select,textarea')))
+        embeddedOrEditable = true;
       if (el.matches(SELECTOR)) out.push(el);
       if (el.shadowRoot) collect(el.shadowRoot, out);
     }
@@ -186,9 +190,16 @@ constexpr const char* kSnapshotJs = R"JS(
   const shadowText = (root) => {
     let out = '';
     for (const el of root.querySelectorAll('*')) {
-      if (el.shadowRoot) {
-        out += ' ' + (el.shadowRoot.textContent || '') + shadowText(el.shadowRoot);
+      if (!el.shadowRoot) continue;
+      // innerText falls back to textContent for unrendered elements.
+      // Check each child first, including a closed dialog in a visible host.
+      for (const child of el.shadowRoot.childNodes) {
+        if (child.nodeType === 1 && child.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+          out += ' ' + (child.innerText || '');
+        if (child.nodeType === 3 && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+          out += ' ' + child.data;
       }
+      out += shadowText(el.shadowRoot);
     }
     return out;
   };
@@ -201,7 +212,9 @@ constexpr const char* kSnapshotJs = R"JS(
   clearRefs(document);
   // A modal makes the page behind it inert. Its controls and text can be
   // past the page limits, so observe the active dialog in its own right.
-  const modal = closestDeep(document.activeElement, 'dialog:modal,[role=dialog][aria-modal=true]') ||
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  const modal = closestDeep(active, 'dialog:modal,[role=dialog][aria-modal=true]') ||
     document.querySelector('dialog:modal');
   const root = modal || document;
   const INPUT_ROLES = new Set([
@@ -311,6 +324,10 @@ constexpr const char* kSnapshotJs = R"JS(
     .replace(/[^\S\n\t]+/g, ' ').replace(/ *\t */g, ' | ').replace(/ *\n[ \n]*/g, '\n').trim();
   return {
     modal: Boolean(modal),
+    // A summary is appropriate only for an intact text view. A form,
+    // embedded surface or clipped result may require another operation.
+    dialogTextComplete: Boolean(modal && !truncated && rawText && rawText.length <= maxTextChars &&
+      !modal.isContentEditable && !embeddedOrEditable && !elements.some(el => INPUT_ROLES.has(el.role))),
     statusText: status.join(' | '),
     url: window.location.href,
     title: document.title || '',
@@ -328,13 +345,30 @@ constexpr const char* kFindJs = R"JS(
   const shadowText = (root) => {
     let out = '';
     for (const el of root.querySelectorAll('*')) {
-      if (el.shadowRoot) {
-        out += ' ' + (el.shadowRoot.textContent || '') + shadowText(el.shadowRoot);
+      if (!el.shadowRoot) continue;
+      // innerText falls back to textContent for unrendered elements.
+      // Check each child first, including a closed dialog in a visible host.
+      for (const child of el.shadowRoot.childNodes) {
+        if (child.nodeType === 1 && child.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+          out += ' ' + (child.innerText || '');
+        if (child.nodeType === 3 && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+          out += ' ' + child.data;
       }
+      out += shadowText(el.shadowRoot);
     }
     return out;
   };
-  const body = (((document.body && document.body.innerText) || '') + ' ' + shadowText(document))
+  // Search the same active surface as snapshot, including a dialog
+  // inside an open shadow root. Text behind a modal is not evidence.
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  let modal;
+  while (active && !modal) {
+    modal = active.closest('dialog:modal,[role=dialog][aria-modal=true]');
+    active = active.getRootNode().host;
+  }
+  const visible = modal || document.querySelector('dialog:modal') || document.body;
+  const body = (((visible && visible.innerText) || '') + ' ' + shadowText(visible || document))
     .replace(/\s+/g, ' ').trim();
   if (!q || !body) return { url: window.location.href, title: document.title || '', matches: [] };
   const lower = body.toLowerCase();
@@ -1046,7 +1080,7 @@ json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
     return takeSnapshot(cursorLabel.empty() ? "Observing page..." : cursorLabel);
 }
 
-json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
+json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observation cause) {
     const std::string sid = sessionId_;
     int gen = 0;
     std::vector<std::string> origins;
@@ -1177,15 +1211,33 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
     };
     // The observation may be the goal or a step toward it. These hints
     // are independent of any instructions printed by the page.
-    if (modal && !userInteracted) {
+    if (modal && !userInteracted && merged.value("dialogTextComplete", false)) {
+        out["next_step"] = "The active dialog text is shown here. Report what its fields actually say, "
+                           "even if they list only an organization, role or category. If the user wants "
+                           "this view left open and the requested work is complete, answer now. "
+                           "Only take an action still explicitly requested by the user.";
+    } else if (!userInteracted && cause == Observation::Edit && !closedDialog &&
+               std::any_of(merged["elements"].begin(), merged["elements"].end(), [](const json& el) {
+                   return el.value("role", "") == "select";
+               })) {
+        out["next_step"] = "Match the requested criteria to current field values. Finish any remaining "
+                           "edits first. If a submission is needed and requested, submit once. Use the latest refs.";
+    } else if (modal && !userInteracted) {
         out["next_step"] = "This dialog is already open. If the requested information or view is here, "
                            "leave it visible and report it now. Otherwise use only the controls needed "
                            "to complete the requested task, respecting existing permissions.";
     } else if (closedDialog && !userInteracted && !merged.value("statusText", "").empty()) {
-        out["next_step"] = "Check that the requested action completed and that the current page status "
-                           "matches the requested filters. If verified, report it now, including zero "
-                           "matches. Keep the requested view in place. If cancelled, stale or unclear, "
-                           "do not claim success.";
+        if (cause == Observation::Click) {
+            out["next_step"] = "Check the preceding field values and the new page status. A verified empty "
+                               "result is a complete answer. Preserve the user's criteria. Never clear or broaden "
+                               "them to get matches unless asked. If done, answer now without reopening the form. "
+                               "If cancelled or stale, do not claim success.";
+        } else {
+            out["next_step"] = "Check that the requested action completed and that the current page status "
+                               "matches the requested filters. If verified, report it now, including zero "
+                               "matches. Keep the requested view in place. If cancelled, stale or unclear, "
+                               "do not claim success.";
+        }
     }
     if (userInteracted) {
         out["user_interacted"] = true;
@@ -1364,7 +1416,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
     try {
         performClick(ref, frameId, origins);
         commitClickStreak();
-        return takeSnapshot("Observing page...");
+        return takeSnapshot("Observing page...", Observation::Click);
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
 
@@ -1387,7 +1439,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
                 try {
                     performClick(matchedRef, matchedFrameId, retryOrigins);
                     commitClickStreak();
-                    return takeSnapshot("Observing page...");
+                    return takeSnapshot("Observing page...", Observation::Click);
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
                     freshSnap = takeSnapshot("Refreshing page...");
@@ -1527,7 +1579,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
 
     try {
         performFill(ref, frameId, origins);
-        return takeSnapshot("Observing page...");
+        return takeSnapshot("Observing page...", pressEnter ? Observation::Read : Observation::Edit);
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
 
@@ -1549,7 +1601,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
             if (!matchedRef.empty()) {
                 try {
                     performFill(matchedRef, matchedFrameId, retryOrigins);
-                    return takeSnapshot("Observing page...");
+                    return takeSnapshot("Observing page...", pressEnter ? Observation::Read : Observation::Edit);
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
                     freshSnap = takeSnapshot("Refreshing page...");
