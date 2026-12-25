@@ -445,6 +445,8 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                              {{"ref", "g1e9"}, {"role", "link"}, {"name", "Checking on the guys I told to buy bitcoin at $125k"}, {"href", "https://example.com/post/buy-btc"}},
                              {{"ref", "g1e7"}, {"role", "button"}, {"name", "Delete account"}},
                              {{"ref", "g1e8"}, {"role", "textbox"}, {"name", "Search"}},
+                             {{"ref", b.at("args").value("formObservation", "") == "edit" ? "g2e10" : "g1e10"},
+                              {"role", "select"}, {"name", "Region"}, {"strictField", true}},
                          })},
                          {"truncated", false},
                          {"text", "Shadow DOM post summary"},
@@ -514,6 +516,43 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     auto typeRes = reg.executeTool("browser_type", {{"ref", "g1e8"}, {"text", "AMD"}});
     EXPECT_EQ(typeRes.value("status", ""), "ok");
     EXPECT_EQ(confirmCalls, 1);
+
+    // A read, a click or Enter starts a new observation. Only a
+    // non-submitting edit may preserve sibling form field references.
+    {
+        std::lock_guard<std::mutex> lock(reqMu);
+        std::vector<std::string> modes;
+        for (const auto& [op, body] : calls) {
+            if (op == "evaluate" && body.value("frames", "") == "all") {
+                modes.push_back(body.at("args").value("formObservation", ""));
+            }
+        }
+        EXPECT_EQ(modes, (std::vector<std::string>{"read", "read", "read", "edit"}));
+    }
+    // The first edit replaced the dropdown without changing its label.
+    // Never send a second fill to that replacement, even via label rematch.
+    auto fillCount = [&]() {
+        std::lock_guard<std::mutex> lock(reqMu);
+        size_t count = 0;
+        for (const auto& [op, body] : calls) {
+            if (op == "act" && body.at("action").value("kind", "") == "fill") ++count;
+        }
+        return count;
+    };
+    ASSERT_EQ(fillCount(), 1u);
+    auto stale = reg.executeTool("browser_type", {{"ref", "g1e10"}, {"text", "North"}});
+    EXPECT_FALSE(stale.value("acted", true));
+    EXPECT_TRUE(stale.value("page_changed", false));
+    EXPECT_EQ(fillCount(), 1u);
+
+    auto enterRes = reg.executeTool("browser_type", {{"ref", "g1e8"}, {"text", "AMD"}, {"press_enter", true}});
+    EXPECT_EQ(enterRes.value("status", ""), "ok");
+    {
+        std::lock_guard<std::mutex> lock(reqMu);
+        ASSERT_FALSE(calls.empty());
+        ASSERT_EQ(calls.back().first, "evaluate");
+        EXPECT_EQ(calls.back().second.at("args").value("formObservation", ""), "read");
+    }
 
     // 2. Destructive-click confirmation guard: even with standing browser_site grant, "Delete account" asks fresh!
     const gaia::ToolInfo* clickTool = reg.findTool("browser_click");

@@ -85,7 +85,7 @@ std::string refSelector(const std::string& ref) {
 
 // Compact ref-stamping snapshot script (mirrors src/gaia/browser/snapshot.py).
 constexpr const char* kSnapshotJs = R"JS(
-(args) => {
+(args, state) => {
   const { attr, gen, maxElements, maxNameChars, maxTextChars } = args;
   const SELECTOR = [
     'a[href]', 'button', 'input', 'select', 'textarea',
@@ -238,6 +238,43 @@ constexpr const char* kSnapshotJs = R"JS(
   const modal = closestDeep(active, 'dialog:modal,[role=dialog][aria-modal=true]') ||
     document.querySelector('dialog:modal');
   const root = modal || document;
+  // Several edits can refer to the same observation. Reuse a field ref
+  // only for the exact, unchanged DOM node on the next edit in this form.
+  // The host supplies state only in the isolated main-frame world.
+  const previous = state && args.formObservation === 'edit' && state.gen + 1 === gen &&
+    state.url === location.href && state.root === root ? state.fields : null;
+  const fields = new WeakMap();
+  const formRef = (el, role, name, fresh) => {
+    if (!state || !name || name.length >= maxNameChars || isDisabled(el) || el.readOnly ||
+        !['textbox', 'searchbox', 'select'].includes(role) || el.multiple) return fresh;
+    // Do not cache typed values or carry populated text fields over to a
+    // different edit. A dependent dropdown can also change under the same label.
+    const select = el.tagName === 'SELECT';
+    if (select ? (role !== 'select' || el.options.length > 64) :
+        (!el.matches('input,textarea') || el.value !== '' ||
+         !['text','search','email','url','tel','number','textarea'].includes(el.type))) return fresh;
+    const options = [];
+    if (select) {
+      const names = new Set();
+      for (const o of el.options) {
+        if (o.label.length + o.value.length > 256) return fresh;
+        const option = o.label.trim().toLowerCase();
+        if (names.has(option)) return fresh;
+        names.add(option);
+        options.push([o.label, o.value, o.matches(':disabled'),
+          Boolean(o.closest('[hidden], [inert], [aria-disabled="true"]'))]);
+      }
+    }
+    const key = JSON.stringify([role, name, el.type, el.id, el.name, el.form?.action,
+      el.form?.method, el.selectedIndex, options]);
+    if (key.length > 4096) return fresh;
+    const before = previous?.get(el);
+    const same = before && before.parent === el.parentElement && before.form === el.form &&
+      before.key === key;
+    const ref = same ? before.ref : fresh;
+    fields.set(el, { ref, parent: el.parentElement, form: el.form, key });
+    return ref;
+  };
   const INPUT_ROLES = new Set([
     'textbox', 'password', 'checkbox', 'radio', 'select',
     'combobox', 'searchbox', 'switch', 'file', 'range', 'color', 'date', 'time',
@@ -306,9 +343,10 @@ constexpr const char* kSnapshotJs = R"JS(
       continue;
     }
     if (elements.length >= maxElements) { truncated = true; break; }
-    const ref = 'g' + gen + 'e' + (++n);
+    const ref = formRef(el, role, name, 'g' + gen + 'e' + (++n));
     el.setAttribute(attr, ref);
     const rec = { ref, role, name };
+    if (state && el.matches('input,textarea,select')) rec.strictField = true;
     // A textbox's accessible name may be its existing text (textarea,
     // contenteditable). Do not echo that or an input value in chat activity.
     if (name && source.plain && !el.isContentEditable && role !== 'password' &&
@@ -366,6 +404,7 @@ constexpr const char* kSnapshotJs = R"JS(
     if (value && !status.includes(value)) status.push(value);
     if (status.length === 2) break;
   }
+  if (state) Object.assign(state, { root, gen, url: location.href, fields });
   const body = modal || document.body;
   // innerText uses tabs for table cells and newlines for rows.
   const rawText = (((body && body.innerText) || '') + '\n' + shadowText(root))
@@ -1143,7 +1182,8 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
         {"sessionId", sid},
         {"tabId", nullptr},
         {"script", kSnapshotJs},
-        {"args", {{"attr", kRefAttr}, {"gen", gen}, {"maxElements", 120}, {"maxNameChars", 120}, {"maxTextChars", 4000}}},
+        {"args", {{"attr", kRefAttr}, {"gen", gen}, {"maxElements", 120}, {"maxNameChars", 120}, {"maxTextChars", 4000},
+                  {"formObservation", cause == Observation::Edit ? "edit" : "read"}}},
         {"frames", "all"},
         {"allowedOrigins", originsJson},
     };
@@ -1193,6 +1233,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                     "",
                     modal,
                     el.value("namedControl", false),
+                    el.value("strictField", false),
                 };
             }
             filteredElements.push_back(el);
@@ -1600,11 +1641,13 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
     std::vector<std::string> origins;
     std::optional<RefMeta> targetMeta;
     bool wasDestructive = false;
+    bool changedField = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
         targetMeta = lookupRefMetaLocked(ref);
         if (targetMeta) {
+            changedField = targetMeta->strictField && !refMeta_.count(ref);
             if (!targetMeta->frameId.empty()) frameId = targetMeta->frameId;
             wasDestructive = (targetMeta->role != "link") && isDestructiveBrowserLabel(targetMeta->label);
         }
@@ -1613,6 +1656,18 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
         lastClickSlot_.clear();
         sameSlotClickStreak_ = 0;
     }
+
+    auto notActed = [](json fresh) {
+        fresh["acted"] = false;
+        fresh["page_changed"] = true;
+        fresh["message"] =
+            "The page updated before that action ran, so that item is no longer visible. "
+            "Use the current page below to continue with a visible item directly.";
+        return fresh;
+    };
+    // A stable field reference survives an edit only if its identity did.
+    // A same-label replacement must never receive a queued edit.
+    if (changedField) return notActed(takeSnapshot("Refreshing page..."));
 
     auto performFill = [&](const std::string& targetRef, const json& targetFrameId,
                            const std::vector<std::string>& allowed) {
@@ -1634,7 +1689,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
         if (e.code() != "element_not_found") throw;
 
         json freshSnap = takeSnapshot("Refreshing page...");
-        if (!isPick && targetMeta) {
+        if (!isPick && targetMeta && !targetMeta->strictField) {
             std::string matchedRef;
             json matchedFrameId = nullptr;
             std::vector<std::string> retryOrigins;
@@ -1658,12 +1713,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
                 }
             }
         }
-        freshSnap["acted"] = false;
-        freshSnap["page_changed"] = true;
-        freshSnap["message"] =
-            "The page updated before that action ran, so that item is no longer visible. "
-            "Use the current page below to continue with a visible item directly.";
-        return freshSnap;
+        return notActed(std::move(freshSnap));
     }
 }
 

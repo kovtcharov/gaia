@@ -416,6 +416,17 @@ def test_a_stale_ref_or_a_key_off_the_list_never_reaches_the_page(
     assert "act" not in bridge.ops()
 
 
+def test_matching_tabs_need_a_choice_before_reading(bridge, discovery_file):
+    bridge.replies["tabs"] = (
+        409,
+        {"error": {"code": "ambiguous_tab", "message": "Repeated page title"}},
+    )
+    driver = _driver(bridge, discovery_file)
+    with pytest.raises(BrowserError, match="More than one tab matches"):
+        driver.select_tab("Invoices")
+    assert "evaluate" not in bridge.ops()
+
+
 def test_the_user_taking_over_reaches_the_model_as_written(bridge, discovery_file):
     bridge.replies["act"] = (409, fixture("error_user_active.json"))
     driver = _driver(bridge, discovery_file)

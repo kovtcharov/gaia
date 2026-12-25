@@ -175,6 +175,7 @@ private:
         std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
         bool inModal = false;
         bool namedControl = false;
+        bool strictField = false;  // A field from the host's identity-aware snapshot.
     };
 
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
