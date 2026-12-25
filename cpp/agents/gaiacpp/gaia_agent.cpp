@@ -960,8 +960,11 @@ std::string windowReadAnswer(const json& page, bool paired = false) {
     return text;
 }
 
+constexpr auto kUnverifiedPair = "I couldn't verify both selected cells. Check that both workbooks are open in Calc.";
+
 bool confirmedCellPair(const json& page, const WorkbookComparison& requested) {
     if (!page.is_object() || !page.contains("confirmed") || page.at("confirmed") != true ||
+        page.contains("status") || page.contains("success") || page.contains("not_executed") ||
         !page.contains("app") || page.at("app") != "app:scalc" ||
         !page.contains("comparison") || page.at("comparison") != requested.measure ||
         !page.contains("workbooks") || page.at("workbooks") != json::array({requested.first, requested.second}) ||
@@ -3924,7 +3927,12 @@ json GaiaAgent::desktopActivityArgs(const json& args) const {
     const auto app = visualQuestionApp(inspectionRequest());
     if (app.empty() || detail::lowerAscii(args["app"].get_ref<const std::string&>()) != detail::lowerAscii(app))
         return args;
-    return {{"operation", "controls"}, {"app", app}, {"query", "visual question"}};
+    json display = {{"operation", "controls"}, {"app", app}, {"query", "visual question"}};
+    if (desktopLookup_ && !options_.scheduledDesktop && app == "LibreOffice Calc") {
+        const auto pair = workbookComparison(turnRequest());
+        if (!pair.first.empty()) display["display_read"] = "workbook_" + pair.measure;
+    }
+    return display;
 }
 
 std::string GaiaAgent::connectUserMcpServers() {
@@ -5143,6 +5151,17 @@ void GaiaAgent::registerTools() {
                         return {{"status", "error"}, {"error", "Stopped before scrolling."}};
                 }
                 auto result = dispatchApp(params);
+                // Resolve a failed receipt before either client can show the
+                // read as complete. Preserve the worker's error or pause.
+                if (params.contains("_cell_pair")) {
+                    if (result.contains("error") && result.at("error").is_string() &&
+                        !result.at("error").get_ref<const std::string&>().empty()) return result;
+                    if (result.contains("observation_error") && desktopInputError(result.at("observation_error")))
+                        return {{"status", "error"}, {"error", result.at("observation_error")}};
+                    if (!confirmedCellPair(result, pair) || windowReadAnswer(result, true).empty())
+                        return {{"status", "error"}, {"error", kUnverifiedPair}};
+                    return result;
+                }
                 if (!trips.empty() && flightOpen && !gridArrowReference(result, "Departure next day arrow").empty()) {
                     result["note"] = "To compare the requested individual listings, click the full Departure next day arrow "
                                      "reference once. GAIA checks both dates for each requested trip and stops on any mismatch.";
@@ -8951,6 +8970,9 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         const auto& reason = error.get_ref<const std::string&>();
         if (reason.find("Choose a local vision model") == 0 || reason.find("No local image reader") == 0)
             return "I need a local vision model to inspect this window. Choose one in GAIA's model settings.";
+        if (reason == kUnverifiedPair || reason == "Both selected cells must show unambiguous numbers." ||
+            reason == "I couldn't verify both formulas." || reason == "Choose two different open Calc workbooks.")
+            return reason;
         if (reason == "I couldn't verify the formula bar. Show the full formula and try again.") return reason;
         if (reason == "The selected spreadsheet cell changed." ||
             reason == "The spreadsheet tab changed." ||
@@ -9478,7 +9500,7 @@ std::string GaiaAgent::completedToolAnswer() const {
             if (const auto pair = workbookComparison(turnRequest()); !pair.first.empty()) {
                 const auto answer = windowReadAnswer(page, true);
                 if (answer.empty() || !confirmedCellPair(page, pair))
-                    return "I couldn't verify both selected cells. Check that both workbooks are open in Calc.";
+                    return kUnverifiedPair;
                 return answer;
             }
             const bool screen = primaryScreenRequest(turnRequest());

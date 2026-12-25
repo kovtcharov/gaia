@@ -682,6 +682,13 @@ func (m *ChatModel) setToolOutputAt(at int, e event.CanonicalToolResultEvent) {
 	if item.Tool == "pc_app" && item.Success != nil && !*item.Success {
 		data := decodeObject(e.Data)
 		item.DesktopUnconfirmed = data["unconfirmed_change"] == true
+		// The agent also gets instructions on respecting an earlier decline.
+		// Report the actual decision here. The trace retains the full result.
+		if !item.DesktopUnconfirmed && item.Approval == "" && data["status"] == "denied" &&
+			data["not_executed"] == true && data["already_declined"] == true && data["declined_call"] == "pc_app" {
+			item.Approval = "declined by you earlier"
+			item.Detail = ""
+		}
 		switch stringOf(data["error"]) {
 		case "Cannot verify the paused Calculator state. No buttons clicked.",
 			"The user is active. Pause until they ask to resume.",

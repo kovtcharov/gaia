@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest';
 import { DesktopProgress } from '../DesktopProgress';
 import { AgentActivity, stepsSummary as transcriptSummary, type ActivityRow } from '../AgentActivity';
-import { consolidateSteps, desktopMenuReceipt, desktopProgress, stepsSummary, toolRowText as desktopToolText } from '../../utils/agentActivity.core';
+import { consolidateSteps, desktopMenuReceipt, desktopProgress, isDocumentRead, stepsSummary, toolRowText as desktopToolText } from '../../utils/agentActivity.core';
 import { toolResultUpdates } from '../../utils/toolEvents';
 import type { StreamEvent } from '../../types/stream';
 
@@ -503,6 +503,31 @@ it.each(['visual overview', 'visual question', 'visual question Private', 'windo
     expect(container.textContent).not.toContain('Private');
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading the screen · Paint');
     expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Paint');
+});
+
+it.each([
+    ['workbook_values', 'selected values'],
+    ['workbook_formulas', 'formulas'],
+])('describes a verified paired read without naming either file (%s)', (marker, measure) => {
+    const args = { operation: 'controls', app: 'LibreOffice Calc', query: 'visual question', display_read: marker };
+    for (const detail of [JSON.stringify(args), Object.entries(args).map(([k, v]) => k + ': ' + v).join('\n')]) {
+        const row = { ...reads[0], result: 'Private expenses.xlsx', detail };
+        const active = { ...row, active: true };
+        expect(desktopToolText(active)).toBe('Comparing ' + measure + ' in Calc');
+        expect(desktopProgress([active], false)?.label).toBe('Comparing ' + measure + ' in Calc');
+        expect(desktopProgress([active], true)?.label).not.toContain('Comparing');
+        expect(isDocumentRead(active)).toBe(true);
+        expect(transcriptSummary([row])).toBe('Compared ' + measure + ' in Calc');
+        expect(transcriptSummary([{ ...row, success: false }])).not.toContain('Compared');
+        const { container, unmount } = render(<AgentActivity isActive={false} steps={[row]} />);
+        expect(container.textContent).not.toContain('Private expenses');
+        unmount();
+    }
+    for (const change of [{ app: 'Paint' }, { control: 'extra' }, { operation: 'click' }, { query: 'visual overview' }, { display_read: '' }]) {
+        const row = { ...reads[0], detail: JSON.stringify({ ...args, ...change }) };
+        expect(isDocumentRead(row)).toBe(false);
+        expect(transcriptSummary([row])).not.toContain('Compared');
+    }
 });
 
 it('distinguishes a named document read from a full desktop capture', () => {

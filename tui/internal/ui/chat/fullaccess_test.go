@@ -291,6 +291,22 @@ func TestFullAccessBannerIsOnEveryFrame(t *testing.T) {
 	}
 }
 
+func TestFullAccessHintDistinguishesStateFromCommand(t *testing.T) {
+	m, _ := liveModel(t)
+	m.fullAccess = true
+	for _, width := range []int{46, 60, 80, 112, 160} {
+		m.width = width
+		line := fitHints(m.statusHints(), m.hintBudget())
+		if !strings.Contains(line, "ON") || (width >= 112 && !strings.Contains(line, "Full access ON · /full-access off to stop")) {
+			t.Errorf("width %d: unclear mode in %q", width, line)
+		}
+	}
+	m.fullAccess = false
+	if line := fitHints(m.statusHints(), m.hintBudget()); strings.Contains(line, "Full access ON") || strings.Contains(line, "/full-access off") {
+		t.Errorf("stale full access indicator %q", line)
+	}
+}
+
 func TestTurningFullAccessOffIsOneStep(t *testing.T) {
 	m, c := liveModel(t)
 	m.fullAccess = true
