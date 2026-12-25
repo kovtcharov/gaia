@@ -88,6 +88,17 @@ function renderToolbar(
 }
 
 describe('BrowserToolbar', () => {
+    it('keeps the tools together after the address when the navigation row wraps', async () => {
+        renderToolbar(pane([tab()]));
+        const address = screen.getByRole('textbox', { name: 'Address' });
+        const tools = screen.getByRole('button', { name: 'Select element' }).closest('.bp-nav-tools');
+        expect(tools).toContainElement(screen.getByRole('button', { name: 'Close browser pane' }));
+        expect(tools).not.toContainElement(screen.getByRole('button', { name: 'Reload' }));
+        address.focus();
+        await userEvent.tab();
+        expect(screen.getByRole('button', { name: 'Select element' })).toHaveFocus();
+    });
+
     it('a new tab page has nothing to go back to, reload or inspect', () => {
         renderToolbar(pane([tab({ url: null, title: 'New tab' })]));
         expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled();

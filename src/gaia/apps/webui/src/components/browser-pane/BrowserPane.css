@@ -8,7 +8,8 @@
  */
 
 .app:has(> .browser-pane) > .main-content {
-    min-width: min(var(--chat-min-w), max(0px, calc(100% - var(--sidebar-w) - var(--pane-min-w))));
+    --browser-chat-min-w: 384px;
+    min-width: min(var(--browser-chat-min-w), max(0px, calc(100% - var(--sidebar-w) - var(--pane-min-w))));
 }
 
 .browser-pane {
@@ -154,10 +155,22 @@
 
 .bp-new-tab { flex-shrink: 0; }
 
-.bp-nav {
+.bp-nav,
+.bp-nav-tools {
     display: flex;
     align-items: center;
     gap: 2px;
+}
+
+/* In a narrow pane let the tools move down as a group. Keep the address
+   beside Back, Forward and Reload, in the same order as keyboard focus. */
+.bp-nav {
+    flex-wrap: wrap;
+    row-gap: 4px;
+}
+
+.bp-nav-tools {
+    margin-inline-start: auto;
 }
 
 .bp-nav .btn-icon-sm {
@@ -180,7 +193,7 @@
 
 .bp-address {
     position: relative;
-    flex: 1;
+    flex: 1 0 min(192px, 50%);
     min-width: 0;
     margin: 0 4px;
 }

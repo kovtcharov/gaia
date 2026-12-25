@@ -100,12 +100,15 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
     const signedInSeqRef = useRef(0);
     const aliveRef = useRef(true);
     const t = useT();
+    // Preserve the preferred width as the window or sidebar changes. The
+    // separator's keys and drag start must use the width actually on screen.
+    const [limit, setLimit] = useState(() => clampPaneWidth(PANE_MAX_WIDTH));
     const resize = useDockedResize({
-        width,
+        width: Math.min(width, limit),
         setWidth,
         clamp: clampPaneWidth,
         min: PANE_MIN_WIDTH,
-        max: PANE_MAX_WIDTH,
+        max: limit,
         defaultWidth: PANE_DEFAULT_WIDTH,
     });
 
@@ -160,22 +163,33 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
     const closeChromeImport = useCallback(() => {
         setImportModal({ open: false });
     }, []);
+    // Dashboards hide this column without changing the chat's preference.
+    useLayoutEffect(() => {
+        useBrowserPaneStore.setState({ docked: true });
+        return () => useBrowserPaneStore.setState({ docked: false });
+    }, []);
+
+    // A language switch can move the page to the other side without resizing it.
     useLayoutEffect(() => {
         const el = viewportRef.current;
         if (!el) return;
         const report = () => {
+            setLimit(clampPaneWidth(PANE_MAX_WIDTH));
             const r = el.getBoundingClientRect();
             api.setBounds({ x: r.x, y: r.y, width: r.width, height: r.height });
         };
         report();
         const observer = new ResizeObserver(report);
         observer.observe(el);
+        // Toggling the sidebar can change available room without resizing the page.
+        const chat = document.querySelector('.main-content');
+        if (chat) observer.observe(chat);
         window.addEventListener('resize', report);
         return () => {
             observer.disconnect();
             window.removeEventListener('resize', report);
         };
-    }, [api]);
+    }, [api, t.locale]);
 
     useEffect(() => {
         let current = true;
