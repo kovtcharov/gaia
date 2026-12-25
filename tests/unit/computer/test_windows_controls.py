@@ -2982,7 +2982,8 @@ def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case)
     monkeypatch.setattr(visual, "read_small_label", read_label)
     observations = []
 
-    def walk(hwnd, *, listing):
+    def walk(hwnd, *, listing, control_type):
+        assert listing and control_type == c.MENUITEM
         if click.called:
             observations.append(True)
         rid = (1, 3) if click.called and case == "replaced" else (1, 2)
@@ -6588,3 +6589,55 @@ def test_refined_icon_requires_exact_live_tab(case):
     else:
         with pytest.raises(ComputerError, match="Did not click"):
             c.ControlProvider._visual_tab(ui, 1, icon)
+
+
+def test_planned_keypad_checks_read_text_and_keep_other_fingerprints_complete():
+    from unittest.mock import Mock
+
+    ui = Mock()
+    provider = ControlProvider()
+    labels = set()
+    provider._button_step = c._ButtonSequence(1, "calculatorapp", lambda: None)
+    provider._click_fingerprint(ui, 42, visible_text=labels)
+    ui.fingerprint.assert_called_once_with(42, visible_text=labels, text_only=True)
+    provider._click_fingerprint(ui, 42)
+    ui.fingerprint.assert_called_with(42, visible_text=None, text_only=True)
+    provider._button_step = c._ButtonSequence(1, "example", lambda: None)
+    provider._click_fingerprint(ui, 42, visible_text=labels)
+    ui.fingerprint.assert_called_with(42, visible_text=labels)
+    provider._button_step = None
+    provider._click_fingerprint(ui, 42)
+    ui.fingerprint.assert_called_with(42)
+
+
+def test_filtered_walk_keeps_visibility_and_rejects_partial_menu_results():
+    from unittest.mock import Mock
+
+    ui = object.__new__(c._Uia)
+    ui.U = Mock()
+    ui.auto = Mock()
+    ui.req, ui.fp_req, ui.find_cond = object(), object(), object()
+    ui.cancel = Mock()
+    root = ui.auto.ElementFromHandle.return_value
+    matches = root.FindAllBuildCache.return_value
+    matches.Length = c.MAX_WALK_CONTROLS + 1
+    with pytest.raises(Refused, match="unique target"):
+        ui.walk(42, listing=True, control_type=c.MENUITEM)
+    ui.auto.CreatePropertyCondition.assert_called_once_with(
+        ui.U.UIA_ControlTypePropertyId, c.MENUITEM
+    )
+    ui.auto.CreateAndCondition.assert_called_once_with(
+        ui.find_cond, ui.auto.CreatePropertyCondition.return_value
+    )
+    matches.GetElement.assert_not_called()
+    matches.Length = 0
+    assert ui.fingerprint(42, text_only=True) == []
+    ui.auto.CreatePropertyCondition.assert_called_with(
+        ui.U.UIA_ControlTypePropertyId, c.TEXT
+    )
+    ui.auto.CreateAndCondition.assert_called_with(
+        ui.auto.ControlViewCondition, ui.auto.CreatePropertyCondition.return_value
+    )
+    root.FindAllBuildCache.assert_called_with(
+        ui.U.TreeScope_Descendants, ui.auto.CreateAndCondition.return_value, ui.fp_req
+    )

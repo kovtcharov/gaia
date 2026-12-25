@@ -550,6 +550,66 @@ def test_visual_query_needs_a_target(app, query):
 
 
 @pytest.mark.parametrize(
+    "failure", ["stale", "wrong app", "approval", "after dispatch"]
+)
+def test_fresh_scroll_after_a_refusal_respects_the_dispatch_boundary(
+    app, monkeypatch, failure
+):
+    from gaia.computer.errors import NotFound, Refused
+    from gaia.computer.model import ActionSpec, Risk
+    from gaia.computer.providers.sim import SimControls
+
+    app("open", query="Settings")
+    find = Computer.find
+    attempts = []
+
+    def list_scroll(pc, *args, **kwargs):
+        result = find(pc, *args, **kwargs)
+        result["results"][0]["actions"] = ["scroll"]
+        return result
+
+    def scroll(provider, address, action, args):
+        attempts.append(action)
+        if failure == "after dispatch":
+            raise NotFound(address)
+        return {"confirmed": True}
+
+    monkeypatch.setattr(Computer, "find", list_scroll)
+    monkeypatch.setattr(SimControls, "act", scroll)
+    monkeypatch.setattr(
+        SimControls,
+        "action_spec",
+        lambda *a: ActionSpec("scroll", Risk.REVERSIBLE, viewport_only=True),
+    )
+    ref = app("controls", _turn=1)["results"][0]["address"]
+    with monkeypatch.context() as patch:
+        if failure == "stale":
+
+            def stale(provider, address):
+                raise NotFound(address)
+
+            patch.setattr(SimControls, "describe", stale)
+        elif failure == "wrong app":
+            patch.setattr(SimControls, "app_of", lambda *a: "notepad")
+        elif failure == "approval":
+            patch.setattr(
+                SimControls,
+                "action_spec",
+                lambda *a: ActionSpec("scroll", Risk.CONSEQUENTIAL),
+            )
+        with pytest.raises((NotFound, Refused)):
+            app("scroll", control=ref, value="down", _turn=1)
+    assert attempts == (["scroll"] if failure == "after dispatch" else [])
+    fresh = app("controls", _turn=1)["results"][0]["address"]
+    result = app("scroll", control=fresh, value="down", _turn=1)
+    if failure == "after dispatch":
+        assert result["unconfirmed_change"] is True
+    else:
+        assert result["confirmed"] is True
+    assert attempts == ["scroll"]
+
+
+@pytest.mark.parametrize(
     "op,values", [("drag", ("20,20 80,80", "25,25 75,75")), ("scroll", ("down", "up"))]
 )
 def test_uncertain_gesture_stops_retries_even_with_new_values(
@@ -670,6 +730,29 @@ def test_launch_blocked_by_recovery_never_retries_or_exposes_window_text(
     assert not result["confirmed"]
     assert "private draft" not in str(result)
     assert blocker.call_count == 1
+
+
+def test_worker_binds_the_owner_without_extra_live_control_scans(app, monkeypatch):
+    app("find", query="settings")
+    app("launch")
+    row = app("controls", query="night light")["results"][0]
+    act = Computer.act
+    checks = []
+    lookup = Computer._lookup
+
+    def count_lookup(self, address):
+        if address.startswith("control:"):
+            checks.append(address)
+        return lookup(self, address)
+
+    def observe(self, address, operation, *args, **kwargs):
+        assert kwargs["direct_app"].owner == "settings"
+        return act(self, address, operation, *args, **kwargs)
+
+    monkeypatch.setattr(Computer, "_lookup", count_lookup)
+    monkeypatch.setattr(Computer, "act", observe)
+    assert app("toggle", control=row["address"])["confirmed"]
+    assert checks == []
 
 
 def test_discover_launch_interact_and_read_back(app):

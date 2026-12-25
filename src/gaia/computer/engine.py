@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from gaia.computer.errors import (
@@ -125,6 +126,14 @@ def approval_key(verb: str, args: Optional[Dict[str, Any]]) -> str:
     args = args if isinstance(args, dict) else {}
     kept = {str(k): str(v) for k, v in args.items() if not str(k).startswith("_")}
     return f"{verb}:{json.dumps(kept, sort_keys=True)}"
+
+
+@dataclass
+class DirectAppAction:
+    """Per-call binding and dispatch receipt for the private app worker."""
+
+    owner: str
+    dispatched: bool = False
 
 
 class Computer:
@@ -257,13 +266,24 @@ class Computer:
         return app_key(app) if app and tier_of(app) == TIER_NEVER else None
 
     def _authorize(
-        self, provider: Provider, address: str, *, acting: bool, typing: bool = False
+        self,
+        provider: Provider,
+        address: str,
+        *,
+        acting: bool,
+        typing: bool = False,
+        expected_app: Optional[str] = None,
     ) -> None:
         self.gate.require(provider.level)
+        if expected_app is not None and provider.level is not Level.APPS:
+            raise Refused("The control belongs to a different app. Find it again.")
         if provider.level is Level.APPS:
-            self.gate.require_app(
-                provider.app_of(address), acting=acting, typing=typing
-            )
+            owner = provider.app_of(address)
+            if expected_app is not None and (
+                not owner or not expected_app or app_key(owner) != expected_app
+            ):
+                raise Refused("The control belongs to a different app. Find it again.")
+            self.gate.require_app(owner, acting=acting, typing=typing)
         elif acting:
             # A system-level provider (the window list) must still never close,
             # move or focus a password manager or a security prompt.
@@ -843,8 +863,18 @@ class Computer:
         args: Optional[Dict[str, Any]] = None,
         *,
         expected_toggle: Optional[str] = None,
+        direct_app: Optional[DirectAppAction] = None,
     ) -> Dict[str, Any]:
-        """Perform an action and report whether its effect was confirmed."""
+        """Perform an action and report whether its effect was confirmed.
+
+        A direct app action is restricted to the listed owner and cannot
+        use a separate approval. Resolve it once for both checks. The owner
+        is checked again under the change lock and the provider still
+        revalidates the live target before sending input.
+        """
+        expected_app = direct_app.owner if direct_app is not None else None
+        if direct_app is not None and (not expected_app or direct_app.dispatched):
+            raise Refused("The control belongs to a different app. Find it again.")
         check_input = self._before_change()
         args = dict(args) if isinstance(args, dict) else {}
         provider, resource = self._resolve(address)
@@ -867,7 +897,14 @@ class Computer:
             and provider.level is Level.APPS
             and any(isinstance(v, str) and v for v in args.values())
         )
-        self._authorize(provider, address, acting=True, typing=typing)
+        self._authorize(
+            provider, address, acting=True, typing=typing, expected_app=expected_app
+        )
+        risk = self._action_risk(provider, address, spec)
+        if direct_app is not None and risk in NEEDS_PERSON:
+            raise Refused(
+                "This control requires separate confirmation. The direct app tool cannot perform this action yet."
+            )
         self._spend_approval(
             "act",
             {
@@ -878,7 +915,7 @@ class Computer:
                 "action": action,
                 "identity": str(provider.identity(address)),
             },
-            self._action_risk(provider, address, spec),
+            risk,
             f"{action} on {address}",
         )
         with self._change_lock:
@@ -886,10 +923,14 @@ class Computer:
                 provider.get(address, "value"), expected_toggle
             ):
                 raise Refused("The switch changed since it was found. Read it again.")
-            self._authorize(provider, address, acting=True, typing=typing)
+            self._authorize(
+                provider, address, acting=True, typing=typing, expected_app=expected_app
+            )
             check_input()
             entry = Entry("act", address, action, None, None, False, restorable=False)
             try:
+                if direct_app is not None:
+                    direct_app.dispatched = True
                 result = dict(provider.act(address, action, args) or {})
                 entry.confirmed = bool(result.get("confirmed", False))
                 entry.new = "<typed text>" if typing else result

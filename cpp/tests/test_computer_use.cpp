@@ -787,13 +787,39 @@ TEST(ComputerUseCardTest, AListThatIsNotFlatObjectsStaysAsItWas) {
     EXPECT_TRUE(contains(approvalSummary("mcp_x_y", {{"items", nested}}), "items: [{\"a\":{\"b\":1}}]"));
 }
 
+TEST(ComputerUseAgentTest, ClockNavigationReadsStatusWithoutLaunchingOrChangingTheStopwatch) {
+    for (auto prompt : {"Switch to the stopwatch in Clock. Is it running? Leave it as it is.",
+                        "In the Windows Clock app, select Stopwatch and tell me if it's running.",
+                        "Go to Stopwatch in Clock, check whether the stopwatch is running. Leave it alone.",
+                        "In Clock, show me the stopwatch. Is the stopwatch running?"}) {
+        auto req = clockRequest(prompt);
+        EXPECT_EQ(req.section, "Stopwatch") << prompt;
+        EXPECT_FALSE(req.openFirst) << prompt;
+        EXPECT_TRUE(req.readStopwatch) << prompt;
+    }
+    EXPECT_TRUE(clockRequest("Open the Clock app and select Stopwatch. Is it running?").openFirst);
+    EXPECT_FALSE(clockRequest("In Clock, select Stopwatch.").readStopwatch);
+    const auto image = clockRequest("Use a screenshot of Clock to click Stopwatch.");
+    EXPECT_EQ(image.section, "Stopwatch");
+    EXPECT_FALSE(image.openFirst);
+    EXPECT_FALSE(image.readStopwatch);
+    EXPECT_TRUE(clockRequest("Use a screenshot of Clock to click Stopwatch. Is it running?").readStopwatch);
+    for (auto prompt : {"In Clock, select Timer. Is it running?",
+                        "Switch to the stopwatch in Clock. Is it running? If not, start it.",
+                        "In Clock, click Stopwatch and reset it.",
+                        "In Clock, start the stopwatch. Is it running?",
+                        "In Clock, select Stopwatch. How long has it been running?",
+                        "In Clock, select Timer in Clock.", "Show me Stopwatch. Is it running?"})
+        EXPECT_TRUE(clockRequest(prompt).section.empty()) << prompt;
+}
+
 TEST(ComputerUseAgentTest, OpenClockChecksStopwatchWithoutStartingIt) {
-    EXPECT_EQ(openClockSection("Open Windows Clock and show me the stopwatch. Tell me if it's running. Don't start or reset it."), "Stopwatch");
-    EXPECT_EQ(openClockSection("Open Clock and go to Timer."), "Timer");
-    EXPECT_EQ(openClockSection("Open Clock and show me the stopwatch and check whether it is running."), "Stopwatch");
+    EXPECT_EQ(clockRequest("Open Windows Clock and show me the stopwatch. Tell me if it's running. Don't start or reset it.").section, "Stopwatch");
+    EXPECT_EQ(clockRequest("Open Clock and go to Timer.").section, "Timer");
+    EXPECT_EQ(clockRequest("Open Clock and show me the stopwatch and check whether it is running.").section, "Stopwatch");
     for (auto text : {"Open Clock and show me Timer and check if it is running.", "Open Clock and start Stopwatch.",
                       "Don't open Clock and show me Stopwatch.", "Open Clock and show me Stopwatch then reset it."})
-        EXPECT_TRUE(openClockSection(text).empty());
+        EXPECT_TRUE(clockRequest(text).section.empty());
     for (int test = 0; test < 4; ++test) {
         int calls = 0;
         auto result = navigateClock("Stopwatch", [&](const json& step) -> json {
@@ -2085,6 +2111,9 @@ TEST(ComputerUseAgentTest, CalculatorAcceptsSpokenOperationsWithoutChangingOpera
     EXPECT_EQ(calculatorExpression("Use Calculator on-screen buttons to add 23 and 48."), "23+48");
     EXPECT_TRUE(calculatorExpression("Use Calculator buttons to add 6 and 3 then send it.").empty());
     EXPECT_EQ(calculatorExpression("What is 25 divided by 5 in Calculator?"), "25/5");
+    EXPECT_EQ(calculatorExpression("Use the buttons in Calculator to divide 9876 by 12 and leave the result on the screen."), "9876/12");
+    EXPECT_EQ(calculatorExpression("Use the on-screen buttons on Windows Calculator to subtract 17 from 92. Keep the answer on screen."), "92-17");
+    EXPECT_EQ(calculatorExpression("Multiply 63 by 17 in Calculator, and keep the result on the display."), "63*17");
     EXPECT_EQ(calculatorExpression("Open Calculator. What's 97 minus 41?"), "97-41");
     for (const auto* mixed : {
              "Show me how to multiply 8 by 4 in Calculator.",
@@ -2098,6 +2127,10 @@ TEST(ComputerUseAgentTest, CalculatorAcceptsSpokenOperationsWithoutChangingOpera
              "Use Calculator to add 15 by 30.",
              "Open Calculator. Click memory clear. Multiply 2 by 3.",
              "In Calculator multiply 1234567 by 2.",
+             "Use the buttons in Calculator to divide 8 by 2 and leave the result in Notes.",
+             "Use the buttons on Windows Calculator to multiply 8 by 4 then clear it.",
+             "Use the buttons in Calendar to add 6 and 8.",
+             "Use the buttons in Calculator to divide 8 by 2 and leave the result on the screen. Send it.",
              "Open Calendar. Calculate 20 plus 5."})
         EXPECT_TRUE(calculatorExpression(mixed).empty()) << mixed;
 }

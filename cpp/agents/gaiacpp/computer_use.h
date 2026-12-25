@@ -192,8 +192,15 @@ void settleTripWindow(json& result, const std::string& request, const std::funct
 void attachWindowArrow(json& result, const json& fresh);
 void compactGridHistory(json& messages, size_t liveResults, bool freshSearch = false);
 
+struct ClockRequest {
+    std::string section;
+    bool openFirst = false;
+    bool readStopwatch = false;
+};
+std::string clockClickText(const std::string& request);
+ClockRequest clockRequest(const std::string& request);
+
 /// One reversible selection. The worker still revalidates the screenshot at the pointer.
-std::string openClockSection(const std::string& request);
 json navigateClock(const std::string& section, const std::function<json(const json&)>& dispatch,
                    bool openFirst = false, const std::string& visible = {});
 
