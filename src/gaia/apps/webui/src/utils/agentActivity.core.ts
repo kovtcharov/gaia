@@ -209,6 +209,31 @@ export function desktopSetup(row: ActivityRow): boolean {
     return detail === 'computer-use' || detail === 'name: computer-use' || skillName(row) === 'computer-use';
 }
 
+// An ambiguous live read asks the user to choose. Keep the failed tool
+// record in the trace. Only identify requests the connector actually made.
+export function desktopChoice(step: AgentStep): MessageKey | undefined {
+    if (step.type !== 'tool' || step.tool !== 'pc_app' || step.success !== false || step.active ||
+        step.skipped || step.declined || step.refused || step.timedOut || step.autoDeclined) return;
+    const receipt = step.result?.trim().replace(/^error: /, '');
+    const args = desktopArgs(step.detail);
+    if (receipt === 'No unique open Calc workbook matches that name.' && workbookRead(args))
+        return 'activity.needWorkbookNames';
+    if (receipt === 'More than one window matches. Choose a single window.' && args.operation === 'controls' &&
+        /^visual question(?:\s|$)/i.test(windowQuery(args.query))) return 'activity.multipleWindows';
+}
+
+/** Other failures in a group still need their own warning. */
+export function desktopChoiceRun(rows: ActivityRow[]): MessageKey | undefined {
+    let choice: MessageKey | undefined;
+    for (const row of rows) {
+        if (row.type === 'thinking' || desktopSetup(row)) continue;
+        if (choice || (row.count ?? 1) !== 1) return;
+        choice = desktopChoice(row);
+        if (!choice) return;
+    }
+    return choice;
+}
+
 // The relay saves these summaries in both live and reopened turns. Only
 // translate known receipts from our connector, never arbitrary tool output.
 export function desktopConnectorFailure(step: AgentStep | undefined, t: Translate): string | undefined {
@@ -1053,6 +1078,8 @@ function knownSection(args: Record<string, unknown>) {
 
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
+    const choice = desktopChoice(step);
+    if (choice) return t(choice);
     const failure = desktopTargetFailure(step, t) ?? desktopConnectorFailure(step, t);
     if (failure) return failure;
     if (desktopUnconfirmed(step)) return desktopOperation(step.detail) === '_click'
@@ -1721,6 +1748,8 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
 
 /** The one line a folded run of steps shows: what it did, in order. */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
+    const choice = desktopChoiceRun(rows);
+    if (choice) return t(choice);
     for (let i = rows.length - 1; i >= 0; i--) {
         if (rows[i].type === 'thinking') continue;
         const failure = desktopTargetFailure(rows[i], t) ?? desktopConnectorFailure(rows[i], t);

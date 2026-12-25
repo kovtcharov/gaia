@@ -1287,6 +1287,7 @@ const messages: Messages = {
     'activity.iconUnverified': 'Symbol nicht bestätigt · Kein Klick',
     'activity.menuUnclear': 'Menü nicht eindeutig erkannt',
     'activity.paneUnclear': 'Scrollbereich nicht eindeutig erkannt',
+    'activity.needWorkbookNames': 'Beide Dateinamen erforderlich',
     'activity.multipleWindows': 'Mehrere Fenster gefunden',
     'activity.cellUnclear': 'Zeile gefunden · Zelle unleserlich',
     'activity.windowUnclear': 'Fenster nicht eindeutig erkannt',

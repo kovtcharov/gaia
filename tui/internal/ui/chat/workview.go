@@ -818,6 +818,10 @@ func (m ChatModel) renderAct(e workEntry, finished, recovered bool, width int) [
 		state == "fail" && !approvalDeclined(last.Approval) {
 		// Keep the worker receipt in Ctrl+O. The reply asks for the missing detail.
 		switch last.Detail {
+		case "failed: No unique open Calc workbook matches that name.":
+			if last.Call.workbookPair {
+				state, suffix = "clarify", " · needs both filenames"
+			}
 		case "failed: More than one window matches. Choose a single window.":
 			state, suffix = "clarify", " · multiple windows"
 		case "failed: I found the row, but couldn't read the cell reliably. Zoom in on the table.",
