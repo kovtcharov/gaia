@@ -197,13 +197,16 @@ class TabCdp {
   /** Detach CDP while the tab is on an identity-provider sign-in page. */
   suspendForAuth() {
     if (this.suspendedForAuth) return;
+    const dbg = this.wc && this.wc.debugger;
+    // Queue only the old isolated world's destroy() before detaching. The
+    // ordinary send() awaits attachment and would run after suspension.
+    this.pointer.retire(this.attached && dbg ? params => dbg.sendCommand("Runtime.evaluate", params) : undefined);
     this.attachGen += 1;
     this.suspendedForAuth = true;
     this.attached = false;
     this.detachReason = "sign-in";
     this.pending.clear();
     this.sessions.clear();
-    const dbg = this.wc && this.wc.debugger;
     if (!dbg || typeof dbg.detach !== "function") return;
     try {
       if (typeof dbg.isAttached !== "function" || dbg.isAttached()) dbg.detach();
@@ -222,7 +225,7 @@ class TabCdp {
 
   /** A new page starts with empty logs, as DevTools does without "Preserve log". */
   onNavigationStarted() {
-    this.pointer.contextId = null;
+    this.pointer.onNavigationStarted();
     this.console.clear();
     this.network.clear();
     this.pending.clear();
@@ -450,7 +453,7 @@ class TabCdp {
   async screenshot(clip) {
     const params = { format: "png", captureBeyondViewport: Boolean(clip) };
     if (clip) params.clip = { ...clip, scale: 1 };
-    const { data } = await this.send("Page.captureScreenshot", params);
+    const { data } = await this.pointer.withHidden(() => this.send("Page.captureScreenshot", params));
     return Buffer.from(data, "base64");
   }
 }

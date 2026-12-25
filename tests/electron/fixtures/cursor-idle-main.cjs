@@ -65,7 +65,19 @@ app.whenReady().then(async () => {
   const hidden = await lookUntil((s) => !s.drawn);
   await cursor.setStatus("Reading", { eyes: "read" });
   const again = await lookUntil((s) => s.opacity === 1);
-  console.log(`FIXTURE ${JSON.stringify({ working, hidden, again })}`);
+  const capture = await cursor.withHidden(async () => {
+    await cursor.withHidden(async () => {});
+    const between = await look();
+    await cursor.setStatus("Checking again");
+    return [between, await look()];
+  });
+  const resumed = await lookUntil(s => s.opacity === 1);
+  // A background page may suspend CSS transitions until it is painted.
+  await cursor.hide({ immediate: true });
+  win.hide();
+  await cursor.setStatus("Reading");
+  const background = await lookUntil(s => s.opacity === 1);
+  console.log(`FIXTURE ${JSON.stringify({ working, hidden, again, capture, resumed, background })}`);
   app.exit(0);
 }).catch((err) => {
   console.error(err);

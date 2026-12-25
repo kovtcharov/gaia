@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: MIT
 "use strict";
 
+const { CursorSession } = require("./cursor-session.cjs");
+const INTENTS = new Set(["Open date grid", "View prices", "Departure", "Return", "Search",
+  "Click", "Fill field", "Press key", "Scrolling"]);
+
 // Runs in a separate world in the main frame. Only viewport coordinates and a
 // fixed label cross into the document. Never render field values or selectors.
-function install() {
-  if (globalThis.gaiaPointer) return;
+function install(capturing) {
+  globalThis.__gaiaAgentCursor?.destroy();
   const host = document.createElement("div");
   host.ariaHidden = "true";
   host.style.cssText = "all:initial!important;position:fixed!important;inset:0 auto auto 0!important;pointer-events:none!important;z-index:2147483647!important";
@@ -28,7 +32,7 @@ function install() {
   root.append(layer);
   const draw = canvas.getContext("2d");
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
-  let point, animation, pulse, press, timer, currentLabel;
+  let point, animation, glowAnimation, press, timer, currentLabel;
 
   function paint(label) {
     const scale = Math.max(2, Math.min(devicePixelRatio || 1, 3));
@@ -82,34 +86,37 @@ function install() {
     currentLabel = label;
   }
 
-  function hide() {
-    pulse?.cancel();
+  function hide({ immediate = false } = {}) {
+    glowAnimation?.cancel();
     press?.cancel();
     cancelAnimationFrame(animation);
     clearTimeout(timer);
     layer.style.opacity = "0";
-    timer = setTimeout(() => host.remove(), motion.matches ? 0 : 130);
+    if (immediate || motion.matches) host.remove();
+    else timer = setTimeout(() => host.remove(), 130);
+    return true;
   }
 
-  globalThis.gaiaPointer = (operation, x, y, label) => {
-    if (operation === "hide") return hide();
-    if (operation === "pulse") {
-      if (!motion.matches && host.isConnected) {
-        pulse?.cancel();
-        press?.cancel();
-        press = tip.animate([{ transform: "scale(1)" }, { transform: "scale(.78)" },
-          { transform: "scale(1)" }], { duration: 320, easing: "ease-in-out" });
-        const rest = { opacity: 60 / 126, transform: "scale(1)" };
-        pulse = glow.animate([rest, { opacity: 1, transform: "scale(1.24)" }, rest],
-          { duration: 320, easing: "ease-in-out" });
-      }
-      return;
+  function pulse() {
+    if (!motion.matches && host.isConnected) {
+      glowAnimation?.cancel();
+      press?.cancel();
+      press = tip.animate([{ transform: "scale(1)" }, { transform: "scale(.78)" },
+        { transform: "scale(1)" }], { duration: 320, easing: "ease-in-out" });
+      const rest = { opacity: 60 / 126, transform: "scale(1)" };
+      glowAnimation = glow.animate([rest, { opacity: 1, transform: "scale(1.24)" }, rest],
+        { duration: 320, easing: "ease-in-out" });
     }
+    return true;
+  }
+
+  function move({ x, y, label }) {
     clearTimeout(timer);
-    pulse?.cancel();
+    glowAnimation?.cancel();
     press?.cancel();
     cancelAnimationFrame(animation);
     if (!host.isConnected) document.documentElement.append(host);
+    layer.style.visibility = capturing ? "hidden" : "visible";
     if (label !== currentLabel) paint(label);
     layer.style.transition = motion.matches ? "none" : "opacity 120ms ease";
     layer.style.opacity = "1";
@@ -124,43 +131,40 @@ function install() {
       if (t < 1) animation = requestAnimationFrame(step);
     }
     step(start);
-    timer = setTimeout(hide, 1230);
     return Math.ceil(duration) + (motion.matches ? 0 : 85);
-  };
+  }
+
+  function setVisible(visible) {
+    capturing = !visible;
+    layer.style.visibility = capturing ? "hidden" : "visible";
+    return true;
+  }
+
+  function destroy() {
+    hide({ immediate: true });
+    window.removeEventListener("pagehide", destroy);
+    delete globalThis.__gaiaAgentCursor;
+    return true;
+  }
+
+  window.addEventListener("pagehide", destroy, { once: true });
+  globalThis.__gaiaAgentCursor = { move, pulse, hide, setVisible, destroy };
+  return true;
 }
 
-class PanePointer {
+class PanePointer extends CursorSession {
   constructor(cdp) {
-    this.cdp = cdp;
-    this.contextId = null;
+    super(cdp, capturing => "(" + install.toString() + ")(" + capturing + ")");
   }
 
   async command(operation, x, y, label) {
-    const cdp = this.cdp;
-    const installing = !this.contextId;
-    try {
-      if (!this.contextId) {
-        if (operation !== "move") return 0;
-        const { frameTree } = await cdp.send("Page.getFrameTree");
-        const world = await cdp.send("Page.createIsolatedWorld", {
-          frameId: frameTree.frame.id, worldName: "gaia-pointer",
-        });
-        this.contextId = world.executionContextId;
-        if (!this.contextId) throw new Error("No pointer context");
-      }
-      const args = JSON.stringify([operation, x, y, label]);
-      const { result, exceptionDetails } = await cdp.send("Runtime.evaluate", {
-        contextId: this.contextId, returnByValue: true,
-        expression: (installing ? "(" + install.toString() + ")();" : "") +
-          "globalThis.gaiaPointer(..." + args + ")",
-      });
-      if (exceptionDetails) throw new Error(exceptionDetails.text);
-      return result.value || 0;
-    } catch (error) {
-      this.contextId = null;
-      cdp.logger.error("[browser-pane] Pointer display failed: " + error.message);
-      return 0;
+    if (operation === "move") {
+      const delay = await this.show("move", { x, y, label: INTENTS.has(label) ? label : "GAIA" });
+      return typeof delay === "number" ? delay : 0;
     }
+    if (operation === "pulse" && this.visible) await this.invoke("pulse");
+    if (operation === "hide") await this.hide({ immediate: true });
+    return 0;
   }
 }
 module.exports = { PanePointer, install };

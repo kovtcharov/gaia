@@ -130,6 +130,7 @@
       transition:opacity 180ms ease;
     }
     .cursor.visible{opacity:1}
+    .cursor.visible.background{transition:none}
     .cursor.instant{transition:opacity 120ms ease}
     .float-wrap{
       position:relative;
@@ -367,6 +368,8 @@
   (document.documentElement || document).appendChild(host);
 
   let shown = false;
+  let capturing = Boolean(cfg && cfg.capturing);
+  if (capturing) host.style.display = "none";
   let curX = 0;
   let curY = 0;
   let rafId = null;
@@ -476,7 +479,7 @@
     const durationMs = opts && typeof opts.durationMs === "number" ? opts.durationMs : 0;
 
     cancelGlide();
-    host.style.display = "block";
+    if (!capturing) host.style.display = "block";
     labelEl.textContent = label;
     if (dotEl) dotEl.classList.toggle("thinking", thinking);
     if (pillEl) pillEl.classList.toggle("thinking", thinking);
@@ -491,6 +494,7 @@
       cursor.classList.remove("instant");
     }
 
+    cursor.classList.toggle("background", document.hidden === true);
     cursor.classList.add("visible");
     cursor.classList.remove("floating");
     shown = true;
@@ -628,7 +632,8 @@
   }
 
   function setVisible(visible) {
-    host.style.display = visible ? "block" : "none";
+    capturing = !visible;
+    host.style.display = visible && shown ? "block" : "none";
     return true;
   }
 
@@ -636,7 +641,7 @@
     const label = (opts && typeof opts.label === "string" && opts.label) || "GAIA";
     const thinking = Boolean(opts && opts.thinking);
     const eyes = (opts && typeof opts.eyes === "string" && opts.eyes) || (thinking ? "think" : "read");
-    host.style.display = "block";
+    if (!capturing) host.style.display = "block";
     labelEl.textContent = label;
     if (dotEl) dotEl.classList.toggle("thinking", thinking);
     if (pillEl) pillEl.classList.toggle("thinking", thinking);
@@ -647,6 +652,7 @@
       applyCoords(x, y);
       void cursor.offsetWidth;
       cursor.classList.remove("instant");
+      cursor.classList.toggle("background", document.hidden === true);
       cursor.classList.add("visible");
       ring.classList.remove("visible");
       shown = true;
