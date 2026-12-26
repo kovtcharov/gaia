@@ -2627,7 +2627,7 @@ class EmbeddedLemonade:
                 try:
                     if _inside(child.exe(), bin_root):
                         loading.append(child)
-                except psutil.NoSuchProcess:
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
                     continue
         except psutil.NoSuchProcess:
             return False
