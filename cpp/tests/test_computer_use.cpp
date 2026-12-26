@@ -122,6 +122,137 @@ const char* const kAskApp = "mcp_gaia-computer_request_app_access";
 
 // ---- Which program serves it ---------------------------------------------------------------
 
+TEST(ComputerUseRecordTest, OnlyOneExplicitIdentifierNarrowsVisibleRecords) {
+    EXPECT_EQ(desktopRecordId("Show ID 0017."), "0017");
+    EXPECT_EQ(desktopRecordId("ID 024: Open or Closed?"), "024");
+    EXPECT_TRUE(desktopRecordId("ID 024:X").empty());
+    EXPECT_EQ(desktopRecordId("Click Preview for id: T-92_4 once."), "T-92_4");
+    EXPECT_EQ(desktopRecordId("Is ID#201 visible? Check ID 201 again."), "201");
+    EXPECT_TRUE(desktopRecordId("Compare ID 23 and ID 24").empty());
+    EXPECT_TRUE(desktopRecordId("Not a valid 123. Row 4, column 12.").empty());
+    EXPECT_TRUE(desktopRecordId("What is the ID of row 84?").empty());
+    EXPECT_TRUE(desktopRecordId("ID 123/ABC").empty());
+    EXPECT_TRUE(desktopRecordId("ID 1.25").empty());
+    EXPECT_TRUE(desktopRecordId("Compare ID 17 and 19.").empty());
+    EXPECT_TRUE(desktopRecordId("Read ID 4, 8, 12").empty());
+    EXPECT_TRUE(desktopRecordId("Look at all records except ID 110.").empty());
+}
+
+TEST(ComputerUseRecordTest, DistinguishesAnExactKeyFromTheStartOfALongerOne) {
+    bool more = true;
+    EXPECT_EQ(desktopRecordId("View ID 024.", &more), "024");
+    EXPECT_FALSE(more);
+    EXPECT_EQ(desktopRecordId("View ID 024 West.", &more), "024 West");
+    EXPECT_FALSE(more);
+    EXPECT_EQ(desktopRecordId(u8"View ID 024 Équipe.", &more), u8"024 Équipe");
+    EXPECT_FALSE(more);
+    EXPECT_EQ(desktopRecordId(u8"View ID \"024 Équipe\".", &more), u8"024 Équipe");
+    EXPECT_EQ(desktopRecordId(u8"View ID 024 Isère.", &more), u8"024 Isère");
+    EXPECT_FALSE(more);
+    EXPECT_EQ(desktopRecordId("View ID 024 IN-2.", &more), "024 IN-2");
+    EXPECT_FALSE(more);
+    EXPECT_EQ(desktopRecordId("View ID 024 West.B", &more), "024 West.B");
+    EXPECT_EQ(desktopRecordId("View ID 024 West.B. Then stop.", &more), "024 West.B");
+    EXPECT_EQ(desktopRecordId("View ID 024 West only if it is ready.", &more), "024 West");
+    EXPECT_TRUE(more);
+    EXPECT_EQ(desktopRecordId("View ID 024 once.", &more), "024");
+    EXPECT_TRUE(more);
+    EXPECT_EQ(desktopRecordId("View ID \"024 West\" once.", &more), "024 West");
+    EXPECT_FALSE(more);
+    EXPECT_EQ(desktopRecordId("View ID \"024\" once.", &more), "024");
+    EXPECT_FALSE(more);
+    EXPECT_TRUE(desktopRecordId("ID \"024 West\" and ID 024.", &more).empty());
+    EXPECT_FALSE(more);
+}
+
+TEST(ComputerUseRecordTest, FileReconciliationRetainsFileTools) {
+    for (const auto* prompt : {"In the Orders window, which records match stock.csv?",
+                               "In the Orders app, which records match stock.tsv?",
+                               "From the Orders window, which IDs match the list in policy.pdf?"}) {
+        EXPECT_FALSE(desktopRecordRequest(prompt)) << prompt;
+        EXPECT_TRUE(desktopControlWindow(prompt).app.empty()) << prompt;
+    }
+    EXPECT_EQ(desktopControlWindow("In the Jobs window, click View for report.txt.").app, "Jobs");
+}
+
+TEST(ComputerUseRecordTest, LiteralButtonsComeFromThePositiveRequest) {
+    EXPECT_EQ(desktopRecordTarget("Click View for ID 034. Don't press Close for it.").button, "View");
+    EXPECT_EQ(desktopRecordTarget("Press the 'Show details' button on the last row.").button, "Show details");
+    EXPECT_EQ(desktopRecordTarget("Could you click Preview if ID 0003 is available?").button, "Preview");
+    EXPECT_TRUE(desktopRecordTarget("Don't click View for ID 034.").button.empty());
+    EXPECT_TRUE(desktopRecordTarget("Click on the latest record.").button.empty());
+    EXPECT_TRUE(desktopRecordTarget("Click Open for ID 01, then click Close for ID 02.").button.empty());
+    const auto once = desktopRecordTarget("In the Orders app, click View once for ID 024. Don't send anything.");
+    EXPECT_EQ(once.button, "View");
+    EXPECT_EQ(once.key, "024");
+    const auto mixed = desktopRecordTarget(
+        "In the Orders app, click View for the second row. Then read payroll.csv for ID 024.");
+    EXPECT_EQ(mixed.button, "View");
+    EXPECT_TRUE(mixed.key.empty());
+    for (const auto& key : {std::string("010"), std::string("ABC"), std::string("\"A. B\"")}) {
+        const auto action = desktopRecordTarget(
+            "In the Orders app, click View for ID " + key + ". Then read payroll.csv for ID 024.");
+        EXPECT_EQ(action.key, key.front() == '"' ? "A. B" : key);
+    }
+    EXPECT_EQ(desktopRecordTarget("Press View for ID 010 and then check the file for ID 024.").key, "010");
+    EXPECT_TRUE(desktopRecordTarget("Click View for ID 010 or ID 011.").key.empty());
+}
+
+TEST(ComputerUseRecordTest, NegativeRowActionsStayInTheirClause) {
+    using Verbs = std::vector<std::string>;
+    EXPECT_EQ(desktopExcludedRecordActions("Open the most urgent one. Don't send anything or resolve any tickets."),
+              (Verbs{"send", "resolve"}));
+    EXPECT_EQ(desktopExcludedRecordActions(u8"Don’t click the 'Archive' button. Do not press Close or Delete."),
+              (Verbs{"archive", "close", "delete"}));
+    EXPECT_EQ(desktopExcludedRecordActions("Never cancel anything; book or reserve the cheapest fare."),
+              (Verbs{"cancel"}));
+    EXPECT_EQ(desktopExcludedRecordActions("Don't send this. Resolve the outstanding orders or archive them."),
+              (Verbs{"send"}));
+    EXPECT_TRUE(desktopExcludedRecordActions("Close order 134, then send a note.").empty());
+}
+
+TEST(ComputerUseRecordTest, NamedWindowPrepositionsKeepTheSameRecordScope) {
+    for (const auto* start : {"In", "On", "From", "Please check ID 024 in"}) {
+        auto question = std::string(start) + " the Orders window, click View for ID 024.";
+        EXPECT_TRUE(desktopRecordRequest(question)) << question;
+        EXPECT_EQ(desktopRecordId(question), "024");
+    }
+    for (const auto* start : {"Could you open", "Please launch", "Would you please start", "Can you list apps in"}) {
+        auto question = std::string(start) + " the Orders desktop app and check ID 024?";
+        EXPECT_FALSE(desktopRecordRequest(question)) << question;
+    }
+    EXPECT_TRUE(desktopRecordRequest("On the Orders window, click Open for ID 024."));
+    EXPECT_TRUE(desktopRecordRequest("In the Orders app, count Pending and Open rows."));
+}
+
+TEST(ComputerUseRecordTest, OnlyUsesRecordSchemaForAnExistingDesktopTable) {
+    EXPECT_TRUE(desktopRecordRequest("In the Orders app, click Review for ID 412."));
+    EXPECT_TRUE(desktopRecordRequest("How many rows have status Paid in the running app?"));
+    EXPECT_TRUE(desktopRecordRequest("In Acme (app:acme), what does the Owner column show for ID 22?"));
+    EXPECT_TRUE(desktopRecordRequest("In Acme (app:acme), what does the Type column show for ID 22?"));
+    EXPECT_FALSE(desktopRecordRequest("In the Orders app, type ID 17 into search."));
+    EXPECT_FALSE(desktopRecordRequest("Open the Orders app and search for ID 22."));
+    EXPECT_FALSE(desktopRecordRequest("Check ID 22 on the website."));
+    EXPECT_FALSE(desktopRecordRequest("In Acme (app:acme), find row 2, then scroll down."));
+    EXPECT_FALSE(desktopRecordRequest("How many rows in records.xlsx in the desktop app?"));
+    EXPECT_FALSE(desktopRecordRequest("In the Orders app, click the settings button."));
+}
+
+TEST(ComputerUseRecordTest, NamedWindowQuestionsDoNotNeedAnAppInventory) {
+    EXPECT_EQ(desktopControlWindow("In the Travel Desk window, which option is fastest?").app, "Travel Desk");
+    EXPECT_EQ(desktopControlWindow("On Orders window, click View for the first draft.").app, "Orders");
+    EXPECT_EQ(desktopControlWindow("From the CRM window, who owns the urgent ticket?").app, "CRM");
+    EXPECT_TRUE(desktopControlWindow("In the Orders window, when does the meeting start?").readOnly);
+    EXPECT_FALSE(desktopControlWindow("In the Orders window, click View for the first draft.").readOnly);
+    EXPECT_TRUE(desktopControlWindow("In the Orders window, check status and click View.").app.empty());
+    EXPECT_TRUE(desktopControlWindow("In the current window, what is visible?").app.empty());
+    EXPECT_TRUE(desktopControlWindow("In the A and B window, click Save.").app.empty());
+    EXPECT_TRUE(desktopControlWindow("In the Budget.xlsx window, what is in A3?").app.empty());
+    EXPECT_TRUE(desktopControlWindow("In the Editor window, click the icon in this screenshot.").app.empty());
+    EXPECT_TRUE(desktopControlWindow("In the Editor window, click Home then copy text.").app.empty());
+    EXPECT_TRUE(desktopControlWindow("In the Editor window, type a note.").app.empty());
+}
+
 TEST(ComputerUseWorkbookTest, BindsOnlyTwoNamedLiveSelections) {
     struct Example { const char* request; const char* first; const char* second; const char* measure; };
     const Example examples[] = {

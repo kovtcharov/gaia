@@ -8,7 +8,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from gaia.computer.errors import Cancelled, ComputerError, Refused, UserInterrupted
+from gaia.computer.errors import (
+    Cancelled,
+    ComputerError,
+    NotConfirmed,
+    Refused,
+    UserInterrupted,
+)
 from gaia.computer.providers.windows import gestures as g
 from gaia.computer.providers.windows.controls import _Win32
 from gaia.computer.providers.windows.input_guard import InputGuard
@@ -122,13 +128,22 @@ def test_partial_click_releases_only_after_accepted_press(
     send = win.user32.SendInput
     send.side_effect = [count, 1]
     message = "Partial click" if count == 2 else rf"accepted {count} of 3 .*error 5"
-    with pytest.raises(ComputerError, match=message):
+    error = NotConfirmed if count == 2 else ComputerError
+    with pytest.raises(error, match=message):
         win.click(40, 30, 42, context_menu=context_menu)
     assert send.call_count == (2 if count == 2 else 1)
     if count == 2:
         assert send.call_args.args[1]._obj.u.mi.dwFlags == (
             16 if context_menu else g.UP
         )
+
+
+def test_failed_recovery_release_is_also_uncertain(mouse):
+    win, _, _ = mouse
+    win.user32.SendInput.side_effect = [2, 0]
+    with pytest.raises(NotConfirmed, match="mouse release blocked"):
+        win.click(40, 30, 42)
+    assert win.user32.SendInput.call_count == 2
 
 
 @pytest.mark.parametrize("oval", [False, True])

@@ -10,6 +10,7 @@ import sys
 import time
 from contextlib import nullcontext
 from datetime import date, timedelta
+from typing import NamedTuple
 
 from gaia.computer.engine import DirectAppAction
 from gaia.computer.errors import (
@@ -45,6 +46,28 @@ _GRID_DIRECTIONS = (
 )
 
 
+class _RecordButton(NamedTuple):
+    """One row action across fresh control handles and changes of row order."""
+
+    app: str
+    hwnd: int
+    key: str
+    label: str
+
+
+def _excluded_record_action(label, request):
+    """Match an explicitly declined action on a bound row, never its field data."""
+    requested = request.get("_record_button")
+    name = " ".join(label.lstrip(" &").casefold().split())
+    if requested and name != " ".join(requested.casefold().split()):
+        return True
+    excluded = request.get("_record_excluded_actions")
+    if not excluded:
+        return False
+    verb = re.match(r"[a-z]+\b", name)
+    return bool(verb and verb[0] in excluded)
+
+
 class AppSession:
     """Preserve provider caches, confine authorization to the current dispatch."""
 
@@ -55,6 +78,8 @@ class AppSession:
         self.pending_gesture = False
         self.interrupted_launch = None
         self.listed = {}
+        self.record_refs = {}
+        self.record_attempts = set()
         self.site = None
         self.flight = None
         self.weekends = None
@@ -632,7 +657,7 @@ class AppSession:
                 "needs_attention": "document_recovery",
                 "error": "The app is waiting for Document Recovery.",
             }
-        except NotConfirmed:
+        except NotConfirmed as exc:
             if request.get("operation") in _GESTURES:
                 self.pending_gesture = True
             # The operation was delivered. A fresh lookup must not make it
@@ -642,7 +667,11 @@ class AppSession:
                 "status": "error",
                 "confirmed": False,
                 "unconfirmed_change": True,
-                "error": "Desktop change not confirmed. Check the app before continuing.",
+                "error": (
+                    "Windows blocked the mouse release. Release the button manually. Do not repeat the click."
+                    if exc.got == "mouse release blocked"
+                    else "Desktop change not confirmed. Check the app before continuing."
+                ),
             }
         except UserInterrupted:
             # Handles issued before the user took over cannot be replayed
@@ -1026,8 +1055,12 @@ class AppSession:
                 self.window_provider = None
             # References from another turn could point to a different keypad.
             self.listed = {
-                k: v for k, v in self.listed.items() if v[1] != "calculatorapp"
+                k: v
+                for k, v in self.listed.items()
+                if v[1] != "calculatorapp" and k not in self.record_refs
             }
+            self.record_refs.clear()
+            self.record_attempts.clear()
             self.pending_gesture = False
             self.grid_pending = False
             self.grid_baseline = None
@@ -1416,6 +1449,14 @@ class AppSession:
             raise Refused(
                 "No managed window in this chat. Open Managed Chrome here before reading it."
             )
+        if op == "controls" and address not in self.apps:
+            # A user or a previous chat can supply the exact ID instead of a
+            # display name. Resolve it against this PC before reading. Never
+            # substitute a similarly named app or send a new action this way.
+            page = self.pc.find("app", address[4:])
+            exact = [row for row in page["results"] if row.get("address") == address]
+            if len(exact) == 1 and "more" not in page and "note" not in page:
+                self.apps.add(address)
         if address not in self.apps and op != "replay_target":
             raise Refused("Search for this app first with find.")
         owner = (
@@ -1769,19 +1810,62 @@ class AppSession:
                     if toolbar:
                         controls = self.pc._providers_for("control")[0]
                         controls.toolbar_request = query[len("visual icon ") :]
+                    record_id = ""
+                    table_page = False
+                    if (
+                        sys.platform == "win32"
+                        and not simulated()
+                        and not managed
+                        and not exact
+                        and not query.casefold().startswith("visual ")
+                    ):
+                        record_id = request.get("_record_id", "")
+                        # Discover a short table in one observation even when
+                        # the request never used a word like "row". Keep the
+                        # normal budget for windows that contain no table.
+                        table_page = not query and not request.get("_record_list")
+                    if record_id:
+                        controls = self.pc._providers_for("control")[0]
+                        controls.requested_record = record_id
+                        controls.record_may_continue = (
+                            request.get("_record_may_continue") is True
+                        )
                     try:
                         try:
                             page = self.pc.find(
                                 "control",
                                 term,
                                 offset=offset,
-                                limit=25 if managed or exact else 10,
+                                limit=(
+                                    25
+                                    if managed
+                                    or exact
+                                    or request.get("_record_list")
+                                    or table_page
+                                    else 10
+                                ),
                                 **({"exact_names": exact} if exact else {}),
                                 # Word-by-word retries drop the app prefix and
                                 # may search an unrelated foreground window.
                                 closest_matches=False,
                             )
+                            if (
+                                table_page
+                                and len(page["results"]) > 10
+                                and not any(
+                                    r.get("properties", {}).get("record")
+                                    for r in page["results"]
+                                )
+                            ):
+                                del page["results"][10:]
+                                page["more"] = (
+                                    f"{page['total'] - offset - 10} more; narrow the "
+                                    f"query or call again with offset={offset + 10}"
+                                )
                         finally:
+                            if record_id:
+                                controls.requested_record = ""
+                                controls.record_may_continue = False
                             if numeric:
                                 controls.number_field_request = False
                             if menu_root:
@@ -2243,6 +2327,29 @@ class AppSession:
                     and (sample_read or self.controls.flight_sample)
                 ):
                     page["listing_sample"] = self.controls.flight_sample
+                scoped_id = request.get("_record_id", "")
+                if scoped_id or any(
+                    r.get("properties", {}).get("record") for r in page["results"]
+                ):
+                    from .providers.windows.record_rows import collect
+
+                    collect(
+                        page,
+                        scoped_id,
+                        offset,
+                        read_only=request.get("_record_read_only") is True,
+                    )
+                    # Filter after binding and paging. A row can have several
+                    # actions or no remaining actions and must still count.
+                    if request.get("_record_excluded_actions") or request.get(
+                        "_record_button"
+                    ):
+                        page["results"] = [
+                            row
+                            for row in page["results"]
+                            if not row.get("properties", {}).get("record")
+                            or not _excluded_record_action(row["name"], request)
+                        ]
                 for row in page["results"]:
                     raw = row["address"]
                     full_label = " ".join(row.get("name", "").split())
@@ -2254,9 +2361,19 @@ class AppSession:
                     ):
                         full_label = full_label.partition(" from ")[0] + " (loading)"
                     label = full_label[:64]
+                    record = row.get("properties", {}).get("record")
+                    if record:
+                        label += " / " + record["key"]
                     ref = f"{label} [{secrets.token_hex(6)}]"
                     actions = row.get("actions", [])
-                    if owner == "managedchrome":
+                    if request.get("_record_list") and row.get("properties", {}).pop(
+                        "unresolved_row", False
+                    ):
+                        actions = row["actions"] = []
+                        page["note"] = (
+                            "Repeated buttons have no unique visible row binding. Do not guess a record by button order."
+                        )
+                    elif owner == "managedchrome":
                         actions = row["actions"] = [
                             a
                             for a in actions
@@ -2280,6 +2397,19 @@ class AppSession:
                     from_image = (
                         row.get("properties", {}).get("source") == "window image"
                     )
+                    if record:
+                        from .providers.windows.controls import parse_control_address
+
+                        hwnd, _, _ = parse_control_address(raw)
+                        button = _RecordButton(owner, hwnd, record["key"], full_label)
+                        self.record_refs[ref] = button
+                        row.clear()
+                        if button in self.record_attempts:
+                            actions = []
+                            row["note"] = "Already attempted this turn. Do not repeat."
+                        elif "click" in actions:
+                            actions = ["click"]
+                        row.update(row=record["position"], actions=actions)
                     self.listed[ref] = (address, owner, actions, raw, state, from_image)
                     row["address"] = ref
                     if managed:
@@ -2295,6 +2425,11 @@ class AppSession:
                                 row[key] = props[key]
                 if len(self.listed) > 1024:
                     self.listed = dict(list(self.listed.items())[-512:])
+                    self.record_refs = {
+                        ref: key
+                        for ref, key in self.record_refs.items()
+                        if ref in self.listed
+                    }
                 if (
                     managed
                     and page.get("status") == "loading"
@@ -2305,9 +2440,36 @@ class AppSession:
                         if pan
                         else self._pending_note(page["results"], query)
                     )
+                # A missed label after a row action can prompt long loops.
+                # No result means we cannot bind a window or infer whether
+                # the earlier action succeeded. Explain only the search scope.
+                if (
+                    query
+                    and page.get("total") == 0
+                    and "not_granted" not in page
+                    and not managed
+                    and any(b.app == owner for b in self.record_attempts)
+                ):
+                    page["note"] = (
+                        page.get("note", "")
+                        + " This lookup searches controls, not document text. "
+                        "Stop guessing labels. If the supplied sources suffice, "
+                        "finish the requested output now. State what remains "
+                        "unverified."
+                    ).strip()
                 return page
             control = request.get("control", "")
             previous = self.listed.get(control)
+            scoped_id = request.get("_record_id")
+            button = self.record_refs.get(control)
+            if button and _excluded_record_action(button.label, request):
+                raise Refused(
+                    "The user requested a different action or ruled out this one. No input sent."
+                )
+            if scoped_id and (not button or button.key != scoped_id):
+                raise Refused(
+                    "No verified control for this record. Read the visible rows again."
+                )
             if (
                 op not in _ACTIONS
                 or not previous
@@ -2374,6 +2536,13 @@ class AppSession:
             if op in {"toggle", "type", "drag", "scroll"} or toggle_click:
                 # A second press could invert a successful change. Expire every
                 # alias for this control even when confirmation times out.
+                self.listed = {k: v for k, v in self.listed.items() if v[3] != raw}
+            if button:
+                # A fresh lookup may give the same action a different address.
+                if button in self.record_attempts:
+                    raise Refused(
+                        "Already attempted this record action. Do not repeat."
+                    )
                 self.listed = {k: v for k, v in self.listed.items() if v[3] != raw}
             if op in _GESTURES:
                 if op == "reorder":
@@ -2483,6 +2652,15 @@ class AppSession:
                             previous[4] if op == "toggle" or toggle_click else None
                         ),
                     )
+            except (NotConfirmed, UserInterrupted):
+                if button:
+                    self.record_attempts.add(button)
+                raise
+            else:
+                # A stale row can be refused before any input. Keep it eligible
+                # for a fresh observation, unlike a click that reached the app.
+                if button:
+                    self.record_attempts.add(button)
             finally:
                 # Once dispatched, a failed gesture might already have moved
                 # the page. A failed lookup or permission check sent no input.
@@ -2504,6 +2682,34 @@ class AppSession:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")
                 self.pending_gesture = False
             result["address"] = control
+            if op == "click" and button and result.get("confirmed") is True:
+                result["clicked_record"] = button.key
+                # A changed number might be a quantity, a focus label or
+                # the prefix of a longer key. Only a complete, labelled ID
+                # is evidence about the displayed record.
+                token = re.compile(
+                    rf"(?i:\b(?:id|identifier))\s*[:#=]?\s+{re.escape(button.key)}"
+                    rf"(?=\s*(?:$|[·|\n]))"
+                )
+                if any(
+                    isinstance(text, str) and token.search(text)
+                    for text in result.get("visible_text", [])
+                ):
+                    result["note"] = (
+                        "Clicked once. New visible_text includes the record key. "
+                        "Use these fields directly. To leave this record open, "
+                        "stop interacting with this window. Write any requested "
+                        "files from the supplied sources. Do not repeat the click."
+                    )
+                elif any(
+                    isinstance(text, str) and token.search(text)
+                    for text in result.get("changed", [])
+                ):
+                    result["note"] = (
+                        "Clicked once. Changed text includes the same record key. "
+                        "If asked to leave the row open, keep it open. Use the "
+                        "supplied sources for requested files. Do not repeat the click."
+                    )
             if observe and result.get("confirmed") is True:
                 # A failed read must never cause a second click.
                 try:

@@ -715,7 +715,7 @@ def test_find_reads_no_window_of_an_ungranted_app(monkeypatch):
 
 
 def test_found_controls_mark_their_content():
-    assert c.CONTENT_PROPERTIES == ["value", "window"]
+    assert c.CONTENT_PROPERTIES == ["value", "window", "record"]
     assert ControlProvider.app_bound is True
 
 
@@ -1831,6 +1831,57 @@ BASE = [
 ]
 
 
+@pytest.mark.parametrize("action", ["click", "press"])
+def test_display_evidence_matches_the_original_text_before_formatting(action):
+    label = "Invoice   /   AC-017   ·   awaiting review"
+    before = [row(c.TEXT, "detail", "Select an invoice")]
+    now = {
+        "fingerprint": [row(c.TEXT, "detail", label)],
+        "visible_text": {label},
+    }
+    result = c._judge(action, "", {"baseline": (before, before)}, now)
+    assert result["changed"] == ["Invoice / AC-017 · awaiting review"]
+    # A subsequent display check needs the exact name the provider will see.
+    assert result["visible_text"] == [label]
+
+
+@pytest.mark.parametrize("case", ["offscreen", "truncated", "button", "duplicate"])
+def test_display_evidence_never_matches_on_formatting_or_control_name_alone(case):
+    label = "Account   42"
+    after = [row(c.TEXT, "new", label)]
+    visible = {"Account 42"}
+    before = []
+    if case == "truncated":
+        label = "A" * (c.SHORT_TEXT + 8)
+        after = [row(c.TEXT, "new", label)]
+        visible = {label, c._shorten(label)}
+    elif case in {"button", "duplicate"}:
+        before = [row(c.TEXT, "old", "Account 42")]
+        after = before + [
+            row(c.BUTTON if case == "button" else c.TEXT, "new", "Account 42")
+        ]
+    now = {"fingerprint": after, "visible_text": visible}
+    result = c._judge("click", "", {"baseline": (before, before)}, now)
+    assert result["confirmed"] is True
+    assert "visible_text" not in result
+
+
+@pytest.mark.parametrize("baseline", ["both", "first", "second", "another control"])
+def test_preexisting_label_is_not_new_display_evidence(baseline):
+    label = "Invoice 17"
+    old = [row(c.TEXT, "reading", label)]
+    first = [] if baseline == "second" else old
+    second = [] if baseline == "first" else old
+    aid = "reading" if baseline == "both" else "another"
+    now = {
+        "fingerprint": [row(c.TEXT, aid, label, focus=True)],
+        "visible_text": {label},
+    }
+    result = c._judge("click", "", {"baseline": (first, second)}, now)
+    assert result["confirmed"] is True
+    assert "visible_text" not in result
+
+
 def test_steady_text_change_confirms():
     after = [BASE[0][:2] + ("Display is 7",) + BASE[0][3:], BASE[1], BASE[2]]
     assert press_effect(BASE, BASE, after) == ["Display is 7"]
@@ -2665,7 +2716,9 @@ def test_checkbox_heading_stops_at_group_boundary(monkeypatch, case):
     elif case == "next heading":
         lines.append(word("Tools", 62, 94, 24))
     monkeypatch.setattr(visual, "_lines", lambda image: (lines, frame.size))
-    actual = {l.text: l.above for l, _ in visual.checkbox_labels(frame, (100, 20))}
+    actual = {
+        label.text: label.above for label, _ in visual.checkbox_labels(frame, (100, 20))
+    }
     second = {"column": "Layout", "next heading": "Tools"}.get(case, "")
     assert actual == {"Grid": "Layout", "Snap": second}
 
@@ -2710,12 +2763,12 @@ def test_radio_inventory_reads_group_and_dot(size, dark, prefix):
 
     frame, lines = _radio_frame([1], size, dark, prefix)
     rows = list(visual.radio_labels(frame, (50, 120), lines, frame.size))
-    assert [(l.text, box[-1]) for l, box in rows] == [
+    assert [(label.text, box[-1]) for label, box in rows] == [
         ("Fast", 0),
         ("Normal", 1),
         ("Best", 0),
     ]
-    assert all(l.standalone and len(l.radio_group) == 3 for l, _ in rows)
+    assert all(label.standalone and len(label.radio_group) == 3 for label, _ in rows)
 
 
 @pytest.mark.parametrize(

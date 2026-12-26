@@ -208,6 +208,8 @@ def test_value_bearing_control_is_rejected_before_capture():
 def replay(monkeypatch):
     monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
     p, ui = provider(WINDOW, row(EXPORT))
+    # Replay uses the fake editor on every host. No Win32 installation is needed.
+    monkeypatch.setattr(p, "available", lambda: True)
     p._win.foreground.return_value = WINDOW.hwnd
     p.input_guard = Mock()
     p.input_guard.checkpoint.return_value = (1, Mock())

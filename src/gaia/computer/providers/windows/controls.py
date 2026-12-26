@@ -81,6 +81,7 @@ from gaia.computer.providers.windows.pointer import (
     TargetPointer,
     WindowOutline,
 )
+from gaia.computer.providers.windows.record_rows import Record, bind
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -150,7 +151,7 @@ TOGGLE_STATES = {0: "off", 1: "on", 2: "mixed"}
 EXPANDED = {0: False, 1: True, 2: True}
 
 #: Properties that are the app's own content, shown only for granted apps.
-CONTENT_PROPERTIES = ["value", "window"]
+CONTENT_PROPERTIES = ["value", "window", "record"]
 
 #: Words that mark a field as holding a secret, matched as whole words in its
 #: name or automation id ("txtPassword" reads as "txt password").
@@ -311,6 +312,8 @@ class Identity:
     scroll_position: Optional[float] = None
     scroll_pane: str = ""
     scroll_peers: Tuple[Tuple[Tuple[int, ...], float], ...] = ()
+    record: Optional[Record] = field(default=None, repr=False)
+    repeated_button: bool = False
 
     def in_visual_frame(self, frame: tuple[int, ...]) -> "Identity":
         """Translate only a whole-window move. Caller must revalidate the target."""
@@ -635,6 +638,16 @@ def control_properties(
     """What the model sees about a control. Never includes a secret's value."""
     role = ident.role
     props: Dict[str, Any] = {"role": role}
+    if ident.repeated_button and not ident.record:
+        props["unresolved_row"] = True
+    if ident.record:
+        props["record"] = {
+            "position": ident.record.position,
+            "key": ident.record.key,
+            "fields": ident.record.fields(),
+        }
+        if ident.record.heading:
+            props["record"]["heading"] = ident.record.heading
     if ident.dialog_hwnd and ControlProvider._welcome(ident.name):
         props["role"] = "welcome dialog"
         props["blocks_window"] = True
@@ -916,6 +929,14 @@ def best_match(ident: Identity, candidates: Sequence[Identity]) -> Optional[int]
 
 
 def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
+    if ident.record:
+        return (
+            "record",
+            ident.record,
+            ident.control_type,
+            ident.automation_id,
+            ident.name,
+        )
     if ident.scroll_position is not None:
         return (
             "scroll",
@@ -1006,6 +1027,7 @@ class SnapshotTable:
                     ident.runtime_id
                     and not ident.replay
                     and ident.scroll_position is None
+                    and ident.record is None
                 ):
                     own.append(("rid", ident.runtime_id))
                 if not ident.replay and sem_counts[_semantic_key(ident)] == 1:
@@ -1176,16 +1198,16 @@ def _click_samples(sample, previous, scope):
     return first, sample()
 
 
-def press_effect(
+def _changed_controls(
     first: Sequence[FpRow], second: Sequence[FpRow], after: Sequence[FpRow]
-) -> Optional[List[str]]:
+) -> Optional[List[FpRow]]:
     """What a press changed, or ``None`` when nothing it could have caused did.
 
     *first* and *second* are two reads taken just before the press; whatever
     differs between them changes on its own (a clock, a live feed) and is not
-    counted. Counts: the window's operable controls changing (a new page, a
-    dialog), any steady control's state or focus changing, and steady text
-    changing (a calculator's display). Returns the new labels, possibly empty.
+    counted. Consider changes to the window's controls, focus and steady
+    text such as a calculator display. Keep each original control until
+    we have checked visibility.
     """
     k1, k2, k3 = _keyed(first), _keyed(second), _keyed(after)
     volatile = {k for k in set(k1) | set(k2) if k1.get(k) != k2.get(k)}
@@ -1198,12 +1220,22 @@ def press_effect(
     if not structural and not changed:
         return None
     changed_keys = set(changed)
-    names: List[str] = []
+    rows: List[FpRow] = []
     # Text first (a display, a status line), in window order.
     for k, row in sorted(k3.items(), key=lambda kv: kv[1][0] != TEXT):
-        if k in changed_keys and row[2] and row[2] not in names:
-            names.append(row[2])
-    return [_shorten(n) for n in names[:3]]
+        if k in changed_keys and row[2] and all(r[2] != row[2] for r in rows):
+            rows.append(row)
+            if len(rows) == 3:
+                break
+    return rows
+
+
+def press_effect(
+    first: Sequence[FpRow], second: Sequence[FpRow], after: Sequence[FpRow]
+) -> Optional[List[str]]:
+    """Bound the changed labels for callers that only need display text."""
+    rows = _changed_controls(first, second, after)
+    return None if rows is None else [_shorten(row[2]) for row in rows]
 
 
 def _calculator_display(rows, button):
@@ -1271,7 +1303,7 @@ def _judge(
         return {"confirmed": True, "window_opened": True}
     first, second = before.get("baseline") or ([], [])
     effect = (
-        press_effect(first, second, now["fingerprint"])
+        _changed_controls(first, second, now["fingerprint"])
         if now.get("fingerprint") is not None
         else None
     )
@@ -1279,10 +1311,26 @@ def _judge(
         return None
     out: Dict[str, Any] = {"confirmed": True}
     if effect:
-        out["changed"] = effect
-        visible = [name for name in effect if name in now.get("visible_text", ())]
+        out["changed"] = [_shorten(row[2]) for row in effect]
+        # UI Automation reports exact names. Formatting first can lose a
+        # multi-space label or match the shortened name of a different control.
+        # A button taking focus is not new display text.
+        visible = now.get("visible_text")
         if visible:
-            out["visible_text"] = visible
+            # Focus and occurrence order can change even when a label did not.
+            prior = {r[2] for snapshot in (first, second) for r in snapshot}
+            counts = Counter(r[2] for r in now["fingerprint"] if r[0] == TEXT)
+            labels = [
+                r[2]
+                for r in effect
+                if r[0] == TEXT
+                and len(r[2]) <= SHORT_TEXT
+                and r[2] in visible
+                and r[2] not in prior
+                and counts[r[2]] == 1
+            ]
+            if labels:
+                out["visible_text"] = labels
     return out
 
 
@@ -1950,8 +1998,15 @@ class _Win32:
         sent = user32.SendInput(3, ctypes.byref(events), size)
         if sent == 2:
             # MOVE and DOWN were accepted but the paired UP was dropped.
-            release(self, INPUT, right=context_menu)
-            raise ComputerError("Partial click. Check the result before continuing.")
+            # Even a recovery release can complete a click. The worker must
+            # retire the action, including references from a fresh observation.
+            try:
+                release(self, INPUT, right=context_menu)
+            except ComputerError as exc:
+                raise NotConfirmed(
+                    "control", "click", "verified release", "mouse release blocked"
+                ) from exc
+            raise NotConfirmed("control", "click", "verified release", "Partial click")
         # Give the target a few frames to process the release at the actual
         # hit point. Do not pull the pointer back if the person has taken over.
         if sent == 3:
@@ -2540,12 +2595,26 @@ class _Uia:
         document=False,
         include_groups=False,
         control_type=None,
+        labels_only=False,
     ) -> List[Tuple[Identity, Dict, Any]]:
         self.cancel.check()
         root = (
             self.document_root(hwnd) if document else self.auto.ElementFromHandle(hwnd)
         )
         condition = self.find_cond if listing else self.any_cond
+        if labels_only:
+            u = self.U
+            condition = self.auto.CreateAndCondition(
+                self.auto.ControlViewCondition,
+                self.auto.CreateOrCondition(
+                    self.auto.CreatePropertyCondition(
+                        u.UIA_ControlTypePropertyId, TEXT
+                    ),
+                    self.auto.CreatePropertyCondition(
+                        u.UIA_ControlTypePropertyId, u.UIA_HeaderItemControlTypeId
+                    ),
+                ),
+            )
         if document:
             prop = self.U.UIA_ControlTypePropertyId
             if not root:
@@ -2573,6 +2642,8 @@ class _Uia:
             condition,
             self.req,
         )
+        if labels_only and found.Length > MAX_WALK_CONTROLS:
+            return []  # An incomplete header or row cannot establish identity.
         if control_type is not None and found.Length > MAX_WALK_CONTROLS:
             raise Refused("Too many matching controls to identify a unique target.")
         out = []
@@ -2705,6 +2776,8 @@ class ControlProvider(Provider):
         self.title_bar_only = False
         self.flight_search = None
         self.flight_sample = []
+        self.requested_record = ""
+        self.record_may_continue = False
         self._pointer = TargetPointer()
         self._outline = WindowOutline()
         self._self_elevated: Optional[bool] = None
@@ -5133,6 +5206,23 @@ class ControlProvider(Provider):
                 key=lambda row: row[1].rect[0],
             )
             words = []
+        wanted = getattr(self, "requested_record", "")
+        if wanted and any(item.record for _, item, _ in rows):
+            records = [r for r in rows if r[1].record]
+            # A literal like "ID 024 West" can be longer than the first token
+            # the worker recognized. Never silently narrow that to row 024.
+            if getattr(self, "record_may_continue", False) and any(
+                item.record.key.casefold().startswith(wanted.casefold() + " ")
+                for _, item, _ in records
+            ):
+                raise Refused(
+                    "A visible record ID continues past the first word. "
+                    "Use the complete ID in double quotes."
+                )
+            # Only the worker uses this scope. A miss returns the observed keys
+            # for a read-only receipt, never an adjacent record's controls.
+            rows = [r for r in records if r[1].record.key == wanted] or records
+            words = []
         for n, ident, state in rows:
             if info.app == "managedchrome" and self.bags_dialog:
                 if (
@@ -5164,13 +5254,28 @@ class ControlProvider(Provider):
                     or state.get("offscreen")
                 ):
                     continue
-            elif not matches_words(
-                words,
-                ident.name,
-                ident.role,
-                "date arrows" if ident.date_step else ident.automation_id,
-            ) and not (
-                info.app != "managedchrome" and _matches_role_phrase(words, ident)
+            elif (
+                not matches_words(
+                    words,
+                    ident.name,
+                    ident.role,
+                    "date arrows" if ident.date_step else ident.automation_id,
+                )
+                and not (
+                    info.app != "managedchrome" and _matches_role_phrase(words, ident)
+                )
+                and not (
+                    ident.record
+                    and matches_words(
+                        words,
+                        ident.name,
+                        ident.role,
+                        "row record",
+                        ident.record.heading,
+                        *ident.record.columns,
+                        *ident.record.cells,
+                    )
+                )
             ):
                 continue
             out.append(
@@ -5181,7 +5286,12 @@ class ControlProvider(Provider):
                         ident, state, window=info.title, app=info.app, short=True
                     ),
                     [],
-                    [] if ident.control_type == TEXT else ident.actions,
+                    (
+                        []
+                        if ident.control_type == TEXT
+                        or (ident.record and state.get("enabled") is not True)
+                        else ident.actions
+                    ),
                     content=list(CONTENT_PROPERTIES),
                 )
             )
@@ -5296,6 +5406,16 @@ class ControlProvider(Provider):
             rows.append((ident, state, el))
             if len(rows) >= MAX_CONTROLS_PER_WINDOW:
                 break
+        if info.app != "managedchrome":
+            complete = len(rows) < MAX_CONTROLS_PER_WINDOW
+            rows = bind(
+                rows,
+                lambda: (
+                    ui.walk(info.hwnd, listing=True, labels_only=True)
+                    if complete
+                    else []
+                ),
+            )
         if info.app == "managedchrome" and any(
             word.lower() in {"arrow", "arrows", "next", "previous", "earlier", "later"}
             for word in words
@@ -5352,6 +5472,24 @@ class ControlProvider(Provider):
     ):
         """The live element for the control, with its fresh identity and state."""
         ui.cancel.check()
+        if ident.record:
+            # A virtualized list can reuse a live element for a different record.
+            current = ui.walk(hwnd, listing=True)
+            if len(current) >= MAX_CONTROLS_PER_WINDOW:
+                raise Refused("Too many controls to recheck the record safely.")
+            rows = bind(current, lambda: ui.walk(hwnd, listing=True, labels_only=True))
+            matches = [
+                (el, fresh, state)
+                for fresh, state, el in rows
+                if fresh.record
+                and state.get("enabled") is True
+                and _semantic_key(fresh) == _semantic_key(ident)
+            ]
+            if len(matches) != 1:
+                raise Refused(
+                    "The record or list order changed. Read the controls again."
+                )
+            return matches[0]
         if ident.replay:
             return self._locate_replay(ui, ident)
         if ident.scroll_position is not None:
@@ -6445,6 +6583,13 @@ class ControlProvider(Provider):
                         "Check the app. Do not repeat the action."
                     ) from exc
                 if isinstance(exc, Refused):
+                    if ident.record and action in ("click", "press"):
+                        # Input has already been delivered. A changed row may
+                        # be the effect of this click. Do not invite a retry.
+                        return {
+                            "confirmed": False,
+                            "detail": f"{action} sent. Could not verify the row afterward.",
+                        }
                     raise
                 # Electron can replace the accessibility tree as a menu opens.
                 # Retry only observation, never the input that was already sent.

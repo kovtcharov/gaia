@@ -46,6 +46,164 @@ bool desktopInputError(const json& error) {
                     "Do not replay a previous action.";
 }
 
+static std::string recordId(const std::string& request, bool* mayContinue, bool direct) {
+    if (mayContinue) *mayContinue = false;
+    // Only a single literal identifier in the user's turn can restrict the worker.
+    if (request.size() > 2048) return {};
+    static const std::regex id(
+        R"id(\bid(?:\s+|\s*[:=#]\s*)(?:"([^"\r\n]{1,256})"|([a-z0-9][a-z0-9_-]{0,63}))(?=$|[\s,;!?)]|[.:](?:\s|$)))id",
+        std::regex::icase);
+    static const std::regex another(
+        R"(^\s*(?:,\s*(?:and\s+|or\s+)?|(?:and|or|to|through)\s+|[-/]\s*)(?:[a-z_-]*\d))",
+        std::regex::icase);
+    static const std::regex negated(R"(\b(?:except|excluding|not|avoid)\s+(?:the\s+)?$)", std::regex::icase);
+    // Keep an unquoted continuation as part of the key, even if the longer
+    // row is off screen. Match the user's bytes, including non-ASCII names.
+    // A clause can follow a key. Ask the worker to check for collisions
+    // before using the shorter reading. Quotes make that boundary explicit.
+    static const std::regex clause(
+        R"(\s+(?:(?:only\s+)?if|unless|once|again|visible|available|has|have|is|was|does|in|on|from|and|or|please)(?=\s|$))",
+        std::regex::icase);
+    bool continued = false;
+    std::string key;
+    for (auto it = std::sregex_iterator(request.begin(), request.end(), id);
+         it != std::sregex_iterator(); ++it) {
+        const bool quoted = (*it)[1].matched;
+        auto value = it->str(quoted ? 1 : 2);
+        if (!direct && !quoted && value.find_first_of("0123456789") == std::string::npos) continue;
+        const auto rest = it->suffix().str();
+        if (std::regex_search(rest, another) || std::regex_search(it->prefix().str(), negated)) return {};
+        if (!quoted && !rest.empty() && (rest.front() == ' ' || rest.front() == '\t')) {
+            auto tail = rest.substr(0, rest.find_first_of(",;:!?)]\r\n"));
+            static const std::regex sentenceEnd(R"(\.(?:\s|$))");
+            std::smatch stop;
+            if (std::regex_search(tail, stop, sentenceEnd)) tail.resize(static_cast<std::size_t>(stop.position()));
+            std::smatch boundary;
+            if (std::regex_search(tail, boundary, clause)) {
+                tail.resize(static_cast<std::size_t>(boundary.position()));
+                continued = true;
+            }
+            value = detail::trim(value + tail);
+        }
+        if (!key.empty() && key != value) return {};
+        key = value;
+    }
+    if (mayContinue) *mayContinue = continued;
+    return key;
+}
+
+std::string desktopRecordId(const std::string& request, bool* mayContinue) {
+    return recordId(request, mayContinue, false);
+}
+
+// A mixed-source question needs the file tools as well as the window. A
+// filename can also be a cell value ("click Preview for report.xlsx").
+static bool recordFileSource(const std::string& request) {
+    static const std::regex source(
+        R"(\b(?:match(?:es|ing)?|against|compare|using|use|read|with|from|in|see|consult|according to|based on|and|plus|save|write|to)\s+[^,?!;\n]{0,100}\.(?:tsv|csv|ods|xlsx?|xlsm|txt|md|pdf|docx?|jsonl?|xml|html?|pptx?)\b)",
+        std::regex::icase);
+    return std::regex_search(request, source);
+}
+
+DesktopRecordTarget desktopRecordTarget(const std::string& request) {
+    if (request.empty() || request.size() > 2048) return {};
+    // Bind only a literal action, not a description like "click the
+    // matching button". A negative clause can never supply the target.
+    static const std::regex button(
+        R"btn(\b(?:click|press)\s+(?:the\s+)?(?:"([^"\r\n]{1,64})"|'([^'\r\n]{1,64})'|([a-z][a-z0-9_-]{0,31}))(?:\s+button)?(?:\s+once)?\s+(?:for|on|beside|next to|if|when|in)\s+)btn",
+        std::regex::icase);
+    static const std::regex negated(R"(\b(?:not|don(?:'|’)?t|never|avoid|without)\s+(?:ever\s+)?$)",
+                                    std::regex::icase);
+    DesktopRecordTarget target;
+    std::string afterButton;
+    for (auto it = std::sregex_iterator(request.begin(), request.end(), button);
+         it != std::sregex_iterator(); ++it) {
+        if (std::regex_search(it->prefix().str(), negated)) continue;
+        if (!target.button.empty()) return {};  // No single target for multiple commands.
+        target.button = it->str((*it)[1].matched ? 1 : (*it)[2].matched ? 2 : 3);
+        afterButton = it->suffix().str();
+    }
+    // Mixed requests can contain IDs belonging to another source. Only
+    // attach the ID governed by this verb, including quoted compound IDs.
+    static const std::regex direct(
+        R"(^(?:the\s+)?(?:(?:row|order|record|item|ticket)\s+)?id\b)", std::regex::icase);
+    if (std::regex_search(afterButton, direct)) {
+        static const std::regex boundary(
+            R"end("[^"\r\n]*"|[;!?\r\n]|\.(?=\s|$)|\b(?:and\s+)?then\s+|\band\s+(?:read|open|write|save|check)\s+)end",
+            std::regex::icase);
+        auto end = afterButton.size();
+        for (auto it = std::sregex_iterator(afterButton.begin(), afterButton.end(), boundary);
+             it != std::sregex_iterator(); ++it) {
+            if (it->str().front() == '"') continue;
+            end = static_cast<std::size_t>(it->position());
+            break;
+        }
+        target.key = recordId(afterButton.substr(0, end), &target.mayContinue, true);
+    } else if (desktopRecordRequest(request)) {
+        target.key = desktopRecordId(request, &target.mayContinue);
+    }
+    return target;
+}
+
+std::vector<std::string> desktopExcludedRecordActions(const std::string& request) {
+    // Keep a constraint such as "don't send anything or close any orders"
+    // attached to the action, even when several buttons share the right key.
+    // Only extend a prohibition through an explicit alternative in this clause.
+    if (request.empty() || request.size() > 4096) return {};
+    const auto text = detail::lowerAscii(request);
+    static const std::regex negative(R"(\b(?:do\s+not|don(?:'|’)?t|never)\s+)");
+    static const std::regex action(
+        R"act((?:^|\b(?:or|nor)\s+)(?:ever\s+)?(?:(?:click|press|select|choose)\s+(?:the\s+)?)?["']?([a-z]{2,32})\b)act");
+    std::vector<std::string> verbs;
+    for (auto it = std::sregex_iterator(text.begin(), text.end(), negative);
+         it != std::sregex_iterator(); ++it) {
+        auto clause = it->suffix().str().substr(0, 192);
+        clause = clause.substr(0, clause.find_first_of(".!?;:\r\n"));
+        for (auto word = std::sregex_iterator(clause.begin(), clause.end(), action);
+             word != std::sregex_iterator(); ++word) {
+            const auto verb = word->str(1);
+            if (std::find(verbs.begin(), verbs.end(), verb) == verbs.end()) verbs.push_back(verb);
+        }
+    }
+    return verbs;
+}
+
+bool desktopRecordRequest(const std::string& request) {
+    if (request.empty() || request.size() > 512) return false;
+    const auto text = detail::lowerAscii(request);
+    if (recordFileSource(text)) return false;
+    static const std::regex surface(
+        R"(\b(?:desktop app|running app|pc_app|app:[a-z0-9]|(?:in|on|from) +(?:the +)?[a-z0-9_+ -]{1,42} +(?:window|app)\b))");
+    static const std::regex record(R"(\b(?:rows?|records?|columns?)\b)");
+    static const std::regex intent(
+        R"(\b(?:how many|count|what|which|where|when|who|is|are|does|do|find|read|show|check|look|click|press|inspect)\b)");
+    static const std::regex other(
+        R"(\b(?:then|also|website|browser|workbook|spreadsheet|screenshot|visual|drag|scroll|type(?! +(?:column|field)\b)|edit|save|reorder|download|upload|workflow|install|code|script|send|compose|write|create|delete|copy|paste|move|export|import|schedule|sort|filter|file system)\b|\.(?:ods|xlsx?|csv)\b|(?:^|[,.;]\s*)(?:(?:please|and)\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:launch|start|open|list apps)\b)");
+    return std::regex_search(text, surface) && std::regex_search(text, intent) &&
+           !std::regex_search(text, other) &&
+           (std::regex_search(text, record) || !desktopRecordId(request).empty());
+}
+
+DesktopControlWindow desktopControlWindow(const std::string& request) {
+    if (request.empty() || request.size() > 260) return {};
+    if (recordFileSource(request)) return {};
+    // A literal app window is enough to start with its visible controls. Avoid
+    // the inventory of all running windows even for questions without an ID.
+    static const std::regex target(
+        R"(^(?:please +)?(?:in|from|on) +(?:the +)?([a-z0-9][a-z0-9 _+-]{0,38}) +window, +(?:please +)?(what|when|which|where|who|is|are|does|how many|how much|click|press|read|check|inspect)\b)",
+        std::regex::icase);
+    static const std::regex mixed(
+        R"(\b(?:another|then|also|launch|website|browser|web|image|screenshot|visual|pixel|icon|toolbar|menu|drag|scroll|type|edit|save|download|upload|workflow|install|script|send|compose|write|create|copy|paste|move|export|import|schedule|sort|filter|workbook|worksheet)\b|\b(?:and|or) +(?:open|start|run|switch|click|press|toggle|choose|select)\b)",
+        std::regex::icase);
+    static const std::regex ambiguous(
+        R"(\b(?:this|that|current|active|open|my|the|a|another|first|second|and|or|window)\b)", std::regex::icase);
+    std::smatch match;
+    if (!std::regex_search(request, match, target) || std::regex_search(match.suffix().str(), mixed) ||
+        std::regex_search(match.str(1), ambiguous)) return {};
+    const auto verb = detail::lowerAscii(match.str(2));
+    return {detail::trim(match.str(1)), verb != "click" && verb != "press"};
+}
+
 std::string desktopWindowTitle(const std::string& request) {
     if (request.size() > 512) return {};
     // Quoted window titles or a single filename directly before "window".

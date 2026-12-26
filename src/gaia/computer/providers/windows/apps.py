@@ -1162,13 +1162,16 @@ class AppProvider(Provider):
         return None
 
     def activate_packaged_window(self, address: str, controls) -> Optional[str]:
-        """Bring an existing packaged app or Office component forward."""
+        """Bring a verified packaged, running-only or Office window forward."""
         entry = self._entry(address)
         component = libreoffice.launcher(entry.launch_id, entry.exe)
+        # A running program discovered outside the Start menu can depend
+        # on startup arguments. Opening its bare executable may spawn an
+        # unusable copy. Explicit launch still requests another instance.
+        running_only = not entry.launch_id and entry.running and not entry.window_only
         if (
             not entry.exe
-            or not entry.launch_id
-            or ("!" not in entry.launch_id and not component)
+            or not (running_only or component or "!" in (entry.launch_id or ""))
             or control_of(entry.exe, entry.key, entry.name) == TIER_NEVER
         ):
             return None
