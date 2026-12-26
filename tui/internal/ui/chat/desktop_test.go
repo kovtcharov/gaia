@@ -58,6 +58,7 @@ func TestDesktopPreambleRemainsInExpandedView(t *testing.T) {
 
 func TestDesktopImpressActivityNamesOnlyKnownFields(t *testing.T) {
 	for _, tc := range []struct{ op, app, query, control, want string }{
+		{"go_to_row", "", "", "", "Check spreadsheet rows in Calc"},
 		{"compose_slide", "", "", "", "Create and verify a slide in Impress"},
 		{"press", "app:simpress", "", "New Slide Ctrl+M [abcdef123456]", "Add a slide in Impress"},
 		{"controls", "app:simpress", "slide position", "", "Check the slide number in Impress"},
@@ -421,6 +422,24 @@ func TestDesktopTakeoverKeepsFailureInDetailsOnly(t *testing.T) {
 		}
 		if !failedItem(m.activity[0]) || !strings.Contains(m.activity[0].Detail, tc.reason) {
 			t.Errorf("lost the original result for %s", tc.reason)
+		}
+	}
+}
+
+func TestRegionalIconActivityOmitsPrivateQuery(t *testing.T) {
+	for query, want := range map[string]string{
+		"document tab Private.txt":              "Read the selected tab",
+		"visual icon top toolbar private title": "Check Paint · Top toolbar",
+		"visual icon bottom status bar zoom in": "Check Paint · Bottom status bar",
+		"visual icon right sidebar private":     "Check Paint · Right sidebar",
+		"visual icon private sidebar name":      "Check Paint and click if needed",
+	} {
+		args, err := json.Marshal(map[string]string{"operation": "click", "app": "Paint", "query": query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := desktopCall(args).Derived; got != want {
+			t.Errorf("got %q, want %q", got, want)
 		}
 	}
 }

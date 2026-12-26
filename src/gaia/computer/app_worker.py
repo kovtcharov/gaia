@@ -18,7 +18,7 @@ from gaia.computer.errors import (
     Refused,
     UserInterrupted,
 )
-from gaia.computer.gate import TIER_CLICK, TIER_VIEW, Gate, PersonApproval
+from gaia.computer.gate import TIER_CLICK, TIER_FULL, TIER_VIEW, Gate, PersonApproval
 from gaia.computer.model import Level
 from gaia.computer.providers import simulated
 
@@ -728,6 +728,170 @@ class AppSession:
         ):
             raise Refused("The active slide changed. Check Impress before continuing.")
 
+    def _tab_frame(self, tab):
+        """Bind to the actual control handle, never a truncated window caption."""
+        from gaia.computer.providers.windows.controls import parse_control_address
+
+        entry = self.listed.get(tab["address"])
+        if not entry or entry[1] != tab["properties"]["app"]:
+            raise Refused("The document tab reference changed.")
+        hwnd, _, _ = parse_control_address(entry[3])
+        provider = self.pc._providers_for("control")[0]
+        provider._check_window(hwnd)
+        frame = provider._window_info(hwnd)
+        if frame.app != entry[1]:
+            raise Refused("The document window changed.")
+        return frame
+
+    def _read_document_tab(
+        self, address, title, question, approval, *, second=None, expected=None
+    ):
+        """Check each exact tab on both sides of its live visual read."""
+        name = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9 _-]{0,54}\.[a-zA-Z0-9]{1,8}")
+        if (
+            not isinstance(address, str)
+            or not isinstance(question, str)
+            or not isinstance(title, str)
+            or not name.fullmatch(title)
+            or (
+                second is not None
+                and (
+                    not isinstance(second, str)
+                    or not name.fullmatch(second)
+                    or title.casefold() == second.casefold()
+                )
+            )
+            or not re.fullmatch(
+                r"(?:who|what|which|when|where|how many|is|are) [a-z0-9 ,'_-]{1,96}\?",
+                question,
+                re.I,
+            )
+        ):
+            raise Refused("Specify distinct document tabs and one question.")
+
+        def dispatch(op, app, **fields):
+            return self._dispatch(
+                dict(operation=op, app=app, **fields),
+                approval,
+                grid_click=None,
+                fresh_window=False,
+            )
+
+        def inspect(app, target=title):
+            page = dispatch("controls", app, query=target)
+            rows = page.get("results", [])
+            owner = self.pc.app_for(page.get("app", ""))
+            # Some tab controls append a spoken document state to the filename.
+            # Dictation often loses filename case. Keep a collision ambiguous
+            # even when one of the two spellings exactly matches the transcript.
+            base = target.lower()
+            names = (base, base + ". unmodified.", base + ". modified.")
+            tabs = [
+                item
+                for item in rows
+                if isinstance(item.get("name"), str)
+                and item["name"].isascii()
+                and item["name"].lower() in names
+                and item.get("properties", {}).get("role") == "tab"
+            ]
+            if (
+                not owner
+                or page.get("more")
+                or page.get("total") != len(rows)
+                or len(tabs) != 1
+            ):
+                raise Refused("No unique document tab matches that name.")
+            tab = tabs[0]
+            props = tab["properties"]
+            if (
+                props.get("app") != owner
+                or not props.get("window")
+                or props.get("enabled") is not True
+                or type(props.get("selected")) is not bool
+                or not tab.get("address")
+            ):
+                raise Refused("Cannot verify the document tab.")
+            return page["app"], tab
+
+        # Check the second tab before changing the selection. List the first
+        # one last because a fresh listing can invalidate older control IDs.
+        if second is not None:
+            address, other = inspect(address, second)
+            expected = self._tab_frame(other)
+        app, tab = inspect(address)
+        original = self._tab_frame(tab)
+        if expected is not None and original != expected:
+            raise Refused("The other tab is not in the same window.")
+        selected = tab["properties"]["selected"]
+        if not selected:
+            if "click" not in tab.get("actions", []):
+                raise Refused("This tab cannot be clicked.")
+            try:
+                result = dispatch("click", app, control=tab["address"])
+            except NotConfirmed as exc:
+                # A redraw may retire the old tab reference. Re-read the selection
+                # below using a fresh list. Never repeat the click.
+                if exc.got != "Click sent. Selection not verified. Do not click again.":
+                    raise
+                result = None
+            if result is not None and (
+                result.get("confirmed") is not True
+                or result.get("now") != "selected"
+                or result.get("address") != tab["address"]
+            ):
+                raise NotConfirmed(app, title, "selected", result.get("now"))
+
+        def selected_window():
+            current, item = inspect(app)
+            if current != app or not item["properties"]["selected"]:
+                raise Refused("The requested tab is no longer selected.")
+            frame = self._tab_frame(item)
+            if (frame.hwnd, frame.pid) != (original.hwnd, original.pid):
+                raise Refused("The selected document moved to another window.")
+            return frame
+
+        window = original if selected else selected_window()
+        # A human can take over while the local model reads the first tab.
+        # Preserve that marker until the next selection instead of resetting it.
+        provider = self.pc._providers_for("control")[0]
+        if second is not None:
+            check = provider.input_guard.watch()
+        if window.app in provider.window_targets:
+            raise Refused("Another document is already selected.")
+        provider.window_targets[window.app] = window
+        try:
+            page = dispatch(
+                "controls",
+                app,
+                query=f"visual question Read the visible text in {title}. {question}",
+            )
+        finally:
+            provider.window_targets.pop(window.app, None)
+        if (
+            selected_window() != window
+            or page.get("source") != "local vision"
+            or page.get("error")
+            or page.get("app", app) != app
+            or not isinstance(page.get("observation"), str)
+            or not page["observation"].strip()
+        ):
+            raise Refused("The visible document could not be verified.")
+        result = {
+            "confirmed": True,
+            "source": "local vision",
+            "tab": title,
+            "already_selected": selected,
+            "now": "selected",
+            "observation": page["observation"],
+            "action": "controls" if selected else "click",
+        }
+        if second is not None:
+            check()
+            result["second"] = self._read_document_tab(
+                app, second, question, approval, expected=window
+            )
+        return result
+
     def _dispatch(self, request, approval, *, grid_click, fresh_window):
         if "_turn" in request and self.turn != request["_turn"]:
             self.pending_shifts.clear()
@@ -761,6 +925,23 @@ class AppSession:
         ):
             raise Refused("Expected a search string and a nonnegative offset.")
         address = request.get("app", "")
+        if "_document_question" in request:
+            if (
+                op != "click"
+                or offset
+                or request.get("control")
+                or "_turn" not in request
+                or sys.platform != "win32"
+                or simulated()
+            ):
+                raise Refused("Choose one live Windows document tab.")
+            return self._read_document_tab(
+                address,
+                query,
+                request["_document_question"],
+                approval,
+                second=request.get("_document_next"),
+            )
         if isinstance(address, str) and address.casefold() == "primary display":
             if (
                 request.get("_primary_screen") is not True
@@ -895,6 +1076,7 @@ class AppSession:
             }
         ):
             address = "app:managedchrome"
+        visual_identity = None
         if op == "open" or (
             op == "controls"
             and isinstance(address, str)
@@ -904,6 +1086,20 @@ class AppSession:
             if not name.strip() or (offset and op == "open") or len(name) > 100:
                 raise Refused("Use a single, exact application name.")
             page = self.pc.find("app", name)
+            image_lookup = op == "controls" and query.casefold().startswith(
+                ("visual label ", "visual icon ")
+            )
+            # Try a speech-split executable only after an empty full-name
+            # search. Never collapse an actual multi-word display name.
+            if (
+                image_lookup
+                and " " in name.strip()
+                and not page["results"]
+                and "more" not in page
+                and "note" not in page
+            ):
+                name = name.replace(" ", "")
+                page = self.pc.find("app", name)
             matches = [
                 row
                 for row in page["results"]
@@ -915,11 +1111,28 @@ class AppSession:
             known = "app:" + name.strip().casefold()
             if op == "controls" and not matches and known in self.apps:
                 matches = [{"address": known}]
+            # A user can name a suite component by its last word. Accept
+            # that shorthand only for a read-only window question, never a
+            # launch or input. The complete result set must be unambiguous.
+            if (
+                op == "controls"
+                and not matches
+                and query.strip().casefold().startswith("visual question ")
+                and len(page["results"]) == 1
+                and len(name.strip()) >= 4
+                and page["results"][0]
+                .get("name", "")
+                .casefold()
+                .endswith(" " + name.strip().casefold())
+            ):
+                matches = page["results"]
             if len(matches) != 1 or "more" in page or "note" in page:
                 raise Refused(
                     "No unique exact app match. Use find and ask which app to open."
                 )
             address = matches[0]["address"]
+            if image_lookup and matches[0].get("name"):
+                visual_identity = {"name": matches[0]["name"], "address": address}
             if op == "open":
                 if (
                     sys.platform == "win32"
@@ -1116,6 +1329,53 @@ class AppSession:
                         self.window_provider = self.pc._providers_for("control")[0]
                         self.window_provider.target_window(owner, title)
                         self.window_titles[owner] = key
+                if "_sheet_row" in request:
+                    from gaia.computer.journal import Entry
+                    from gaia.computer.providers.windows.spreadsheet import navigate
+
+                    if (
+                        simulated()
+                        or sys.platform != "win32"
+                        or owner != "scalc"
+                        or gate.tier(owner) != TIER_FULL
+                        or offset
+                        or query
+                        or owner not in self.window_titles
+                        or "_turn" not in request
+                    ):
+                        raise Refused("Choose a single editable desktop app window.")
+                    row = request["_sheet_row"]
+                    entry = Entry(
+                        "act", address, "go_to_row", None, None, False, restorable=False
+                    )
+                    self.listed.clear()
+                    try:
+                        observation = navigate(
+                            self.window_provider,
+                            owner,
+                            row,
+                            request.get("_sheet_fields", ""),
+                            self.window_titles[owner],
+                            request.get("_sheet_key"),
+                            request.get("_sheet_stat"),
+                            tie_id=request.get("_sheet_tie"),
+                        )
+                        details = (
+                            observation
+                            if isinstance(observation, dict)
+                            else {"observation": observation}
+                        )
+                        entry.confirmed = True
+                        return {
+                            "app": address,
+                            "confirmed": True,
+                            "row": row,
+                            "key": request.get("_sheet_key"),
+                            "statistic": request.get("_sheet_stat"),
+                            **details,
+                        }
+                    finally:
+                        self.pc.journal.record(entry)
                 question = query.strip().casefold().startswith("visual question ")
                 if question and (
                     sys.platform != "win32"
@@ -1463,6 +1723,37 @@ class AppSession:
                             break
                     time.sleep(0.15)
                 page["app"] = address
+                if any(
+                    row.get("properties", {}).get("source") == "window image"
+                    and isinstance(row["properties"].get("checked"), bool)
+                    for row in page["results"]
+                ):
+                    page["note"] = (
+                        "Window image shows current option states. checked=true means on, "
+                        "false means off. For an inventory report these directly. "
+                        "Click once only if "
+                        "the requested state differs. The click verifies the new state."
+                    )
+                if any(
+                    row.get("properties", {}).get("source") == "window image"
+                    and row["properties"].get("role") == "radio button"
+                    for row in page["results"]
+                ):
+                    page["note"] = (
+                        page.get("note", "")
+                        + " Rows with the same choice_group in this read are mutually exclusive. selected=true marks "
+                        "the active choice. To change it, click only the requested "
+                        "option once. The click verifies both states."
+                    ).strip()
+                if any(
+                    row.get("properties", {}).get("blocks_window") is True
+                    for row in page["results"]
+                ):
+                    page["note"] = (
+                        "A welcome dialog covers this window. For a requested edit, dismiss it once with this reference, then read the controls again. For inspection only, leave it open."
+                    )
+                if visual_identity:
+                    page["resolved_app"] = visual_identity
                 if "not_granted" in page:
                     raise Refused(
                         "The requested window could not be isolated. Check the app."
@@ -1914,6 +2205,16 @@ def _from_harness():
     return bool(parent and parent.name().lower() in {"gaiacpp.exe", "gaiacpp"})
 
 
+def _pointer_for_worker(pc):
+    if sys.platform == "win32" and not simulated():
+        from gaia.computer.providers.windows.controls import ControlProvider
+
+        for provider in pc._providers_for("control"):
+            if isinstance(provider, ControlProvider):
+                return provider._pointer
+    return None
+
+
 def serve():
     from gaia.computer.factory import build
     from gaia.computer.store import saved_store
@@ -1936,18 +2237,36 @@ def serve():
 
     session = AppSession(build(gate, cancelled=revoked, apps_only=True))
     try:
+        pointer = _pointer_for_worker(session.pc)
         for line in sys.stdin.buffer:
             if revoked():
                 raise Refused("Computer-use permissions changed. Start a new chat.")
             message = json.loads(line)
             result = {"status": "error", "error": "Unknown app request."}
+            if message.get("method") == "app.releasePointer" and "id" not in message:
+                if pointer is not None:
+                    pointer.release()
+                continue
             if message.get("method") == "app.dispatch":
+                if pointer is not None:
+                    pointer.hold = message["params"].pop("_hold_pointer", False) is True
                 try:
                     result = session.dispatch(message["params"], approval)
                 except (ComputerError, TypeError, ValueError) as exc:
                     result = {"status": "error", "error": str(exc)}
+            # Recoverable lookups can fail while the model still owns the
+            # turn. The renderer independently yields on physical input.
+            if pointer is not None and result.get("unconfirmed_change"):
+                pointer.release()
             print(
-                json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": result,
+                        "pointerHeld": pointer is not None and pointer.hold,
+                    }
+                ),
                 flush=True,
             )
     finally:

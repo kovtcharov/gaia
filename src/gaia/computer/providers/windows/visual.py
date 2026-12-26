@@ -16,6 +16,194 @@ class Label:
     text: str
     rect: Tuple[int, int, int, int]
     standalone: bool
+    above: str = ""
+    radio_group: tuple = ()
+
+
+def label_outline(frame, origin, rect):
+    """Fingerprint unchanged text and find a tight four-sided accent outline."""
+
+    from hashlib import blake2s
+
+    l, t, r, b = (coord - origin[i % 2] for i, coord in enumerate(rect))
+    if not (
+        0 <= l < r <= frame.width
+        and 0 <= t < b <= frame.height
+        and 6 <= b - t <= 80
+        and 5 <= r - l <= 600
+    ):
+        return b"", ()
+    digest = blake2s(frame.crop((l, t, r, b)).tobytes(), digest_size=12).digest()
+    px = frame.load()
+    mid = (l + r) // 2
+    pad = min(80, 2 * (b - t))
+    for top in range(t - 1, max(-1, t - pad), -1):
+        color = px[mid, top]
+        if not isinstance(color, tuple) or max(color[:3]) - min(color[:3]) < 65:
+            continue
+        if px[l, top] != color or px[r - 1, top] != color:
+            continue
+        left, right = l, r - 1
+        while left > 0 and l - left < 600 and px[left - 1, top] == color:
+            left -= 1
+        while (
+            right < frame.width - 1 and right - r < 600 and px[right + 1, top] == color
+        ):
+            right += 1
+        if left >= l or right < r or right - left > 800:
+            continue
+        # A highlighted column header can meet the side strokes at
+        # antialiased corners. Permit one blended pixel on each side.
+        start = top + 1
+        if (
+            top + 2 < t
+            and left > 0
+            and right + 1 < frame.width
+            and px[left - 1, top + 2] == px[right + 1, top + 2] == color
+            and px[left - 1, top] == px[right + 1, top]
+            and max(abs(a - bb) for a, bb in zip(px[left - 1, top], color)) <= 32
+        ):
+            left -= 1
+            right += 1
+            start = top + 2
+        for bottom in range(b, min(frame.height, b + pad)):
+            if px[mid, bottom] != color or bottom - top > 5 * (b - t):
+                continue
+            # A resize handle can interrupt both lower-right edges by one pixel.
+            if not all(px[x, top] == color for x in range(left + 1, right)):
+                continue
+            if not all(px[left, y] == color for y in range(start, bottom + 1)):
+                continue
+            gaps = [right - x for x in range(left, right + 1) if px[x, bottom] != color]
+            side = [
+                bottom - y for y in range(start, bottom + 1) if px[right, y] != color
+            ]
+            if (gaps or side) and not (
+                len(gaps) == len(side) == 1 and gaps == side and 2 <= gaps[0] <= 8
+            ):
+                continue
+            if px[mid, t] == color or px[mid, b - 1] == color:
+                continue
+            return digest, (left, top, right, bottom)
+    return digest, ()
+
+
+def checkbox_pixels(frame, origin, label):
+    """Read a square and check mark beside an already clickable OCR label.
+
+    The box is evidence only. Coordinates are window-relative so moving a
+    window does not look like a state change. Unknown artwork yields None.
+    """
+    return _choice_pixels(frame, origin, label, radio=False)
+
+
+def _choice_pixels(frame, origin, label, *, radio):
+    if not label.standalone:
+        return None
+    l, t, _, b = label.rect
+    height = b - t
+    right = l - origin[0] - 2
+    cy = (t + b) // 2 - origin[1]
+    if not 9 <= height <= 60 or right < height or not 0 <= cy < frame.height:
+        return None
+    left = max(0, right - 3 * height)
+    top, bottom = max(0, cy - height), min(frame.height, cy + height)
+    if right > frame.width:
+        return None
+    patch = frame.crop((left, top, right, bottom)).convert("RGB")
+    w, h = patch.size
+    px = patch.load()
+
+    def contrast(a, b):
+        return max(abs(a[i] - b[i]) for i in range(3))
+
+    # Measure against the gutter beside the caption, including on hover.
+    bg = px[w - 1, cy - top]
+    ink = [(x, y) for y in range(h) for x in range(w) if contrast(px[x, y], bg) >= 48]
+    if not ink:
+        return None
+    # Follow the nearest edge crossing the caption midline. A separate
+    # focus rectangle can run along both axes of this same crop.
+    midline = [i for i, j in ink if j == cy - top]
+    if not midline:
+        return None
+    pending = [(max(midline), cy - top)]
+    remaining = set(ink)
+    component = []
+    while pending:
+        i, j = pending.pop()
+        if (i, j) not in remaining:
+            continue
+        remaining.remove((i, j))
+        component.append((i, j))
+        pending.extend(((i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1)))
+        if radio:
+            # Thin rings can connect only at diagonal pixels.
+            pending.extend(
+                ((i - 1, j - 1), (i + 1, j - 1), (i - 1, j + 1), (i + 1, j + 1))
+            )
+    xs, ys = zip(*component)
+    x, y = min(xs), min(ys)
+    width, size = max(xs) - x + 1, max(ys) - y + 1
+    if (
+        not max(11, 0.7 * height) <= size <= 1.8 * height
+        or abs(width - size) > max(1, size // 10)
+        or abs(y + size / 2 + top - cy) > height * 0.32
+        or w - x - width > height
+    ):
+        return None
+    if radio:
+        # An annulus has an inked rim, clear corners, a clear gap and
+        # either a compact solid dot or a completely empty centre.
+        if width < 14 or size < 14:
+            return None
+        sectors = set()
+        core = []
+        for i in range(width):
+            for j in range(size):
+                dx = (2 * i + 1) / width - 1
+                dy = (2 * j + 1) / size - 1
+                radius = math.hypot(dx, dy)
+                marked = contrast(px[x + i, y + j], bg) >= 48
+                if marked and (radius > 1.09 or 0.62 <= radius <= 0.69):
+                    return None
+                if marked and radius > 0.75:
+                    sectors.add(int((math.atan2(dy, dx) + math.pi) * 12 / math.pi) % 24)
+                if radius < 0.29:
+                    core.append(marked)
+        if len(sectors) != 24 or not core or (any(core) and not all(core)):
+            return None
+        return left + x, top + y, width, size, int(all(core))
+    # Require four long edges. A radio button, an underline or isolated
+    # text strokes must not count as the unchecked state.
+    edges = ([px[x + i, y + j] for i in range(width)] for j in (0, size - 1))
+    sides = ([px[x + i, y + j] for j in range(size)] for i in (0, width - 1))
+    for edge in (*edges, *sides):
+        if sum(contrast(v, bg) >= 48 for v in edge) < 0.70 * len(edge):
+            return None
+    box = (left + x, top + y, width, size)
+    fill = px[x + width // 2, y + size // 6]
+    margin = max(2, size // 7)
+    glyph = [
+        (i / width, j / size)
+        for j in range(margin, size - margin)
+        for i in range(margin, width - margin)
+        if contrast(px[x + i, y + j], fill) >= 60
+    ]
+    if not glyph:
+        return (*box, 0) if contrast(fill, bg) < 32 else None
+    # The mark has a short descending stroke and a longer rising stroke.
+    # A solid fill, focus outline, dash or X is not a check.
+    if not 0.025 <= len(glyph) / (width * size) <= 0.24:
+        return None
+    if not all(
+        any(abs(i - u) < 0.105 and abs(j - v) < 0.115 for i, j in glyph)
+        for u, v in ((0.22, 0.50), (0.40, 0.69), (0.61, 0.49), (0.77, 0.32))
+    ):
+        return None
+    if any(abs(j - (0.7 - abs(i - 0.41))) > 0.20 for i, j in glyph):
+        return None
+    return (*box, 1)
 
 
 async def _recognize(image):
@@ -104,9 +292,232 @@ def _lines(image):
     return lines, scaled
 
 
+def radio_transition(before, after, name):
+    """Require the same choices and exactly one selection moving to the target."""
+    return (
+        len(before) == len(after)
+        and sum(box[-1] for _, box in before) == 1
+        and sum(box[-1] for _, box in after) == 1
+        and any(text == name and not box[-1] for text, box in before)
+        and all(
+            old == new
+            and bool(current[-1]) == (new == name)
+            and all(abs(a - b) <= 2 for a, b in zip(prior[:4], current[:4]))
+            for (old, prior), (new, current) in zip(before, after)
+        )
+    )
+
+
+def radio_labels(image, origin, lines=None, scaled=None):
+    """Return aligned groups with exactly one selected option, in window pixels."""
+    if lines is None:
+        lines, scaled = _lines(image)
+    if len(lines) > 256:
+        return
+    candidates = []
+    for line in lines:
+        if not 1 <= len(line) <= 7:
+            continue
+        # Windows OCR often includes the ring in the line. Strip a single
+        # candidate glyph only when an actual ring occupies that position.
+        prefix = len(line) > 1 and line[0][0] in ("O", "o", "0", "@", "•", "○", "◉")
+        words = line[1:] if prefix else line
+        name = " ".join(word for word, _ in words)
+        if not 2 <= len(name) <= 48 or not any(c.isalpha() for c in name):
+            continue
+        if not all(c.isalnum() or c in " &-+/" for c in name):
+            continue
+        try:
+            label = match(lines, name, origin, image.size, scaled)
+        except ComputerError:
+            continue
+        if not label or (not prefix and not label.standalone):
+            continue
+        if prefix:
+            label = match([words], name, origin, image.size, scaled)
+            if not label.standalone:
+                continue
+        box = _choice_pixels(image, origin, label, radio=True)
+        if not box:
+            continue
+        if prefix:
+            glyph = line[0][1]
+            cx = (glyph.x + glyph.width / 2) * image.width / scaled[0]
+            if abs(cx - box[0] - box[2] / 2) > box[2] / 3:
+                continue
+        candidates.append((label, box))
+        if len(candidates) > 12:
+            return
+    if not candidates:
+        return
+    captions = list(_short_labels(image, origin, lines, scaled))
+    groups = []
+    for label, box in sorted(candidates, key=lambda pair: pair[1][1]):
+        x, y, w, h, _ = box
+        for group in groups:
+            _, prev = group[-1]
+            if (
+                abs(prev[0] - x) <= 2
+                and abs(prev[2] - w) <= 2
+                and abs(prev[3] - h) <= 2
+                and h < y - prev[1] <= 4 * h
+                and not any(
+                    prev[1] + prev[3] <= text.rect[1] - origin[1]
+                    and text.rect[3] - origin[1] <= y
+                    and x - h <= text.rect[0] - origin[0] <= x + 2 * w
+                    for text in captions
+                )
+            ):
+                group.append((label, box))
+                break
+        else:
+            groups.append([(label, box)])
+    for group in groups:
+        if len(group) < 2 or sum(box[-1] for _, box in group) != 1:
+            continue
+        evidence = tuple((item.text, box) for item, box in group)
+        for item, box in group:
+            yield Label(item.text, item.rect, True, radio_group=evidence), box
+
+
+def checkbox_labels(image, origin):
+    """Locate checkbox and radio settings without exporting a transcript."""
+    lines, scaled = _lines(image)
+    radios = list(radio_labels(image, origin, lines, scaled))
+    yield from radios
+    boxes = list(
+        _checkbox_candidates(
+            image,
+            origin,
+            lines,
+            scaled,
+            retry=True,
+            skip={label.rect for label, _ in radios},
+        )
+    )
+    if not boxes:
+        return
+    # Surface nearby heading text as context only. It must never identify
+    # a click target or change the exact caption used for verification.
+    labels = list(_short_labels(image, origin, lines, scaled))
+    previous = None
+    for label, box in sorted(boxes, key=lambda pair: pair[1][1]):
+        x = box[0] + origin[0]
+        y = box[1] + origin[1]
+        h = box[3]
+        above = [
+            item.text
+            for item in labels
+            if abs(item.rect[0] - x) <= h
+            and 0 < y - item.rect[3] <= 4 * h
+            and item.rect[3] - item.rect[1] >= h * 0.85
+            and item.text != label.text
+        ]
+        heading = above[0] if len(above) == 1 else ""
+        if not above and previous:
+            prior, px, py, ph = previous
+            # Continue a tight column only while the alignment, scale and
+            # empty gap still support it. An intervening caption breaks it.
+            if (
+                prior.above
+                and abs(px - x) <= 2
+                and abs(prior.rect[0] - label.rect[0]) <= 3
+                and abs(ph - h) <= 2
+                and ph < y - py <= 4 * ph
+                and not any(
+                    py + ph <= other.rect[1] < y
+                    and x - h <= other.rect[0] <= max(prior.rect[2], label.rect[2])
+                    and other.rect != label.rect
+                    for other in labels
+                )
+            ):
+                heading = prior.above
+        if heading:
+            label = Label(label.text, label.rect, label.standalone, heading)
+        previous = label, x, y, h
+        yield label, box
+
+
+def _checkbox_candidates(image, origin, lines, scaled, *, retry, skip=()):
+    incomplete = []
+    seen = set()
+    # Limit both the comparison work and the number of visual references.
+    # Keep the entire OCR result for duplicate detection even at the limit.
+    if len(lines) > 256:
+        return
+    count = 0
+    for line in lines:
+        if not 1 <= len(line) <= 6:
+            continue
+        name = " ".join(word for word, _ in line)
+        if not 2 <= len(name) <= 48 or not any(c.isalpha() for c in name):
+            continue
+        if not all(c.isalnum() or c in " &-+/" for c in name):
+            continue
+        try:
+            label = match(lines, name, origin, image.size, scaled)
+        except ComputerError:
+            # Ambiguous or invalid coordinates cannot produce a target.
+            continue
+        if label and label.standalone and label.rect not in skip:
+            box = checkbox_pixels(image, origin, label)
+            if box:
+                seen.add(box[:4])
+                yield label, box
+                count += 1
+                if count >= 12:
+                    return
+            elif retry and max(image.size) <= 2200:
+                # A missing first letter leaves glyph ink in the apparent
+                # gap immediately before the word. Re-read once at higher
+                # contrast, never synthesize or fuzzy-match the caption.
+                l, t, r, b = label.rect
+                x, y = l - origin[0], t - origin[1]
+                h = b - t
+                if 9 <= h <= 60 and x > h:
+                    strip = image.crop((x - h, y, x - 1, y + h))
+                    lo, hi = strip.convert("L").getextrema()
+                    if hi - lo >= 48:
+                        incomplete.append((l, t, r, b, name.casefold()))
+    if not incomplete:
+        return
+    pixels = _normalized_labels(image)
+    extra, size = _lines(pixels)
+    for label, box in _checkbox_candidates(image, origin, extra, size, retry=False):
+        if box[:4] in seen:
+            continue
+        l, t, r, b = label.rect
+        if not any(
+            0 < x - l <= base - y
+            and abs(t - y) <= 2
+            and abs(r - end) <= 2
+            and abs(b - base) <= 2
+            and len(label.text.casefold()) > len(fragment)
+            and label.text.casefold().endswith(fragment)
+            for x, y, end, base, fragment in incomplete
+        ):
+            continue
+        # The primary pass must not contain a conflicting occurrence.
+        words = label.text.casefold().split()
+        if any(
+            words == [w.casefold() for w, _ in line[i : i + len(words)]]
+            for line in lines
+            for i in range(len(line) - len(words) + 1)
+        ):
+            continue
+        yield label, box
+        count += 1
+        if count >= 12:
+            return
+
+
 def overview(image, origin):
     """Locate short label candidates. Keep paragraphs and raw pixels local."""
-    lines, (sw, sh) = _lines(image)
+    yield from _short_labels(image, origin, *_lines(image))
+
+
+def _short_labels(image, origin, lines, scaled):
+    sw, sh = scaled
     x, y = origin
     sx, sy = image.width / sw, image.height / sh
     for line in lines:
@@ -136,6 +547,82 @@ def overview(image, origin):
             yield Label(text, (x + left, y + top, x + right, y + bottom), False)
 
 
+def _check_small_labels(gray, origin, hit):
+    """Magnify isolated fine print outside a proposed target. Veto only."""
+    from difflib import SequenceMatcher
+
+    from PIL import ImageChops, ImageOps
+
+    # Horizontal edges locate text bands without running OCR over another
+    # full-sized frame. Ignore the wraparound column from ImageChops.offset.
+    edges = ImageChops.difference(gray, ImageChops.offset(gray, 1, 0))
+    edges = edges.point([0] * 6 + [255] * 250)
+    edges.paste(0, (0, 0, 1, gray.height))
+    above = hit.rect[1] - origin[1]
+    below = hit.rect[3] - origin[1]
+    wanted = hit.text.casefold().split()
+    budget = 3
+    top = 0
+    for end, ink in enumerate(edges.getprojection()[1] + [0]):
+        if ink:
+            continue
+        start, top = top, end + 1
+        if not 4 <= end - start <= 11 or (start < below and end > above):
+            continue
+        box = edges.crop((0, start, gray.width, end)).getbbox()
+        if not box or not 8 <= box[2] - box[0] <= 320:
+            continue
+        crop = gray.crop(
+            (
+                max(0, box[0] - 12),
+                max(0, start - 10),
+                min(gray.width, box[2] + 12),
+                min(gray.height, end + 10),
+            )
+        )
+        lo, hi = crop.getextrema()
+        if hi - lo > 180:
+            continue
+        # A narrow word alone can be mistaken for noise. Add neutral
+        # margins without capturing unrelated text next to the band.
+        zoom = ImageOps.autocontrast(crop).convert("RGB")
+        if zoom.width < 96:
+            zoom = ImageOps.expand(
+                zoom, border=((97 - zoom.width) // 2, 0), fill=zoom.getpixel((0, 0))
+            )
+        rows, _ = _lines(zoom.resize((zoom.width * 2, zoom.height * 2)))
+        budget -= 1
+        # If OCR discarded the entire strip, use another scale within
+        # the same fixed call budget. Only allow a near match to veto.
+        retry = not any(rows) and budget > 0
+        if retry:
+            rows, _ = _lines(zoom.resize((zoom.width * 3, zoom.height * 3)))
+            budget -= 1
+        for row in rows:
+            words = [word.casefold() for word, _ in row]
+            for i in range(len(words) - len(wanted) + 1):
+                span = words[i : i + len(wanted)]
+                if span == wanted or (
+                    len(hit.text) >= (4 if retry else 6)
+                    and SequenceMatcher(None, " ".join(span), " ".join(wanted)).ratio()
+                    >= (0.75 if retry else 0.78)
+                ):
+                    raise ComputerError(
+                        "More than one visual match. Specify a longer label."
+                    )
+        if not budget:
+            break
+
+
+def _normalized_labels(image):
+    from PIL import ImageOps
+
+    normalized = ImageOps.autocontrast(image.convert("L"), cutoff=0.05).convert("RGB")
+    if max(image.size) < 1100:
+        normalized = normalized.resize((image.width * 2, image.height * 2))
+    return normalized
+
+
 def read(image, origin, query, *, verify=False, whole_line=False, presence_only=False):
     lines, scaled = _lines(image)
     if verify and not any(lines):
@@ -157,7 +644,26 @@ def read(image, origin, query, *, verify=False, whole_line=False, presence_only=
             if found and found.standalone:
                 return found
         return None
-    return match(lines, query, origin, image.size, scaled)
+    found = match(lines, query, origin, image.size, scaled)
+    if whole_line:
+        return found
+    if found and _choice_pixels(
+        image, origin, Label(found.text, found.rect, True), radio=True
+    ):
+        for item, _ in radio_labels(image, origin, lines, scaled):
+            if item.rect == found.rect and item.text == found.text:
+                return item
+        return Label(found.text, found.rect, False)
+    if found and not found.standalone:
+        return found
+    gray = image.convert("L")
+    if found is None and max(image.size) <= 2200:
+        # Retry only an absent label. Never upgrade a substring into a click.
+        rows, size = _lines(_normalized_labels(gray))
+        found = match(rows, query, origin, image.size, size)
+    if found and found.standalone:
+        _check_small_labels(gray, origin, found)
+    return found
 
 
 BLANK_WINDOW = "The app window shows only a blank frame. Wait for its content to load before trying again."

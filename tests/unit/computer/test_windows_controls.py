@@ -76,6 +76,9 @@ class FakeWin:
     def __init__(self, pid=5, cls="Win", image="C:/x/app.exe"):
         self.pids = {10: pid}
         self.classes = {10: cls}
+        from types import SimpleNamespace
+
+        self.user32 = SimpleNamespace(GetLastActivePopup=lambda hwnd: hwnd)
         self.images = {pid: image}
 
     def window_frame(self, hwnd):
@@ -1851,6 +1854,493 @@ def test_visual_region_tracks_window_not_monitor(origin):
         c.ControlProvider._window_region((x - 1, y, x + 4, y + 8), origin, (300, 180))
 
 
+@pytest.mark.parametrize(
+    "case", ["off", "on", "ignored", "transient", "changed", "other", "duplicate"]
+)
+def test_image_checkbox_verifies_same_peer_twice(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    frame = Image.new("RGB", (300, 200), "white")
+    frame.putpixel((25, 50), (0, 0, 0))
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (0, 0)))
+    label = visual.Label("Grid", (40, 40, 60, 60), case == "off")
+    monkeypatch.setattr(visual, "read", lambda *a, **kw: label)
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    clicks, samples = [], []
+    provider._win.click = lambda x, y, h, **kw: clicks.append((x, y, h))
+
+    def walk(hwnd, *, listing):
+        item = Identity(
+            control_type=c.CHECKBOX,
+            class_name="Button",
+            runtime_id=(2,) if clicks and case == "changed" else (1,),
+            name="Other" if case == "other" else "Grid",
+            rect=(20, 30, 100, 70),
+            patterns=frozenset({c.TOGGLE}),
+        )
+        value = int(case == "off")
+        if clicks:
+            samples.append(hwnd)
+            if case != "ignored" and (case != "transient" or len(samples) == 1):
+                value = 1 - value
+        state = {"enabled": True, "offscreen": False, "toggle": value}
+        return [(item, state, None)] * (2 if case == "duplicate" else 1)
+
+    provider._com = lambda fn: fn(
+        SimpleNamespace(walk=walk, cancel=SimpleNamespace(check=lambda: None))
+    )
+    (row,) = provider.find("control", "app visual label Grid")
+    if case in ("other", "duplicate"):
+        assert not row.actions
+        return
+    result = provider.act(row.address, "click", {})
+    assert clicks == [(50, 50, 10)]
+    assert len(samples) >= 2
+    assert result["confirmed"] is (case in ("on", "off"))
+    if result["confirmed"]:
+        assert result["now"] == case
+
+
+def _draw_checkbox(state, size=24, dark=False, hover=False, shift=0):
+    from PIL import Image, ImageDraw
+
+    bg, fg = ("#192539", "white") if dark else ("white", "black")
+    image = Image.new("RGB", (320, 200), bg)
+    draw = ImageDraw.Draw(image)
+    x, y = 60 + shift, 60
+    box = (x, y, x + size - 1, y + size - 1)
+    if hover:
+        draw.rectangle((52, 49, 278, y + size + 10), outline=fg)
+    if state == "circle":
+        draw.ellipse(box, outline=fg)
+    elif state != "missing":
+        draw.rectangle(box, fill=fg if state in ("on", "solid") else bg, outline=fg)
+    if state == "on":
+        draw.line(
+            [
+                (x + int(a * size), y + int(b * size))
+                for a, b in ((0.22, 0.5), (0.4, 0.7), (0.8, 0.3))
+            ],
+            fill=bg,
+            width=max(2, size // 8),
+        )
+    if state == "dash":
+        draw.line((x + 5, y + size // 2, x + size - 6, y + size // 2), fg, 3)
+    if state == "cross":
+        draw.line(box, fg, 3)
+        draw.line((x, y + size - 1, x + size - 1, y), fg, 3)
+    return image
+
+
+@pytest.mark.parametrize("size", [16, 20, 24, 32, 48])
+@pytest.mark.parametrize("dark", [True, False])
+@pytest.mark.parametrize(
+    "state", ["on", "off", "solid", "dash", "circle", "cross", "missing"]
+)
+def test_pixel_checkbox_excludes_unrelated_glyphs(size, dark, state):
+    from gaia.computer.providers.windows import visual
+
+    frame = _draw_checkbox(state, size, dark, hover=True)
+    left = 60 + size + size // 2
+    label = visual.Label("Grid", (left, 60, left + 40, 60 + size), True)
+    result = visual.checkbox_pixels(frame, (0, 0), label)
+    if state in ("on", "off"):
+        assert result == (60, 60, size, size, int(state == "on"))
+    else:
+        assert result is None
+
+
+@pytest.mark.parametrize(
+    "case", ["on", "off", "hover", "moved", "transient", "missing"]
+)
+def test_checkbox_with_no_accessible_controls(monkeypatch, case):
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    label = visual.Label("Grid", (96, 60, 140, 84), True)
+    monkeypatch.setattr(visual, "read", lambda *args, **kw: label)
+    clicks, reads = [], []
+    provider._win.click = lambda x, y, h, **kw: clicks.append((x, y, h))
+
+    def capture(hwnd):
+        state = "on" if case == "off" else "off"
+        if clicks:
+            reads.append(hwnd)
+            if case == "missing":
+                state = "missing"
+            elif case != "hover" and (case != "transient" or len(reads) == 1):
+                state = "off" if state == "on" else "on"
+        shift = 5 if clicks and case == "moved" else 0
+        return _draw_checkbox(state, hover=bool(clicks), shift=shift), (0, 0)
+
+    monkeypatch.setattr(visual, "capture", capture)
+    (row,) = provider.find("control", "app visual label Grid")
+    assert row.properties["checked"] is (case == "off")
+    result = provider.act(row.address, "click", {})
+    assert clicks == [(118, 72, 10)]
+    assert len(reads) >= 2
+    assert result["confirmed"] is (case in ("on", "off"))
+    if result["confirmed"]:
+        assert result["now"] == case
+
+
+@pytest.mark.parametrize(
+    "case", ["caption", "other", "menu", "close only", "partial", "unknown"]
+)
+def test_native_caption_detection_requires_window_chrome(case):
+    def button(key):
+        return (
+            0,
+            Identity(control_type=c.BUTTON, automation_id=key, rect=(0, 0, 40, 26)),
+            {},
+        )
+
+    rows = [button("Close")]
+    if case != "close only":
+        rows.append(button("Other" if case == "unknown" else "Maximize-Restore"))
+    if case == "partial":
+        rows.append(button("Save"))
+    if case != "other":
+        y = 42 if case == "menu" else 1
+        rows.append((1, Identity(control_type=c.MENUITEM, rect=(0, y, 22, y + 20)), {}))
+    assert c._native_caption_only(rows) == (case in ("caption", "other"))
+
+
+@pytest.mark.parametrize(
+    "query, count", [("", 1), ("grid", 1), ("checkbox", 1), ("other", 0)]
+)
+def test_drawn_checkbox_discovery_reuses_one_ocr_pass(monkeypatch, query, count):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    frame = _draw_checkbox("on")
+    info = provider._window_info(10)
+    reads = []
+    line = [("Grid", SimpleNamespace(x=96, y=60, width=44, height=24))]
+
+    def lines(image):
+        reads.append(image)
+        return [line], image.size
+
+    monkeypatch.setattr(visual, "_lines", lines)
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (0, 0)))
+    rows = provider._drawn_checkboxes(info, query.split())
+    assert len(rows) == count
+    assert reads == [frame]
+    if rows:
+        assert rows[0].properties["checked"] is True
+        assert rows[0].properties["source"] == "window image"
+        assert rows[0].actions == ["click"]
+
+
+def test_checkbox_inventory_rejects_duplicate_labels(monkeypatch):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    frame = _draw_checkbox("off")
+    lines = [
+        [("Grid", SimpleNamespace(x=96, y=y, width=44, height=24))] for y in (60, 132)
+    ]
+    monkeypatch.setattr(visual, "_lines", lambda image: (lines, image.size))
+    assert list(visual.checkbox_labels(frame, (0, 0))) == []
+
+
+@pytest.mark.parametrize(
+    "case", ["recover", "different", "moved", "duplicate", "conflict"]
+)
+def test_checkbox_retry_requires_matching_fragment_and_geometry(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    frame = _draw_checkbox("on")
+    frame.putpixel((101, 72), (0, 0, 0))
+
+    def row(word, x, y):
+        return [(word, SimpleNamespace(x=x, y=y, width=140 - x, height=24))]
+
+    primary = [row("rid", 108, 60)]
+    secondary = [
+        row(
+            "Edit" if case == "different" else "Grid", 96, 64 if case == "moved" else 60
+        )
+    ]
+    if case == "conflict":
+        primary.append(row("Grid", 96, 132))
+    if case == "duplicate":
+        secondary.append(row("Grid", 96, 132))
+    passes = iter([primary, secondary])
+    monkeypatch.setattr(visual, "_lines", lambda image: (next(passes), frame.size))
+    labels = [label.text for label, _ in visual.checkbox_labels(frame, (0, 0))]
+    assert labels == (["Grid"] if case == "recover" else [])
+    assert next(passes, None) is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "drawn",
+        "native",
+        "caption",
+        "glyph",
+        "secret",
+        "invalid",
+        "no frame",
+        "list",
+        "dense",
+    ],
+)
+def test_mixed_window_keeps_native_regions_authoritative(monkeypatch, case):
+    from gaia.computer.providers.windows import visual
+
+    provider, _, seen = _window_ocr(monkeypatch)
+    rows = [
+        (
+            n,
+            Identity(control_type=c.BUTTON, automation_id=key, rect=(300, 20, 320, 40)),
+            {},
+        )
+        for n, key in enumerate(("Minimize-Restore", "Close"), 1)
+    ]
+    if case == "no frame":
+        rows.clear()
+    rect = {
+        "caption": (197, 80, 245, 104),
+        "glyph": (160, 80, 184, 104),
+        "invalid": (0, 0, 0, 0),
+    }.get(case, (300, 60, 350, 86))
+    item = Identity(
+        name="Grid" if case == "native" else "Preview",
+        control_type=c.BUTTON,
+        rect=rect,
+        is_password=case == "secret",
+    )
+    rows.append((3, item, {"enabled": False}))
+    if case == "dense":
+        rows.extend((n, item, {}) for n in range(4, 14))
+    monkeypatch.setattr(provider, "_com", lambda fn: (1, rows))
+
+    def capture(hwnd):
+        seen.append(hwnd)
+        return _draw_checkbox("off"), (100, 20)
+
+    monkeypatch.setattr(visual, "capture", capture)
+    label = visual.Label("Grid", (196, 80, 240, 104), True, "Layout")
+    monkeypatch.setattr(
+        visual, "checkbox_labels", lambda *_: [(label, (60, 60, 24, 24, 0))]
+    )
+    query = "app" if case in ("list", "dense") else "app Grid"
+    results = provider.find("control", query)
+    if case == "drawn":
+        assert len(results) == 1
+        assert results[0].properties["checked"] is False
+        assert "text_above" not in results[0].properties
+        assert results[0].actions == ["click"]
+        rows.clear()
+        assert not provider.find("control", "app Grid")
+    elif case == "list":
+        assert len(results) == len(rows) + 1
+        assert results[-1].name == "Grid"
+        assert results[-1].properties["role"] == "checkbox"
+        assert "enabled" not in results[-1].properties
+        assert results[-1].properties["text_above"] == "Layout"
+        assert "text_above" in results[-1].content
+        assert results[-1].properties["checked"] is False
+    elif case in ("native", "dense"):
+        assert results
+        assert all(r.properties.get("source") != "window image" for r in results)
+    else:
+        assert not results
+    assert seen == ([10] if case in ("drawn", "caption", "glyph", "list") else [])
+
+
+@pytest.mark.parametrize("case", ["aligned", "small", "other column", "ambiguous"])
+def test_checkbox_context_uses_nearby_text_from_same_frame(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    def word(name, x, y, h):
+        return [(name, SimpleNamespace(x=x, y=y, width=44, height=h))]
+
+    frame = _draw_checkbox("off")
+    lines = [
+        word("Grid", 96, 60, 24),
+        word(
+            "Layout",
+            220 if case == "other column" else 55,
+            5,
+            12 if case == "small" else 24,
+        ),
+    ]
+    if case == "ambiguous":
+        lines.append(word("Editor", 55, 30, 24))
+    monkeypatch.setattr(visual, "_lines", lambda image: (lines, frame.size))
+    [(label, _)] = visual.checkbox_labels(frame, (150, 35))
+    assert label.text == "Grid"
+    assert label.above == ("Layout" if case == "aligned" else "")
+
+
+@pytest.mark.parametrize("case", ["column", "gap", "shift", "divider", "next heading"])
+def test_checkbox_heading_stops_at_group_boundary(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    frame = _draw_checkbox("off")
+    x = 110 if case == "shift" else 60
+    y = 166 if case == "gap" else 126
+    frame.paste(frame.crop((60, 60, 84, 84)), (x, y))
+
+    def word(text, left, top, height):
+        return [(text, SimpleNamespace(x=left, y=top, width=48, height=height))]
+
+    lines = [
+        word("Layout", 55, 5, 24),
+        word("Grid", 96, 60, 18),
+        word("Snap", x + 36, y, 18),
+    ]
+    if case == "divider":
+        lines.append(word("Other", 62, 96, 12))
+    elif case == "next heading":
+        lines.append(word("Tools", 62, 94, 24))
+    monkeypatch.setattr(visual, "_lines", lambda image: (lines, frame.size))
+    actual = {l.text: l.above for l, _ in visual.checkbox_labels(frame, (100, 20))}
+    second = {"column": "Layout", "next heading": "Tools"}.get(case, "")
+    assert actual == {"Grid": "Layout", "Snap": second}
+
+
+def _radio_frame(selected, size=24, dark=False, prefix=True, duplicate=False):
+    from types import SimpleNamespace
+
+    from PIL import Image, ImageDraw
+
+    bg, fg = ("#1e2736", "white") if dark else ("white", "black")
+    frame = Image.new("RGB", (400, 10 * size), bg)
+    draw = ImageDraw.Draw(frame)
+    lines = []
+    for i, name in enumerate(("Fast", "Normal", "Best")):
+        x, y = size, size * (1 + 3 * i)
+        draw.ellipse(
+            (x, y, x + size - 1, y + size - 1), outline=fg, width=max(1, size // 12)
+        )
+        if i in selected:
+            d = size // 4
+            draw.ellipse((x + d, y + d, x + size - d - 1, y + size - d - 1), fill=fg)
+        if duplicate and i == 2:
+            name = "Fast"
+        row = [(name, SimpleNamespace(x=x + size + 10, y=y, width=60, height=size))]
+        if prefix:
+            row.insert(
+                0,
+                (
+                    "@" if i in selected else "O",
+                    SimpleNamespace(x=x, y=y, width=size, height=size),
+                ),
+            )
+        lines.append(row)
+    return frame, lines
+
+
+@pytest.mark.parametrize("size", [16, 20, 24, 32, 44])
+@pytest.mark.parametrize("dark", [False, True])
+@pytest.mark.parametrize("prefix", [False, True])
+def test_radio_inventory_reads_group_and_dot(size, dark, prefix):
+    from gaia.computer.providers.windows import visual
+
+    frame, lines = _radio_frame([1], size, dark, prefix)
+    rows = list(visual.radio_labels(frame, (50, 120), lines, frame.size))
+    assert [(l.text, box[-1]) for l, box in rows] == [
+        ("Fast", 0),
+        ("Normal", 1),
+        ("Best", 0),
+    ]
+    assert all(l.standalone and len(l.radio_group) == 3 for l, _ in rows)
+
+
+@pytest.mark.parametrize(
+    "case", ["empty", "multiple", "single", "duplicate", "other glyph"]
+)
+def test_ambiguous_radio_inventory_is_withheld(case):
+    from gaia.computer.providers.windows import visual
+
+    selected = {"empty": [], "multiple": [0, 1]}.get(case, [1])
+    frame, lines = _radio_frame(selected, duplicate=case == "duplicate")
+    if case == "single":
+        lines = lines[1:2]
+    if case == "other glyph":
+        lines[1][0] = ("B", lines[1][0][1])
+    assert list(visual.radio_labels(frame, (0, 0), lines, frame.size)) == []
+
+
+@pytest.mark.parametrize(
+    "case", ["normal", "ignored", "wrong", "both", "transient", "stale"]
+)
+def test_radio_click_verifies_peer_and_target_twice(monkeypatch, case):
+    from gaia.computer.providers.windows import visual
+
+    real_read = visual.read
+    provider, _, _ = _window_ocr(monkeypatch)
+    monkeypatch.setattr(visual, "read", real_read)
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    clicks, reads = [], []
+    provider._win.click = lambda x, y, h, **kw: clicks.append((x, y, h))
+
+    def capture(hwnd):
+        selected = [1]
+        if case == "stale" and reads:
+            selected = [2]
+        if clicks:
+            selected = {"ignored": [1], "wrong": [2], "both": [0, 1]}.get(case, [0])
+            if case == "transient" and any(reads):
+                selected = [1]
+        reads.append(bool(clicks))
+        frame, lines = _radio_frame(selected)
+        frame.info["ocr"] = lines
+        return frame, (0, 0)
+
+    monkeypatch.setattr(visual, "capture", capture)
+    monkeypatch.setattr(visual, "_lines", lambda frame: (frame.info["ocr"], frame.size))
+    (row,) = provider.find("control", "app visual label Fast")
+    assert row.properties["role"] == "radio button"
+    assert row.properties["selected"] is False
+    if case == "stale":
+        with pytest.raises(ComputerError):
+            provider.act(row.address, "click", {})
+        assert not clicks
+        return
+    result = provider.act(row.address, "click", {})
+    assert len(clicks) == 1
+    assert sum(reads) >= 2
+    assert result["confirmed"] is (case == "normal")
+    if case == "normal":
+        assert result["now"] == "selected"
+
+
+def test_radio_inventory_exposes_group_instead_of_screen_regions(monkeypatch):
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    frame, lines = _radio_frame([1])
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (50, 120)))
+    monkeypatch.setattr(visual, "_lines", lambda image: (lines, frame.size))
+    rows = provider._drawn_checkboxes(provider._window_info(10), [])
+    assert [r.name for r in rows] == ["Fast", "Normal", "Best"]
+    assert [r.actions for r in rows] == [["click"], [], ["click"]]
+    assert [r.properties["selected"] for r in rows] == [False, True, False]
+    assert {r.properties["choice_group"] for r in rows} == {1}
+    assert all("window_region" not in r.properties for r in rows)
+
+
 def _window_ocr(monkeypatch):
     from types import SimpleNamespace
 
@@ -1872,8 +2362,10 @@ def _window_ocr(monkeypatch):
     seen = []
 
     def capture(hwnd):
+        from PIL import Image
+
         seen.append(hwnd)
-        return SimpleNamespace(size=(300, 200)), (0, 0)
+        return Image.new("RGB", (300, 200), "white"), (0, 0)
 
     monkeypatch.setattr(visual, "capture", capture)
     result = visual.Label("Timer", (40, 40, 60, 60), True)
@@ -2216,6 +2708,341 @@ def local_icon_server(monkeypatch):
     return config, get, post
 
 
+@pytest.mark.parametrize("case", ["sparse", "dense", "small", "empty"])
+def test_document_detail_uses_text_extent(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons, visual
+
+    image = Image.new("RGB", (1000 if case == "small" else 2000, 800))
+    boxes = [
+        ("text", SimpleNamespace(x=x, y=y, width=50, height=12))
+        for x, y in [
+            (1800, 10),
+            (1800, 780),
+            (80, 200),
+            (130, 220),
+            (150, 300),
+            (1600 if case == "dense" else 520, 420),
+        ]
+    ]
+    lines = [] if case == "empty" else [boxes]
+    monkeypatch.setattr(visual, "_lines", lambda _: (lines, image.size))
+    assert icons._document_detail(image) == (
+        (0, 0, 666, 528) if case == "sparse" else None
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "max",
+        "min",
+        "tie",
+        "miss",
+        "extra",
+        "shift",
+        "swap",
+        "two columns",
+        "bad data",
+        "duplicate",
+        "gap",
+        "divider",
+        "wrong metric",
+        "ordered pairs",
+        "visible rows",
+    ],
+)
+def test_visual_ranking_reconciles_visible_rows(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons, visual
+
+    frame = Image.new("RGB", (1500, 700))
+    lines = []
+
+    def word(text, x, y):
+        lines.append([(text, SimpleNamespace(x=x, y=y, width=16, height=10))])
+
+    word("Region", 80, 40)
+    word("lUnits" if case == "divider" else "Units", 190, 40)
+    word("West", 80, 60)
+    word("31", 240, 60)
+    if case != "gap":
+        word("East", 80, 80)
+    # OCR misses this single-digit entry.
+    word("West" if case == "duplicate" else "North", 80, 100)
+    word("31" if case == "tie" else "67", 240, 100)
+    if case == "two columns":
+        word("82", 380, 60)
+    monkeypatch.setattr(visual, "_lines", lambda im: (lines, im.size))
+    baseline = "Region|Units\nWest|31\nEast|3\nNorth|" + (
+        "31" if case == "tie" else "67"
+    )
+    altered = {
+        "shift": baseline.replace("East|3", "East|9"),
+        "miss": baseline.replace("East|3\n", ""),
+        "extra": baseline + "\nSouth|88",
+        "swap": baseline.replace("West|31", "West|67"),
+        "bad data": None,
+    }
+    results = iter([baseline, altered.get(case, baseline)])
+    sizes = []
+
+    def read(image, prompt, *, box):
+        assert not box and image.width < frame.width and image.height < frame.height
+        sizes.append(image.size)
+        return next(results)
+
+    monkeypatch.setattr(icons, "_read_image", read)
+    q = "Which region has the " + ("fewest" if case == "min" else "most") + " units?"
+    if case in ("ordered pairs", "visible rows"):
+        prompt = (
+            "List visible row pairs in order"
+            if case == "ordered pairs"
+            else "List the visible spreadsheet rows with their column headers and cell values in order"
+        )
+        assert (
+            icons.describe(frame, prompt)
+            == "Visible rows (Region / Units) in order: West 31, East 3, North 67."
+        )
+        return
+    if case == "wrong metric":
+        q = "Which region has the most damaged units?"
+    if case in ("max", "min", "tie", "divider"):
+        assert icons.describe(frame, q).startswith(
+            {
+                "max": "North — 67",
+                "min": "East — 3",
+                "tie": "West, North — 31",
+                "divider": "North — 67",
+            }[case]
+        )
+        assert len(set(sizes)) == 2
+    else:
+        with pytest.raises(ComputerError):
+            icons.describe(frame, q)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "missing",
+        "covered",
+        "foreign",
+        "hidden",
+        "different title",
+        "decision",
+        "changed",
+    ],
+)
+def test_owned_welcome_dialog_is_bound_to_one_window(case):
+    from unittest.mock import Mock
+
+    p = Mock()
+    info = c.WindowInfo(10, pid=23, app="studio")
+    p.win.user32.GetLastActivePopup.return_value = 10 if case == "missing" else 20
+    p.win.user32.IsWindowVisible.return_value = case != "hidden"
+    p.win.pid.return_value = 24 if case == "foreign" else 23
+    p.win.user32.GetAncestor.return_value = 11 if case == "covered" else 10
+    title = "Welcome to Studio!"
+    p.win.text.return_value = {
+        "decision": "Save changes?",
+        "different title": "Welcome back",
+    }.get(case, title)
+    p._active_dialog.return_value = (20, "Confirm" if case == "changed" else title)
+    p._visual_resource.side_effect = lambda w, i: [i]
+    if case == "changed":
+        with pytest.raises(c.Refused):
+            ControlProvider._welcome_dialog(p, info)
+    elif case == "valid":
+        (item,) = ControlProvider._welcome_dialog(p, info)
+        assert item.actions == ["dismiss"]
+        assert c.control_properties(item, {})["blocks_window"]
+        p._active_dialog.return_value = (21, title)
+        with pytest.raises(c.Refused):
+            ControlProvider._check_dialog(p, info, item)
+    else:
+        assert ControlProvider._welcome_dialog(p, info) is None
+        p._active_dialog.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "duplicate", "content", "disabled", "missing id", "hidden"]
+)
+def test_caption_close_is_unique_and_in_title_bar(case):
+    from unittest.mock import Mock
+
+    ui = Mock()
+    rect = (660, 300, 690, 330) if case == "content" else (660, 101, 690, 131)
+    item = c.Identity(
+        name="Close",
+        control_type=c.BUTTON,
+        automation_id="Close" if case != "missing id" else "",
+        runtime_id=(3, 20),
+        rect=rect,
+    )
+    state = {"enabled": case != "disabled", "offscreen": case == "hidden"}
+    ui.walk.return_value = [(item, state, None)] * (2 if case == "duplicate" else 1)
+    if case == "valid":
+        assert c._caption_close_point(ui, 20, (100, 100, 600, 390)) == (675, 116)
+    else:
+        with pytest.raises(c.Refused):
+            c._caption_close_point(ui, 20, (100, 100, 600, 390))
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "partial", "handle", "header", "changed", "elsewhere", "gray"]
+)
+def test_label_outline_needs_four_edges_and_preserves_target(case):
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows import visual
+
+    im = Image.new("RGB", (520, 150), "white")
+    draw = ImageDraw.Draw(im)
+    draw.text((250, 36), "Label", fill="black")
+    rect = (440, 130, 490, 152)
+    digest, empty = visual.label_outline(im, (200, 100), rect)
+    assert digest and not empty
+    draw.rectangle((30, 20, 320, 60), outline="gray" if case == "gray" else "#0078d4")
+    if case == "partial":
+        draw.point((41, 60), fill="white")
+    if case == "header":
+        for x in (30, 320):
+            draw.point((x, 20), fill="#0069ba")
+            draw.point((x, 21), fill="white")
+    if case == "handle":
+        draw.point((316, 60), fill="white")
+        draw.point((320, 56), fill="white")
+    if case == "changed":
+        draw.point((257, 42), fill="red")
+    if case == "elsewhere":
+        rect = (440, 201, 490, 223)
+    after, outline = visual.label_outline(im, (200, 100), rect)
+    assert bool(outline and after == digest) == (case in ("valid", "handle", "header"))
+
+
+def test_shared_qwen4_vision_endpoint_uses_chat_alias_and_short_answers(
+    monkeypatch, local_icon_server
+):
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    _, _, post = local_icon_server
+    name = "Qwen4-35B-A3B-UD-Q4_K_XL"
+    monkeypatch.setenv("GAIA_COMPUTER_VISION_PORT", "18759")
+    monkeypatch.setenv("GAIA_COMPUTER_VISION_MODEL", name)
+    post.return_value.json.return_value = {
+        "choices": [{"message": {"content": "Blue."}}]
+    }
+    assert icons.describe(Image.new("RGB", (64, 64)), "What color?") == "Blue."
+    payload = post.call_args.kwargs["json"]
+    assert payload["model"] == name
+    assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert payload["max_tokens"] == 192
+    monkeypatch.setenv("GAIA_COMPUTER_VISION_MODEL", "bad/alias")
+    with pytest.raises(ComputerError, match="model name"):
+        icons._local_reader()
+
+
+@pytest.mark.parametrize(
+    "question, expected",
+    [
+        ("Read the upper left toolbar", (0, 0, 864, 192)),
+        ("Read the bottom-right panel", (1137, 521, 2001, 1001)),
+        ("Compare top left and lower right", None),
+        ("Which tab is active?", None),
+    ],
+)
+def test_zoom_uses_one_window_coordinate_system(question, expected):
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    assert icons._detail_region(Image.new("RGB", (2001, 1001)), question) == expected
+    assert icons._detail_region(Image.new("RGB", (512, 200)), question) is None
+
+
+@pytest.mark.parametrize(
+    "screen, model, count",
+    [(False, "Qwen4", 3), (True, "Qwen4", 1), (False, "qwen3vl", 1)],
+)
+def test_zoom_sends_labeled_crops_together(
+    monkeypatch, local_icon_server, screen, model, count
+):
+    import base64
+    import io
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    _, _, post = local_icon_server
+    monkeypatch.setenv("GAIA_COMPUTER_VISION_PORT", "18759")
+    monkeypatch.setenv("GAIA_COMPUTER_VISION_MODEL", model)
+    post.return_value.json.return_value = {
+        "choices": [{"message": {"content": "Blue."}}]
+    }
+    frame = Image.new("RGB", (2001, 1001), "red")
+    frame.paste("blue", (1137, 809, 2001, 1001))
+    assert (
+        icons.describe(frame, "Read the bottom right toolbar", screen=screen) == "Blue."
+    )
+    post.assert_called_once()
+    parts = post.call_args.kwargs["json"]["messages"][0]["content"]
+    assert sum(part["type"] == "image_url" for part in parts) == count
+    if count == 3:
+        assert "Overview window pixels xyxy (0, 0, 2001, 1001)" in parts[0]["text"]
+        assert "Region window pixels xyxy (273, 617, 2001, 1001)" in parts[2]["text"]
+        assert "Detail window pixels xyxy (1137, 809, 2001, 1001)" in parts[4]["text"]
+        data = parts[5]["image_url"]["url"].split(",")[1]
+        detail = Image.open(io.BytesIO(base64.b64decode(data)))
+        assert detail.width == 704
+        assert detail.getpixel((0, 0)) == (0, 0, 255)
+    assert frame.size == (2001, 1001)
+
+
+@pytest.mark.parametrize("case", ["unique", "duplicate", "absent", "two tables"])
+def test_zoom_requires_one_visible_record_and_header(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons, visual
+
+    def word(text, x, y):
+        return (text, SimpleNamespace(x=x, y=y, width=60, height=12))
+
+    header = [word("Item", 10, 100), word("Weight", 150, 100), word("Size", 300, 100)]
+    menu = [word("File", 10, 20), word("Edit", 70, 20), word("Sheet", 140, 20)]
+    lines = [menu, header]
+    if case != "absent":
+        lines.append([word("A904", 10, 300)])
+    if case == "duplicate":
+        lines.append([word("A904", 10, 350)])
+    if case == "two tables":
+        lines.append([word(text, box.x, 200) for text, box in header])
+    monkeypatch.setattr(visual, "_lines", lambda image: (lines, image.size))
+    frame = Image.new("RGB", (800, 500))
+    question = "Look at Sheet.xlsx in Editor. What is the weight of part A904? Leave the sheet alone."
+    if case != "unique":
+        with pytest.raises(ComputerError, match="one visible item"):
+            icons._record_views(frame, question)
+        return
+    assert icons._record_views(frame, question) == [
+        ("Header", (0, 76, 480, 136), 1152),
+        ("Detail", (0, 276, 480, 336), 1152),
+    ]
+    assert icons._record_views(frame, "What item is visible?") is None
+
+
 @pytest.mark.parametrize("recipe", ["cloud", None, "absent", "llamacpp"])
 def test_local_only_verifies_reader_before_sending_pixels(
     monkeypatch, local_icon_server, recipe
@@ -2279,6 +3106,214 @@ def test_visual_observation_rejects_markup_and_controls(monkeypatch, content):
     monkeypatch.setattr(icons, "_read_image", lambda *a, **k: content)
     with pytest.raises(ComputerError, match="plain text"):
         icons.describe(None, "What color is the icon?")
+
+
+def test_highlighted_tool_does_not_inherit_selected_sidebar(monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import icons
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    provider._capture_window = lambda _: (Mock(), (0, 0), Mock())
+    provider._com = Mock(return_value=[])
+    reader = Mock(return_value="The symbol is unclear.")
+    monkeypatch.setattr(icons, "describe", reader)
+    (row,) = provider._visual_question(
+        WindowInfo(10, provider.win.pid(10), "editor"),
+        "Which drawing tool is highlighted in the editor window?",
+    )
+    assert row.properties["value"] == "The symbol is unclear."
+    assert "ignoring sidebar" in reader.call_args.args[1]
+
+
+def test_tool_outlines_use_native_pixels_and_window_origin():
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows.controls import BUTTON, ControlProvider
+
+    frame = Image.new("RGB", (120, 70), "black")
+    draw = ImageDraw.Draw(frame)
+    draw.rectangle((10, 10, 39, 39), outline="white")
+    draw.line((45, 10, 74, 10), fill="white")
+    rows = [
+        (
+            Identity(name=name, control_type=BUTTON, rect=(x - 120, 40, x - 90, 70)),
+            {"offscreen": False},
+            None,
+        )
+        for name, x in [("Ellipse", 10), ("Rectangle", 45), ("Line", 80)]
+    ]
+    assert ControlProvider._outlined_tools(frame, (-120, 30), rows) == [
+        ("Ellipse", (10, 10, 40, 40))
+    ]
+
+
+@pytest.mark.parametrize("answer", ["Ellipse", "Rectangle", "Unknown"])
+def test_tool_question_requires_an_outlined_name(monkeypatch, answer):
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    frame = Image.new("RGB", (1024, 640), "black")
+    provider._capture_window = lambda _: (frame, (0, 0), Mock())
+    provider._com = Mock(
+        return_value=[("Ellipse", (10, 10, 40, 40)), ("Panel", (50, 10, 80, 40))]
+    )
+    reader = Mock(return_value=answer)
+    monkeypatch.setattr(icons, "describe", reader)
+    (row,) = provider._visual_question(
+        WindowInfo(10, provider.win.pid(10), "editor"),
+        "Which drawing tool is highlighted in the editor window?",
+    )
+    assert reader.call_args.args[0].size == (224, 112)
+    if answer == "Ellipse":
+        assert row.properties["value"] == "The Ellipse button has a visible outline."
+    else:
+        assert "couldn't verify" in row.properties["value"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "transfer",
+        "hover",
+        "transient",
+        "moved",
+        "already",
+        "missing",
+        "different",
+        "no_ids",
+        "duplicate",
+        "same_box",
+    ],
+)
+def test_toolbar_transfer_requires_two_stable_frames(monkeypatch, case):
+    from unittest.mock import Mock
+
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows.controls import BUTTON
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    target = Identity(
+        name="Line", control_type=BUTTON, rect=(10, 10, 40, 40), runtime_id=(1,)
+    )
+    peer = Identity(
+        name="Oval", control_type=BUTTON, rect=(10, 40, 40, 70), runtime_id=(2,)
+    )
+    if case in ("no_ids", "duplicate", "same_box"):
+        from dataclasses import replace
+
+        target = replace(target, runtime_id=())
+        peer = replace(
+            peer,
+            runtime_id=(),
+            name=target.name if case == "duplicate" else peer.name,
+            rect=target.rect if case == "same_box" else peer.rect,
+        )
+    rows = [(item, {"offscreen": False}, None) for item in (target, peer)]
+
+    def sample(*active, origin=(0, 0)):
+        frame = Image.new("RGB", (100, 100), "black")
+        draw = ImageDraw.Draw(frame)
+        for item in active:
+            l, t, r, b = item.rect
+            draw.rectangle((l, t, r - 1, b - 1), outline="white")
+        return frame, origin, Mock()
+
+    provider._win = Mock()
+    provider.win.foreground.return_value = 10
+    provider.win.pid.return_value = 11
+    provider.win.class_name.return_value = "Window"
+    provider._table = Mock()
+    provider._table.owner.return_value = (11, "Window")
+    provider._require_visible = lambda hwnd: "editor"
+    ui = Mock()
+    ui.walk.return_value = rows
+    provider._com = lambda fn: fn(ui)
+    provider._capture_window = Mock(
+        side_effect=[
+            sample(target if case == "already" else peer),
+            sample(target, peer) if case == "hover" else sample(target),
+            (
+                sample()
+                if case == "transient"
+                else sample(target, origin=(1, 0) if case == "moved" else (0, 0))
+            ),
+        ]
+    )
+    before = provider._toolbar_sample(10, target)
+    if case == "missing":
+        rows.pop()
+    if case == "different":
+        rows[1] = (
+            Identity(
+                name="Other", control_type=BUTTON, rect=peer.rect, runtime_id=(3,)
+            ),
+            {"offscreen": False},
+            None,
+        )
+    assert provider._toolbar_transfer(10, target, before) is (
+        case in ("transfer", "no_ids")
+    )
+    provider.win.click.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [None, {"confirmed": True}, {"confirmed": True, "changed": ["Insert Line"]}],
+)
+def test_toolbar_receipt_checks_pixels_once_without_retrying_input(monkeypatch, change):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import controls
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    target = Identity(name="Line", control_type=controls.BUTTON)
+    provider._com = lambda fn: fn(None)
+    provider._probe = Mock(return_value={"state": {}})
+    provider._toolbar_transfer = Mock(return_value=True)
+    monkeypatch.setattr(controls, "_judge", lambda *args: change)
+    monkeypatch.setattr(controls.time, "sleep", lambda _: None)
+    result = provider._confirm(
+        10, 1, 1, target, "click", "", {"toolbar": "baseline"}, ""
+    )
+    assert result["confirmed"] and result["toolbar_highlighted"] is True
+    provider._toolbar_transfer.assert_called_once_with(10, target, "baseline")
+    assert provider._probe.call_count == (1 if change else 3)
+
+
+@pytest.mark.parametrize("case", ["stable", "unchanged", "new", "moved", "transient"])
+def test_sort_receipt_requires_stable_permutation(monkeypatch, case):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import controls
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    target = Identity(name="Sort by size", control_type=controls.BUTTON)
+    provider._com = lambda fn: fn(None)
+    provider._probe = Mock(return_value={"state": {}})
+    baseline = ("window", ("Red", "Blue", "Green"))
+    changed = ("window", ("Green", "Red", "Blue"))
+    first = {
+        "unchanged": baseline,
+        "new": ("window", ("Orange", "Blue", "Green")),
+        "moved": ("other", changed[1]),
+    }.get(case, changed)
+    provider._row_order = Mock(
+        side_effect=[first, baseline if case == "transient" else changed]
+    )
+    monkeypatch.setattr(controls, "_judge", lambda *args: None)
+    ticks = iter(i / 50 for i in range(500))
+    monkeypatch.setattr(controls.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(controls.time, "sleep", lambda _: None)
+    result = provider._confirm(
+        10, 1, 1, target, "click", "", {"row_order": baseline}, ""
+    )
+    assert result["confirmed"] is (case == "stable")
 
 
 def test_visual_canvas_crop_clips_to_the_window(monkeypatch):
@@ -3058,7 +4093,10 @@ def test_visual_lookup_discards_only_a_torn_translation(monkeypatch, case):
         new = (-400, 200, 320, 200)
     positions = [old, new, old if case == "twice" else new]
     provider._win.window_frame = Mock(side_effect=positions + [new] * 4)
-    monkeypatch.setattr(visual, "capture", lambda hwnd: (Mock(size=new[2:]), new[:2]))
+    from PIL import Image
+
+    frame = Image.new("RGB", new[2:], "white")
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, new[:2]))
     x, y = new[:2]
     if case == "changed":
         x += 7
@@ -3122,6 +4160,48 @@ def test_icon_discovery_rechecks_the_candidate_before_listing(monkeypatch, case)
             )
     assert locate.call_count == (1 if case in ("translation", "unrelated") else 2)
     provider._win.click.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "name,direction",
+    [
+        ("bottom status bar zoom in", 1),
+        ("zoom out", -1),
+        ("zoom", None),
+        ("volume down", -1),
+        ("brightness up", 1),
+        ("magnifying glass", None),
+    ],
+)
+def test_visual_adjustment_needs_explicit_direction(name, direction):
+    step = c._icon_adjustment(name)
+    assert (step[1] if step else None) == direction
+
+
+def test_slider_verification_requires_same_adjacent_control_and_direction():
+    icon = (205, 45, 225, 65)
+    slider = Identity(
+        name="Zoom", control_type=c.SLIDER, runtime_id=(1,), rect=(80, 40, 200, 70)
+    )
+    state = {"enabled": True, "offscreen": False, "range": 100}
+    row = slider, state, None
+    before = c._nearby_slider([row], icon, "zoom")
+    assert before == ((1,), slider.rect, 100)
+    assert c._nearby_slider([row, row], icon, "zoom") is None
+    assert c._nearby_slider([row], icon, "volume") is None
+    assert c._nearby_slider([row], (320, 45, 340, 65), "zoom") is None
+    assert c._nearby_slider([row], (205, 145, 225, 165), "zoom") is None
+    for wrong in ({"enabled": False}, {"offscreen": True}, {"range": float("nan")}):
+        assert (
+            c._nearby_slider([(slider, dict(state, **wrong), None)], icon, "zoom")
+            is None
+        )
+    after = ((1,), slider.rect, 110)
+    assert c._slider_change(before, after, 1) == ("slider", 110)
+    assert c._slider_change(before, after, -1) is None
+    assert c._slider_change(before, ((2,), slider.rect, 110), 1) is None
+    assert c._slider_change(before, before, 1) is None
+    assert c._slider_change(before, None, 1) is None
 
 
 def test_icon_discovery_rejects_replaced_window_during_inference(monkeypatch):
@@ -3564,6 +4644,50 @@ def test_dismiss_watches_for_user_input_after_gaia_key():
     provider.input_guard.watch.return_value.assert_called_once()
 
 
+@pytest.mark.parametrize("patterns", [(c.INVOKE,), (c.INVOKE, c.EXPAND)])
+def test_split_button_click_targets_primary_command(patterns):
+    from dataclasses import replace
+
+    item = ident("Restore", c.SPLITBUTTON, patterns, rect=(-120, 10, -60, 40))
+    assert item.actions[0] == "press"
+    assert "click" in item.actions
+    assert item.click_point() == (-100, 25)
+    assert replace(item, control_type=c.BUTTON).click_point() == (-90, 25)
+    for unsafe in (
+        replace(item, patterns=frozenset({c.EXPAND})),
+        replace(item, is_password=True),
+        replace(item, name="Delete"),
+        replace(item, name=""),
+    ):
+        assert "click" not in unsafe.actions
+    with pytest.raises(Refused):
+        replace(item, rect=(0, 0, 5, 20)).click_point()
+
+
+@pytest.mark.parametrize("case", ["child", "disabled", "hidden", "renamed"])
+def test_split_button_rechecks_primary_hit_before_input(case):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    item = ident("Restore", c.SPLITBUTTON, rect=(10, 10, 70, 40))
+    provider, _ = _provider_with(item)
+    win = provider._win = Mock()
+    provider.focus_window = Mock(return_value=True)
+    provider._com = lambda fn: fn(ui)
+    ui, el = Mock(), Mock()
+    child = Mock(CurrentControlType=c.BUTTON)
+    ui.auto.ElementFromPoint.return_value = child
+    ui.auto.CompareElements.side_effect = lambda a, b: a is b
+    ui.auto.ControlViewWalker.GetParentElement.return_value = el
+    live = replace(item, name="Other") if case == "renamed" else item
+    state = {"enabled": case != "disabled", "offscreen": case == "hidden"}
+    provider._fresh_or_refuse = Mock(return_value=(el, live, state))
+    with pytest.raises((ComputerError, Refused)):
+        provider._click(10, 1, 1, item, Risk.REVERSIBLE)
+    win.click.assert_not_called()
+    ui.auto.ControlViewWalker.GetParentElement.assert_not_called()
+
+
 @pytest.mark.parametrize("patterns", [(c.EXPAND,), (c.EXPAND, c.INVOKE)])
 def test_mouse_click_for_expandable_sidebar_buttons(patterns):
     target = ident("Hide sidebar", patterns=patterns, focusable=True)
@@ -3834,6 +4958,21 @@ def test_failed_selection_never_reuses_the_last_window(fragment):
         p.find("control", "notepad Edit")
     p.target_window("notepad", "Plan")
     assert p.find("control", "notepad Edit") == [(10, ["edit"])]
+
+
+def test_literal_document_name_excludes_longer_names_and_refuses_duplicates():
+    p, titles = _two_documents()
+    titles[10] = "Service Requests.xlsx (read-only) — LibreOffice Calc"
+    titles[20] = "Requests.xlsx (read-only) — LibreOffice Calc"
+    p.target_window("notepad", "requests.XLSX")
+    assert p._target_now("notepad").hwnd == 20
+    titles[20] = "Requests.xlsx.bak - Editor"
+    with pytest.raises(c.Refused, match="unique"):
+        p.target_window("notepad", "Requests.xlsx")
+    titles[10] = "*Requests.xlsx - Editor"
+    titles[20] = "Requests.xlsx — Editor"
+    with pytest.raises(c.Refused, match="unique"):
+        p.target_window("notepad", "Requests.xlsx")
 
 
 def test_title_selection_checks_access_before_enumeration():
@@ -4691,3 +5830,47 @@ def test_selected_tab_verifies_named_edit_field_without_reading_contents(
     )
     p._capture_window.assert_not_called()
     p.win.click.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["shortcut", "renamed", "suffix", "wrong_id", "gone", "lost_select", "substring"],
+)
+def test_refined_icon_requires_exact_live_tab(case):
+    from unittest.mock import Mock
+
+    ui, el = Mock(), Mock()
+    ui.auto.ElementFromPoint.return_value = el
+    ui.auto.CompareElements.side_effect = lambda a, b: a is b
+    name = {"renamed": "Other", "suffix": "Search (preview)"}.get(
+        case, "Search (Ctrl+Shift+F)"
+    )
+    item = ident(
+        name,
+        c.TABITEM,
+        (c.EXPAND,) if case == "lost_select" else (c.SELECT, c.EXPAND),
+        rect=(10, 30, 50, 70),
+        runtime_id=(7,),
+    )
+    state = {"selected": False, "enabled": True, "offscreen": False, "expanded": 0}
+    ui.walk.return_value = [] if case == "gone" else [(item, state, el)]
+    icon = c.Identity(
+        name=(
+            "left sidebar search" if case != "substring" else "left sidebar search next"
+        ),
+        rect=(20, 40, 40, 60),
+        visual_peer=(5,) if case == "wrong_id" else (7,),
+        icon_pixels=b"verified",
+        visual=True,
+    )
+    if case == "shortcut":
+        assert "click" not in item.actions and "reorder" not in item.actions
+        assert c.ControlProvider._visual_tab(ui, 1, icon) is item
+        state["expanded"] = 1
+        with pytest.raises(ComputerError, match="Did not click"):
+            c.ControlProvider._visual_tab(ui, 1, icon)
+        state["selected"] = True
+        assert c.ControlProvider._activity_tab(item, state, True)
+    else:
+        with pytest.raises(ComputerError, match="Did not click"):
+            c.ControlProvider._visual_tab(ui, 1, icon)

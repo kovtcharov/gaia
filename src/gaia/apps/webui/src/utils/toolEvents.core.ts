@@ -162,6 +162,9 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
         else if (observation.confirmed === true && observation.action === 'click' && observation.now === 'selected'
             && (observation.already_selected === undefined || observation.already_selected === false))
             updates.desktopObservation = 'clicked_tab';
+        else if (observation.confirmed === true && observation.action === 'controls' && observation.already_selected === true
+            && (observation.now === 'on' || observation.now === 'off'))
+            updates.desktopObservation = 'unchanged_toggle';
         else if (observation.confirmed === true && observation.action === 'reorder' && observation.transferred === true)
             updates.desktopObservation = 'transferred';
         else if (observation.calendar) updates.desktopObservation = 'prices';

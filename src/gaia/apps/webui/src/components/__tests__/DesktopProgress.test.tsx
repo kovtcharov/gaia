@@ -16,6 +16,25 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('explains why a visual lookup stopped before a drag', () => {
+    const lookup = { ...reads[0], detail: 'app: LibreOffice Impress\noperation: controls\nquery: visual object red circle',
+        success: false, result: 'error: Multiple matching canvas objects.' };
+    expect(transcriptSummary([lookup])).toBe('Multiple matches · Nothing moved');
+    expect(transcriptSummary([{ ...lookup, result: 'error: Window unavailable' }])).not.toMatch(/Multiple matches/);
+});
+
+it('summarizes a verified object drag without exposing control text', () => {
+    const read = { ...reads[0], detail: 'app: LibreOffice Draw\noperation: controls\nquery: visual object green' };
+    const drag = { ...reads[1], detail: 'app: app:sdraw\ncontrol: Move green ellipse [abcdef123456]\noperation: drag\nvalue: right' };
+    expect(stepsSummary([read, drag])).toBe('Moved the object right');
+    expect(stepsSummary([read, { ...drag, detail: drag.detail.replace('green ellipse', 'leftmost red circle') }]))
+        .toBe('Moved the object right');
+    expect(desktopProgress([read, { ...drag, active: true }], false)?.label).toBe('Moving the object right');
+    expect(stepsSummary([read, { ...drag, success: false }])).not.toBe('Moved the object right');
+    expect(stepsSummary([read, { ...drag, detail: drag.detail.replace('green ellipse', 'private notes') }]))
+        .not.toMatch(/private|Moved the object/);
+});
+
 it('describes tab order without leaking filenames or assuming a move', () => {
     const inspect = { ...reads[0], detail: 'operation: controls, app: Notepad, query: tabs' };
     const move = { ...reads[1], detail: 'operation: reorder, app: app:notepad, control: private.txt' };
@@ -66,6 +85,13 @@ it('folds Paint selection and verification into one private summary', () => {
     const click = { ...reads[2], detail: 'operation: click, app: app:mspaint, control: private' };
     expect(stepsSummary([find, controls, click, controls])).toBe('Clicked in Paint and checked the window');
     expect(desktopProgress([{ ...click, active: true }], false)?.label).toBe('Clicking in Paint');
+});
+
+it('describes a visual read in an unfamiliar app without exposing the question', () => {
+    const row = { ...reads[0], detail: 'operation: controls, app: UnknownEditor, query: visual question private' };
+    expect(stepsSummary([row])).toBe('Read the window image');
+    expect(transcriptSummary([row])).toBe('Read the window image');
+    expect(stepsSummary([{ ...row, success: false }])).not.toBe('Read the window image');
 });
 
 it('summarizes a single read by app without repeating the private query', () => {
@@ -175,6 +201,18 @@ it('shows the requested Clock section without inventing clicks', () => {
     expect(transcriptSummary([{ ...row, windowRegion: 3 }])).toBe('Clicked World clock');
     expect(transcriptSummary([{ ...row, windowRegion: 3, desktopObservation: 'unconfirmed' }]))
         .not.toContain('Clicked');
+});
+
+it('shows that a matching checkbox needed no click in live and saved activity', () => {
+    const detail = 'operation: click, app: Editor, query: visual label Grid';
+    for (const now of ['on', 'off']) {
+        const data = { action: 'controls', confirmed: true, already_selected: true, now };
+        const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', data } as StreamEvent);
+        const row = { ...reads[0], detail, ...updates };
+        expect(transcriptSummary([row])).toBe('Already set · No click needed');
+        expect(desktopProgress([row], false)?.label).toBe('Already set · No click needed');
+        expect(stepsSummary([{ ...row, success: false }])).not.toMatch(/Already set/);
+    }
 });
 
 it('describes a Slack tab check without assuming it needed a click', () => {
@@ -289,6 +327,10 @@ it('shows where a verified icon click landed without echoing its description', (
     });
     const live = { ...row, active: true, detail: 'operation: click, app: Clock, query: visual icon three line navigation menu' };
     expect(desktopProgress([live], false)?.label).toBe('Checking Clock · Navigation menu');
+    const regional = { ...live, detail: JSON.stringify({
+        operation: 'click', app: 'Paint', query: 'visual icon top toolbar private label',
+    }) };
+    expect(desktopProgress([regional], false)?.label).toBe('Checking Paint · Top toolbar');
     expect(desktopProgress([live], true)?.readingSince).toBeUndefined();
     expect(transcriptSummary([{ ...row, windowRegion: undefined }])).toBe('Checked Clock');
     expect(transcriptSummary([{ ...row, desktopObservation: 'unconfirmed' }])).not.toContain('Clicked in Clock');
@@ -1030,6 +1072,31 @@ it('keeps slide creation to one task and distinguishes an incomplete slide', () 
     expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
 });
 
+it('describes both tabs without exposing filenames or claiming two clicks', () => {
+    const row = { ...reads[0], detail: JSON.stringify({
+        operation: 'click', query: 'document tabs Private.txt and Notes.txt', app: 'Notepad',
+    }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading both tabs · Notepad');
+    expect(stepsSummary([row])).toBe('Read both tabs');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
+});
+
+it('describes a document read without leaking the filename or claiming a click', () => {
+    const row = { ...reads[0], detail: JSON.stringify({
+        operation: 'click', query: 'document tab Private.txt', app: 'Notepad',
+    }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading the selected tab · Notepad');
+    expect(stepsSummary([row])).toBe('Read the selected tab');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
+});
+
+it('summarizes Calc lookups without exposing the workbook or claiming an unverified match', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'go_to_row', query: 'private.xlsx' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking spreadsheet rows in Calc');
+    expect(stepsSummary([row])).toBe('Checked spreadsheet rows in Calc');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the spreadsheet row');
+});
+
 it('folds the Slide menu into one verified edit and preserves uncertainty', () => {
     const lookup = { ...reads[0], detail: 'app: app:simpress, operation: controls' };
     const menu = { ...reads[1], detail: JSON.stringify({
@@ -1053,6 +1120,13 @@ it('distinguishes closing the Impress template picker from a dropdown', () => {
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Closing the Impress template picker');
     expect(stepsSummary([lookup, row])).toBe('Closed the Impress template picker');
     expect(stepsSummary([lookup, row, lookup])).toBe('Closed the Impress template picker');
+    expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
+});
+
+it('identifies welcome windows without showing their title or promising an unverified dismissal', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'dismiss', app: 'Studio', control: 'Welcome to Studio! [abcd12345678]' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Closing the welcome window');
+    expect(stepsSummary([row])).toBe('Closed the welcome window');
     expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
 });
 

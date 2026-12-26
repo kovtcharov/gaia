@@ -250,6 +250,16 @@ class _Transition:
         self.interrupted = None
         self.level = 0
 
+    def acknowledge(self, sent, marker, observed):
+        # SendInput can wake the renderer before the dispatch thread
+        # publishes its release tick. Only that exact tick cancels a fade.
+        if (
+            self.interrupted is not None
+            and self.interrupted <= sent
+            and observed == marker
+        ):
+            self.interrupted = None
+
     def frame(self, now, active):
         remaining = self.end - now
         if remaining <= 0:
@@ -280,8 +290,17 @@ class TargetPointer:
         self._target = None
         self._thread = None
         self._pulse = None
+        self.hold = False
+        self._released = None
 
-    def show(self, x, y, marker, *, duration=1.35, label="GAIA"):
+    def release(self):
+        """Fade only the current target. Never interrupt a subsequent glide."""
+        self._released = self._target
+        self.hold = False
+
+    def show(self, x, y, marker, *, duration=None, label="GAIA"):
+        if duration is None:
+            duration = math.inf if self.hold else 1.35
         arrived = threading.Event()
         self._target = (x, y, marker, time.monotonic(), duration, label, arrived)
         if self._thread is None or not self._thread.is_alive():
@@ -352,18 +371,28 @@ class TargetPointer:
                 if not motion.value:
                     origin = destination
                 transition = _Transition(start, motion.value, duration)
+                if previous_point and previous_marker == marker:
+                    # Continue the visible glide without flashing transparent.
+                    transition.start -= transition.ramp
+                idle_drawn = False
                 while not self._wake.is_set():
                     gui.PumpWaitingMessages()
                     now = time.monotonic()
                     pulse = None
+                    observed = last_input()[0]
                     signal = self._pulse
                     if signal and signal[0] is target:
                         marker = signal[1]
+                        if self._released is not target:
+                            transition.acknowledge(signal[2], marker, observed)
                         age = now - signal[2]
                         if motion.value and 0 <= age < 0.32:
                             pulse = age / 0.32
-                    fade = transition.frame(now, last_input()[0] != marker)
+                    fade = transition.frame(
+                        now, self._released is target or observed != marker
+                    )
                     if fade is None:
+                        previous_marker = previous_point = None
                         gui.ShowWindow(hwnd, con.SW_HIDE)
                         break
                     if transition.interrupted is None:
@@ -371,9 +400,25 @@ class TargetPointer:
                         previous_marker = marker
                     left, top = _placement(*previous_point, dpi)
                     position = (left - pad, top - pad)
+                    # While the model is thinking keep a static layer. Poll
+                    # for takeover without recreating GDI bitmaps at 60 Hz.
+                    idle = (
+                        duration == math.inf
+                        and now - start > 0.65
+                        and pulse is None
+                        and fade == 255
+                        and arrived.is_set()
+                    )
+                    if idle and idle_drawn:
+                        self._wake.wait(0.032)
+                        continue
+                    idle_drawn = idle
+                    if idle and label != "GAIA":
+                        label = "GAIA"
+                        dimensions = _pointer_size(dpi, label)
                     frame = 624 + (
-                        int((time.monotonic() - start) * 40) % 76
-                        if motion.value
+                        int((now - start) * 40) % 76
+                        if motion.value and not idle
                         else 20
                     )
                     if (dpi, frame, pulse, label) != index:

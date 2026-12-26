@@ -19,6 +19,11 @@ from gaia.ui.models import AgentStepResponse
         ({"action": "reorder", "confirmed": False, "transferred": True}, None),
         ({"action": "reorder", "confirmed": True, "transferred": False}, None),
         ({"action": "click", "confirmed": True, "now": "selected"}, "clicked_tab"),
+        (
+            dict(action="controls", confirmed=True, now="on", already_selected=True),
+            "unchanged_toggle",
+        ),
+        (dict(action="controls", confirmed=True, now="off"), None),
         ({"action": "controls", "confirmed": True, "now": "selected"}, None),
         ({"action": "click", "confirmed": False, "now": "selected"}, None),
         (

@@ -82,6 +82,7 @@ PC_ONLY = {
     "POST /api/setup/models-folder",
     "POST /api/setup/npu/memlock-fix",
     "POST /api/spending/allow-month",
+    "POST /api/system/restore-window-order",
     "POST /api/system/window-visibility",
     "PUT /api/chat/permissions",
     "PUT /api/harness",

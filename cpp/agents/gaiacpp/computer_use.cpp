@@ -559,12 +559,29 @@ json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<
 }
 
 json clickWindowLabel(const std::string& app, const std::string& label,
-                      const std::function<json(const json&)>& dispatch, bool icon) {
+                      const std::function<json(const json&)>& dispatch, bool icon,
+                      const std::string& desired) {
     const auto page = dispatch({{"operation", "controls"}, {"app", app}, {"query", (icon ? "visual icon " : "visual label ") + label}});
     if (page.contains("error")) return page;
     const bool settings = app == "Settings";
-    const auto owner = settings ? "systemsettings" : app == "Paint" ? "mspaint" :
+    auto owner = settings ? "systemsettings" : app == "Paint" ? "mspaint" :
                        app == "Clock" ? "time" : app == "Calculator" ? "calculatorapp" : detail::lowerAscii(app);
+    // The installed display name often differs from the process key.
+    // Bind the worker's unique inventory match to both page and row.
+    if (page.contains("resolved_app")) {
+        const auto& match = page.at("resolved_app");
+        auto compact = app;
+        compact.erase(std::remove(compact.begin(), compact.end(), ' '), compact.end());
+        static const std::regex address(R"(app:[a-zA-Z0-9_.+-]+)");
+        if (!match.is_object() || !match.contains("name") || !match.at("name").is_string() ||
+            (detail::lowerAscii(match.at("name").get<std::string>()) != detail::lowerAscii(app) &&
+             detail::lowerAscii(match.at("name").get<std::string>()) != detail::lowerAscii(compact)) ||
+            !match.contains("address") || !match.at("address").is_string() ||
+            !std::regex_match(match.at("address").get<std::string>(), address) ||
+            (settings && match.at("address") != "app:systemsettings"))
+            return {{"status", "error"}, {"error", "Window identity did not match the requested app."}};
+        owner = match.at("address").get<std::string>().substr(4);
+    }
     if (!icon && page.is_object() && page.contains("app") && page.at("app") == "app:" + owner &&
         page.contains("total") && page.at("total") == 0 && page.contains("results") &&
         page.at("results") == json::array() && (!page.contains("more") || page.at("more") == false))
@@ -589,6 +606,14 @@ json clickWindowLabel(const std::string& app, const std::string& label,
     static const std::regex id(R"(\[[a-f0-9]{12}\])");
     if (ref.find(prefix) != 0 || !std::regex_match(ref.substr(prefix.size()), id)) return missing;
 
+    if (!desired.empty()) {
+        if ((desired != "on" && desired != "off") || icon || props.contains("selected") ||
+            !props.contains("checked") || !props.at("checked").is_boolean())
+            return {{"status", "error"}, {"error", "Checkbox state unavailable. No click sent."}};
+        if (props.at("checked") == (desired == "on"))
+            return {{"confirmed", true}, {"action", "controls"}, {"already_selected", true},
+                    {"address", ref}, {"now", desired}};
+    }
     if (props.contains("selected") && props.at("selected") == true) {
         if (row.contains("actions") && row.at("actions") != json::array()) return missing;
         return {{"confirmed", true}, {"action", "controls"}, {"already_selected", true}, {"address", ref}};
@@ -600,6 +625,7 @@ json clickWindowLabel(const std::string& app, const std::string& label,
         !result.contains("action") || result.at("action") != "click" ||
         !result.contains("address") || result.at("address") != ref ||
         !result.contains("confirmed") || result.at("confirmed") != true ||
+        (!desired.empty() && (!result.contains("now") || result.at("now") != desired)) ||
         (settings && (!result.contains("navigation_selected") || result.at("navigation_selected") != true)))
         return {{"status", "error"}, {"unconfirmed_change", true},
                 {"error", settings ? "Settings selection was not verified." : "Visual selection was not verified."}};
