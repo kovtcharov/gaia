@@ -697,6 +697,22 @@ std::string maskTokens(const std::string& text, bool fileText) {
     std::string out;
     std::size_t copied = 0;
     for (std::size_t i = 0; i < text.size();) {
+        // TUI discovery records contain a 32-byte lowercase hex bearer
+        // token. Preserve unrelated hashes and the surrounding JSON.
+        if (text[i] == '"' && text.compare(i, 7, "\"token\"") == 0) {
+            const auto colon = text.find_first_not_of(" \t\r\n", i + 7);
+            if (colon != std::string::npos && text[colon] == ':') {
+                const auto quote = text.find_first_not_of(" \t\r\n", colon + 1);
+                if (quote != std::string::npos && text[quote] == '"' && text.size() - quote >= 66 &&
+                    text[quote + 65] == '"' &&
+                    text.find_first_not_of("0123456789abcdef", quote + 1) == quote + 65) {
+                    out.append(text, copied, quote + 1 - copied);
+                    out += kRedacted;
+                    copied = i = quote + 65;
+                    continue;
+                }
+            }
+        }
         const std::size_t end = tokenEndAt(text, i);
         if (end == std::string::npos) {
             ++i;

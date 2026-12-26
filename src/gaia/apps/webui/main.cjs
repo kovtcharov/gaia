@@ -102,6 +102,7 @@ const { revealWhenReady } = require("./services/window-reveal.cjs");
 const { appIconPath, appUserModelId } = require("./services/app-icon.cjs");
 const {
   attachWindowGuards,
+  backendJson,
   confirmQuit,
   fetchWorkInProgress,
   installQuitGuard,
@@ -963,7 +964,15 @@ function createWindow() {
   });
 
   const zoom = keepZoom(mainWindow, { getStore: () => trayManager });
-  setDesktopDock = require("./services/desktop-dock.cjs").desktopDock(mainWindow, require("electron").screen);
+  const yieldToForeground = process.platform === "win32" ? (hwnd) => {
+    if (!backendAnswering || !backendPort || quitStarted()) return;
+    void backendJson(backendPort, "/api/system/restore-window-order", {
+      method: "POST", body: { hwnd }, timeoutMs: 1000,
+    }).catch(err => console.warn("[desktop-dock] Could not restore window order:", err.message));
+  } : undefined;
+  setDesktopDock = require("./services/desktop-dock.cjs").desktopDock(
+    mainWindow, require("electron").screen, yieldToForeground
+  );
 
   // No File/Edit/View menu: hiding the bar alone still lets Alt bring it back.
   // macOS keeps its menu, which carries copy, paste and quit.

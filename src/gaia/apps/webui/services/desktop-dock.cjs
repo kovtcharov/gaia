@@ -14,9 +14,9 @@ function restoredBounds(bounds, area) {
   return { ...bounds, x: area.x + area.width - bounds.width - 16 };
 }
 
-function desktopDock(win, screen) {
+function desktopDock(win, screen, yieldToForeground) {
   let saved;
-  function restore(beside = false) {
+  function restore(beside = false, automatic = false) {
     if (!saved || win.isDestroyed()) return;
     const { bounds, minimum, maximized, pinned } = saved;
     saved = undefined;
@@ -25,6 +25,13 @@ function desktopDock(win, screen) {
     win.setBounds(beside === true && !maximized && !pinned && !win.isMinimized()
       ? restoredBounds(bounds, screen.getDisplayMatching(bounds).workArea) : bounds);
     if (maximized && !win.isMinimized()) win.maximize();
+    // Windows puts a former topmost window ahead of the focused app.
+    // Electron can report stale focus after a native click. The backend
+    // checks the actual Windows foreground immediately before moving us.
+    if (automatic && yieldToForeground && !pinned && !win.isMinimized() &&
+        win.isVisible()) {
+      yieldToForeground(win.getNativeWindowHandle().readUInt32LE(0));
+    }
   }
   win.webContents.on("did-start-navigation", (_event, _url, sameDocument, mainFrame) => {
     if (mainFrame && !sameDocument) restore();
@@ -45,7 +52,7 @@ function desktopDock(win, screen) {
       }
       return false;
     }
-    if (!active) { restore(beside); return false; }
+    if (!active) { restore(beside, true); return false; }
     if (saved) return true;
     if (!win.isVisible() || win.isMinimized() || win.isFullScreen()) return false;
     const area = screen.getDisplayMatching(win.getBounds()).workArea;

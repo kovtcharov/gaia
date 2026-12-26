@@ -118,3 +118,30 @@ test("restores the original size and position when the chat cannot fit alongside
   dock(false, true);
   expect(win.setBounds).toHaveBeenLastCalledWith(normal);
 });
+
+test.each(["automatic", "focused", "hidden", "minimized", "pinned", "crash", "navigation"])(
+  "automatic restore defers foreground verification to Windows (%s)", mode => {
+    const { win, normal } = fixture();
+    const lower = jest.fn();
+    const area = { x: -1440, y: 40, width: 1440, height: 860 };
+    const dock = desktopDock(win, { getDisplayMatching: () => ({ workArea: area }) }, lower);
+    win.isMaximized = () => false;
+    win.isAlwaysOnTop = () => mode === "pinned";
+    win.isFocused = () => mode === "focused";
+    win.getNativeWindowHandle = () => Buffer.from([0x78, 0x56, 0x34, 0x12, 0, 0, 0, 0]);
+    expect(dock(true)).toBe(true);
+    win.isVisible = () => mode !== "hidden";
+    win.isMinimized = () => mode === "minimized";
+    if (mode === "crash") win.webContents.emit("render-process-gone");
+    if (mode === "navigation") win.webContents.emit("did-start-navigation", {}, "", false, true);
+    dock(false);
+    dock(false);
+    expect(win.setBounds).toHaveBeenLastCalledWith(normal);
+    if (mode === "automatic" || mode === "focused") {
+      expect(lower).toHaveBeenCalledTimes(1);
+      expect(lower).toHaveBeenCalledWith(0x12345678);
+    } else {
+      expect(lower).not.toHaveBeenCalled();
+    }
+  }
+);

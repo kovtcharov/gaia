@@ -111,6 +111,12 @@ def test_a_relayed_turn_is_measured_for_under_the_hood(
     from gaia.ui.sidecar.relay import _dispatch_one
     from gaia.ui.turn_insights import turn_record
 
+    preload = {"model": "local-model", "seconds": 1.25, "replaced": []}
+
+    def record_load(model_id, sse_handler, cancel_event, loads):
+        loads.append(preload)
+
+    monkeypatch.setattr(chat_helpers_module, "_load_for_sidecar_turn", record_load)
     stats = {
         "type": "stats",
         "step": 1,
@@ -160,6 +166,7 @@ def test_a_relayed_turn_is_measured_for_under_the_hood(
     assert turn["model_calls"] == 1
     assert turn["tokens_in"] == 1200
     assert turn["tokens_out"] == 40
+    assert turn["loads"] == [preload]
     assert turn["time"]["model_seconds"] is not None
 
 

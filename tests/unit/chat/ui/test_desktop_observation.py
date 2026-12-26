@@ -8,6 +8,27 @@ from gaia.ui.models import AgentStepResponse
 
 
 @pytest.mark.parametrize(
+    "extra,expected",
+    [
+        ({"address": "red swatch [0123456789ab]"}, "unchanged_toggle"),
+        ({"address": "red swatch [0123456789ab] private"}, None),
+        ({"address": "red swatch [0123456789ab]", "now": "unknown"}, None),
+        ({"palette_tool": "rotate"}, "unchanged_toggle"),
+        ({"palette_tool": "move", "now": "selected"}, "unchanged_toggle"),
+        ({"palette_tool": "move", "now": None}, None),
+        ({"palette_tool": ""}, None),
+    ],
+)
+def test_persisted_palette_no_click_matches_live_progress(extra, expected):
+    data = dict(action="controls", confirmed=True, already_selected=True, **extra)
+    event = {"tool": "pc_app", "data": data}
+    assert _desktop_observation(event) == expected
+    assert _desktop_observation(dict(event, success=False)) is None
+    data["confirmed"] = False
+    assert _desktop_observation(event) is None
+
+
+@pytest.mark.parametrize(
     "data,label",
     [
         ({"calendar": {"lowest_first": ["private"]}}, "prices"),
@@ -19,6 +40,11 @@ from gaia.ui.models import AgentStepResponse
         ({"action": "reorder", "confirmed": False, "transferred": True}, None),
         ({"action": "reorder", "confirmed": True, "transferred": False}, None),
         ({"action": "click", "confirmed": True, "now": "selected"}, "clicked_tab"),
+        (
+            dict(action="controls", confirmed=True, now="on", already_selected=True),
+            "unchanged_toggle",
+        ),
+        (dict(action="controls", confirmed=True, now="off"), None),
         ({"action": "controls", "confirmed": True, "now": "selected"}, None),
         ({"action": "click", "confirmed": False, "now": "selected"}, None),
         (

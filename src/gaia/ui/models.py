@@ -868,6 +868,7 @@ class AgentStepResponse(BaseModel):
             "collapsed",
             "transferred",
             "clicked_tab",
+            "unchanged_toggle",
         ]
     ] = None
 

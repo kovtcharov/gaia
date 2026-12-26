@@ -324,6 +324,32 @@ class AppEntry:
     category: Optional[str]
     running: bool = False
     windows: int = 0
+    # A launcher can exit after handing a window to a shared host. That
+    # window proves activity, but does not identify a process to terminate.
+    window_only: bool = False
+
+
+# Use the same display name for live windows even without a Start menu entry.
+_WINDOW_NAMES = {
+    "calculatorapp": "Calculator",
+    "mspaint": "Paint",
+    "chatgpt": "ChatGPT",
+    "skydive": "Skydive",
+    "microsoft.msn.weather": "Weather",
+    "chrome": "Chrome",
+    "msedge": "Edge",
+    "explorer": "File Explorer",
+    "notepad": "Notepad",
+    "slack": "Slack",
+    "claude": "Claude",
+    "code": "Visual Studio Code",
+    "ms-clock": "Clock",
+    "time": "Clock",
+    "systemsettings": "Settings",
+    "outlook": "Outlook",
+    "olk": "Outlook",
+    "blender": "Blender",
+}
 
 
 def merge(
@@ -342,14 +368,17 @@ def merge(
     covered = set()
     for row in index:
         exe = row.get("exe")
+        windows = window_counts.get(exe, 0) if exe else 0
+        process_seen = bool(exe and exe in running)
         out[row["key"]] = AppEntry(
             key=row["key"],
             name=row["name"],
             launch_id=row.get("id"),
             exe=exe,
             category=row.get("category"),
-            running=bool(exe and exe in running),
-            windows=window_counts.get(exe, 0) if exe else 0,
+            running=process_seen or windows > 0,
+            windows=windows,
+            window_only=windows > 0 and not process_seen,
         )
         if exe:
             covered.add(exe)
@@ -359,12 +388,13 @@ def merge(
         key = exe if exe not in out else f"{exe}-running"
         out[key] = AppEntry(
             key=key,
-            name=exe,
+            name=_WINDOW_NAMES.get(exe, exe),
             launch_id=None,
             exe=exe,
             category=category_of(exe, exe),
             running=True,
             windows=count,
+            window_only=exe not in running,
         )
     return out
 
@@ -901,26 +931,6 @@ class AppProvider(Provider):
 
     def desktop_layout(self) -> Dict[str, Any]:
         """A fresh front-to-back snapshot, without titles, handles or content."""
-        names = {
-            "calculatorapp": "Calculator",
-            "mspaint": "Paint",
-            "chatgpt": "ChatGPT",
-            "skydive": "Skydive",
-            "microsoft.msn.weather": "Weather",
-            "chrome": "Chrome",
-            "msedge": "Edge",
-            "explorer": "File Explorer",
-            "notepad": "Notepad",
-            "slack": "Slack",
-            "claude": "Claude",
-            "code": "Visual Studio Code",
-            "ms-clock": "Clock",
-            "time": "Clock",
-            "systemsettings": "Settings",
-            "outlook": "Outlook",
-            "olk": "Outlook",
-            "blender": "Blender",
-        }
         layout = []
         partial = False
         for window in self._windows():
@@ -935,7 +945,9 @@ class AppProvider(Provider):
             ):
                 partial = True
                 continue
-            layout.append({"display": window.monitor, "app": names.get(key, key)})
+            layout.append(
+                {"display": window.monitor, "app": _WINDOW_NAMES.get(key, key)}
+            )
         return {"layout": layout, "partial": partial}
 
     def _entries(self, fresh: bool = False) -> Dict[str, AppEntry]:
@@ -991,7 +1003,7 @@ class AppProvider(Provider):
         if control != TIER_NEVER:
             if e.launch_id or e.running:
                 actions.append("launch")
-            if e.running and e.exe:
+            if e.running and e.exe and not e.window_only:
                 actions += ["quit", "force_quit"]
         # Nothing here is an app's content, so all of it may be shown.
         r = Resource(f"app:{e.key}", e.name, props, [], actions, public=list(props))

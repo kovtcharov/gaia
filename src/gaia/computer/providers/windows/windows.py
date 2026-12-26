@@ -478,6 +478,10 @@ def _api() -> Any:
         return api
 
 
+class BlankWindowFrame(ComputerError):
+    """A controllable window returned an empty frame while painting."""
+
+
 class _DpiAware:
     """Run the enclosed calls with a per-monitor DPI aware thread context."""
 
@@ -1253,7 +1257,14 @@ class WindowProvider(Provider):
             bmp = api.CreateCompatibleBitmap(hdc, width, height)
             try:
                 old = api.SelectObject(mem, bmp)
-                ok = api.PrintWindow(hwnd, mem, PW_RENDERFULLCONTENT)
+                # On classic Win32 dialogs PW_RENDERFULLCONTENT can return
+                # success mid-repaint with whole child controls missing.
+                # Use standard WM_PRINT for those dialogs. Composited windows
+                # still need full-content rendering.
+                cls = ctypes.create_unicode_buffer(64)
+                api.GetClassNameW(hwnd, cls, len(cls))
+                flags = 0 if cls.value == "#32770" else PW_RENDERFULLCONTENT
+                ok = api.PrintWindow(hwnd, mem, flags)
                 api.SelectObject(mem, old)
                 if not ok:
                     raise ComputerError(
@@ -1287,7 +1298,8 @@ class WindowProvider(Provider):
                 if not controllable
                 else "the app drew nothing (it may use hardware rendering that blocks capture)"
             )
-            raise ComputerError(
+            error = BlankWindowFrame if controllable else ComputerError
+            raise error(
                 f"The capture of {address} came back blank: {reason}. Use pc_find with "
                 "kind 'control' to read its controls as text instead."
             )

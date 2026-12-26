@@ -8,7 +8,7 @@ import re
 import secrets
 import sys
 import time
-from datetime import date
+from datetime import date, timedelta
 
 from gaia.computer.errors import (
     Cancelled,
@@ -18,7 +18,7 @@ from gaia.computer.errors import (
     Refused,
     UserInterrupted,
 )
-from gaia.computer.gate import TIER_CLICK, TIER_VIEW, Gate, PersonApproval
+from gaia.computer.gate import TIER_CLICK, TIER_FULL, TIER_VIEW, Gate, PersonApproval
 from gaia.computer.model import Level
 from gaia.computer.providers import simulated
 
@@ -50,9 +50,9 @@ class AppSession:
         self.pending_gesture = False
         self.interrupted_launch = None
         self.listed = {}
-        self._eval_flights = os.getenv("GAIA_EVAL_GOOGLE_FLIGHTS") == "1"
         self.site = None
         self.flight = None
+        self.weekends = None
         self.verify_dates = False
         self.pending_shifts = set()
         self.turn = None
@@ -68,7 +68,6 @@ class AppSession:
         if (
             sys.platform == "win32"
             and not simulated()
-            and self._eval_flights
             and os.getenv("GAIA_MANAGED_SITE_URL")
         ):
             self._configure_site(os.environ["GAIA_MANAGED_SITE_URL"])
@@ -205,7 +204,8 @@ class AppSession:
                 page = self.dispatch(
                     dict(operation="controls", app="app:managedchrome", query=label),
                     approval,
-                    fresh_window=label in {"Date grid", "arrow", "flight_search"},
+                    fresh_window=label
+                    in {"Date grid", "arrow", "flight_search", "flight"},
                 )
             except Cancelled:
                 raise
@@ -232,6 +232,15 @@ class AppSession:
             result["observation_error"] = (
                 "The fare changed. Recheck both listings before choosing."
             )
+            return
+        if label == "flight":
+            result["flight_search"] = current
+            if page.get("listing_sample"):
+                result["listing_sample"] = page["listing_sample"]
+            else:
+                result["note"] = (
+                    "No verified flight sample. Read flight controls for details."
+                )
             return
         if label == "flight_search":
             result["flight_search"] = current
@@ -388,7 +397,7 @@ class AppSession:
                     "Report both listed prices now and distinguish any lower advertised price."
                 )
 
-    def _refresh_step(self, result, approval, nights=None):
+    def _refresh_step(self, result, approval, nights=None, listing_target=None):
         """Read one fresh listing for a verified day step, without replaying input."""
         dates = tuple(result.get("stepped_dates") or ())
         search = result.get("flight_search") or {}
@@ -463,6 +472,30 @@ class AppSession:
             and not os.getenv("GAIA_MANAGED_SITE_URL")
         ):
             return
+        # Chrome failed after a confirmed departure change. For a fixed
+        # stay comparison, recover directly to the requested pair instead
+        # of loading a shorter trip just to click its return arrow.
+        if listing_target is not None:
+            if len(self.flight.dates) != 2:
+                result["observation_error"] = "The original travel dates are missing."
+                return
+            departure, returning = map(date.fromisoformat, self.flight.dates)
+            tomorrow = timedelta(days=1)
+            if not (
+                continuing
+                and direction[1] == "next"
+                and result.get("confirmed") is True
+                and 2 <= nights <= 30
+                and (returning - departure).days == nights
+                and dates == ((departure + tomorrow).isoformat(), returning.isoformat())
+                and listing_target == [dates[0], (returning + tomorrow).isoformat()]
+            ):
+                result["observation_error"] = (
+                    "The requested stay did not match the confirmed date change."
+                )
+                return
+            dates = tuple(listing_target)
+            continuing = False
         previous = self.site
         check = self.controls.step_check
         self.controls.step_check = None
@@ -508,6 +541,8 @@ class AppSession:
         fresh = page.get("flight_search")
         if self.flight.matches(fresh) and fresh.get("results_status") == "loaded":
             result["flight_search"] = fresh
+            if listing_target is not None:
+                result["recovered_dates"] = list(dates)
             result["note"] = (
                 "Fresh search verified the new dates and fares. Old controls expired. "
                 "If another date must change, query arrow again first. Otherwise report now."
@@ -654,13 +689,18 @@ class AppSession:
                 )
         grid = request.get("_grid_view")
         arrows = request.get("_day_arrows") and request.get("operation") == "open"
+        sample = (
+            request.get("_listing_cards") is True
+            and request.get("operation") == "open"
+            and not self.grid_retry
+        )
         quote = (
             request.get("_check_cheapest")
             and request.get("operation") == "open"
             and not self.grid_retry
         )
         if (
-            (grid or arrows or quote)
+            (grid or arrows or quote or sample)
             and request.get("operation") in {"open", "refresh"}
             and result.get("app") == "app:managedchrome"
             and result.get("confirmed")
@@ -671,6 +711,8 @@ class AppSession:
             # Keep the journal's confirmation separate from the optional read.
             result = dict(result)
             label = "Date grid" if grid else "arrow" if arrows else "flight_search"
+            if sample and not grid and not arrows:
+                label = "flight"
             self._attach_flight_observation(result, approval, label)
         nights = request.get("_stay_nights")
         if request.get("_compare_nights") and result.get("calendar"):
@@ -728,6 +770,170 @@ class AppSession:
         ):
             raise Refused("The active slide changed. Check Impress before continuing.")
 
+    def _tab_frame(self, tab):
+        """Bind to the actual control handle, never a truncated window caption."""
+        from gaia.computer.providers.windows.controls import parse_control_address
+
+        entry = self.listed.get(tab["address"])
+        if not entry or entry[1] != tab["properties"]["app"]:
+            raise Refused("The document tab reference changed.")
+        hwnd, _, _ = parse_control_address(entry[3])
+        provider = self.pc._providers_for("control")[0]
+        provider._check_window(hwnd)
+        frame = provider._window_info(hwnd)
+        if frame.app != entry[1]:
+            raise Refused("The document window changed.")
+        return frame
+
+    def _read_document_tab(
+        self, address, title, question, approval, *, second=None, expected=None
+    ):
+        """Check each exact tab on both sides of its live visual read."""
+        name = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9 _-]{0,54}\.[a-zA-Z0-9]{1,8}")
+        if (
+            not isinstance(address, str)
+            or not isinstance(question, str)
+            or not isinstance(title, str)
+            or not name.fullmatch(title)
+            or (
+                second is not None
+                and (
+                    not isinstance(second, str)
+                    or not name.fullmatch(second)
+                    or title.casefold() == second.casefold()
+                )
+            )
+            or not re.fullmatch(
+                r"(?:who|what|which|when|where|how many|is|are) [a-z0-9 ,'_-]{1,96}\?",
+                question,
+                re.I,
+            )
+        ):
+            raise Refused("Specify distinct document tabs and one question.")
+
+        def dispatch(op, app, **fields):
+            return self._dispatch(
+                dict(operation=op, app=app, **fields),
+                approval,
+                grid_click=None,
+                fresh_window=False,
+            )
+
+        def inspect(app, target=title):
+            page = dispatch("controls", app, query=target)
+            rows = page.get("results", [])
+            owner = self.pc.app_for(page.get("app", ""))
+            # Some tab controls append a spoken document state to the filename.
+            # Dictation often loses filename case. Keep a collision ambiguous
+            # even when one of the two spellings exactly matches the transcript.
+            base = target.lower()
+            names = (base, base + ". unmodified.", base + ". modified.")
+            tabs = [
+                item
+                for item in rows
+                if isinstance(item.get("name"), str)
+                and item["name"].isascii()
+                and item["name"].lower() in names
+                and item.get("properties", {}).get("role") == "tab"
+            ]
+            if (
+                not owner
+                or page.get("more")
+                or page.get("total") != len(rows)
+                or len(tabs) != 1
+            ):
+                raise Refused("No unique document tab matches that name.")
+            tab = tabs[0]
+            props = tab["properties"]
+            if (
+                props.get("app") != owner
+                or not props.get("window")
+                or props.get("enabled") is not True
+                or type(props.get("selected")) is not bool
+                or not tab.get("address")
+            ):
+                raise Refused("Cannot verify the document tab.")
+            return page["app"], tab
+
+        # Check the second tab before changing the selection. List the first
+        # one last because a fresh listing can invalidate older control IDs.
+        if second is not None:
+            address, other = inspect(address, second)
+            expected = self._tab_frame(other)
+        app, tab = inspect(address)
+        original = self._tab_frame(tab)
+        if expected is not None and original != expected:
+            raise Refused("The other tab is not in the same window.")
+        selected = tab["properties"]["selected"]
+        if not selected:
+            if "click" not in tab.get("actions", []):
+                raise Refused("This tab cannot be clicked.")
+            try:
+                result = dispatch("click", app, control=tab["address"])
+            except NotConfirmed as exc:
+                # A redraw may retire the old tab reference. Re-read the selection
+                # below using a fresh list. Never repeat the click.
+                if exc.got != "Click sent. Selection not verified. Do not click again.":
+                    raise
+                result = None
+            if result is not None and (
+                result.get("confirmed") is not True
+                or result.get("now") != "selected"
+                or result.get("address") != tab["address"]
+            ):
+                raise NotConfirmed(app, title, "selected", result.get("now"))
+
+        def selected_window():
+            current, item = inspect(app)
+            if current != app or not item["properties"]["selected"]:
+                raise Refused("The requested tab is no longer selected.")
+            frame = self._tab_frame(item)
+            if (frame.hwnd, frame.pid) != (original.hwnd, original.pid):
+                raise Refused("The selected document moved to another window.")
+            return frame
+
+        window = original if selected else selected_window()
+        # A human can take over while the local model reads the first tab.
+        # Preserve that marker until the next selection instead of resetting it.
+        provider = self.pc._providers_for("control")[0]
+        if second is not None:
+            check = provider.input_guard.watch()
+        if window.app in provider.window_targets:
+            raise Refused("Another document is already selected.")
+        provider.window_targets[window.app] = window
+        try:
+            page = dispatch(
+                "controls",
+                app,
+                query=f"visual question Read the visible text in {title}. {question}",
+            )
+        finally:
+            provider.window_targets.pop(window.app, None)
+        if (
+            selected_window() != window
+            or page.get("source") != "local vision"
+            or page.get("error")
+            or page.get("app", app) != app
+            or not isinstance(page.get("observation"), str)
+            or not page["observation"].strip()
+        ):
+            raise Refused("The visible document could not be verified.")
+        result = {
+            "confirmed": True,
+            "source": "local vision",
+            "tab": title,
+            "already_selected": selected,
+            "now": "selected",
+            "observation": page["observation"],
+            "action": "controls" if selected else "click",
+        }
+        if second is not None:
+            check()
+            result["second"] = self._read_document_tab(
+                app, second, question, approval, expected=window
+            )
+        return result
+
     def _dispatch(self, request, approval, *, grid_click, fresh_window):
         if "_turn" in request and self.turn != request["_turn"]:
             self.pending_shifts.clear()
@@ -751,6 +957,18 @@ class AppSession:
         if "_turn" in request:
             self.check_cheapest = request.get("_check_cheapest") is True
         op = request.get("operation")
+        if op in ("weekend_fares", "month_fares"):
+            from gaia.computer.providers.windows.weekends import (
+                FlexibleMonthSearch,
+                WeekendSearch,
+            )
+
+            search = FlexibleMonthSearch if op == "month_fares" else WeekendSearch
+            if request.get("_index") == 0:
+                self.weekends = search(request)
+            if type(self.weekends) is not search:
+                raise Refused("Start a new fare comparison.")
+            return self.weekends.step(self, request, approval)
         query = request.get("query", "")
         offset = request.get("offset", 0)
         if (
@@ -761,6 +979,23 @@ class AppSession:
         ):
             raise Refused("Expected a search string and a nonnegative offset.")
         address = request.get("app", "")
+        if "_document_question" in request:
+            if (
+                op != "click"
+                or offset
+                or request.get("control")
+                or "_turn" not in request
+                or sys.platform != "win32"
+                or simulated()
+            ):
+                raise Refused("Choose one live Windows document tab.")
+            return self._read_document_tab(
+                address,
+                query,
+                request["_document_question"],
+                approval,
+                second=request.get("_document_next"),
+            )
         if isinstance(address, str) and address.casefold() == "primary display":
             if (
                 request.get("_primary_screen") is not True
@@ -785,10 +1020,6 @@ class AppSession:
             }
         flights = op == "open" and query.casefold() == "google flights"
         if flights:
-            if not self._eval_flights:
-                raise Refused(
-                    "Managed flight searches are disabled outside evaluation."
-                )
             if not self.retry_dates:
                 self.grid_baseline = None
             from gaia.computer.providers.windows.managed_site import (
@@ -800,7 +1031,22 @@ class AppSession:
             url = flight.url
             if sys.platform != "win32" or simulated():
                 raise Refused("Managed Chrome requires a live Windows desktop.")
-            if self.site and self.site.url != url:
+            # A confirmed follow-up to a blank grid opens the first
+            # requested listing separately. Keep the original grid intact,
+            # including when its center is also the first departure.
+            origin = request.get("_listing_origin")
+            comparison = bool(
+                origin
+                and request.get("_day_arrows") is True
+                and self.flight
+                and self.flight.dates
+                and list(self.flight.dates) == origin
+                and flight.codes == self.flight.codes
+                and flight.dates
+            )
+            if origin and self.site and not comparison:
+                raise Refused("The calendar trip changed before the comparison.")
+            if self.site and (self.site.url != url or comparison):
                 if os.getenv("GAIA_MANAGED_SITE_URL"):
                     raise Refused("A different managed site is in use.")
                 if self.site.process and self.site.process.poll() is None:
@@ -821,7 +1067,15 @@ class AppSession:
                         return self._resume_site()
                     if not (
                         self.flight
-                        and (not self.flight.dates or flight.dates == self.retry_dates)
+                        and (
+                            comparison
+                            or not self.flight.dates
+                            or flight.dates == self.retry_dates
+                            or (
+                                request.get("_new_dated_grid") is True
+                                and "app:managedchrome" in self.apps
+                            )
+                        )
                         and flight.dates
                         and self.flight.codes == flight.codes
                     ):
@@ -833,7 +1087,7 @@ class AppSession:
                                 "grid or Date grid for the listing. Verify dates."
                             )
                         raise Refused("A different managed site is in use.")
-                    # One dated follow-up for the same route. Only switch
+                    # Dated follow-up for the same route. Only switch
                     # ownership after Chrome has opened the new window.
                     replacement = ManagedSite(url)
                     foreground = self._open_site(replacement)
@@ -895,6 +1149,22 @@ class AppSession:
             }
         ):
             address = "app:managedchrome"
+        document = None
+        if op == "controls" and address == "Document window":
+            if (
+                sys.platform != "win32"
+                or simulated()
+                or not query.startswith("window ")
+                or " | visual menu " not in query
+            ):
+                raise Refused("Choose a visible document menu on Windows.")
+            title = query[7:].partition("|")[0].strip()
+            document = self.pc._enter("control")[0].document_window(title)
+            address = "app:" + document.app
+            if self.pc.app_for(address) != document.app:
+                raise Refused("The document owner could not be verified.")
+            self.apps.add(address)
+        visual_identity = None
         if op == "open" or (
             op == "controls"
             and isinstance(address, str)
@@ -904,6 +1174,20 @@ class AppSession:
             if not name.strip() or (offset and op == "open") or len(name) > 100:
                 raise Refused("Use a single, exact application name.")
             page = self.pc.find("app", name)
+            image_lookup = op == "controls" and query.casefold().startswith(
+                ("visual label ", "visual icon ")
+            )
+            # Try a speech-split executable only after an empty full-name
+            # search. Never collapse an actual multi-word display name.
+            if (
+                image_lookup
+                and " " in name.strip()
+                and not page["results"]
+                and "more" not in page
+                and "note" not in page
+            ):
+                name = name.replace(" ", "")
+                page = self.pc.find("app", name)
             matches = [
                 row
                 for row in page["results"]
@@ -915,11 +1199,28 @@ class AppSession:
             known = "app:" + name.strip().casefold()
             if op == "controls" and not matches and known in self.apps:
                 matches = [{"address": known}]
+            # A user can name a suite component by its last word. Accept
+            # that shorthand only for a read-only window question, never a
+            # launch or input. The complete result set must be unambiguous.
+            if (
+                op == "controls"
+                and not matches
+                and query.strip().casefold().startswith("visual question ")
+                and len(page["results"]) == 1
+                and len(name.strip()) >= 4
+                and page["results"][0]
+                .get("name", "")
+                .casefold()
+                .endswith(" " + name.strip().casefold())
+            ):
+                matches = page["results"]
             if len(matches) != 1 or "more" in page or "note" in page:
                 raise Refused(
                     "No unique exact app match. Use find and ask which app to open."
                 )
             address = matches[0]["address"]
+            if image_lookup and matches[0].get("name"):
+                visual_identity = {"name": matches[0]["name"], "address": address}
             if op == "open":
                 if (
                     sys.platform == "win32"
@@ -1116,6 +1417,70 @@ class AppSession:
                         self.window_provider = self.pc._providers_for("control")[0]
                         self.window_provider.target_window(owner, title)
                         self.window_titles[owner] = key
+                    if (
+                        document is not None
+                        and self.window_provider.window_targets.get(owner) != document
+                    ):
+                        raise Refused("The selected window or document changed.")
+                if "_sheet_row" in request:
+                    from gaia.computer.journal import Entry
+                    from gaia.computer.providers.windows.spreadsheet import navigate
+
+                    if (
+                        simulated()
+                        or sys.platform != "win32"
+                        or owner != "scalc"
+                        or gate.tier(owner) != TIER_FULL
+                        or offset
+                        or query
+                        or owner not in self.window_titles
+                        or "_turn" not in request
+                    ):
+                        raise Refused("Choose a single editable desktop app window.")
+                    row = request["_sheet_row"]
+                    entry = Entry(
+                        "act",
+                        address,
+                        (
+                            "filter_rows"
+                            if request.get("_sheet_stat") == "filter_rows"
+                            else "go_to_row"
+                        ),
+                        None,
+                        None,
+                        False,
+                        restorable=False,
+                    )
+                    self.listed.clear()
+                    try:
+                        observation = navigate(
+                            self.window_provider,
+                            owner,
+                            row,
+                            request.get("_sheet_fields", ""),
+                            self.window_titles[owner],
+                            request.get("_sheet_key"),
+                            request.get("_sheet_stat"),
+                            tie_id=request.get("_sheet_tie"),
+                            invoice_set=request.get("_sheet_set"),
+                            filter_state=request.get("_filter_state"),
+                        )
+                        details = (
+                            observation
+                            if isinstance(observation, dict)
+                            else {"observation": observation}
+                        )
+                        entry.confirmed = True
+                        return {
+                            "app": address,
+                            "confirmed": True,
+                            "row": row,
+                            "key": request.get("_sheet_key"),
+                            "statistic": request.get("_sheet_stat"),
+                            **details,
+                        }
+                    finally:
+                        self.pc.journal.record(entry)
                 question = query.strip().casefold().startswith("visual question ")
                 if question and (
                     sys.platform != "win32"
@@ -1173,8 +1538,32 @@ class AppSession:
                 # Retry only reads while a newly opened document is populating.
                 # An immediate read after launching Chrome has no intervening
                 # model turn for the new accessibility tree to populate.
+                weekend_read = (
+                    managed
+                    and fresh_window
+                    and request.get("_weekend") is True
+                    and query == "Date grid"
+                    and self.flight
+                    and self.flight.dates
+                )
                 budget = 7.0 if fresh_window else 2.5
-                deadline = time.monotonic() + (budget if managed and not offset else 0)
+                sample_read = managed and fresh_window and query == "flight"
+                dated_sample = bool(
+                    sample_read and self.flight and self.flight.dates and not offset
+                )
+                if weekend_read or dated_sample:
+                    from gaia.computer.providers.windows.flight_accessibility import (
+                        ListingPending,
+                        read_listing,
+                        wait_for_document,
+                    )
+
+                    if weekend_read:
+                        wait_for_document(
+                            self.controls, self.site, time.monotonic() + budget
+                        )
+                started = time.monotonic()
+                deadline = started + (budget if managed and not offset else 0)
                 pending_listing = None
                 # Allow extra time only for an explicitly requested Cheapest
                 # quote. Never delay unrelated navigation or a normal lookup.
@@ -1194,18 +1583,67 @@ class AppSession:
                     managed and request.get("_grid_view")
                 )
                 grid_delays = iter((0.45, 0.85) if settle else ())
+                rechecked_sample = False
                 while True:
                     previous_listing, pending_listing = pending_listing, None
-                    try:
-                        page = self.pc.find(
-                            "control",
-                            term,
-                            offset=offset,
-                            limit=25 if managed else 10,
-                            # Word-by-word retries drop the app prefix and
-                            # may search an unrelated foreground window.
-                            closest_matches=False,
+                    toolbar = (
+                        request.get("_toolbar") is True
+                        and not managed
+                        and not offset
+                        and (
+                            (
+                                query.startswith("visual icon ")
+                                and query.endswith(" swatch")
+                            )
+                            or query.startswith(
+                                (
+                                    "visual icon top toolbar ",
+                                    "visual icon left sidebar ",
+                                    "visual icon right sidebar ",
+                                    "visual icon tool palette ",
+                                )
+                            )
                         )
+                    )
+                    menu_root = (
+                        request.get("_menu_root") is True
+                        and not managed
+                        and not offset
+                        and query.startswith("visual label ")
+                    )
+                    numeric = (
+                        request.get("_number_field") is True
+                        and not managed
+                        and not offset
+                        and query.startswith("visual label ")
+                    )
+                    if numeric:
+                        controls = self.pc._providers_for("control")[0]
+                        controls.number_field_request = True
+                    if menu_root:
+                        controls = self.pc._providers_for("control")[0]
+                        controls.menu_root_request = True
+                    if toolbar:
+                        controls = self.pc._providers_for("control")[0]
+                        controls.toolbar_request = query[len("visual icon ") :]
+                    try:
+                        try:
+                            page = self.pc.find(
+                                "control",
+                                term,
+                                offset=offset,
+                                limit=25 if managed else 10,
+                                # Word-by-word retries drop the app prefix and
+                                # may search an unrelated foreground window.
+                                closest_matches=False,
+                            )
+                        finally:
+                            if numeric:
+                                controls.number_field_request = False
+                            if menu_root:
+                                controls.menu_root_request = False
+                            if toolbar:
+                                controls.toolbar_request = None
                     except NotFound:
                         if time.monotonic() >= deadline:
                             raise
@@ -1227,6 +1665,34 @@ class AppSession:
                             and self.controls.document_empty
                             and "not_granted" not in page
                         ):
+                            if (
+                                weekend_read or dated_sample
+                            ) and time.monotonic() - started >= 2.0:
+                                try:
+                                    observation = read_listing(
+                                        self.controls,
+                                        self.site,
+                                        self.flight,
+                                        self.controls.input_guard.watch(),
+                                        include_cards=dated_sample,
+                                    )
+                                except (ListingPending, NotFound):
+                                    if time.monotonic() >= deadline:
+                                        raise
+                                    time.sleep(0.25)
+                                    continue
+                                recovered = {
+                                    "app": address,
+                                    "results": [],
+                                    "source": "MSAA listing",
+                                }
+                                if dated_sample:
+                                    search, cards = observation
+                                    recovered["listing_sample"] = cards
+                                else:
+                                    search = observation
+                                recovered["flight_search"] = search
+                                return recovered
                             if time.monotonic() < deadline:
                                 time.sleep(0.3)
                                 continue
@@ -1450,6 +1916,20 @@ class AppSession:
                                     "Showing the visible calendar instead of a long control list. Narrow the query for a specific control."
                                 )
                             break
+                        # Chrome can expose prices before complete card labels.
+                        # Reobserve once without launching or clicking again.
+                        if (
+                            sample_read
+                            and not rechecked_sample
+                            and not self.controls.flight_sample
+                            and self.flight
+                            and self.flight.matches(page.get("flight_search"))
+                            and page["flight_search"].get("results_status") == "loaded"
+                            and time.monotonic() + 0.2 < deadline
+                        ):
+                            rechecked_sample = True
+                            time.sleep(0.2)
+                            continue
                         # A verified fresh listing is enough even if an optional
                         # next arrow is absent. Don't wait out the launch budget.
                         if (
@@ -1463,6 +1943,37 @@ class AppSession:
                             break
                     time.sleep(0.15)
                 page["app"] = address
+                if any(
+                    row.get("properties", {}).get("source") == "window image"
+                    and isinstance(row["properties"].get("checked"), bool)
+                    for row in page["results"]
+                ):
+                    page["note"] = (
+                        "Window image shows current option states. checked=true means on, "
+                        "false means off. For an inventory report these directly. "
+                        "Click once only if "
+                        "the requested state differs. The click verifies the new state."
+                    )
+                if any(
+                    row.get("properties", {}).get("source") == "window image"
+                    and row["properties"].get("role") == "radio button"
+                    for row in page["results"]
+                ):
+                    page["note"] = (
+                        page.get("note", "")
+                        + " Rows with the same choice_group in this read are mutually exclusive. selected=true marks "
+                        "the active choice. To change it, click only the requested "
+                        "option once. The click verifies both states."
+                    ).strip()
+                if any(
+                    row.get("properties", {}).get("blocks_window") is True
+                    for row in page["results"]
+                ):
+                    page["note"] = (
+                        "A welcome dialog covers this window. For a requested edit, dismiss it once with this reference, then read the controls again. For inspection only, leave it open."
+                    )
+                if visual_identity:
+                    page["resolved_app"] = visual_identity
                 if "not_granted" in page:
                     raise Refused(
                         "The requested window could not be isolated. Check the app."
@@ -1573,6 +2084,16 @@ class AppSession:
                     page["access"] = (
                         "View only. Use browser tools to interact with pages."
                     )
+                # A model-requested second read can be the first snapshot
+                # with complete cards. Keep the sample bound to that read.
+                if (
+                    managed
+                    and query == "flight"
+                    and not offset
+                    and page.get("flight_search")
+                    and (sample_read or self.controls.flight_sample)
+                ):
+                    page["listing_sample"] = self.controls.flight_sample
                 for row in page["results"]:
                     raw = row["address"]
                     full_label = " ".join(row.get("name", "").split())
@@ -1657,6 +2178,8 @@ class AppSession:
             if self.pc.app_for(raw) != owner:
                 raise Refused("The control belongs to a different app. Find it again.")
             args = {}
+            if op == "select" and request.get("value"):
+                args["value"] = request["value"]
             if op == "reorder":
                 value = request.get("value")
                 side, _, anchor = (
@@ -1716,6 +2239,56 @@ class AppSession:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")
                 self.pending_gesture = True
             expected_label = request.get("_expected_label")
+            number = request.get("_number_target")
+            if number is not None:
+                if (
+                    op != "click"
+                    or not previous[5]
+                    or not request.get("_image_request")
+                    or expected_label is not None
+                    or request.get("_observe_label")
+                    or request.get("_observe_icon")
+                    or not isinstance(number, str)
+                    or not re.fullmatch(r"0|[1-9][0-9]{0,2}", number)
+                    or sys.platform != "win32"
+                    or simulated()
+                ):
+                    raise Refused("Choose a visible integer field.")
+                provider = self.pc._providers_for("control")[0]
+                provider.number_target = int(number)
+            observe = None
+            observe_label = request.get("_observe_label") is True
+            if observe_label:
+                if (
+                    op != "click"
+                    or not previous[5]
+                    or not request.get("_image_request")
+                    or request.get("_observe_icon")
+                    or expected_label is not None
+                    or sys.platform != "win32"
+                    or simulated()
+                ):
+                    raise Refused("Choose one visible window label to inspect.")
+                provider = self.pc._providers_for("control")[0]
+                child = request.get("_hover_submenu")
+                if child is not None and (
+                    not isinstance(child, str)
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 &-]{0,39}", child)
+                ):
+                    raise Refused("Choose one named submenu to preview.")
+                provider.hover_submenu = child
+                provider.observe_label = True
+            if request.get("_observe_icon") is True:
+                if (
+                    op != "click"
+                    or not previous[5]
+                    or not request.get("_image_request")
+                    or expected_label is not None
+                    or sys.platform != "win32"
+                    or simulated()
+                ):
+                    raise Refused("Choose a window image icon to inspect.")
+                observe = self.pc._providers_for("control")[0].icon_observer(raw)
             if expected_label is not None:
                 if (
                     op != "click"
@@ -1732,7 +2305,21 @@ class AppSession:
                         "Choose a short label to verify after a window image click."
                     )
                 provider = self.pc._providers_for("control")[0]
+                from gaia.computer.providers.windows.visual import LabelPreview
+
+                direct = request.get("_direct_menu_item")
+                if direct is not None and (
+                    not isinstance(direct, str)
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 -]{0,47}", direct)
+                    or request.get("_menu_category")
+                    or request.get("_menu_selection")
+                ):
+                    raise Refused("Choose one named menu item.")
+                provider.direct_menu_item = direct
+                provider.label_preview = LabelPreview()
                 provider.expected_visual_label = expected_label
+                provider.require_submenu = request.get("_menu_category") is True
+                provider.menu_selection = request.get("_menu_selection") is True
             try:
                 result = self.pc.act(
                     raw,
@@ -1743,13 +2330,29 @@ class AppSession:
                     ),
                 )
             finally:
+                if number is not None:
+                    provider.number_target = None
+                if observe_label:
+                    provider.observe_label = False
+                    provider.hover_submenu = None
                 if expected_label is not None:
+                    provider.label_preview = None
                     provider.expected_visual_label = None
+                    provider.direct_menu_item = None
+                    provider.require_submenu = False
+                    provider.menu_selection = False
             if op in {"drag", "reorder", "scroll"}:
                 if result.get("confirmed") is not True:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")
                 self.pending_gesture = False
             result["address"] = control
+            if observe and result.get("confirmed") is True:
+                # A failed read must never cause a second click.
+                try:
+                    result["observation"] = observe()
+                    result["source"] = "local vision"
+                except ComputerError as exc:
+                    result["observation_error"] = str(exc)
             if (
                 owner == "managedchrome"
                 and self.verify_dates
@@ -1766,7 +2369,12 @@ class AppSession:
 
         if owner == "managedchrome" and op == "click" and result.get("confirmed"):
             if result.get("stepped_dates"):
-                self._refresh_step(result, approval, request.get("_stay_nights"))
+                self._refresh_step(
+                    result,
+                    approval,
+                    request.get("_stay_nights"),
+                    request.get("_listing_target"),
+                )
                 if result.get("error"):
                     return result
                 self._compare_step(
@@ -1914,6 +2522,16 @@ def _from_harness():
     return bool(parent and parent.name().lower() in {"gaiacpp.exe", "gaiacpp"})
 
 
+def _pointer_for_worker(pc):
+    if sys.platform == "win32" and not simulated():
+        from gaia.computer.providers.windows.controls import ControlProvider
+
+        for provider in pc._providers_for("control"):
+            if isinstance(provider, ControlProvider):
+                return provider._pointer
+    return None
+
+
 def serve():
     from gaia.computer.factory import build
     from gaia.computer.store import saved_store
@@ -1936,18 +2554,36 @@ def serve():
 
     session = AppSession(build(gate, cancelled=revoked, apps_only=True))
     try:
+        pointer = _pointer_for_worker(session.pc)
         for line in sys.stdin.buffer:
             if revoked():
                 raise Refused("Computer-use permissions changed. Start a new chat.")
             message = json.loads(line)
             result = {"status": "error", "error": "Unknown app request."}
+            if message.get("method") == "app.releasePointer" and "id" not in message:
+                if pointer is not None:
+                    pointer.release()
+                continue
             if message.get("method") == "app.dispatch":
+                if pointer is not None:
+                    pointer.hold = message["params"].pop("_hold_pointer", False) is True
                 try:
                     result = session.dispatch(message["params"], approval)
                 except (ComputerError, TypeError, ValueError) as exc:
                     result = {"status": "error", "error": str(exc)}
+            # Recoverable lookups can fail while the model still owns the
+            # turn. The renderer independently yields on physical input.
+            if pointer is not None and result.get("unconfirmed_change"):
+                pointer.release()
             print(
-                json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": result,
+                        "pointerHeld": pointer is not None and pointer.hold,
+                    }
+                ),
                 flush=True,
             )
     finally:

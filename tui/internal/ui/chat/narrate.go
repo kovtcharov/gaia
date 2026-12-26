@@ -334,6 +334,35 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 	if e.Tool == "pc_app" && toolResultSucceeded(e.Data) {
 		data := decodeObject(e.Data)
 		if data["unconfirmed_change"] != true && data["confirmed"] == true {
+			if data["statistic"] == "filter_rows" {
+				visible, _ := data["visible"].(json.Number)
+				total, _ := data["total"].(json.Number)
+				n, errN := visible.Int64()
+				rows, errRows := total.Int64()
+				if errN == nil && errRows == nil && n > 0 && n < rows && rows <= 1048575 {
+					return "Verified filtered rows in Calc"
+				}
+				return ""
+			}
+			if data["centered_grid_pending"] == true && data["calendar_status"] == "loading" && data["calendar"] == nil {
+				if search, ok := data["listing_search"].(string); ok && search != "" {
+					return "No grid prices yet. Checking individual listings"
+				}
+				return "Calendar prices did not load"
+			}
+			if fares, ok := data["listing_prices_usd"].([]interface{}); ok && len(fares) > 0 && len(fares) <= 5 {
+				for _, fare := range fares {
+					n, ok := fare.(json.Number)
+					amount, err := n.Int64()
+					if !ok || err != nil || amount < 1 || amount > 999999 {
+						return ""
+					}
+				}
+				if len(fares) == 1 {
+					return "Verified one round-trip fare"
+				}
+				return fmt.Sprintf("Verified %d round-trip fares", len(fares))
+			}
 			if data["action"] == "controls" && data["already_selected"] == true {
 				return "Already selected"
 			}
@@ -411,6 +440,14 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 			case "loaded":
 				if fares, ok := data["compared_listings"].([]interface{}); ok && len(fares) == 2 && data["confirmed"] == true {
 					return "Compared round-trip fares"
+				}
+				if sample, ok := data["listing_sample"].([]interface{}); ok && data["confirmed"] == true {
+					if len(sample) == 1 {
+						return "Read one flight option"
+					}
+					if len(sample) > 1 && len(sample) <= 5 {
+						return fmt.Sprintf("Read %d flight options", len(sample))
+					}
 				}
 				return "Flight results loaded"
 			}

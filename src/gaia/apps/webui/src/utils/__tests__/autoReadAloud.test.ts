@@ -24,6 +24,52 @@ describe('automaticSpeech', () => {
         id: 1, type: 'tool', label: 'Tool', active: false, timestamp: 0, tool: 'pc_app',
         success: true, detail: JSON.stringify({ operation: 'controls', app: 'Paint' }),
     };
+    it('speaks the selected filter and count while preserving warnings and requests for detail', () => {
+        const step = { ...controls, detail: 'operation: filter_rows' };
+        const request = 'Now switch to Saudi Arabia.';
+        const text = 'Country filtered to Saudi Arabia. 10 of 541,909 rows are visible. I left the workbook open without saving.';
+        expect(automaticSpeech(text, [step], request)).toBe('Country filtered to Saudi Arabia. 10 rows visible.');
+        expect(automaticSpeech(text.replace('10 of', '1 of'), [{ ...step, detail: '{"operation":"filter_rows"}' }], request))
+            .toBe('Country filtered to Saudi Arabia. 1 row visible.');
+        for (const other of [controls, { ...step, success: false }, { ...step, skipped: true }])
+            expect(automaticSpeech(text, [other], request)).toBe(text);
+        expect(automaticSpeech(text, [step], 'Read the total')).toBe(text);
+        expect(automaticSpeech(text + ' Check the sheet.', [step], request)).toBe(text + ' Check the sheet.');
+    });
+    it('speaks verified listing prose without reciting the table unless requested', () => {
+        const step = { ...controls, detail: '{"operation":"open","query":"Google Flights"}' };
+        const text = '**SEA to LAS · Feb 25 to Feb 28, 2027**\n\n'
+            + 'Lowest listed round trip was **$112** on Frontier at 9:31 PM, nonstop. The Cheapest tab was still loading.\n\n'
+            + '| Airline | Depart | Arrive | Stops | Round trip |\n|---|---|---|---|---:|\n'
+            + '| Frontier | 9:31 PM | 12:21 AM (+1d) | Nonstop | $112 |';
+        const speak = (s: string) => automaticSpeech(s, [step], 'Show me flight listings');
+        expect(speak(text)).toBe('Seattle Tacoma to Las Vegas Harry Reid, Feb 25 to Feb 28, 2027. Lowest listed round trip was 112 dollars on Frontier at 9:31 PM, nonstop. The Cheapest tab was still loading.');
+        const brief = text.split('\n\n|')[0].replace(', nonstop.', ', 1 stop. Lowest nonstop I saw was **$158** on West at 5:00 AM.');
+        expect(speak(brief)).toBe('Seattle Tacoma to Las Vegas Harry Reid, Feb 25 to Feb 28, 2027. Lowest listed round trip was 112 dollars on Frontier at 9:31 PM, 1 stop. Lowest nonstop I saw was 158 dollars on West at 5:00 AM. The Cheapest tab was still loading.');
+        expect(speak(brief + '\n\nCheck the dates.')).toBe(brief + '\n\nCheck the dates.');
+        expect(speak(text.replace('SEA to LAS', 'LGA to XYZ'))).toContain('New York LaGuardia to X, Y, Z, Feb');
+        for (const s of [text + '\nMore.', text.replace('$112', '$100'), text + '\n\nCaution.'])
+            expect(speak(s)).toBe(s);
+        expect(automaticSpeech(text, [step], 'Read all flights')).toBe(text);
+        expect(automaticSpeech(text, [{ ...step, success: false }], 'Show me flights')).toBe(text);
+    });
+    it('speaks the minimum and ties only for complete weekend comparisons', () => {
+        const step = { ...controls, detail: '{"operation":"weekend_fares"}' };
+        const content = 'Google Flights · SEA to LAS round trip · Feb 2027 departures\n\n'
+            + 'Verified 8 of 8 three-night trips (Thu–Sun or Fri–Mon).\n\n'
+            + [4, 5, 11, 12, 18, 19, 25, 26].map(day => '- Feb ' + day + ' to '
+                + (day === 26 ? 'Mar 1' : 'Feb ' + (day + 3)) + ' — USD ' + (day % 5 ? 112 : 93) + ' (listing)').join('\n')
+            + '\n\nListing prices are the lowest I saw when the grid was unavailable. Fares may change.';
+        const speak = (text: string) => automaticSpeech(text, [step], 'Compare prices');
+        expect(speak(content)).toContain('93 dollars for Feb 5 to Feb 8 and 1 other weekend.');
+        expect(speak(content)).toContain('Seattle Tacoma to Las Vegas Harry Reid round trip');
+        expect(speak(content)).toContain('Listing prices');
+        for (const text of [content.replace('8 of', '7 of'), content + ' More.', content.replace('Feb 4 to Feb 7', 'Feb 5 to Feb 8'),
+            content.replace('112', 'unknown'), content.replace('8 of 8', '9 of 9')]) expect(speak(text)).toBe(text);
+        expect(automaticSpeech(content, [step], 'Read every price')).toBe(content);
+        expect(automaticSpeech(content, [{ ...step, success: false }], 'Compare')).toBe(content);
+    });
+
     const request = 'Which shapes are visible in Paint?';
     const labels = '- Line, Curve\n- Oval, Rectangle, Rounded rectangle, Polygon\n- Right arrow, Up arrow, Heart, Lightning';
     const content = '**Shapes group** (10 shapes)\n' + labels + '\n\nSelected: Rectangle.';

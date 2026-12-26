@@ -26,6 +26,19 @@ func renderDark(t *testing.T, doc string) string {
 	return out
 }
 
+func TestRoundTripColumn(t *testing.T) {
+	const doc = "| Airline | Depart | Arrive | Stops | Round trip |\n|---|---|---|---|---:|\n| Frontier | 9:31 PM | 12:21 AM (+1d) | Nonstop | $112 |"
+	renderDark(t, doc)
+	defer SetWordWrap(84)
+	for _, width := range []int{96, 106, 118} {
+		SetWordWrap(width)
+		out := ansi.Strip(RenderMarkdown(doc))
+		if !strings.Contains(out, "Round trip") || !strings.Contains(out, "$112") {
+			t.Errorf("clipped final column at %d cells:\n%s", width, out)
+		}
+	}
+}
+
 // Glamour's stock dark style renders an answer as one flat wash of grey:
 // headings, body, and list markers all the same colour, and no table rules at
 // all. An answer styled less than the status bar above it is the complaint this

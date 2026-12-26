@@ -5,7 +5,7 @@
 import time
 from dataclasses import replace
 
-from gaia.computer.errors import ComputerError, NotConfirmed, Refused
+from gaia.computer.errors import ComputerError, NotConfirmed, Refused, UserInterrupted
 
 
 def _select(candidates, pane):
@@ -126,7 +126,7 @@ def locate(ui, hwnd, *, pane="", hit_test=False):
     return el, target, state
 
 
-def wheel(win, hwnd, point, direction, check):
+def wheel(win, hwnd, point, direction, check, *, popup=None, notches=1):
     from .gestures import absolute
     from .input_guard import last_input
 
@@ -146,7 +146,13 @@ def wheel(win, hwnd, point, direction, check):
     if any(user.GetAsyncKeyState(k) & 0x8000 for k in (1, 2, 4, 16, 17, 18, 91, 92)):
         raise Refused("Release the mouse buttons and modifier keys before scrolling.")
     under = user.WindowFromPoint(win.wt.POINT(*point))
-    if win.foreground() != hwnd or (user.GetAncestor(under, 2) or under) != hwnd:
+    if popup:
+        if win.owner(popup) != hwnd or win.pid(popup) != win.pid(hwnd):
+            raise Refused("The dropdown list is no longer owned by this window.")
+        events[1].u.mi.mouseData *= notches
+    if win.foreground() != hwnd or (user.GetAncestor(under, 2) or under) != (
+        popup or hwnd
+    ):
         raise Refused("The scroll area is covered or lost focus.")
     if user.SendInput(2, win.ctypes.byref(events), win.ctypes.sizeof(event)) != 2:
         raise ComputerError("Windows did not accept the wheel input.")
@@ -159,7 +165,10 @@ def wheel(win, hwnd, point, direction, check):
         and abs(current.y - point[1]) <= 1
         and last_input()[0] == marker
     ):
-        user.SetCursorPos(old.x, old.y)
+        if not popup:
+            user.SetCursorPos(old.x, old.y)
+    elif popup:
+        raise UserInterrupted("Pointer input interrupted dropdown scrolling.")
     return marker
 
 

@@ -248,6 +248,7 @@ def test_wait_for_stable_day_results(monkeypatch, frames, expected):
     [
         ([111, 111, 111, 58, 58], 58, 5),
         ([111] * 5, 111, 5),
+        ([111] * 3, 111, 3),
         ([58, 58], 58, 2),
         ([111, 111, 111, 111, 58], None, 5),
     ],
@@ -272,6 +273,11 @@ def test_day_step_ignores_old_cards_after_dates_change(
 
     def read(timeout):
         samples.append(clock[0])
+        if reads == 3:
+            # First read arrives at 1.05 s and cannot confirm an unchanged
+            # fare. Two more slow reads finish after the old 3 s deadline.
+            assert timeout >= 0.7
+            clock[0] += 1.4 if len(samples) == 2 else 0.7
         return {
             "trip": "Round trip",
             "from": step.route[0],

@@ -763,6 +763,9 @@ it.each([
 it.each([
     ['Clock', 'visual icon three line navigation menu', 'Clock · Navigation menu'],
     ['Slack', 'visual icon private', 'Slack'],
+    ['Paint', 'visual icon top toolbar magnifying glass', 'Paint · Top toolbar'],
+    ['Slack', 'visual icon left sidebar private workspace', 'Slack · Left sidebar'],
+    ['Paint', 'visual icon bottom status bar zoom in', 'Paint · Bottom status bar'],
 ])('previews the app for an image click in %s without echoing raw instructions', (app, query, target) => {
     useNotificationStore.getState().addNotification(request({
         tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',
@@ -780,6 +783,21 @@ it('does not promote free-form click arguments into the desktop permission headi
     }));
     render(<PermissionPrompt sessionId="chat-1" />);
     expect(screen.queryByText('Clock · Stopwatch and click Start')).toBeNull();
+});
+
+it.each([
+    ['SEA to LAS', /^Google Flights · SEA → LAS$/],
+    ['SEA to LAS 2027-02-25 2027-02-28', /^Google Flights · SEA → LAS · .*25.*28.*2027/],
+    ['SEA to LAS 2027-02-29 2027-03-01', /^Google Flights$/],
+    ['SEA to LAS 2027-02-28 2027-02-25', /^Google Flights$/],
+    ['SEA to LAS and book it', /^Google Flights$/],
+] as const)('previews only validated Google Flights routes for %s', (value, target) => {
+    useNotificationStore.getState().addNotification(request({
+        tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',
+        toolArgs: { operation: 'open', query: 'Google Flights', value },
+    }));
+    render(<PermissionPrompt sessionId="chat-1" />);
+    expect(screen.getByText(target)).toBeVisible();
 });
 
 it('previews recognized tab navigation before allowing access', () => {

@@ -605,6 +605,64 @@ class LemonadeASRClient(LemonadeAudioService):
                 )
             )
 
+    def prepare_installed_recognizer(self) -> bool:
+        """Warm a fully installed Whisper model in an empty local ASR slot."""
+        from urllib.parse import urlsplit
+
+        if urlsplit(self.base_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
+            return False
+
+        def empty_slot():
+            health = self._get_json(f"{self.base_url}/health", what="speech slots")
+            caps = health.get("max_models")
+            slots = caps.get("transcription") if isinstance(caps, dict) else None
+            loaded = health.get("all_models_loaded")
+            return (
+                type(slots) is int
+                and slots > 0
+                and isinstance(loaded, list)
+                and all(
+                    isinstance(m, dict)
+                    and bool(m.get("type"))
+                    and m["type"] != "transcription"
+                    for m in loaded
+                )
+            )
+
+        if not empty_slot():
+            return False
+        entry = next((m for m in self.catalog() if m.get("id") == self.model), {})
+        # A downloaded main file alone does not prove the NPU cache is local.
+        parts = entry.get("checkpoints")
+        status = entry.get("checkpoint_status")
+        if (
+            entry.get("downloaded") is not True
+            or entry.get("recipe") != "whispercpp"
+            or "transcription" not in (entry.get("labels") or [])
+            or not isinstance(parts, dict)
+            or "main" not in parts
+            or not isinstance(status, list)
+            or not all(
+                isinstance(row, dict)
+                and isinstance(row.get("type"), str)
+                and row.get("present") is True
+                for row in status
+            )
+            or {row["type"] for row in status} != set(parts)
+        ):
+            return False
+        self._refuse_unless_local()
+        with self._slot_lease():
+            if not empty_slot():
+                return False
+            self._post_json(
+                f"{self.base_url}/load",
+                {"model_name": self.model},
+                what="dictation preparation",
+                timeout=10,
+            )
+        return True
+
     def npu_part(self) -> Optional[NpuPart]:
         """The NPU file this model fetches when it first loads, or None.
 

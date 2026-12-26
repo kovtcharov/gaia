@@ -23,9 +23,9 @@ def position(ui, hwnd):
     for i in range(panes.Length):
         pane = panes.GetElement(i)
         name = pane.CurrentName or ""
-        match = re.fullmatch(r"PageShape: Slide ([1-9][0-9]*)", name)
+        match = re.fullmatch(r"PageShape: (.+)", name)
         if match and not pane.CurrentIsOffscreen:
-            pages.append(int(match[1]))
+            pages.append(match[1])
         if name == "Slides View" and not pane.CurrentIsOffscreen:
             lists.append(pane)
     if len(pages) != 1 or len(lists) != 1:
@@ -33,14 +33,50 @@ def position(ui, hwnd):
     # The pane virtualizes thumbnails in both directions. Its length is
     # not the deck size, even when the first slide is still visible.
     children = lists[0].FindAll(u.TreeScope_Children, ui.auto.CreateTrueCondition())
-    number = pages[0]
     if not children.Length:
         return None
+    numbered = re.fullmatch(r"Slide ([1-9][0-9]*)", pages[0])
     first = re.fullmatch(
         r"Slide ([1-9][0-9]*)", children.GetElement(0).CurrentName or ""
     )
-    if not first:
-        return None
+    if (
+        not first
+        or not numbered
+        or not re.fullmatch(
+            r"Slide [1-9][0-9]*",
+            children.GetElement(children.Length - 1).CurrentName or "",
+        )
+    ):
+        # Named thumbnails carry no index. Require a unique selected match
+        # and cross-check its visible neighbours against the status counter.
+        names = []
+        selected = []
+        for i in range(children.Length):
+            tile = children.GetElement(i)
+            names.append(tile.CurrentName)
+            state = tile.GetCurrentPropertyValue(u.UIA_LegacyIAccessibleStatePropertyId)
+            if not isinstance(state, int):
+                return None
+            if state & 2:
+                selected.append(i)
+        if len(selected) != 1 or names.count(pages[0]) != 1:
+            return None
+        index = selected[0]
+        if names[index] != pages[0]:
+            return None
+        counter = _status_position(ui, root, hwnd, None, len(names))
+        if not counter:
+            return None
+        current, total = counter
+        start = current - index
+        if start < 1 or start + len(names) - 1 > total:
+            return None
+        for i, name in enumerate(names):
+            anchor = re.fullmatch(r"Slide ([1-9][0-9]*)", name or "")
+            if anchor and int(anchor[1]) != start + i:
+                return None
+        return counter
+    number = int(numbered[1])
     start = int(first[1])
     last = start + children.Length - 1
     if (
@@ -56,6 +92,11 @@ def position(ui, hwnd):
         ui, root, hwnd, lists[0], children.GetElement(children.Length - 1)
     ):
         return number, last
+    return _status_position(ui, root, hwnd, number, last)
+
+
+def _status_position(ui, root, hwnd, number, last):
+    u = ui.U
     bars = root.FindAll(
         u.TreeScope_Descendants,
         ui.auto.CreatePropertyCondition(
@@ -64,10 +105,23 @@ def position(ui, hwnd):
     )
     if bars.Length != 1 or bars.GetElement(0).CurrentIsOffscreen:
         return None
-    rect = bars.GetElement(0).CurrentBoundingRectangle
-    return read_counter(
-        hwnd, number, last, (rect.left, rect.top, rect.right, rect.bottom)
-    )
+    bar = bars.GetElement(0)
+    rect = bar.CurrentBoundingRectangle
+    right = rect.right
+    # Exclude the neighbouring selection description. Otherwise Windows
+    # can merge the count and its separator into a single unreadable word.
+    fields = bar.FindAll(u.TreeScope_Children, ui.auto.CreateTrueCondition())
+    if isinstance(fields.Length, int) and fields.Length >= 3:
+        count = fields.GetElement(1).CurrentBoundingRectangle
+        following = fields.GetElement(2).CurrentBoundingRectangle
+        height = rect.bottom - rect.top
+        if (
+            rect.left < count.left < count.right <= following.left <= rect.right
+            and 2 * height <= count.right - count.left
+            and following.left - rect.left <= 10 * height
+        ):
+            right = following.left
+    return read_counter(hwnd, number, last, (rect.left, rect.top, right, rect.bottom))
 
 
 def at_end(ui, root, hwnd, view, thumbnail):
@@ -164,10 +218,10 @@ def read_counter(hwnd, number, last, bounds):
             current, total = (
                 int(v.translate(str.maketrans("Iil", "111"))) for v in match.groups()
             )
-            if current != number or total < last:
+            if (number is not None and current != number) or total < max(last, current):
                 return None
-            counts.append(total)
-    return (number, counts[0]) if len(counts) == 1 else None
+            counts.append((current, total))
+    return counts[0] if len(counts) == 1 else None
 
 
 def confirm_insert(previous, read):
@@ -258,11 +312,21 @@ def _empty_caret(image, point, height, *, bullet=False):
 def _editing(frame):
     # The Windows accessibility focus is SALFRAME even in text edit mode.
     # Impress exposes the editing state in its status bar instead.
-    strip = frame.crop((0, max(0, frame.height - 36), frame.width, frame.height))
-    return any(
-        line and line[0][0].casefold() == "textedit:"
-        for line in visual._lines(strip)[0]
+    # Keep the small status font legible on ultrawide displays. OCR can
+    # group the slide count with the editor marker and miss its colon.
+    strip = frame.crop(
+        (0, max(0, frame.height - 36), min(1000, frame.width), frame.height)
     )
+    for line in visual._lines(strip)[0]:
+        words = [text.casefold() for text, _ in line]
+        if words and words[0] == "textedit:":
+            return True
+        if any(
+            word in ("textedit", "textedit:") and following == "paragraph"
+            for word, following in zip(words, words[1:])
+        ):
+            return True
+    return False
 
 
 def enter_text(provider, hwnd, ident, release, text):
@@ -323,11 +387,16 @@ def enter_text(provider, hwnd, ident, release, text):
         frame, origin = visual.capture(hwnd)
         if (*origin, *frame.size) != ident.visual_frame:
             break
-        hit = (
-            bullet_line(frame, origin, ident.rect, text)
-            if ident.slide_bullet
-            else visual.read(frame, origin, text, whole_line=True)
-        )
+        if ident.slide_bullet:
+            hit = bullet_line(frame, origin, ident.rect, text)
+        else:
+            # Large letters can disappear entirely in full-size OCR.
+            # The verified insertion point below anchors the new heading.
+            hit = None
+            if height >= 64 and max(frame.size) > 2200:
+                hit = visual.read_heading(frame, origin, text)
+            if not hit:
+                hit = visual.read(frame, origin, text, whole_line=True)
         check()
         if (
             hit

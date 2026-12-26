@@ -2,6 +2,26 @@
  "_comment": "Shared by tui/internal/speech (Go) and src/gaia/apps/webui/src/utils/speechText.ts: both must read each reply aloud as the same text and cut it into the same pieces. The piece cases stay inside the BMP, where Go's rune counts and JavaScript's string lengths agree.",
  "cases": [
   {
+   "id": "read the cell before spelling the record identifier",
+   "markdown": "Record 59995278 · column B · HPD",
+   "speech": "Column B reads HPD. Record 5 9 9 9 5 2 7 8."
+  },
+  {
+   "id": "preserve leading zeros and multiword cell values",
+   "markdown": "Record 0019 · column D · Illegal Parking",
+   "speech": "Column D reads Illegal Parking. Record 0 0 1 9."
+  },
+  {
+   "id": "leave ordinary record descriptions in their original order",
+   "markdown": "Record 0019 in column D is closed.",
+   "speech": "Record 0019 in column D is closed."
+  },
+  {
+   "id": "pronounce weekend routes and separate verified fares",
+   "markdown": "Google Flights · SEA to LAS round trip · Feb 2027 departures\n\nVerified 2 of 8 three-night trips (Thu–Sun or Fri–Mon).\n- Feb 5 to Feb 8 — USD 93 (listing)\n- Feb 26 to Mar 1 — USD 112\nKeep USD 10.50 and ABC to XYZ literal.",
+   "speech": "Google Flights. S E A to L A S round trip. Departures in February 2027.\nVerified 2 of 8 three-night trips, Thursday to Sunday or Friday to Monday.\nFebruary 5 to February 8 for 93 dollars, from the flight list.\nFebruary 26 to March 1 for 112 dollars.\nKeep USD 10.50 and ABC to XYZ literal."
+  },
+  {
    "id": "read weekdays after flight dates in Qwen tables",
    "markdown": "| Feb 5 (Fri) | Feb 10 (Wed) | $141 |\nFeb 6 (Sat.) → Feb 11 (Thu) for $111. Leave (Fri) unchanged.",
    "speech": "Friday, February 5, Wednesday, February 10, 141 dollars\nSaturday, February 6 to Thursday, February 11 for 111 dollars. Leave (Fri) unchanged."

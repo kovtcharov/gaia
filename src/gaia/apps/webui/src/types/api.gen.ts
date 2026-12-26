@@ -292,6 +292,7 @@ export interface ApiSchemas {
   RemoveModelRequest: RemoveModelRequest;
   ResourceUsage: ResourceUsage;
   RestartRequest: RestartRequest;
+  RestoredWindow: RestoredWindow;
   RetryChoiceRequest: RetryChoiceRequest;
   RetryStats: RetryStats;
   RetryWithRequest: RetryWithRequest;
@@ -690,7 +691,18 @@ export interface AgentStepResponse {
   decision?: string | null;
   declined?: boolean | null;
   desktopObservation?:
-    ("prices" | "pending" | "search" | "unconfirmed" | "expanded" | "collapsed" | "transferred" | "clicked_tab") | null;
+    | (
+        | "prices"
+        | "pending"
+        | "search"
+        | "unconfirmed"
+        | "expanded"
+        | "collapsed"
+        | "transferred"
+        | "clicked_tab"
+        | "unchanged_toggle"
+      )
+    | null;
   detail?: string | null;
   fileList?: FileListResponse | null;
   id: number;
@@ -3688,6 +3700,9 @@ export interface TemperatureUsage {
  */
 export interface RestartRequest {
   confirm?: boolean;
+}
+export interface RestoredWindow {
+  hwnd: number;
 }
 export interface RetryChoiceRequest {
   keep: "original" | "retry";

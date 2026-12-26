@@ -993,7 +993,8 @@
               "expanded",
               "collapsed",
               "transferred",
-              "clicked_tab"
+              "clicked_tab",
+              "unchanged_toggle"
             ],
             "type": "string"
           },
@@ -13721,6 +13722,21 @@
       }
     },
     "title": "RestartRequest",
+    "type": "object"
+  },
+  "RestoredWindow": {
+    "properties": {
+      "hwnd": {
+        "exclusiveMinimum": 0.0,
+        "maximum": 4294967295.0,
+        "title": "Hwnd",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "hwnd"
+    ],
+    "title": "RestoredWindow",
     "type": "object"
   },
   "RetryChoiceRequest": {

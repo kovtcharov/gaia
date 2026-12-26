@@ -38,7 +38,7 @@ def locate(ui, hwnd):
     return element, replace(item, canvas=True), state
 
 
-def endpoints(value, bounds):
+def endpoints(value, bounds, *, line=False):
     if not isinstance(value, str) or not re.fullmatch(
         r"[0-9]{1,2},[0-9]{1,2} [0-9]{1,2},[0-9]{1,2}", value
     ):
@@ -55,7 +55,8 @@ def endpoints(value, bounds):
 
     first, last = value.split()
     points = [point(first), point(last)]
-    if any(abs(a - b) < 40 for a, b in zip(*points)):
+    spans = [abs(a - b) for a, b in zip(*points)]
+    if (max(spans) if line else min(spans)) < 40:
         raise Refused("Choose a larger shape so that its outline can be verified.")
     return points
 

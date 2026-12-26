@@ -78,6 +78,16 @@ export async function speak(
 }
 
 
+/** Start local recognition while the user speaks, without uploading samples. */
+export async function prepareDictation(): Promise<void> {
+    try {
+        await apiFetch<{ prepared: boolean }>('POST', '/speech/dictate/prepare');
+    } catch (error) {
+        // The actual dictation request reports recognition errors to the user.
+        log.api.warn('Dictation preparation failed', { error });
+    }
+}
+
 /** Short, local dictation. Only the reviewed text enters a chat. */
 export async function dictate(
     samples: Int16Array<ArrayBuffer>, signal: AbortSignal, spokenReply = false,
