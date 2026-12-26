@@ -917,6 +917,18 @@ def _pool_free_memory(
     return None
 
 
+def ram_left_for_apps_gb(
+    need_gb: float, free: FreeMemory, os_memory: OsMemory, always_in_ram_gb: float = 0.0
+) -> float:
+    """RAM other apps can still take once a *need_gb* load is done; negative when it doesn't fit.
+
+    A GPU's own free memory is used first, and never counted as left for apps.
+    *always_in_ram_gb* is the part of the load the GPU cannot hold.
+    """
+    ram = os_memory.ram_available_gb
+    return min(ram - always_in_ram_gb, max(free.free_gb, ram) - need_gb)
+
+
 def context_for_free_memory(
     *,
     size_gb: float,

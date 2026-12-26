@@ -497,9 +497,8 @@ def create_app(
         def _restore_model():
             """Record the model the TUI may have picked since this app last ran.
 
-            Nothing loads here: the model loads when it is picked or a message is
-            sent, so an app left open holds no model memory and a different pick
-            never evicts one loaded for nothing.
+            Nothing loads here: opening a new chat does, and only where the PC
+            has room to spare (:mod:`gaia.ui.warmup`).
             """
             from gaia.ui.routers.providers import restore_last_model
 

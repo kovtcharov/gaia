@@ -661,6 +661,102 @@ def test_first_native_turn_reuses_the_warm_up_model(local_model, monkeypatch):
     assert loaded == [model]
 
 
+def _pc(ram_free, pool_free=None, resident=(), gpu_known=True):
+    """What the OS and Lemonade report as free, and the chat models loaded."""
+    from gaia.llm.lemonade_client import _Resident
+    from gaia.llm.model_fit import FreeMemory, OsMemory
+
+    pool = ram_free if pool_free is None else pool_free
+    loaded = _Resident({name: 65536 for name in resident})
+    loaded.replaced_by_chat_load = tuple(resident)
+    return (
+        (FreeMemory(pool, pool) if gpu_known else None, loaded),
+        OsMemory(ram_total_gb=ram_free, ram_available_gb=ram_free),
+    )
+
+
+@pytest.fixture
+def opening_a_chat(local_model, monkeypatch):
+    """Open a new chat on a PC; returns the models that loads."""
+    from gaia.llm import lemonade_client, lemonade_launcher, lemonade_service, model_fit
+    from gaia.ui import _chat_helpers as chat
+    from gaia.ui.routers import providers
+
+    default, _ = local_model
+    monkeypatch.setattr(lemonade_launcher, "gaia_runs_lemonade", lambda *_: True)
+    monkeypatch.setattr(lemonade_service, "_WINDOW_HIDDEN", None)
+    monkeypatch.setattr(providers, "restore_last_model", lambda db, load: None)
+    monkeypatch.setattr(lemonade_client, "resolve_ctx_size", lambda *_: 65536)
+
+    def open_chat(pc, model=default):
+        loads = []
+        monkeypatch.setattr("gaia.ui.database.resolved_default_model", lambda: model)
+        monkeypatch.setattr(lemonade_client, "_free_memory_for", lambda *_: pc[0])
+        monkeypatch.setattr(model_fit, "read_os_memory", lambda: pc[1])
+        monkeypatch.setattr(
+            chat, "_maybe_load_expected_model", lambda name, **_: loads.append(name)
+        )
+        warmup._warm_new_chat_prefix(_EmptyDb(), unasked=True)
+        return loads
+
+    return open_chat
+
+
+GEMMA, QWEN = "Gemma-4-E4B-it-GGUF", "Qwen4-35B-A3B-GGUF"
+
+
+@pytest.mark.parametrize(
+    "installed, ram_free, pool_free, model, loads",
+    [
+        (16, 9, 9, "Qwen3.5-2B-GGUF", False),
+        (24, 13, 12, GEMMA, False),
+        # The laptop an idle GAIA used to squeeze: 32 GB with 11 GB free.
+        (32, 11, 11, GEMMA, False),
+        (32, 22, 16, GEMMA, True),
+        (64, 45, 32, QWEN, False),
+        (64, 56, 32, QWEN, True),
+        # Half of it is the GPU's own, which other apps never get.
+        (128, 45, 105, QWEN, True),
+        # The GPU has room, but the model's token table goes in RAM.
+        (128, 18, 112, QWEN, False),
+        (128, 7, 67, QWEN, False),
+    ],
+)
+def test_a_new_chat_loads_its_model_only_where_other_apps_keep_memory(
+    opening_a_chat, installed, ram_free, pool_free, model, loads
+):
+    assert opening_a_chat(_pc(ram_free, pool_free), model) == ([model] if loads else [])
+
+
+def test_a_new_chat_never_takes_memory_unasked(opening_a_chat, monkeypatch):
+    from gaia.llm import lemonade_launcher, lemonade_service
+
+    roomy = _pc(100)
+    assert opening_a_chat(roomy) == [GEMMA]
+    assert opening_a_chat(_pc(100, resident=[QWEN])) == []
+    assert opening_a_chat(_pc(100, gpu_known=False)) == []
+    assert opening_a_chat(roomy, "someone/unknown-GGUF") == []
+    monkeypatch.setattr(lemonade_service, "_WINDOW_HIDDEN", True)
+    assert opening_a_chat(roomy) == []
+    monkeypatch.setattr(lemonade_service, "_WINDOW_HIDDEN", False)
+    monkeypatch.setattr(lemonade_launcher, "gaia_runs_lemonade", lambda *_: False)
+    assert opening_a_chat(roomy) == []
+
+
+def test_only_a_new_chats_warm_up_is_unasked(monkeypatch):
+    """A model the user picked loads as it always did."""
+    seen = []
+    monkeypatch.setattr(warmup, "_warmer", None)
+    monkeypatch.setattr(
+        warmup, "_warm_new_chat_prefix", lambda *a, unasked: seen.append(unasked)
+    )
+    warmer = warmup.configure(_EmptyDb())
+    for reason in (warmup.NEW_CHAT, "model setting"):
+        warmer.request(reason, fresh=True)
+        assert warmer.wait(5)
+    assert seen == [True, False]
+
+
 def test_warm_up_preserves_a_resident_models_window(local_model, monkeypatch):
     from gaia.ui import _chat_helpers as chat
 

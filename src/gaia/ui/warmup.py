@@ -24,6 +24,9 @@ logger = logging.getLogger(__name__)
 #: A re-request inside this window after a successful warm-up is a no-op.
 DEBOUNCE_SECONDS = 30.0
 
+#: The one reason nobody asked for: the app opened on, or the user opened, a new chat.
+NEW_CHAT = "new chat"
+
 #: The flagship: what a new chat runs when no agent is picked.
 NEW_CHAT_AGENT = "gaia"
 
@@ -62,6 +65,8 @@ class PrefixWarmer:
 
     def __init__(self, job: Callable[[], Optional[Dict[str, Any]]]):
         self._job = job
+        #: Why the running job was asked for.
+        self.reason: Optional[str] = None
         self._lock = threading.Lock()
         self._done = threading.Event()
         self._done.set()
@@ -154,6 +159,7 @@ class PrefixWarmer:
         return self.request(reason, fresh=True)
 
     def _run_job(self, reason: str) -> None:
+        self.reason = reason
         try:
             result = self._job()
         except Exception as exc:  # noqa: BLE001 - surfaced in status and the log
@@ -316,15 +322,68 @@ def _device_for(client, model: str) -> Optional[str]:
     return "cpu" if backend == "cpu" else "gpu"
 
 
+def _unasked_load_problem(model_id: str) -> Optional[str]:
+    """Why loading *model_id* before the user asks would cost them something, or None.
+
+    A load nobody asked for must leave other apps the RAM GAIA keeps for them
+    out of what is free now, and never push another model out.
+    """
+    from gaia.llm import lemonade_client as lemonade
+    from gaia.llm.lemonade_launcher import gaia_runs_lemonade
+    from gaia.llm.lemonade_service import window_hidden
+    from gaia.llm.model_fit import (
+        APP_RESERVE_MIN_GB,
+        ModelFitError,
+        ram_left_for_apps_gb,
+        read_os_memory,
+    )
+
+    # pylint: disable=protected-access
+    if window_hidden():
+        return "GAIA's window is hidden"
+    url = lemonade.resolve_lemonade_base_url()
+    if not gaia_runs_lemonade(url):
+        return "the model server is not GAIA's own"
+    requirement = lemonade.find_model_requirement(model_id)
+    if requirement is None or not requirement.size_gb:
+        return f"GAIA doesn't know how much memory {model_id} needs"
+    try:
+        free, resident = lemonade._free_memory_for(url, model_id)
+    except (lemonade.LemonadeClientError, ModelFitError) as e:
+        return f"free memory can't be read ({e})"
+    if resident.replaced_by_chat_load:
+        return f"{', '.join(resident.replaced_by_chat_load)} is loaded"
+    if free is None:
+        return "this PC doesn't report its free memory"
+    left = ram_left_for_apps_gb(
+        lemonade._footprint_gb(requirement, lemonade.resolve_ctx_size(model_id)),
+        free,
+        read_os_memory(),
+        (
+            lemonade.CPU_TOKEN_EMBD_GB
+            if model_id.lower() in lemonade.CPU_TOKEN_EMBD_MODELS
+            else 0.0
+        ),
+    )
+    if left < APP_RESERVE_MIN_GB:
+        return (
+            f"{model_id} would leave other apps {max(left, 0.0):.1f} GB of RAM, "
+            f"under {APP_RESERVE_MIN_GB:.0f} GB"
+        )
+    return None
+
+
 def _warm_new_chat_prefix(
     db,
     note_target: Optional[Callable[[str, Optional[str]], None]] = None,
     cancel: Optional[threading.Event] = None,
+    unasked: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Load the model a new GAIA chat uses, without constructing an agent.
 
     Return None for a skipped or cancelled warm-up. Only downloaded local
     models are eligible. The daemon reads its own instructions at turn time.
+    An *unasked* load also needs :func:`_unasked_load_problem` to find nothing.
     """
     from gaia.llm.hybrid import start_model
     from gaia.llm.lemonade_client import LemonadeClient
@@ -337,6 +396,11 @@ def _warm_new_chat_prefix(
     if chat._eval_provider_kwargs():
         logger.info("Warm-up skipped: chat turns run on a cloud provider")
         return None
+    if unasked:
+        from gaia.ui.routers.providers import restore_last_model
+
+        # The app can open before start-up has settled which model it runs.
+        restore_last_model(db, load=False)
     registry = chat.get_agent_registry()
     if registry is None or registry.get(NEW_CHAT_AGENT) is None:
         logger.info("Warm-up skipped: the %s agent is not registered", NEW_CHAT_AGENT)
@@ -355,6 +419,11 @@ def _warm_new_chat_prefix(
     if not downloaded:
         logger.info("Warm-up skipped: %s is not downloaded yet", model_id)
         return None
+    if unasked and not chat._sidecar_model_loaded(client, model_id):
+        problem = _unasked_load_problem(model_id)
+        if problem:
+            logger.info("Warm-up skipped: %s", problem)
+            return None
     if note_target is not None:
         note_target(model_id, _device_for(client, model_id))
     _set_phase("loading")
@@ -389,7 +458,12 @@ def configure(db) -> PrefixWarmer:
     from gaia.ui import _chat_helpers as chat
 
     _warmer = PrefixWarmer(
-        lambda: _warm_new_chat_prefix(db, _warmer.set_target, _warmer.cancel)
+        lambda: _warm_new_chat_prefix(
+            db,
+            _warmer.set_target,
+            _warmer.cancel,
+            unasked=_warmer.reason == NEW_CHAT,
+        )
     )
     _warmer.set_busy_check(lambda: bool(chat._active_sse_handlers))
     return _warmer

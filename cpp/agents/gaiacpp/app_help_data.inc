@@ -3969,9 +3969,14 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 The model server \342\200\272 When GAIA's model server runs \342\200\272 When GAIA's model server runs, in full",
-     "GAIA doesn't load a model when it opens. The model loads when you pick it, or\n"
-         "with your first message, and the chat says \"Loading \342\200\246 into memory\" while it\n"
-         "waits. Once loaded, GAIA keeps it loaded while its window is on screen, so every\n"
+     "When you open a new chat, GAIA gets your local chat model ready, so the first\n"
+         "answer comes sooner. The new chat names the model while it loads, and you can\n"
+         "type or send right away. It does this only when the model leaves your other apps\n"
+         "at least 10 GB of free memory, the PC has 24 GB or more, no other chat model is\n"
+         "loaded and the window is on screen. It never downloads a model for this, sends\n"
+         "nothing to a cloud model, and leaves your own Lemonade Server alone. Otherwise\n"
+         "the model loads when you pick it, or with your first message, and the chat says\n"
+         "\"Loading \342\200\246 into memory\" while it waits. Once loaded, GAIA keeps it loaded while its window is on screen, so every\n"
          "message after that answers at once. A desktop app that sits in the tray or minimised gives that\n"
          "memory back after 15 minutes without a request. Your next message loads the\n"
          "model again, which takes about as long as the first message after a start.\n"
@@ -3984,9 +3989,12 @@ constexpr SectionEntry kSections[] = {
          "Only the desktop app does this. A window that is merely behind another\n"
          "window counts as on screen, and so does GAIA open in a browser tab or in\n"
          "`gaia-cli`: those keep their models for as long as they run. A scheduled run or\n"
-         "a phone on mobile access counts as a request, so it restarts the wait.\n"
-         "\n"
-         "The models that speak, transcribe, and make pictures or sounds are freed sooner:\n"
+         "a phone on mobile access counts as a request, so it restarts the wait.",
+     "",
+     ""},
+    {"agent_ui",
+     "Settings and troubleshooting \342\200\272 The model server \342\200\272 When GAIA's model server runs \342\200\272 When GAIA's model server runs, in full",
+     "The models that speak, transcribe, and make pictures or sounds are freed sooner:\n"
          "each one unloads after 5 minutes without use, even with the window open. The next\n"
          "time you use one, it takes a few seconds longer while it loads. No setting turns\n"
          "this off; the settings above are for the chat model and the server.\n"

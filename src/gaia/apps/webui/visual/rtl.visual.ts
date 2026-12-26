@@ -12241,6 +12241,20 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']] as const) {
+    test(`a new chat says its model is loading and still takes a message (${locale}, ${theme})`, async ({ page }) => {
+        const warmUp = { state: 'warming', elapsed_seconds: 12.4, model: 'Qwen4-35B-A3B-GGUF', device: 'gpu' };
+        await open(page, '', locale, (p) => p.route('**/api/system/warm-up', (route) => route.fulfill({ json: warmUp })), theme);
+        await expect(page.locator('.new-chat-warmup')).toContainText('12');
+        const box = page.locator('.new-chat textarea').first();
+        await box.fill('hi');
+        await expect(box).toHaveValue('hi');
+        await expect(page.locator('.new-chat-warmup')).toHaveCSS('opacity', '1');
+        await shot(page, `new-chat-model-loading-${locale}-${theme}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 /** Text where an object arrives crashes the screen that renders it, so each placement's fallback shows. */
 const BROKEN = { not: 'text' };
 const CRASHES: Record<'main' | 'sidebar' | 'window', { hash: string; before: BeforeOpen }> = {

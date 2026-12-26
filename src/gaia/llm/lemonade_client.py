@@ -1188,6 +1188,8 @@ GPU_TOKEN_EMBD_ARGS = "--override-tensor token_embd=Vulkan0"
 #: Models whose per-layer token table is a single tensor larger than one Vulkan
 #: buffer may be (Qwen4's is 11.5 GB); llama-server can't start with it on the GPU.
 CPU_TOKEN_EMBD_MODELS = frozenset({"qwen4-35b-a3b-gguf"})
+#: What such a table takes of the RAM other apps use, in GB.
+CPU_TOKEN_EMBD_GB = 11.5
 
 
 def with_gpu_token_embd(args: str) -> str:

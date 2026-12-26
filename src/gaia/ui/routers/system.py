@@ -1163,15 +1163,16 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
 async def request_warm_up(fresh: bool = False):
     """Load a new chat's local model and return the warm-up state.
 
-    The UI calls it only with ``?fresh=true``. Debounced and single-flight, so
-    a repeat call while one runs, or just after one finished, changes nothing.
+    The UI calls it when it opens a new chat; that loads only where other apps
+    keep plenty of memory. Debounced and single-flight, so a repeat call while
+    one runs, or just after one finished, changes nothing.
     ``?fresh=true`` retries a picked model's load: it skips the debounce and
     runs after a warm-up already under way.
     """
     if fresh:
         warmup.request_warm_up("model pick retry", fresh=True)
     else:
-        warmup.request_warm_up("new chat")
+        warmup.request_warm_up(warmup.NEW_CHAT)
     return WarmUpStatus(**warmup.warm_up_status())
 
 
