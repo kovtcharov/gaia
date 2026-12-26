@@ -15,6 +15,7 @@ import socket
 import sys
 import threading
 import time
+import types
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
@@ -837,6 +838,26 @@ class TestUnload:
         assert request.get_header("Authorization") == f"Bearer {KEY}"
         # No body, like LemonadeClient.unload_model(None): "unload everything".
         assert request.data is None
+
+    @pytest.mark.parametrize(
+        "folder,ends,loading",
+        [("bin", False, True), ("bin", True, False), ("elsewhere", False, False)],
+    )
+    def test_a_backend_that_outlives_an_unload_is_still_loading(
+        self, manager, monkeypatch, folder, ends, loading
+    ):
+        _record(manager)
+        monkeypatch.setattr(EmbeddedLemonade, "_health", lambda *a, **k: {"ok": 1})
+        exe = manager.cache_dir / folder / "llama-server.exe"
+        child = types.SimpleNamespace(exe=lambda: str(exe))
+        lemond = types.SimpleNamespace(children=lambda recursive: [child])
+        monkeypatch.setattr(psutil, "Process", lambda pid: lemond)
+        monkeypatch.setattr(
+            psutil,
+            "wait_procs",
+            lambda procs, timeout: (procs, []) if ends else ([], procs),
+        )
+        assert manager.still_loading() is loading
 
     def test_nothing_running_sends_nothing(self, manager, monkeypatch):
         monkeypatch.setattr(

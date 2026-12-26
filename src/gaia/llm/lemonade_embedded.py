@@ -2606,6 +2606,33 @@ class EmbeddedLemonade:
         )
         return True
 
+    def still_loading(self, settle: float = 3.0) -> bool:
+        """Whether a model is still loading just after :meth:`unload_models`.
+
+        lemond answers an unload without touching a load in progress, and
+        ``/health`` doesn't list one, so its backend process is the evidence.
+
+        Args:
+            settle: Seconds given to the backends the unload stopped to exit.
+        """
+        import psutil
+
+        pid = self.status().pid
+        if not pid:
+            return False
+        bin_root = os.path.normcase(str((self.cache_dir / "bin").resolve()))
+        loading = []
+        try:
+            for child in psutil.Process(pid).children(recursive=True):
+                try:
+                    if _inside(child.exe(), bin_root):
+                        loading.append(child)
+                except psutil.NoSuchProcess:
+                    continue
+        except psutil.NoSuchProcess:
+            return False
+        return bool(psutil.wait_procs(loading, timeout=settle)[1])
+
     def _terminate(self, process: subprocess.Popen) -> None:
         """Kill a daemon that never became healthy, and anything it spawned.
 

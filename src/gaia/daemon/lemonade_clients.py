@@ -14,7 +14,8 @@ The policy, in four rules:
 1. **An app closes, the models go.** When an app (``kind="app"``: Agent UI or
    TUI) leaves and no other GAIA client remains, every model is unloaded from
    GAIA's server. The server keeps running, so the next launch skips the
-   server start but reloads the model. A CLI command (``kind="cli"``) keeps the
+   server start but reloads the model. The server can't unload a model that is
+   still loading, so then the server is stopped too. A CLI command (``kind="cli"``) keeps the
    models resident while it runs but never unloads on its own exit, so a run of
    ``gaia llm`` calls does not reload the model every time.
 2. **Nobody here, the server goes.** Once no lease has been held *and* the
@@ -603,7 +604,21 @@ class LemonadeClients:
                 "lemonade clients: last GAIA app closed; unloaded every model "
                 "from GAIA's Lemonade Server"
             )
+            self._stop_unfinished_load(generation)
         return result
+
+    def _stop_unfinished_load(self, generation: int) -> None:
+        """Stop the server if a model was still loading when the last app closed."""
+        from gaia.llm.lemonade_embedded import EmbeddedLemonadeError
+
+        try:
+            if self._owner.still_loading():
+                self._owner.stop(
+                    reason="a model was still loading when the last GAIA app closed",
+                    still_wanted=lambda: self._unchanged_since(generation),
+                )
+        except EmbeddedLemonadeError as e:
+            logger.error("lemonade clients: could not stop an unfinished load: %s", e)
 
     def _check_idle(self) -> None:
         from gaia.config import GaiaConfigError

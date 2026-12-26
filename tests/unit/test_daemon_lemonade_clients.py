@@ -41,6 +41,7 @@ class _World:
         self.activity = LemonadeActivity(busy=False, marker=("idle",))
         self.owner = mock.Mock()
         self.owner.unload_models.return_value = True
+        self.owner.still_loading.return_value = False
         self.owner.stop.return_value = True
         # Sidecar agents the daemon runs, and each process's parent.
         self.agents = set()
@@ -108,6 +109,19 @@ class TestAppQuitUnloads:
         assert result == {"clients": 0, "unloaded": True}
         world.owner.unload_models.assert_called_once()
         world.owner.stop.assert_not_called()
+
+    def test_closing_the_app_while_a_model_loads_stops_the_server(self, world):
+        world.owner.still_loading.return_value = True
+        clients = world.clients()
+        app = clients.register("app", [world.spawn(10)], "agent-ui")["client_id"]
+
+        clients.release(app)
+
+        world.owner.stop.assert_called_once()
+        assert world.owner.stop.call_args.kwargs["still_wanted"]() is True
+        # An app opened meanwhile keeps the server.
+        clients.register("app", [world.spawn(20)], "tui")
+        assert world.owner.stop.call_args.kwargs["still_wanted"]() is False
 
     def test_two_apps_unload_only_when_the_second_closes(self, world):
         clients = world.clients()
@@ -1245,6 +1259,9 @@ class _BusyLemonade:
     def unload_models(self):
         self.unloaded += 1
         return True
+
+    def still_loading(self):
+        return False
 
 
 @pytest.fixture

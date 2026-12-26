@@ -584,6 +584,10 @@ class EmbeddedLemonadeOwner:
             return False
         return self._factory().unload_models()
 
+    def still_loading(self) -> bool:
+        """Whether a model the last unload didn't stop is still loading."""
+        return not self.configured_url() and self._factory().still_loading()
+
     def unload_model(self, name: str, still_wanted: Callable[[], bool]) -> bool:
         """Unload one model from GAIA's own server; the others stay.
 
