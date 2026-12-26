@@ -65,6 +65,11 @@ If the list offers several actions per row, GAIA checks the named button and
 the record together. A read-only question can be answered from the visible
 fields without opening a row.
 
+If you ask GAIA to leave one record open, it can still read the list while
+finishing a draft or report. Once a details view confirms the requested
+selection by ID, GAIA keeps other row buttons in that window inactive for
+the rest of the request. A new request can select another row.
+
 For aligned lists that expose headings, cells and repeated buttons through
 Windows UI Automation, GAIA can read each visible row and associate its
 buttons with a unique ID. It rechecks the fields and row order before input.

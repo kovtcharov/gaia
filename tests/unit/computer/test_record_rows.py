@@ -495,6 +495,80 @@ def test_declined_row_actions_cannot_be_chosen_by_reusing_a_reference(monkeypatc
     pc.act.assert_called_once()
 
 
+@pytest.mark.parametrize("operation", ["click", "press"])
+def test_leave_one_record_open_preserves_selection_until_next_turn(
+    monkeypatch, operation
+):
+    grid = Grid()
+    if operation == "press":
+        grid.buttons = [
+            (replace(b, patterns=frozenset({c.INVOKE, c.SELECT})), state, el)
+            for b, state, el in grid.buttons
+        ]
+    run, pc, _ = session_for(monkeypatch, grid)
+    before = run()["results"]
+    target, other = [
+        next(row["address"] for row in before if row["address"].startswith(prefix))
+        for prefix in ("View / 010 ", "View / 009 ")
+    ]
+    pc.act.return_value = {
+        "confirmed": True,
+        "visible_text": ["Details / ID 010 · Joe"],
+    }
+    receipt = run(operation, control=target, _record_keep_open=True)
+    assert (
+        receipt["pressed_record" if operation == "press" else "clicked_record"] == "010"
+    )
+    assert "Opened ID 010" in receipt["note"]
+    with pytest.raises(Refused, match="ID 010 was already opened"):
+        run(operation, control=other)
+    after = run()
+    assert "ID 010" in after["note"]
+    assert after["records"] and after["results"]
+    assert not any(row["actions"] for row in after["results"])
+    second = next(r for r in after["results"] if r["address"].startswith("View / 009 "))
+    with pytest.raises(Refused, match="ID 010 was already opened"):
+        run(operation, control=second["address"], _record_keep_open=False)
+    pc.act.assert_called_once()
+    assert any(row["actions"] for row in run(turn=2)["results"])
+
+
+@pytest.mark.parametrize("field", ["visible_text", "changed"])
+@pytest.mark.parametrize(
+    "verb,receipt",
+    [
+        ("View", "Details / ID 0101 · Joe"),
+        ("View", "Total 010"),
+        ("Edit", "Details / ID 010 · Joe"),
+        ("View", "Could not open ID 010"),
+        ("View", "Access denied for ID 010"),
+        ("View", "ID 010"),
+    ],
+)
+def test_keep_open_requires_a_view_action_and_exact_detail_evidence(
+    monkeypatch, verb, receipt, field
+):
+    grid = Grid()
+    grid.buttons = [
+        (replace(b, name="Edit") if b.name == "Close" else b, state, elem)
+        for b, state, elem in grid.buttons
+    ]
+    run, pc, _ = session_for(monkeypatch, grid)
+    target = next(
+        row["address"]
+        for row in run()["results"]
+        if row["address"].startswith(f"{verb} / 010 ")
+    )
+    pc.act.return_value = {"confirmed": True, field: [receipt]}
+    result = run("click", control=target, _record_keep_open=True)
+    assert "Opened ID" not in result.get("note", "")
+    assert any(
+        row["actions"]
+        for row in run()["results"]
+        if row["address"].startswith("View / 009 ")
+    )
+
+
 def test_literal_button_applies_to_discovery_and_old_references(monkeypatch):
     grid = Grid()
     grid.buttons = [

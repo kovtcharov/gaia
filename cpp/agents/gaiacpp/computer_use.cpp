@@ -105,6 +105,45 @@ static bool recordFileSource(const std::string& request) {
     return std::regex_search(request, source);
 }
 
+// Identify a singular final selection. Leave the ranking itself to the model.
+// Ambiguous or multi-record instructions must still allow navigation.
+static bool leaveOneRecordOpen(const std::string& request) {
+    static const std::regex choice(
+        R"(\b(?:keep|leave)\s+(?:(?:only|just)\s+)?(?:it|this|that|one|(?:this|that|the)\s+(?:[a-z-]{1,20}\s+){0,3}(?:one|row|record|ticket|message|entry|item|order|invoice))\s+open\b)",
+        std::regex::icase);
+    std::smatch match;
+    if (!std::regex_search(request, match, choice)) return false;
+    const auto prefix = match.prefix().str();
+    static const std::regex command(
+        R"((?:^|[,.!?;]\s*|\b(?:and|then|please|(?:can|could|would|will) you)\s+)(?:please\s+)?$)",
+        std::regex::icase);
+    static const std::regex readOnly(
+        R"(\b(?:without\s+(?:clicking|opening)|read[- ]only|no\s+(?:input|clicks?)|(?:do\s+not|don(?:'|’)?t|never)\s+(?:ever\s+)?(?:click|press|open)(?:\s+(?:or\s+change\s+)?(?:anything(?!\s+else\b)|it|them|that|any\s+(?:buttons?|rows?|controls?|records?|items?|links?))|(?=\s*[.!?]|\s*$)))\b)",
+        std::regex::icase);
+    if (!std::regex_search(prefix, command) || std::regex_search(request, readOnly)) return false;
+
+    // Count "click View" as one command. A later prohibition such as
+    // "don't open anything else" adds no other requested action.
+    static const std::regex literal(
+        R"(\b(?:click|press)\s+(?:the\s+)?["']?(?:open|view|preview|inspect|select|expand)\b)", std::regex::icase);
+    static const std::regex negative(
+        R"(\b(?:do not|don(?:'|’)?t|never)\s+(?:ever\s+)?(?:open|click|press|visit|view|inspect|preview|select|expand)\b)", std::regex::icase);
+    const auto before = std::regex_replace(std::regex_replace(prefix, negative, ""), literal, "click");
+    const auto after = std::regex_replace(match.suffix().str(), negative, "");
+    static const std::regex another(
+        R"(\b(?:open|click|press|visit|view|inspect|preview|select|expand|keep|leave)\b)", std::regex::icase);
+    if (std::regex_search(after, another)) return false;
+    std::smatch action;
+    if (!std::regex_search(before, action, another)) return true;
+    const auto rest = action.suffix().str();
+    if (std::regex_search(rest, another)) return false;
+    const auto clause = rest.substr(0, rest.find_first_of(".!?;\n"));
+    static const std::regex many(
+        R"(\b(?:all|every|both|each|several|two|three|multiple|rows|records|tickets|messages|entries|items|orders|invoices)\b|(?:^|\b(?:top|first|last)\b)\s*\d+\b|(?:,|&|\band\b)\s+\S+)",
+        std::regex::icase);
+    return !std::regex_search(clause, many);
+}
+
 DesktopRecordTarget desktopRecordTarget(const std::string& request) {
     if (request.empty() || request.size() > 2048) return {};
     // Bind only a literal action, not a description like "click the
@@ -142,6 +181,7 @@ DesktopRecordTarget desktopRecordTarget(const std::string& request) {
     } else if (desktopRecordRequest(request)) {
         target.key = desktopRecordId(request, &target.mayContinue);
     }
+    target.keepOpen = leaveOneRecordOpen(request);
     return target;
 }
 

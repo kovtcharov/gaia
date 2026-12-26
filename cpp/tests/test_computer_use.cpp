@@ -198,6 +198,39 @@ TEST(ComputerUseRecordTest, LiteralButtonsComeFromThePositiveRequest) {
     EXPECT_TRUE(desktopRecordTarget("Click View for ID 010 or ID 011.").key.empty());
 }
 
+TEST(ComputerUseRecordTest, KeepOpenRequiresASingularPositiveEndState) {
+    for (const char* prompt : {
+        "Use the queue and calls.csv. Leave the most urgent one open and draft a response.",
+        "Open the unread handoff. Leave that message open. Don't send it.",
+        "Rank all the offers, then keep the lowest-priced one open.",
+        "Click Details for ID 61. Leave it open.",
+        "Click View for ID 024. Leave it open.",
+        "Open the latest ticket and leave it open.",
+        "Open the top ticket. Leave it open. Don't open anything else.",
+        "Find the top record. Leave the most urgent one open.",
+        "Click Open for the most recent order and keep that order open.",
+    }) EXPECT_TRUE(desktopRecordTarget(prompt).keepOpen) << prompt;
+    for (const char* prompt : {
+        "Leave the matching items open.", "Don't leave it open.", "Do not keep that record open.",
+        "Open both records and leave the cheaper one open.",
+        "Open the first three rows. Leave the last one open.",
+        "Open rows 1 through 3. Leave the last one open.",
+        "Why did they leave that ticket open?",
+        "Find the top record and leave it open. Don't click anything.",
+        "Check the records without clicking and leave one open.",
+        "Find the best record and leave it open. Don't click any buttons.",
+        "Find the best record and leave it open. Don't click  anything.",
+        "Find the best record and leave it open. Do not open any rows.",
+        "Find the best record and leave it open. Do not click it.",
+        "Click each item. Keep the highest priority one open.",
+        "Click View for every row and keep the last one open.",
+        "Open A and open B. Leave that record open.", "Open A and B. Leave it open.",
+        "Keep that order open then inspect the next row.",
+        "Keep this window open.", "Leave the open tickets in the file.",
+        "Leave it open and then open the matching invoice.",
+    }) EXPECT_FALSE(desktopRecordTarget(prompt).keepOpen) << prompt;
+}
+
 TEST(ComputerUseRecordTest, NegativeRowActionsStayInTheirClause) {
     using Verbs = std::vector<std::string>;
     EXPECT_EQ(desktopExcludedRecordActions("Open the most urgent one. Don't send anything or resolve any tickets."),

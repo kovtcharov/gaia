@@ -80,6 +80,7 @@ class AppSession:
         self.listed = {}
         self.record_refs = {}
         self.record_attempts = set()
+        self.kept_records = {}
         self.site = None
         self.flight = None
         self.weekends = None
@@ -1061,6 +1062,7 @@ class AppSession:
             }
             self.record_refs.clear()
             self.record_attempts.clear()
+            self.kept_records.clear()
             self.pending_gesture = False
             self.grid_pending = False
             self.grid_baseline = None
@@ -2404,7 +2406,15 @@ class AppSession:
                         button = _RecordButton(owner, hwnd, record["key"], full_label)
                         self.record_refs[ref] = button
                         row.clear()
-                        if button in self.record_attempts:
+                        kept = self.kept_records.get((owner, hwnd))
+                        if kept:
+                            actions = []
+                            page["note"] = (
+                                f"Already opened ID {kept} for this request. "
+                                "Keep it open. Read the rows directly and finish "
+                                "the remaining work without another row click."
+                            )
+                        elif button in self.record_attempts:
                             actions = []
                             row["note"] = "Already attempted this turn. Do not repeat."
                         elif "click" in actions:
@@ -2462,6 +2472,12 @@ class AppSession:
             previous = self.listed.get(control)
             scoped_id = request.get("_record_id")
             button = self.record_refs.get(control)
+            if button and (button.app, button.hwnd) in self.kept_records:
+                kept = self.kept_records[(button.app, button.hwnd)]
+                raise Refused(
+                    f"ID {kept} was already opened. Leave it open and use the "
+                    "visible rows for the remaining work. No new input sent."
+                )
             if button and _excluded_record_action(button.label, request):
                 raise Refused(
                     "The user requested a different action or ruled out this one. No input sent."
@@ -2682,33 +2698,52 @@ class AppSession:
                     raise NotConfirmed("window", op, "gesture", "uncertain result")
                 self.pending_gesture = False
             result["address"] = control
-            if op == "click" and button and result.get("confirmed") is True:
-                result["clicked_record"] = button.key
-                # A changed number might be a quantity, a focus label or
-                # the prefix of a longer key. Only a complete, labelled ID
-                # is evidence about the displayed record.
-                token = re.compile(
-                    rf"(?i:\b(?:id|identifier))\s*[:#=]?\s+{re.escape(button.key)}"
+            if op in {"click", "press"} and button and result.get("confirmed") is True:
+                field = "clicked_record" if op == "click" else "pressed_record"
+                result[field] = button.key
+                # A number in an error, focused row or quantity is not proof
+                # that the requested view opened. Require a labelled key in
+                # a new details heading before holding the selection.
+                view = (
+                    r"(?:open|view|preview|inspect|details|show details|view details)"
+                )
+                key = (
+                    rf"(?i:id|identifier)\s*[:#=]?\s+{re.escape(button.key)}"
                     rf"(?=\s*(?:$|[·|\n]))"
                 )
-                if any(
-                    isinstance(text, str) and token.search(text)
+                heading = re.compile(rf"^\s*(?i:{view}\s*[/|:·–-]\s*){key}")
+                evidence = [
+                    text
                     for text in result.get("visible_text", [])
+                    if isinstance(text, str)
+                ]
+                changed = [
+                    text for text in result.get("changed", []) if isinstance(text, str)
+                ]
+                fresh = any(heading.match(text) for text in evidence)
+                label = " ".join(button.label.lstrip(" &").casefold().split())
+                if (
+                    request.get("_record_keep_open") is True
+                    and fresh
+                    and re.fullmatch(view, label)
                 ):
+                    self.kept_records[(button.app, button.hwnd)] = button.key
                     result["note"] = (
-                        "Clicked once. New visible_text includes the record key. "
+                        f"Opened ID {button.key}. Leave it open. Use the row "
+                        "fields and supplied sources to finish the remaining work."
+                    )
+                elif fresh:
+                    result["note"] = (
+                        "Activated once. New visible_text includes the record key. "
                         "Use these fields directly. To leave this record open, "
                         "stop interacting with this window. Write any requested "
-                        "files from the supplied sources. Do not repeat the click."
+                        "files from the supplied sources. Do not repeat the action."
                     )
-                elif any(
-                    isinstance(text, str) and token.search(text)
-                    for text in result.get("changed", [])
-                ):
+                elif any(heading.match(text) for text in changed):
                     result["note"] = (
-                        "Clicked once. Changed text includes the same record key. "
+                        "Activated once. Changed text includes the same record key. "
                         "If asked to leave the row open, keep it open. Use the "
-                        "supplied sources for requested files. Do not repeat the click."
+                        "supplied sources for requested files. Do not repeat the action."
                     )
             if observe and result.get("confirmed") is True:
                 # A failed read must never cause a second click.

@@ -9448,7 +9448,13 @@ TEST_F(GaiacppSidecar, DesktopRecordRequestUsesNamedWindowAndHonorsNoInput) {
              "Count Pending and Open rows in the Orders app.",
              "In the Orders app, what is the status of ID 024: Open or Closed?",
              "On the Orders window, click View for ID 024.",
-             "From the Orders window, who owns ID 024?"}) {
+             "From the Orders window, who owns ID 024?",
+             "In the Orders app, find the most urgent record and leave it open.",
+             "In the Orders window, check the latest record and leave it open.",
+             "In the Orders app, find the top record and leave it open. Don't click anything.",
+             "In the Orders window, check the latest record and leave it open without clicking.",
+             "In the Orders window, check the current record and leave it open. Don't click any buttons.",
+             "In the Orders app, find the top record and leave it open. Don't click  anything."}) {
         SCOPED_TRACE(prompt);
         mock().pushResponse(answerReply("Unable to confirm."));
         Turn t(port_, queryBody("records-" + std::to_string(++index), prompt, chat));
@@ -9470,7 +9476,9 @@ TEST_F(GaiacppSidecar, DesktopRecordRequestUsesNamedWindowAndHonorsNoInput) {
         EXPECT_FALSE(props.contains("_record_may_continue"));
         EXPECT_FALSE(props.contains("_record_excluded_actions"));
         EXPECT_FALSE(props.contains("_record_button"));
-        const bool change = index == 2 || index == 6 || index == 11 || index == 14;
+        EXPECT_FALSE(props.contains("_record_keep_open"));
+        const bool change = index == 2 || index == 6 || index == 11 || index == 14 ||
+                            index == 16 || index == 17;
         EXPECT_EQ(props.contains("control"), change);
         EXPECT_EQ(props.at("operation").at("enum"),
                   change ? json::array({"controls", "click", "press"}) : json::array({"controls"}));
@@ -9504,7 +9512,7 @@ TEST_F(GaiacppSidecar, DesktopRecordButtonAndIdSurviveAnExplicitExclusion) {
     const json opts = {{"surface", "agent_ui"}, {"session_id", "row-id"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Orders"}}));
     mock().pushResponse(answerReply("I couldn't verify the button."));
-    Turn run(port_, queryBody("row-id", "In the Orders app, click View for ID 024. Don't send anything.", opts));
+    Turn run(port_, queryBody("row-id", "In the Orders app, click View for ID 024. Leave it open. Don't send anything.", opts));
     auto card = run.waitType("needs_confirmation");
     ASSERT_TRUE(card) << run.describe();
     auto decision = decideFor("row-id", "allow", (*card)["confirm_id"].get<std::string>());
@@ -9513,6 +9521,7 @@ TEST_F(GaiacppSidecar, DesktopRecordButtonAndIdSurviveAnExplicitExclusion) {
     const auto dispatched = readFile(log);
     EXPECT_NE(dispatched.find(R"("_record_id":"024")"), std::string::npos) << dispatched;
     EXPECT_NE(dispatched.find(R"("_record_button":"View")"), std::string::npos) << dispatched;
+    EXPECT_NE(dispatched.find(R"("_record_keep_open":true)"), std::string::npos) << dispatched;
     EXPECT_NE(dispatched.find(R"("_record_excluded_actions":["send"])"), std::string::npos) << dispatched;
 }
 

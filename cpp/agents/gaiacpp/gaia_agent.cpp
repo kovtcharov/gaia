@@ -2470,7 +2470,11 @@ std::string optionEditAfterRead(const std::string& request, const std::vector<Me
 bool inspectDesktopOnly(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     const auto text = detail::lowerAscii(detail::trim(request));
-    if (!overviewApp(request).empty() || desktopControlWindow(request).readOnly) return true;
+    if (!overviewApp(request).empty()) return true;
+    // "Find the top record and leave it open" includes a final action,
+    // unlike "which record is open?". Explicit no-input requests win.
+    if (desktopRecordRequest(request) && desktopRecordTarget(request).keepOpen) return false;
+    if (desktopControlWindow(request).readOnly) return true;
     static const std::regex noRecordInput(
         R"(\b(?:do not|don(?:'|’)?t|never) +click +(?:or +change +)?anything\b)");
     if (desktopRecordRequest(request)) {
@@ -4879,6 +4883,7 @@ void GaiaAgent::registerTools() {
                 request.erase("_record_read_only");
                 request.erase("_record_excluded_actions");
                 request.erase("_record_button");
+                request.erase("_record_keep_open");
                 const auto recordOp = request.value("operation", "");
                 if (recordOp == "controls" || recordOp == "click" || recordOp == "press") {
                     auto verbs = desktopExcludedRecordActions(turnRequest());
@@ -4890,6 +4895,7 @@ void GaiaAgent::registerTools() {
                     // either half of an explicit button + row instruction.
                     const auto target = desktopRecordTarget(turnRequest());
                     if (!target.button.empty()) request["_record_button"] = target.button;
+                    if (target.keepOpen) request["_record_keep_open"] = true;
                     if (!target.key.empty()) {
                         request["_record_id"] = target.key;
                         if (target.mayContinue && recordOp == "controls") request["_record_may_continue"] = true;

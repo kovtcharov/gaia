@@ -41,6 +41,7 @@ struct DesktopRecordTarget {
     std::string button;
     std::string key;
     bool mayContinue = false;
+    bool keepOpen = false;
 };
 DesktopRecordTarget desktopRecordTarget(const std::string& request);
 // A single already-open app named in a short question or click request.
