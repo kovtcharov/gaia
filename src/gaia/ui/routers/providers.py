@@ -46,6 +46,7 @@ from gaia.llm.surface_hints import (
     surface_wording,
 )
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 from ..database import ChatDatabase
 from ..dependencies import get_db
@@ -200,6 +201,7 @@ def _lemonade(
             },
             timeout=timeout,
             allow_redirects=False,
+            proxies=proxies_for(base),
         )
     except requests.RequestException as e:
         from gaia.llm.lemonade_launcher import gaia_runs_lemonade
@@ -580,10 +582,11 @@ def _list_models(
     offer_optional: bool = True,
     listed: Optional[List[Dict[str, Any]]] = None,
     hardware: Optional[Callable[[], Dict[str, Any]]] = None,
+    health: Optional[Callable[[], Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Chat models for *provider*; *offer_optional* adds the optional ones that fit.
 
-    *hardware* is a ``_read_hardware`` already under way.
+    *hardware* and *health* are server reads already under way.
     """
     from gaia.installer import model_choice
     from gaia.llm.backend_support import (
@@ -607,15 +610,18 @@ def _list_models(
         _untested_engines_offered() if provider == LOCAL else (True, [])
     )
     offered: List[str] = []
+    hidden: Dict[str, str] = {}
     if provider == LOCAL:
         offered = [*_suggested_local_models()]
         if offer_optional:
-            offered += _optional_models_that_fit(
+            optional, hidden = _local_download_options(
                 [str(m.get("id")) for m in listed if m.get("id")],
                 experimental=experimental,
                 keep=saved,
                 hardware=hardware,
+                version=health().get("version") if health else None,
             )
+            offered += [*optional, *hidden]
     added = _added_models() if provider == LOCAL else []
     offered += [e["id"] for e in added]
     npu_kept = [*offered, *_last_local_model()]
@@ -661,11 +667,12 @@ def _list_models(
                 "price": None if provider == LOCAL else price_card(model_id),
             }
         )
-    # A custom model Lemonade has not registered yet is not in its list, nor is
-    # an FLM model before the NPU backend is in (its download installs that). Any
-    # other missing built-in is one this Lemonade cannot pull, so it stays out.
+    # A custom model may need registration. The FLM and experimental
+    # downloads below install the missing backend before the pull.
     for model_id in offered:
-        unlisted = model_id.startswith("user.") or runs_on_npu(model_id)
+        unlisted = (
+            model_id.startswith("user.") or runs_on_npu(model_id) or model_id in hidden
+        )
         if unlisted and not any(_model_ids_match(model_id, m["id"]) for m in out):
             req = find_model_requirement(model_id)
             out.append(
@@ -786,28 +793,38 @@ def _added_models() -> List[Dict[str, Any]]:
         return []
 
 
-def _optional_models_that_fit(
+def _local_download_options(
     listed: List[str],
     *,
     experimental: bool,
     keep: List[str],
+    version: Optional[str],
     hardware: Optional[Callable[[], Dict[str, Any]]] = None,
-) -> List[str]:
-    """Optional local models to offer for download: only those this PC holds.
+) -> Tuple[List[str], Dict[str, str]]:
+    """Optional models that fit and built-ins hidden until engine installation.
     *listed* is the ids Lemonade lists; an untested NPU build also needs
     *experimental* (the Experimental backends switch) or to be in *keep*."""
-    from gaia.llm.lemonade_client import optional_chat_models_that_fit
+    from gaia.llm.lemonade_client import (
+        hidden_engine_models,
+        optional_chat_models_that_fit,
+    )
     from gaia.llm.model_fit import ModelFitError, capacity_from_system_info
 
     try:
-        capacity = capacity_from_system_info((hardware or _read_hardware)())
+        info = (hardware or _read_hardware)()
+        capacity = capacity_from_system_info(info)
     except (ModelFitError, ProviderError) as e:
         # Not offering what may not fit; downloaded models still list.
         logger.warning("Not offering optional local models: %s", e)
-        return []
-    return optional_chat_models_that_fit(
+        return [], {}
+    optional = optional_chat_models_that_fit(
         capacity, listed, experimental=experimental, keep=keep
     )
+    hidden = hidden_engine_models(info, version)
+    # GAIA does not install backends on the user's own server.
+    if hidden and _uses_users_server():
+        hidden = {}
+    return optional, hidden
 
 
 def _rank_gateway_models(models: List[Dict[str, Any]]) -> None:
@@ -996,7 +1013,9 @@ def _write_config_keys(values: Dict[str, Any]) -> None:
         ) from e
 
 
-_restore_lock = threading.Lock()
+# Keep changes to the active model and the saved pick together. Local only
+# may call select_model and a pick clears the restore notice in the same worker.
+model_choice_lock = threading.RLock()
 _restore_result: Optional[Dict[str, Any]] = None
 
 #: How long a key Lemonade holds may go without listed models before it counts as broken.
@@ -1298,7 +1317,7 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
     is False (start-up loads it itself).
     """
     global _restore_result
-    with _restore_lock:
+    with model_choice_lock:
         # A cloud model can start working later (a key arrives); check it again.
         if _restore_result is not None and not _restore_result.get("retry"):
             return _restore_result
@@ -1390,7 +1409,7 @@ def reset_restore_state() -> None:
     """Forget the once-per-run restore result. Tests only."""
     global _restore_result
     _retired_move.clear()
-    with _restore_lock:
+    with model_choice_lock:
         _restore_result = None
         _key_settle_started.clear()
         _pending_context_reload.clear()
@@ -1482,6 +1501,7 @@ class LostModel(WireModel):
 class ActiveModelResponse(ProviderActiveView):
     """The active model, whether it is downloaded, and the restore notice."""
 
+    is_custom: bool = False
     downloaded: Optional[bool]
     lost: Optional[LostModel]
     restore: ProviderRestoreNotice
@@ -1950,6 +1970,8 @@ def active_model(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     view = _active_view(db)
     return {
         **view,
+        "is_custom": view["model"] is not None
+        and custom_model_override(db) == view["model"],
         "downloaded": _local_downloaded(view),
         "lost": lost_model(view["model"]),
         "restore": {**restore, **_retired_move},
@@ -2520,6 +2542,11 @@ def remove_provider(
     A chat model on it stops being the pick; chat goes back to the model picked
     before, as removing an added local model does.
     """
+    with model_choice_lock:
+        return _remove_provider(provider, db)
+
+
+def _remove_provider(provider: str, db: ChatDatabase) -> Dict[str, Any]:
     from gaia.config import GaiaConfigError
     from gaia.connectors.errors import ConnectorsError
     from gaia.llm import cloud_providers
@@ -2548,7 +2575,7 @@ def remove_provider(
     if (db.get_setting(PICKED_MODEL_SETTING) or "").startswith(on_it):
         db.set_setting(PICKED_MODEL_SETTING, None)
     if (db.get_setting("custom_model") or "").startswith(on_it):
-        after = model_after_clearing_custom(db)
+        after = model_after_clearing_custom(db, removing=True)
         db.set_setting("custom_model", after)
         if after:
             try:
@@ -2608,7 +2635,9 @@ def provider_models(
             hardware = pool.submit(_read_hardware).result
             health = pool.submit(_read_health).result
             catalog = _lemonade_catalog()
-            models = _list_models(LOCAL, listed=catalog, hardware=hardware)
+            models = _list_models(
+                LOCAL, listed=catalog, hardware=hardware, health=health
+            )
             return {
                 "provider": LOCAL,
                 **_local_report(
@@ -3022,31 +3051,31 @@ def select_model(
     model_id = body.model.strip()
     if not model_id:
         raise HTTPException(status_code=422, detail="No model given.")
-    from gaia.config import GaiaConfigError
-
-    try:
-        cloud = require_runnable(model_id)
-    except GaiaConfigError as e:
-        raise HTTPException(status_code=500, detail=str(e)) from e
     from gaia import harness_modes
+    from gaia.config import GaiaConfigError
 
     from . import harness as features
 
-    before = harness_modes.current()
-    try:
-        _save_pick(model_id, _active_view(db)["model"])
-    except ProviderError as e:
-        _raise(e)
-    db.set_setting("custom_model", model_id)
-    db.set_setting(PICKED_MODEL_SETTING, model_id)
-    # While image reading is off the pick runs as its text-only build.
-    model_id = features.after_model_pick(db, before) or model_id
+    with model_choice_lock:
+        try:
+            cloud = require_runnable(model_id)
+        except GaiaConfigError as e:
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        before = harness_modes.current()
+        try:
+            _save_pick(model_id, _active_view(db)["model"])
+        except ProviderError as e:
+            _raise(e)
+        db.set_setting("custom_model", model_id)
+        db.set_setting(PICKED_MODEL_SETTING, model_id)
+        # While image reading is off the pick runs as its text-only build.
+        model_id = features.after_model_pick(db, before) or model_id
+        clear_restore_notice()
     if not cloud:
         from gaia.ui import warmup
 
         # Load it now: nothing else would until the next message is sent.
         warmup.request_warm_up("model pick", fresh=True, model=model_id)
-    clear_restore_notice()
     return _active_view(db)
 
 
@@ -3061,18 +3090,21 @@ def custom_model_override(db: ChatDatabase) -> Optional[str]:
     return custom if custom and custom != picked else None
 
 
-def model_after_clearing_custom(db: ChatDatabase) -> Optional[str]:
+def model_after_clearing_custom(
+    db: ChatDatabase, *, removing: bool = False
+) -> Optional[str]:
     """The model a cleared Custom model ID leaves running; None is the default.
 
     The model picked under Model. With no pick on record, a cloud user keeps
-    their model unless the local default is on disk.
+    their model unless the local default is on disk. A removed model or
+    provider can never be kept in place of the default.
     """
     from gaia.config import GaiaConfigError
 
     from ..database import resolved_default_model
 
     picked = (db.get_setting(PICKED_MODEL_SETTING) or "").strip()
-    current = (db.get_setting("custom_model") or "").strip()
+    current = "" if removing else (db.get_setting("custom_model") or "").strip()
     for model in (picked, current):
         if model:
             _learn_cloud_models(model)
@@ -3091,7 +3123,7 @@ def model_after_clearing_custom(db: ChatDatabase) -> Optional[str]:
 def clear_restore_notice() -> None:
     """A model the user picks now supersedes this run's restore notice."""
     global _restore_result
-    with _restore_lock:
+    with model_choice_lock:
         _restore_result = {"status": "none", "message": None}
 
 
@@ -3634,6 +3666,11 @@ def remove_custom_model(
     model_id: str, db: ChatDatabase = Depends(get_db)
 ) -> Dict[str, Any]:
     """Remove a model the user added, and delete its download."""
+    with model_choice_lock:
+        return _remove_custom_model(model_id, db)
+
+
+def _remove_custom_model(model_id: str, db: ChatDatabase) -> Dict[str, Any]:
     from gaia.config import GaiaConfigError
     from gaia.llm.custom_models import CustomModelError
     from gaia.llm.custom_models import remove_custom_model as forget
@@ -3652,7 +3689,7 @@ def remove_custom_model(
         db.set_setting(PICKED_MODEL_SETTING, None)
     if _model_ids_match(db.get_setting("custom_model"), result["removed"]):
         # Back to the model picked under Model, as clearing the field does.
-        after = model_after_clearing_custom(db)
+        after = model_after_clearing_custom(db, removing=True)
         db.set_setting("custom_model", after)
         if after:
             try:
