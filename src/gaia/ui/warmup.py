@@ -341,6 +341,12 @@ def _unasked_load_problem(model_id: str) -> Optional[str]:
     # pylint: disable=protected-access
     if window_hidden():
         return "GAIA's window is hidden"
+    # In a live check the 2B stopped calling its tools after an early load.
+    if model_id in (
+        lemonade.SMALL_DEFAULT_MODEL_NAME,
+        lemonade.TINY_DEFAULT_MODEL_NAME,
+    ):
+        return f"{model_id} only loads for a message"
     url = lemonade.resolve_lemonade_base_url()
     if not gaia_runs_lemonade(url):
         return "the model server is not GAIA's own"

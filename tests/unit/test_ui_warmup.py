@@ -733,6 +733,8 @@ def test_a_new_chat_never_takes_memory_unasked(opening_a_chat, monkeypatch):
 
     roomy = _pc(100)
     assert opening_a_chat(roomy) == [GEMMA]
+    assert opening_a_chat(roomy, "Qwen3.5-2B-GGUF") == []
+    assert opening_a_chat(roomy, "Qwen3.5-4B-GGUF") == []
     assert opening_a_chat(_pc(100, resident=[QWEN])) == []
     assert opening_a_chat(_pc(100, gpu_known=False)) == []
     assert opening_a_chat(roomy, "someone/unknown-GGUF") == []
