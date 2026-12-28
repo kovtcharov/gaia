@@ -1393,6 +1393,8 @@ const messages: Messages = {
     'activity.openedPair': 'تم فتح {first} و{second}',
     'activity.checkingTabs': 'جارٍ فحص علامات التبويب',
     'activity.checkedTabs': 'تم فحص علامات التبويب',
+    'activity.readingPage': 'جارٍ قراءة الصفحة الظاهرة',
+    'activity.checkedPage': 'تم فحص الصفحة الظاهرة',
     'activity.readingVisibleRows': 'جارٍ قراءة الصفوف الظاهرة',
     'activity.lookingUpRecord': 'جارٍ البحث عن سجل',
     'activity.checkedTable': 'تم فحص الجدول',

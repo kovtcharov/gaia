@@ -40,6 +40,10 @@ it('describes table paging and verified tab switches without revealing document 
     const one = read('visible table row 26', 3);
     const keyed = read('visible table key secret-124', 4);
     const group = read('visible table keys secret-124,secret-351', 3);
+    const page = read('window secret-2 | Visible Document', 1);
+    expect(stepsSummary([page, page])).toBe('Checked the visible page');
+    expect(stepsSummary([page, rows])).not.toBe('Checked the table');
+    expect(stepsSummary([{ ...page, success: false }])).not.toBe('Checked the visible page');
     const image = read('window secret-2 | Visual Table', 1);
     const change = {
         ...reads[1], detail: JSON.stringify({ operation: 'click', app: 'app:scalc', control: 'private [abcdef123456]' }),
@@ -48,7 +52,8 @@ it('describes table paging and verified tab switches without revealing document 
     };
     for (const [item, label] of [[tabs, 'Checking tabs'], [rows, 'Reading visible rows'],
         [one, 'Reading visible rows'], [keyed, 'Looking up a record'],
-        [group, 'Reading visible rows'], [image, 'Reading visible rows']] as const) {
+        [group, 'Reading visible rows'], [image, 'Reading visible rows'],
+        [page, 'Reading the visible page']] as const) {
         const live = desktopProgress([{ ...item, active: true }], false);
         expect(live?.label).toBe(label);
         expect(live?.readingSince).toBe(item.timestamp);
@@ -1004,6 +1009,16 @@ it('identifies a window image check without echoing the captured label', () => {
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading the screen · Slack');
     expect(stepsSummary([row])).toBe('Checked Slack');
     expect(transcriptSummary([row])).not.toContain('private');
+});
+
+it('keeps a click visible after reads across applications', () => {
+    const call = (app: string, query: string, operation = 'controls') => ({
+        ...reads[0], detail: JSON.stringify({ app, operation, query }),
+    });
+    const rows = [call('app:scalc', 'tabs'), call('app:scalc', 'visible table'),
+        call('app:swriter', 'window Private | visible document'), call('app:scalc', '', 'click')];
+    expect(stepsSummary(rows)).toMatch(/clicked control/i);
+    expect(stepsSummary(rows)).not.toContain('Private');
 });
 
 it('keeps a click and an earlier failed launch visible in long desktop turns', () => {

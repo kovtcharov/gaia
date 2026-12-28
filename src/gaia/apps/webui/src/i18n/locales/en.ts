@@ -1395,6 +1395,8 @@ export const enMessages = {
     'activity.openedPair': 'Opened {first} and {second}',
     'activity.checkingTabs': 'Checking tabs',
     'activity.checkedTabs': 'Checked tabs',
+    'activity.readingPage': 'Reading the visible page',
+    'activity.checkedPage': 'Checked the visible page',
     'activity.readingVisibleRows': 'Reading visible rows',
     'activity.lookingUpRecord': 'Looking up a record',
     'activity.checkedTable': 'Checked the table',

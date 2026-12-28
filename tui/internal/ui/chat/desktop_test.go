@@ -11,6 +11,20 @@ import (
 	"github.com/amd/gaia/tui/internal/event"
 )
 
+func TestDesktopReadingIntent(t *testing.T) {
+	for query, want := range map[string]string{
+		"window Private | Visible Document": "Read the visible page",
+		"Visual Table":                      "Read visible rows",
+		"visible table":                     "Read visible rows",
+		"visible document Private":          "Read the app",
+	} {
+		info := desktopCall(json.RawMessage(`{"operation":"controls","app":"unknown","query":"` + query + `"}`))
+		if info.Derived != want {
+			t.Errorf("%s: got %q, want %q", query, info.Derived, want)
+		}
+	}
+}
+
 func TestDesktopFoldVerifiedSlideInsertion(t *testing.T) {
 	var items []ActivityItem
 	for _, args := range []string{
