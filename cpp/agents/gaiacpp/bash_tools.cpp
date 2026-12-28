@@ -32,6 +32,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <winreg.h>
+#include "../../src/win_utf8.h"
 #else
 #include <sys/utsname.h>
 #endif
@@ -710,6 +711,34 @@ json pythonLibraries() {
     }
 }
 
+#ifdef _WIN32
+// systeminfo inventories devices and hotfixes too. On a busy PC that can take
+// longer than the tool's timeout, and its field names depend on the UI language.
+std::string windowsOsInfo() {
+    const auto read = [](const wchar_t* name, DWORD kind, void* value, DWORD bytes) {
+        const LSTATUS status = RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+                                            name, kind | RRF_SUBKEY_WOW6464KEY, nullptr, value, &bytes);
+        if (status != ERROR_SUCCESS) {
+            throw std::runtime_error("Cannot read Windows " + detail::narrow(name) + " (error " +
+                                     std::to_string(status) + ")");
+        }
+    };
+    wchar_t product[256]{}, build[32]{};
+    DWORD major = 0, minor = 0;
+    read(L"ProductName", RRF_RT_REG_SZ, product, sizeof(product));
+    read(L"CurrentBuildNumber", RRF_RT_REG_SZ, build, sizeof(build));
+    read(L"CurrentMajorVersionNumber", RRF_RT_REG_DWORD, &major, sizeof(major));
+    read(L"CurrentMinorVersionNumber", RRF_RT_REG_DWORD, &minor, sizeof(minor));
+
+    auto name = detail::narrow(product);
+    // Windows 11 (build 22000 and up) can still report "Windows 10 Pro" here.
+    // Correct just that client prefix, preserving the edition and server names.
+    if (name.rfind("Windows 10", 0) == 0 && std::stoul(build) >= 22000) name.replace(0, 10, "Windows 11");
+    return "OS Name: " + name + "\nOS Version: " + std::to_string(major) + "." + std::to_string(minor) + "." +
+           detail::narrow(build);
+}
+#endif
+
 }  // namespace
 
 json BashTools::doEnvInspect(const json& /*args*/) {
@@ -746,16 +775,7 @@ json BashTools::doEnvInspect(const json& /*args*/) {
     std::string osInfo;
     try {
 #ifdef _WIN32
-        // Windows' own systeminfo by full path, filtered here rather than by a findstr cmd.exe would look up.
-        const std::string systeminfo =
-            ProcessRunner::runOrThrow("\"\"" + systemProgramPath("systeminfo.exe") + "\"\"", 10000);
-        std::istringstream lines(systeminfo);
-        for (std::string line; std::getline(lines, line);) {
-            if (line.rfind("OS Name", 0) == 0 || line.rfind("OS Version", 0) == 0) {
-                if (!line.empty() && line.back() == '\r') line.pop_back();
-                osInfo += (osInfo.empty() ? "" : "\n") + line;
-            }
-        }
+        osInfo = windowsOsInfo();
 #else
         osInfo = ProcessRunner::runOrThrow("uname -a", 5000);
 #endif
