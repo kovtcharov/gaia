@@ -452,6 +452,7 @@ protected:
     void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
+    void onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const override;
     void prepareTurnMessages(std::vector<Message>& userMessages) override;
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
@@ -606,7 +607,7 @@ public:
                                                           const std::vector<CallSeen>& calls);
 
     /// The answer tells the user something was kept in memory ("I have remembered that…",
-    /// "Noted."), with no denial in the same sentence.
+    /// "Noted.") without saying elsewhere that nothing was saved.
     static bool claimsMemorySave(const std::string& answer);
     /// The answer tells the user memory was erased ("I have erased everything I remember about you").
     static bool claimsMemoryErase(const std::string& answer);
@@ -789,6 +790,7 @@ private:
     /// Offer a reproduction step only when shell prompts are off. No authorization is granted here.
     bool suggestTestRun() const;
     bool editInvalidatesTestRun(const std::string& path) const;
+    bool hasToolDiscovery() const;
     bool canReachTool(const std::string& name) const;
     ServerPane devServerPane() const;
     bool canCheckGitHub() const;
@@ -840,6 +842,8 @@ private:
     static std::string returnShellInside(const Workspace& ws, ShellSession& session);
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     bool featureAvailable(const std::string& name) const;
+    /// `name` as the prompt may give it: a tool the model isn't sent has to be found first.
+    std::string toolToUse(const std::string& name) const;
     bool desktopToolsOnly() const;
     std::string capabilityNote() const;
     bool savedPreferenceWantsShort() const;
@@ -917,10 +921,12 @@ private:
     std::vector<GuardedRefusal> guardedRefusals_;
     std::vector<PendingGuardRemoval> pendingGuardRemovals_;  // locks to remove once their edit succeeds
     long turnCount_ = 0;
-    // The tier gate must not reveal deferred tools on a model switch.
-    // Remember which tools the first turn promoted until the chat is cleared.
+    // Tools held back from the sent list. The settings decide it, never a request.
+    // The per-turn tier gate reads this list so switching a held-back tool on
+    // never lists it mid-run.
     std::vector<std::string> heldBackTools_;
-    std::optional<std::vector<std::string>> startingTools_;
+    std::string turnToolHints_;  // the held-back tools that fit this turn's request, for turnContext()
+    std::string toolHints(const std::vector<Message>& priorTurns) const;
     static std::string guardTargetKey(const std::filesystem::path& path);
     void noteGuardedRefusal(const std::string& target, const std::filesystem::path& lock);
     std::optional<GuardedRefusal> guardedRefusalFor(const std::string& target) const;
