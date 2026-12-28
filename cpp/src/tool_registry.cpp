@@ -53,6 +53,8 @@ std::string standingGrantKey(const ToolInfo& tool, const json& args) {
 }
 
 void ToolRegistry::registerTool(ToolInfo info) {
+    if (info.callback && info.compositeCallback)
+        throw std::invalid_argument("Tool '" + info.name + "' must have only one callback.");
     if (info.name.size() > detail::kMaxToolName) {
         throw std::runtime_error("Tool name '" + info.name.substr(0, 64) + "...' is " +
                                  std::to_string(info.name.size()) + " characters long; a tool name is at most " +
@@ -458,7 +460,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         return json{{"status", "error"}, {"error", "Tool '" + tool->name + "' is disabled"}};
     }
 
-    if (!tool->callback) {
+    if (!tool->callback && !tool->compositeCallback) {
         return json{{"status", "error"}, {"error", "Tool '" + name + "' has no callback"}};
     }
 
@@ -588,6 +590,11 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         const ChildEnvScope marked(toolChildEnv_);
         const FileChangeScope recorded(changeRecorder_);
         if (runObserver_) runObserver_(*tool, effectiveArgs);
+        if (tool->compositeCallback) {
+            return tool->compositeCallback(effectiveArgs, [this](const std::string& child, const json& input) {
+                return executeTool(child, input);
+            });
+        }
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {
         return json{{"status", "error"}, {"error", std::string("Tool execution failed: ") + e.what()}};

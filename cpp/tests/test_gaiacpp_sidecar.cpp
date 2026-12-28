@@ -8060,7 +8060,8 @@ public:
         });
         on("navigate", [](const json&, int&) { return json{{"tabId", "t1"}, {"url", kPage}}; });
         on("dialog", [](const json&, int&) { return json{{"released", true}}; });
-        on("evaluate", [this, reads, frames](const json&, int&) {
+        on("evaluate", [this, reads, frames](const json& args, int&) {
+            if (args.contains("tabId") && args.at("tabId") == "t1") firstTabRead = true;
             const json& elements = reads[(std::min)(static_cast<size_t>(evaluations++), reads.size() - 1)];
             const json view = elements.is_object()
                 ? elements : json{{"url", kPage}, {"title", "Gate"}, {"elements", elements}, {"text", "x"}};
@@ -8093,6 +8094,7 @@ public:
     }
 
     std::atomic<int> acts{0}, evaluations{0};
+    std::atomic<bool> firstTabRead{false};
     std::atomic<bool> windowHidden{false}, windowNeeded{false};
     std::atomic<bool> secondTab{false}, switched{false};
     std::atomic<const char*> site{kSite}, movesTo{nullptr};
@@ -8752,6 +8754,75 @@ TEST_F(GaiacppBrowserCards, CurrentPageSwitchesBeforeAskingForTheNamedSite) {
     EXPECT_NE(prompt.find("Only use browser_tabs for a different tab"), std::string::npos);
     EXPECT_NE(prompt.find("Switch to a unique match or ask if ambiguous"), std::string::npos);
     EXPECT_NE(prompt.find("Active GAIA Browser tab: Gate"), std::string::npos);
+    EXPECT_EQ(pane.evaluations, 0);
+    EXPECT_EQ(pane.acts, 0);
+}
+
+TEST_F(GaiacppBrowserCards, SingleBatchSnapshotUsesOneSiteCardAndReturnsThePage) {
+    FakePane pane(root_ / "home", {json{{"url", FakePane::kPage}, {"title", "Gate"},
+                                         {"elements", json::array()}, {"text", "47 delivery requests"}}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    mock().pushResponse(nativeToolReply("browser_batch",
+        {{"steps", json::array({{{"tool", "browser_snapshot"}, {"args", json::object()}}})}}));
+    mock().pushResponse(answerReply("47 requests."));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "batch-read"},
+                       {"model", "fireworks.deepseek-v4p1-flash-1214"}};
+    Turn run(port_, queryBody("batch-read", "Read the total on the Gate tab in GAIA Browser.", opts));
+    auto card = nextCard(run);
+    ASSERT_TRUE(card) << run.describe();
+    EXPECT_EQ(card->value("action", ""), "browser_snapshot");
+    EXPECT_EQ(card->value("always_scope", ""), std::string("browser_site:site:") + FakePane::kSite);
+    EXPECT_EQ(pane.evaluations, 0);
+    ASSERT_TRUE(decideFor("batch-read", "always", card->at("confirm_id").get<std::string>()));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    EXPECT_EQ(pane.acts, 0);
+    EXPECT_EQ(pane.evaluations, 1);
+    EXPECT_TRUE(pane.firstTabRead);
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 2u);
+    const auto view = json::parse(requests.back().at("messages").back().at("content").get<std::string>());
+    EXPECT_EQ(view.at("completed_steps"), 1);
+    EXPECT_NE(view.at("snapshot").get<std::string>().find("47 delivery requests"), std::string::npos);
+}
+
+TEST_F(GaiacppBrowserCards, SnapshotDoesNotFollowAnUnrequestedTabOnTheSameSite) {
+    FakePane pane(root_ / "home", {json::array()});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    mock().pushResponse(nativeToolReply("browser_snapshot", json::object()));
+    mock().pushResponse(answerReply("The tab changed."));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "tab-read"},
+                       {"model", "fireworks.deepseek-v4p1-flash-1214"}};
+    Turn run(port_, queryBody("tab-read", "Read the total on the Gate tab in GAIA Browser.", opts));
+    auto card = nextCard(run);
+    ASSERT_TRUE(card) << run.describe();
+    pane.switched = true;  // only the tab id changes
+    ASSERT_TRUE(decideFor("tab-read", "allow", card->at("confirm_id").get<std::string>()));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    ASSERT_EQ(modelRequests().size(), 2u);
+    EXPECT_NE(modelRequests().back().dump().find("active site or tab changed"), std::string::npos);
+    EXPECT_EQ(pane.evaluations, 0);
+    EXPECT_EQ(pane.acts, 0);
+}
+
+TEST_F(GaiacppBrowserCards, SnapshotCannotCarryAnApprovalToAChangedSite) {
+    FakePane pane(root_ / "home", {json::array()});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    mock().pushResponse(nativeToolReply("browser_snapshot", {{"origin", FakePane::kOtherSite}}));
+    mock().pushResponse(nativeToolReply("browser_snapshot", json::object()));
+    mock().pushResponse(answerReply("Page changed."));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "pinned-read"},
+                       {"model", "fireworks.deepseek-v4p1-flash-1214"}};
+    Turn run(port_, queryBody("pinned-read", "Read the total on the Gate tab in GAIA Browser.", opts));
+    auto card = nextCard(run);
+    ASSERT_TRUE(card) << run.describe();
+    EXPECT_EQ(card->value("always_scope", ""), std::string("browser_site:site:") + FakePane::kSite);
+    pane.site = FakePane::kOtherSite;
+    ASSERT_TRUE(decideFor("pinned-read", "always", card->at("confirm_id").get<std::string>()));
+    auto second = nextCard(run);
+    ASSERT_TRUE(second) << run.describe();
+    EXPECT_EQ(second->value("always_scope", ""), std::string("browser_site:site:") + FakePane::kOtherSite);
+    ASSERT_TRUE(decideFor("pinned-read", "deny", second->at("confirm_id").get<std::string>()));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
     EXPECT_EQ(pane.evaluations, 0);
     EXPECT_EQ(pane.acts, 0);
 }

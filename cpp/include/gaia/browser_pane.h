@@ -197,8 +197,9 @@ private:
     json fillField(const std::string& ref, const std::string& text, bool pressEnter,
                    const std::string& cursorLabel, const std::string& nextField);
     enum class Observation { Read, Activate, Edit, FilterEdit };
+    json activeReadTarget();
     json takeSnapshot(const std::string& cursorLabel = "", Observation cause = Observation::Read,
-                      const std::string& clickedRef = "");
+                      const std::string& clickedRef = "", const std::string& tabId = "");
     std::string formatSnapshot(const json& merged) const;
     std::optional<RefMeta> lookupRefMetaLocked(const std::string& ref) const;
     std::string findMatchingRefLocked(const RefMeta& target, bool wasDestructive, bool forTyping) const;

@@ -268,6 +268,8 @@ struct ToolParameter {
 // Callback type for tool functions.
 // Takes JSON arguments, returns JSON result.
 using ToolCallback = std::function<json(const json&)>;
+/// Dispatch another tool synchronously through the same registry and its checks.
+using ToolDispatch = std::function<json(const std::string&, const json&)>;
 
 // Callback invoked for each token as it arrives during streaming inference.
 using StreamCallback = std::function<void(const std::string& token)>;
@@ -354,6 +356,11 @@ struct ToolInfo {
     /// Arguments that only title the call for a person (a command's "description").
     /// The tool ignores them, and an approval or a no is remembered without them.
     std::vector<std::string> displayOnlyArgs;
+
+    /// Alternative to callback for a composite tool. Never retain the dispatcher.
+    /// Capturing a registry reference at registration would make a copy or move
+    /// resolve permission checks against the wrong instance.
+    std::function<json(const json&, const ToolDispatch&)> compositeCallback;
 };
 
 // ---- LLM Usage Statistics ----
