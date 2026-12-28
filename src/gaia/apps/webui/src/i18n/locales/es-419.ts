@@ -1344,6 +1344,7 @@ const messages: Messages = {
     'activity.nightLightChanging': 'Cambiando la luz nocturna',
     'activity.nightLightChanged': 'Cambió la luz nocturna',
     'activity.checkingSection': 'Comprobando {target}',
+    'activity.formEdits': 'Se editaron {n} campos · Se hizo clic en {target}',
     'activity.clickedSection': 'Se hizo clic en {target}',
     'activity.sectionInApp': '{label} en {app}',
     'activity.desktopRead': 'Leyendo {app}',

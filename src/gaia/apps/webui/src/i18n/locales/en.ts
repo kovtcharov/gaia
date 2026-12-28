@@ -1381,6 +1381,7 @@ export const enMessages = {
     'activity.nightLightChanging': 'Changing Night Light',
     'activity.nightLightChanged': 'Changed Night Light',
     'activity.checkingSection': 'Checking {target}',
+    'activity.formEdits': 'Edited {n} fields · Clicked {target}',
     'activity.clickedSection': 'Clicked {target}',
     'activity.sectionInApp': '{label} in {app}',
     'activity.desktopRead': 'Reading {app}',

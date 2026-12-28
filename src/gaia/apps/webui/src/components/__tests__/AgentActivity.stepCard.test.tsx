@@ -109,7 +109,11 @@ describe('browser activity while the agent finishes a step', () => {
         advance(200);
         expect(line()).toContain('Apply filters');
         rerender(<AgentActivity steps={[fields, click]} isActive={false} running={false} />);
-        expect(screen.getByRole('button', { name: /Edited Region, Queue · Clicked Apply filters/ })).toBeTruthy();
+        const summary = screen.getByRole('button', { name: /Edited 2 fields · Clicked Apply filters/ });
+        expect(summary.textContent).not.toContain('Region, Queue');
+        fireEvent.click(summary);
+        expect(screen.getByText(/Edited Region, Queue/)).toBeTruthy();
+        expect(screen.getByText('Clicked on page: Apply filters')).toBeTruthy();
         expect(document.querySelector('.flow-live-row')).toBeNull();
     });
 

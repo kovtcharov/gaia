@@ -1379,6 +1379,7 @@ const messages: Messages = {
     'activity.nightLightChanging': 'جارٍ تغيير الإضاءة الليلية',
     'activity.nightLightChanged': 'غيّر الإضاءة الليلية',
     'activity.checkingSection': 'جارٍ التحقق من {target}',
+    'activity.formEdits': 'عدد الحقول المعدّلة {n} · تم النقر على {target}',
     'activity.clickedSection': 'تم النقر على {target}',
     'activity.sectionInApp': '{label} في {app}',
     'activity.desktopRead': 'قراءة {app}',
