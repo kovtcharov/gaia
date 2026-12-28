@@ -27,6 +27,84 @@ def word(x, cy, text, width=30):
     return vt.Word(x, cy - 6, x + width, cy + 6, text)
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "",
+        "id",
+        "owner",
+        "address fragments",
+        "left address fragments",
+        "divider",
+        "overlap",
+        "intervening",
+        "sensitive",
+        "offset",
+        "too few",
+        "unstable",
+    ],
+)
+def test_headerless_excerpts_require_two_matching_views(monkeypatch, failure):
+    frame = Image.new("RGB", (640, 280), "white")
+
+    def columns(i, x, y):
+        return [
+            word(x, y, f"BX{12+i}"),
+            word(x + 38, y, "staged"),
+            word(x + 240, y, "North"),
+            word(x + 279, y, "<a@test.invalid>", 100),
+        ]
+
+    rows = [columns(i, 24, 60 + i * 24) for i in range(4)]
+    if failure == "left address fragments":
+        rows[1][1] = word(62, 84, "<a@test.invalid>", 95)
+    if failure == "divider":
+        ImageDraw.Draw(frame).line((211, 30, 211, 171), fill="#eeeeee")
+    if failure == "intervening":
+        rows.insert(1, [word(24, 72, "Other")])
+    elif failure == "overlap":
+        rows[1] = columns(1, 24, 65)
+    elif failure == "sensitive":
+        rows[1][1] = word(62, 84, "password")
+    elif failure == "offset":
+        rows[2] = columns(2, 65, 108)
+    elif failure == "too few":
+        rows = rows[:2]
+
+    def scan(crop, scale):
+        words = [columns(i, 5, 13 + i * 24) for i in range(4)]
+        if failure == "left address fragments":
+            words[1][1] = word(43, 37, "a test.invalid", 95)
+        if failure == "address fragments":
+            words[1][3] = word(284, 37, "a test.invalid", 100)
+        if failure == "id":
+            words[0][0] = word(5, 13, "BX18")
+        if failure == "owner" and scale > 2:
+            words[1][2] = word(245, 37, "South")
+        if failure == "unstable" and scale > 2:
+            words.pop()
+        return [w for line in words for w in line]
+
+    monkeypatch.setattr(vt, "_words", scan)
+    if failure == "divider":
+        page, _ = vt._list_excerpt(frame, rows, lambda: None)
+        assert page["columns"] == ["Left"] and "North" not in str(page)
+        return
+    if failure:
+        with pytest.raises(Refused):
+            vt._list_excerpt(frame, rows, lambda: None)
+        return
+    excerpt, box = vt._list_excerpt(frame, rows, lambda: None)
+    assert box == (19, 47, 408, 145)
+    assert excerpt["excerpt"] and excerpt["columns"] == ["Left", "Right"]
+    assert excerpt["rows"] == [[f"BX{12+i} staged", "North"] for i in range(4)]
+    assert "@" not in str(excerpt)
+    with pytest.raises(UserInterrupted):
+        vt._list_excerpt(
+            frame, rows, lambda: (_ for _ in ()).throw(UserInterrupted("stop"))
+        )
+
+
 def drawn(count=4):
     """Synthetic block shapes exercise geometry independently of Windows OCR."""
     frame = Image.new("RGB", (680, 430), "white")
@@ -441,5 +519,11 @@ def test_visual_table_requires_existing_scope_and_issues_no_actions(
         assert "untrusted" in page["note"]
         assert "actions" not in page
         assert calls == ["settings"] and not worker.listed
+        table.clear()
+        table.update(excerpt=True, rows=[["BX12 staged", "North"]])
+        reply = worker.dispatch(request, approval)
+        assert "Partial OCR" in reply["note"]
+        assert "untrusted" in reply["note"]
+        assert "actions" not in reply and not worker.listed
     finally:
         pc.close()

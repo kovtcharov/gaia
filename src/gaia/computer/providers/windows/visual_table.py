@@ -442,6 +442,146 @@ def check_stable(expected, box, size, origin, capture, check):
     raise Refused(_UNSTABLE)
 
 
+def _list_line(line):
+    """Locate a short ID-bearing description and its adjacent column."""
+    ids = [w.text for w in line if re.fullmatch(r"[A-Za-z]{2,10}-?[0-9]{1,3}", w.text)]
+    if len(ids) != 1:
+        return None
+    # Never bridge an intervening column or combine adjacent text blocks.
+    height = median(w.height for w in line)
+    gaps = [
+        i for i in range(1, len(line)) if line[i].x - line[i - 1].right >= 3 * height
+    ]
+    if not gaps:
+        return None
+    left = line[: gaps[0]]
+    right = line[gaps[0] : gaps[1] if len(gaps) > 1 else len(line)]
+    if not 2 <= len(left) <= 10 or ids[0] not in (w.text for w in left[:3]):
+        return None
+    return ids[0], left, right
+
+
+def _divided(frame, box, left, right):
+    """A persistent vertical edge in the gutter can separate independent panes."""
+    from PIL import Image, ImageChops
+
+    start = max(row[-1].right for row in left)
+    end = min(row[0].x for row in right)
+    if end - start < 3:
+        return True
+    gap = frame.crop((start, box[1], end, box[3])).convert("RGB")
+    delta = ImageChops.difference(
+        gap.crop((1, 0, gap.width, gap.height)),
+        gap.crop((0, 0, gap.width - 1, gap.height)),
+    )
+    for channel in delta.split():
+        edges = channel.point(lambda v: 255 if v >= 10 else 0)
+        if (
+            edges.resize((edges.width, 1), resample=Image.Resampling.BOX).getextrema()[
+                1
+            ]
+            >= 204
+        ):
+            return True
+    return False
+
+
+def _list_excerpt(frame, layout, budget):
+    """Read only a continuous run of repeated two-column rows without headers."""
+    candidates = [
+        (i, parts) for i, line in enumerate(layout) if (parts := _list_line(line))
+    ]
+    if not 3 <= len(candidates) <= _MAX_ROWS:
+        raise Refused(_UNCLEAR)
+    indices, parts = zip(*candidates)
+    if indices[-1] - indices[0] + 1 != len(parts):
+        raise Refused(_UNCLEAR)
+    keys, left, right = zip(*parts)
+    if len(set(keys)) < 2:
+        raise Refused(_UNCLEAR)
+    for a, b in zip(left, right):
+        if any(re.search(r"[@<>]", w.text) for w in a):
+            raise Refused(_UNCLEAR)
+        source = " ".join(w.text for w in a + b)
+        if looks_secret(source) or re.search(r"\d{4}|[\\/]", source):
+            raise Refused(_UNCLEAR)
+        if any(
+            w.y < 1 or w.bottom >= frame.height or w.x < 1 or w.right >= frame.width
+            for w in a + b
+        ):
+            raise Refused(_UNCLEAR)
+    centers = [line[0].center for line in left]
+    pitch = median(b - a for a, b in zip(centers, centers[1:]))
+    if not 10 <= pitch <= 50 or any(
+        abs(b - a - pitch) > pitch * 0.2 for a, b in zip(centers, centers[1:])
+    ):
+        raise Refused(_UNCLEAR)
+    for col in (left, right):
+        starts = [line[0].x for line in col]
+        if max(starts) - min(starts) > pitch * 0.5:
+            raise Refused(_UNCLEAR)
+    box = (
+        max(0, min(row[0].x for row in left) - 5),
+        max(0, round(centers[0] - pitch * 0.55)),
+        min(frame.width, max(row[-1].right for row in right) + 5),
+        min(frame.height, round(centers[-1] + pitch * 0.55)),
+    )
+    if box[2] - box[0] > 960 or box[3] - box[1] > 720:
+        raise Refused(_UNCLEAR)
+    if any(
+        w.y < box[1] or w.bottom > box[3]
+        for col in (left, right)
+        for row in col
+        for w in row
+    ):
+        raise Refused(_UNCLEAR)
+    divided = _divided(frame, box, left, right)
+    crop = frame.crop(box)
+    readings = []
+    for scale in (1.9, 2.25):
+        budget()
+        lines = _layout(_words(crop, scale))
+        if len(lines) != len(keys):
+            raise Refused(_UNCLEAR)
+        values = []
+        for i, line in enumerate(lines):
+            match = _list_line(line)
+            if (
+                not match
+                or match[0] != keys[i]
+                or abs(line[0].center + box[1] - centers[i]) > pitch * 0.25
+            ):
+                raise Refused(_UNCLEAR)
+            _, a, b = match
+            if abs(b[0].x + box[0] - right[i][0].x) > pitch * 0.5:
+                raise Refused(_UNCLEAR)
+            if abs(a[0].x + box[0] - left[i][0].x) > pitch * 1.5:
+                raise Refused(_UNCLEAR)
+            title = " ".join(w.text for w in a)
+            label = " ".join(w.text for w in b)
+            # Never return an address with a display name.
+            label = re.sub(r" <[^<>\s]+@[^<>\s]+>$", "", label)
+            original = " ".join(w.text for w in right[i])
+            if any(c in original for c in "@<>") and (
+                not re.fullmatch(r"[^@<>]+ <[^<>\s]+@[^<>\s]+>", original)
+                or label != original.split(" <", 1)[0]
+            ):
+                raise Refused(_UNCLEAR)
+            if not _safe(title + " " + label) or len(label) > 32:
+                raise Refused(_UNCLEAR)
+            values.append([title] if divided else [title, label])
+        readings.append(values)
+    budget()
+    if readings[0] != readings[1]:
+        raise Refused(_UNCLEAR)
+    return {
+        "columns": ["Left"] if divided else ["Left", "Right"],
+        "rows": readings[0],
+        "nearby_labels": [],
+        "excerpt": True,
+    }, box
+
+
 def read(frame, check):
     """Return a limited structured observation and the region to recheck."""
     start = time.monotonic()
@@ -457,6 +597,8 @@ def read(frame, check):
     layout = _layout(_words(frame))
     budget()
     grids = list(_grids(layout))
+    if not grids:
+        return _list_excerpt(frame, layout, budget)
     if len(grids) != 1:
         raise Refused(_UNCLEAR)
     grid = grids[0]
