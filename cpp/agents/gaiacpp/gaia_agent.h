@@ -244,6 +244,12 @@ public:
     // Describe a bound question without echoing the model's paraphrase into
     // the UI. Only the activity event uses this projection.
     json desktopActivityArgs(const json& args) const;
+
+    /// On the turn thread, defer unverified text while planning a bound
+    /// desktop action. Status events and the verified final answer still flow.
+    bool awaitingDesktopAction() const {
+        return promptTools_ == PromptTools::DesktopDecision && turnToolCalls().empty();
+    }
     /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
     bool browserPaneReachable() const;
 

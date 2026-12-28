@@ -905,7 +905,9 @@ int StdioServer::run() {
         wire.confirmTimeout = options_.confirmTimeout;
         wire.reasoningDeltas = options_.reasoningDeltas;
         wire.sink = [this](const json& event) {
-            if (event.value("type", "") == "tool_call" && event.value("tool", "") == "pc_app") {
+            const auto type = event.value("type", "");
+            if (type == "token" && agent_.awaitingDesktopAction()) return;
+            if (type == "tool_call" && event.value("tool", "") == "pc_app") {
                 // Same activity projection as the HTTP sidecar. Keep approvals and dispatch unchanged.
                 auto display = event;
                 display["args"] = agent_.desktopActivityArgs(event.at("args"));

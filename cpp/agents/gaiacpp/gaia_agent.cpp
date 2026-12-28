@@ -1347,6 +1347,15 @@ bool sheetOperation(const json& args) {
            (args.at("operation") == "go_to_row" || args.at("operation") == "find_file");
 }
 
+// A bill may refer back to a tip rate or a group from a prior turn.
+// Drop those messages only for a complete, explicit equal split.
+bool standaloneBillSplit(const std::string& request) {
+    if (calculatorAmount(request).empty()) return false;
+    static const std::regex shares(
+        R"(\bcalculator(?: app)?[, ]+(?:and )?split \$[0-9.]+ (?:between|among|across|by) (?:[1-9][0-9]*|two|three|four|five|six|seven|eight|nine|ten)(?: (?:friends|people|ways|of us))?[.!?]?$)");
+    return std::regex_search(detail::lowerAscii(detail::trim(request)), shares);
+}
+
 // Persisted messages can end with the clock and memory block appended by
 // the agent. Do not use any of that block as a user operand.
 std::string priorSheetRequest(const std::string& content) {
@@ -7727,14 +7736,33 @@ void GaiaAgent::compactNativePrompt(json& messages) const {
         (!documentTab(turnRequest()).title.empty() || !regionalIcon(imageRequest()).first.empty() ||
          !inspectionFollowUp_.empty() || standaloneInspection(turnRequest()) ||
          !clockRequest(turnRequest()).section.empty() || !calculatorExpression(turnRequest()).empty() ||
-         !sheetRow(sheetRequest()).app.empty()) &&
-        messages.back().contains("content") && messages.back()["content"].is_string() &&
-        priorSheetRequest(messages.back()["content"].get<std::string>()) == detail::trim(turnRequest())) {
-        messages.erase(messages.begin() + 1, messages.end() - 1);
-        if (!inspectionFollowUp_.empty()) messages.back()["content"] = inspectionFollowUp_;
-        if (!sheetFollowUp_.empty())
-            messages.back()["content"] = turnRequest() + "\nRequested Calc scope: " + sheetFollowUp_;
-        return;
+         standaloneBillSplit(turnRequest()) || !sheetRow(sheetRequest()).app.empty())) {
+        // A text reply made before any action can prompt an internal
+        // correction. Retain that exchange and the exact user request,
+        // without bringing stale desktop observations back into the retry.
+        size_t request = messages.size() - 1;
+        const auto userText = [&](size_t i) -> const std::string* {
+            const auto& msg = messages[i];
+            if (msg.value("role", "") != "user" || !msg.contains("content") ||
+                !msg.at("content").is_string()) return nullptr;
+            return &msg.at("content").get_ref<const std::string&>();
+        };
+        while (request >= 3 && awaitingDesktopAction()) {
+            const auto* note = userText(request);
+            const auto& draft = messages[request - 1];
+            if (!note || (note->rfind("[Check before finishing] ", 0) != 0 &&
+                          note->rfind("[Not done yet] ", 0) != 0) ||
+                draft.value("role", "") != "assistant" || draft.contains("tool_calls")) break;
+            request -= 2;
+        }
+        const auto* original = userText(request);
+        if (original && priorSheetRequest(*original) == detail::trim(turnRequest())) {
+            messages.erase(messages.begin() + 1, messages.begin() + request);
+            if (!inspectionFollowUp_.empty()) messages[1]["content"] = inspectionFollowUp_;
+            if (!sheetFollowUp_.empty())
+                messages[1]["content"] = turnRequest() + "\nRequested Calc scope: " + sheetFollowUp_;
+            return;
+        }
     }
     if (flightLookup_ && !options_.scheduledDesktop &&
         (comparisonMonth(turnRequest()) || !newFlightDates(turnRequest()).empty())) {
@@ -10113,7 +10141,7 @@ void GaiaAgent::onTurnStart() {
         const bool bound = pcOnly &&
             (desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
              !documentMenu(turnRequest()).label.empty() || !calculatorExpression(turnRequest()).empty() ||
-             !standaloneLaunch(turnRequest()).empty() ||
+             !calculatorAmount(turnRequest()).empty() || !standaloneLaunch(turnRequest()).empty() ||
              (sheetRow(sheetRequest()).app.empty() && !visualQuestionApp(inspectionRequest()).empty()));
         if (bound) promptTools_ = PromptTools::DesktopDecision;
         else if (!selectedTools_.count("search_tools")) promptTools_ = PromptTools::Fixed;
@@ -16555,6 +16583,9 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         (!activeTabRoute(turnRequest(), *this).steps.empty() || !screenshotClickLabel(imageRequest()).empty() || !navigationLabel(turnRequest()).empty()))
         return ClaimGap{"I didn't check the window or click this time.", ClaimGap::Kind::NoAction};
+    if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
+        (!calculatorExpression(turnRequest()).empty() || !calculatorAmount(turnRequest()).empty()))
+        return ClaimGap{"I didn't run Calculator or verify its display.", ClaimGap::Kind::NoAction};
     if (claimedMissingClick(reviewedPart(answer), turnToolCalls()))
         return ClaimGap{"I did not click. The requested change is unconfirmed.",
                         ClaimGap::Kind::NoAction};

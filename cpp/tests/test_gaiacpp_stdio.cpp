@@ -3992,6 +3992,40 @@ TEST_F(GaiacppStdioBinary, AnMcpServerConnectedInGaiaThatFailsIsReported) {
     EXPECT_NE(bodies[0].find("MCP servers the user set up that have no tools this session"), std::string::npos);
 }
 
+// The focused desktop path is selected only with the shipped computer-use
+// skill. Exercise the actual --stdio binary, including its independent sink.
+TEST_F(GaiacppStdioBinary, DesktopCalculatorHoldsBothDraftsAndRestoresChatStreaming) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, dynamic{"GAIA_DYNAMIC_TOOLS"};
+    backend.set("sim");
+    dynamic.set("1");
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    for (int i = 0; i < 2; ++i)
+        mock.pushSseStream(sse({"I've cleared the calculator. ", "The result is **928**."}));
+    mock.pushSseStream(sse({"Hello", " again."}));
+    const auto result = run(mock.baseUrl(), "--model Qwen4-35B-A3B-GGUF --native-tools always --no-memory --no-web",
+        {"In Calculator, click Clear, then use the buttons to calculate 58 times 16. Leave the result visible.",
+         "Say hello again."});
+    ASSERT_FALSE(result.timedOut) << result.stderr_output;
+    ASSERT_EQ(result.exitCode, 0) << result.stderr_output;
+    const auto all = parseEvents(splitLines(result.stdout_output));
+    expectCanonical(all);
+    std::vector<json> finals;
+    std::string streamed;
+    for (const auto& event : all) {
+        if (isTerminal(event)) finals.push_back(event);
+        if (event.at("type") == "token") {
+            EXPECT_EQ(finals.size(), 1u) << event.dump();
+            streamed += event.at("delta").get<std::string>();
+        }
+        EXPECT_NE(event.at("type"), "tool_call") << event.dump();
+    }
+    ASSERT_EQ(finals.size(), 2u) << result.stdout_output;
+    EXPECT_EQ(finals.front().at("answer"), "I didn't run Calculator or verify its display.");
+    EXPECT_EQ(streamed, "Hello again.");
+    EXPECT_EQ(finals.back().at("answer"), streamed);
+}
+
 TEST_F(GaiacppStdioBinary, SpeaksTheProtocolOverRealPipes) {
     bench::MockLlmServer mock;
     mock.pushResponse(toolCall("file_write", {{"path", "made.txt"}, {"content", "hi"}}));
