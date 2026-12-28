@@ -20,6 +20,9 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from gaia.computer.errors import NotSupported
 
+# A click needs a complete, single observation of the native tab strip.
+MAX_TAB_ITEMS = 32
+
 
 def slider_value(text: str, minimum: float, maximum: float) -> float:
     """Validate an absolute slider value without guessing units or clipping."""

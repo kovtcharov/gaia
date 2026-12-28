@@ -3643,6 +3643,221 @@ TEST_F(GaiacppSidecar, ScheduledDesktopInspectionOffersOnlyReadOperations) {
     EXPECT_FALSE(props.contains("control"));
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupSheetChangesUseTheLiveWindowAndKeepOtherTasksSeparate) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int seq = 0;
+    for (const auto& [text, live] : std::vector<std::pair<std::string, bool>>{
+             {"Switch the open spreadsheet to the Budget worksheet. What is on its first data row?", true},
+             {"In the open workbook, compare credit 55 on Returns with 56 on Expenses. Switch sheets as needed.", true},
+             {"In Ledger, start on August. Read row 8, then switch to September. Return to August.", true},
+             {"In the desk app, select the Costs tab and tell me the numbers in column E.", true},
+             {"Open the Monthly tab in my workbook and check the oldest date. Finish on Summary.", true},
+             {"In the open workbook, look for a sheet called Summary. If it is missing leave this one selected.", false},
+             {"Switch the journal to the Sales worksheet. What item code is in the first record?", true},
+             {"In Ledger, switch to Claims. Reconcile order 101, then return to Open.", true},
+             {"In the open workbook, explain the source code to switch worksheets.", false},
+             {"Switch the bedsheets before lunch.", false},
+             {"Which worksheet should I select to see row 8?", false},
+             {"Look for the Summary worksheet. Do not select anything.", false},
+             {"I can't switch to the Summary worksheet. What should I do?", false},
+             {"Do not switch to the Summary worksheet.", false},
+             {"How would you select a tab in a spreadsheet?", false},
+             {"Switch sheets on the bunk beds.", false},
+             {"Select the Orders worksheet and update A1 to today's date.", false},
+             {"Explain how to reconcile an invoice after switching worksheets.", false},
+             {"Switch to the open worksheet and type a title.", false},
+             {"Use the screenshot of the worksheet to select the tab.", false},
+             {"In the open workbook, do not click. Tell me how to switch tabs.", false},
+             {"Can you explain how to switch worksheets?", false},
+             {"What does the term worksheet mean?", false},
+             {"Switch the sheet in the attached workbook. Edit the formula and send it back.", false},
+             {"Compare the uploaded spreadsheet and the open worksheet, then export the results.", false},
+             {"Use a Python script to switch sheets in a workbook.", false},
+             {"Read from sales.xlsx. Switch to the Budget worksheet and save a copy.", false},
+             {"Look for a sheet in the web browser. Create a second tab.", false},
+             {"In the app, go to the overview and switch tabs. Do not use a spreadsheet.", false}}) {
+        SCOPED_TRACE(text);
+        const auto id = "live-sheet-" + std::to_string(++seq);
+        mock().pushResponse(answerReply("I need to check the current view."));
+        Turn turn(port_, queryBody(id, text, {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(turn.waitDone()) << turn.describe();
+        const auto all = modelRequests();
+        ASSERT_FALSE(all.empty());
+        const auto& request = all.back();
+        const auto prompt = request.at("messages").front().at("content").get<std::string>();
+        EXPECT_EQ(prompt.find("## Navigating live tables") != std::string::npos, live);
+        EXPECT_EQ(prompt.find("## Unattended desktop work"), std::string::npos);
+        if (!live) continue;
+        EXPECT_NE(prompt.find("visible table key ID"), std::string::npos);
+        EXPECT_NE(prompt.find("## Safety and honesty"), std::string::npos);
+        EXPECT_EQ(prompt.find("openpyxl"), std::string::npos);
+        const auto schemas = request.at("tools").dump();
+        EXPECT_NE(schemas.find("pc_app"), std::string::npos);
+        const auto& tools = request.at("tools");
+        const auto desktop = std::find_if(tools.begin(), tools.end(), [](const auto& schema) {
+            return schema.at("function").at("name") == "pc_app";
+        });
+        ASSERT_NE(desktop, tools.end());
+        const auto& args = desktop->at("function").at("parameters").at("properties");
+        EXPECT_FALSE(args.contains("control"));
+        EXPECT_EQ(args.at("operation").at("enum"), json::array({"controls", "find"}));
+        EXPECT_EQ(desktop->at("function").at("parameters").at("required"), json::array({"operation", "app", "query"}));
+        EXPECT_FALSE(args.contains("value"));
+        EXPECT_EQ(schemas.find("bash_execute"), std::string::npos);
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupSheetTaskInDesktopOnlyChatDoesNotRecommendShellOrAssumeAbsence) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json scoped = {{"model", "Qwen4-35B-A3B-GGUF"}, {"no_web", true}, {"no_documents", true}, {"memory", "off"},
+                         {"allowed_tools", {"pc_app", "read_tool_output*", "load_skill*", "search_tools*", "call_tool*"}}};
+    mock().pushResponse(answerReply("I did not see that tab."));
+    Turn turn(port_, queryBody("tour", "Switch the workbook to the Orders worksheet. Read the first row.", scoped));
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    const auto req = modelRequests();
+    ASSERT_EQ(req.size(), 1u);
+    const auto prompt = req.front().at("messages").front().at("content").get<std::string>();
+    EXPECT_NE(prompt.find("## Navigating live tables"), std::string::npos);
+    EXPECT_NE(prompt.find("## Desktop environment"), std::string::npos);
+    EXPECT_EQ(prompt.find("## Unattended desktop work"), std::string::npos);
+    EXPECT_EQ(prompt.find("bash_execute"), std::string::npos);
+    EXPECT_EQ(prompt.find("Working folder:"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupSheetNavigationDoesNotHideToolsForMixedWork) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int seq = 0;
+    for (const auto* text : {"Find sheet music for piano.",
+                             "List all tabs in Google Sheets.",
+                             "Select row 8 in the Budget worksheet.",
+                             "Click the date field on the Costs worksheet.",
+                             "Switch to the Budget worksheet and add a new row.",
+                             "Select the Budget worksheet and remove duplicates.",
+                             "Open Ledger and switch to the Budget worksheet.",
+                             "Switch to the Costs worksheet and enter 45 in cell D8.",
+                             "In Chrome, select the Orders tab and compare the first two rows.",
+                             "Select the Costs worksheet and print it.",
+                             "Select the Summary worksheet then scroll down to row 50.",
+                             "Switch to the Costs worksheet and paste its value into another app."}) {
+        SCOPED_TRACE(text);
+        const auto id = "mixed-sheet-" + std::to_string(++seq);
+        mock().pushResponse(answerReply("I need to inspect that first."));
+        Turn turn(port_, queryBody(id, text, {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(turn.waitDone()) << turn.describe();
+        const auto req = modelRequests().back();
+        const auto prompt = req.at("messages").front().at("content").get<std::string>();
+        EXPECT_EQ(prompt.find("## Navigating live tables"), std::string::npos);
+        const auto tools = req.at("tools").dump();
+        EXPECT_NE(tools.find("search_tools"), std::string::npos);
+        // If pc_app is listed up front, keep its full operation set.
+        for (const auto& schema : req.at("tools")) {
+            const auto& fn = schema.at("function");
+            if (fn.at("name") == "pc_app") {
+                const auto fields = fn.at("parameters").at("properties");
+                EXPECT_TRUE(fields.contains("value"));
+                EXPECT_NE(fields.at("operation").dump().find("open"), std::string::npos);
+            }
+        }
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupSheetNamesNeverOfferASelection) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int seq = 0;
+    for (const auto* text : {"In Ledger, look for the Summary worksheet. Do not select anything.",
+                             "In my open workbook, look for a sheet called Prices. If it is missing leave this one selected."}) {
+        const auto id = "names-only-" + std::to_string(++seq);
+        mock().pushResponse(answerReply("I cannot verify the name."));
+        Turn turn(port_, queryBody(id, text, {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(turn.waitDone()) << turn.describe();
+        const auto req = modelRequests().back();
+        const auto prompt = req.at("messages").front().at("content").get<std::string>();
+        EXPECT_NE(prompt.find("tab names"), std::string::npos);
+        ASSERT_EQ(req.at("tools").size(), 1u);
+        const auto& fn = req.at("tools").front().at("function");
+        ASSERT_EQ(fn.at("name"), "pc_app");
+        const auto fields = fn.at("parameters").at("properties");
+        EXPECT_EQ(fields.at("operation").at("enum"), json::array({"controls", "find"}));
+        EXPECT_FALSE(fields.contains("control"));
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupSheetActionsRequireTheCurrentOfferedTab) {
+    const auto tab = [](const std::string& name, bool selected) {
+        return json{{"name", name}, {"address", name + " [abcdef123456]"}, {"actions", {"select", "click"}},
+                    {"properties", {{"app", "ledger-bin"}, {"role", "tab"}, {"enabled", true}, {"selected", selected}}}};
+    };
+    auto extra = tab("FY  2026 " + std::string(72, 'X'), false);
+    const auto alias = "FY 2026 " + std::string(56, 'X') + " [abcdef123455]";
+    extra["address"] = alias;
+    const json replies = {{"by_operation", {
+        {"controls", {{"app", "app:ledger"}, {"owner", "ledger-bin"}, {"results", {tab("Cost", true), tab("Costs", false), extra}}}},
+        {"click", {{"confirmed", true}, {"action", "click"}}}}}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", replies.dump()}
+    }));
+    const json tabs = {{"operation", "controls"}, {"app", "Ledger"}, {"query", "tabs"}};
+    const json click = {{"operation", "click"}, {"app", "app:ledger"}, {"control", "Costs [abcdef123456]"}};
+    int seq = 0;
+    for (const auto& trial : {"valid", "query", "wrong-query", "selected", "stale", "alias", "verb", "button", "value", "read-only"}) {
+        const std::string mode = trial;
+        SCOPED_TRACE(mode);
+        const auto id = "live-action-" + std::to_string(++seq);
+        const json flags = {{"session_id", id}, {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(answerReply("Ready."));
+        Turn setup(port_, queryBody(id + "-setup", "Hello", flags));
+        ASSERT_TRUE(setup.waitDone()) << setup.describe();
+        const auto access = send("POST", "/v1/gaia/sessions/" + id + "/bypass", bearer(), R"({"enabled":true})");
+        ASSERT_TRUE(access && access->status == 200);
+        auto action = click;
+        if (mode == "query" || mode == "wrong-query") {
+            action["query"] = mode == "query" ? "Costs [abcdef123456]" : "Costs [123456abcdef]";
+            action.erase("control");
+        }
+        if (mode == "selected") action["control"] = "Cost [abcdef123456]";
+        if (mode == "alias") action["app"] = "app:ledger2";
+        if (mode == "verb") action["operation"] = "select";
+        if (mode == "button") action["control"] = "Save [abcdef123456]";
+        if (mode == "value") action["value"] = "unexpected";
+        const auto start = modelRequests().size();
+        mock().pushResponse(nativeToolReply("pc_app", tabs));
+        if (mode == "stale")
+            mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "app:ledger"},
+                                                         {"query", "visible table row 8"}}));
+        mock().pushResponse(nativeToolReply("pc_app", action));
+        mock().pushResponse(answerReply("Checked the tabs."));
+        Turn turn(port_, queryBody(id, mode == "read-only" ?
+            "In Ledger, look for the Costs worksheet. Do not select anything." :
+            "In Ledger, switch to the Costs worksheet.",
+            flags));
+        ASSERT_TRUE(turn.waitDone()) << turn.describe();
+        const auto req = modelRequests();
+        ASSERT_GE(req.size(), start + 2) << turn.describe();
+        const auto& tools = req.at(start + 1).at("tools");
+        const auto app = std::find_if(tools.begin(), tools.end(), [](const auto& schema) {
+            return schema.at("function").at("name") == "pc_app";
+        });
+        ASSERT_NE(app, tools.end());
+        const auto fields = app->at("function").at("parameters").at("properties");
+        if (mode == "read-only") {
+            EXPECT_FALSE(fields.contains("control"));
+        } else {
+            ASSERT_TRUE(fields.contains("control")) << turn.describe();
+            EXPECT_EQ(fields.at("control").at("enum"), json::array({"Costs [abcdef123456]", alias}));
+            EXPECT_EQ(fields.at("operation").at("enum"), json::array({"controls", "find", "click"}));
+        }
+        std::vector<json> results;
+        for (const auto& e : turn.events())
+            if (e.value("type", "") == "tool_result") results.push_back(e.at("data"));
+        ASSERT_EQ(results.size(), mode == "stale" ? 3u : 2u) << turn.describe();
+        if (mode == "valid" || mode == "query")
+            EXPECT_TRUE(results.back().value("confirmed", false)) << results.back();
+        else
+            EXPECT_TRUE(results.back().contains("error")) << results.back();
+    }
+}
+
 TEST_F(GaiacppSidecar, ScheduledDesktopKeepsRecordsFocusedOnlyWhenNoOtherWorkIsEnabled) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},

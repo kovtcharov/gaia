@@ -33,6 +33,7 @@ from gaia.computer.errors import (
 from gaia.computer.gate import TIER_CONFIRM, TIER_NEVER, Gate, app_key, tier_of
 from gaia.computer.journal import Entry, Journal
 from gaia.computer.model import (
+    MAX_TAB_ITEMS,
     NEEDS_PERSON,
     ActionSpec,
     Level,
@@ -625,7 +626,14 @@ class Computer:
         kind = str(kind or "").strip().lower()
         query = str(query or "").strip()
         limit = int(_number(limit, "limit", DEFAULT_LIMIT)) or DEFAULT_LIMIT
-        limit = max(1, min(limit, MAX_LIMIT))
+        # The desktop worker requests one scoped tab snapshot. Public search
+        # keeps its normal page size, including requests for all controls.
+        strip = (
+            kind == "control"
+            and not closest_matches
+            and query.casefold().endswith(" tabs")
+        )
+        limit = max(1, min(limit, MAX_TAB_ITEMS if strip else MAX_LIMIT))
         offset = max(0, int(_number(offset, "offset", 0)))
         providers = self._enter(kind)
         found, ungranted = self._search(providers, kind, query)
