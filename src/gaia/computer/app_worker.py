@@ -614,6 +614,10 @@ class AppSession:
     ):
         """Issue opaque aliases for this listing. Never expose native handles."""
         managed = owner == "managedchrome"
+        if labels and labels.has_document and tier == TIER_FULL and not managed:
+            page["document_hint"] = (
+                "Use controls with query 'visible document' to read this window's visible paragraphs."
+            )
         if labels and labels.has_table:
             page["table_hint"] = (
                 "For cells use controls with query 'visible table', 'visible table row N' for a specific "
@@ -1624,6 +1628,16 @@ class AppSession:
                     and not simulated()
                     and gate.tier(owner) == TIER_FULL
                 )
+                if query.strip().casefold() == "visible document":
+                    if not native_form or offset:
+                        raise Refused(
+                            "Choose one approved native Windows document with no offset."
+                        )
+                    provider = self.pc._providers_for("control")[0]
+                    return {
+                        "app": address,
+                        "document": provider.visible_document(owner),
+                    }
                 table_query = re.fullmatch(
                     r"visible table(?: row ([1-9][0-9]{0,6})| key (.{1,64}))?",
                     query.strip(),
@@ -2100,6 +2114,7 @@ class AppSession:
                         if not read_form:
                             labels.lines.clear()
                             labels.has_table = False
+                            labels.has_document = False
                             if not labels.beside and not any(
                                 _SUBMIT_LABEL.fullmatch(
                                     " ".join(r.get("name", "").split())
@@ -2121,6 +2136,7 @@ class AppSession:
                     and not page.get("more")
                     and not page.get("visible_text")
                     and not page.get("table_hint")
+                    and not page.get("document_hint")
                     and all(
                         r.get("name", "").casefold()
                         in {"system", "close", "minimize", "maximize", "restore"}

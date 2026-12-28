@@ -3998,12 +3998,21 @@ class ControlProvider(Provider):
         )
 
     def visible_table(self, app, offset, **selector):
-        """Read only the requested, granted document. Never switch focus."""
         from .visible_table import read
+
+        return self._read_view(app, "table", read, offset, **selector)
+
+    def visible_document(self, app):
+        from .visible_document import read
+
+        return self._read_view(app, "document", read)
+
+    def _read_view(self, app, kind, read, *args, **selector):
+        """Read only the requested, granted window. Never switch focus."""
 
         def target():
             if not self._visible(app) or app == "managedchrome":
-                raise Refused("Choose an approved desktop app for the visible table.")
+                raise Refused(f"Choose an approved desktop app for the visible {kind}.")
             handles = self.win.top_windows()
             if app in self.window_targets:
                 info = self._target_now(app)
@@ -4012,31 +4021,37 @@ class ControlProvider(Provider):
             else:
                 candidates = [h for h in handles if self._window_app(h) == app]
                 if len(candidates) != 1:
-                    raise Refused("Choose one visible window for the table.")
+                    raise Refused(f"Choose one visible window for the {kind}.")
                 info = self._window_info(candidates[0])
             if info.app != app or info.class_name.startswith("Chrome_WidgetWin"):
-                raise Refused("Choose a native desktop table.")
+                raise Refused(f"Choose a native desktop {kind}.")
             self._check_window(info.hwnd)
             return info, self.win.window_frame(info.hwnd)
 
         check = self.input_guard.begin() if self.input_guard else None
-        info, frame = target()
-        owner = self._window_guard(info)
-        if check:
-            check()
-            if self.win.foreground() == info.hwnd:
-                self._outline.mark(info.hwnd)
-        page = self._com(
-            lambda ui: read(
-                ui, info.hwnd, info.pid, frame, offset, title=info.title, **selector
+        try:
+            info, frame = target()
+            owner = self._window_guard(info)
+            if check:
+                check()
+                if self.win.foreground() == info.hwnd:
+                    self._outline.mark(info.hwnd)
+            page = self._com(
+                lambda ui: read(
+                    ui, info.hwnd, info.pid, frame, *args, title=info.title, **selector
+                )
             )
-        )
-        if check:
-            check()
-        owner()
-        if target() != (info, frame):
-            raise Refused("The window changed. Read the visible table again.")
-        return page
+            if check:
+                check()
+            owner()
+            if target() != (info, frame):
+                raise Refused(f"The window changed. Read the visible {kind} again.")
+            return page
+        finally:
+            # A takeover invalidates all issued targets, even when a lookup
+            # failed or input arrived during the last ownership check.
+            if check:
+                check()
 
     def form_labels(self, app, addresses):
         """Return static text from the one approved, previously listed window."""

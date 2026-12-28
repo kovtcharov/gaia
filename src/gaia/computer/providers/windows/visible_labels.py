@@ -11,6 +11,7 @@ from typing import Dict, FrozenSet, List, Optional, Tuple
 from .controls import (
     BUTTON,
     CHECKBOX,
+    DOCUMENT,
     TABLE,
     TEXT,
     TOGGLE_STATES,
@@ -58,6 +59,7 @@ class Labels:
     inputs: Optional[bytes] = field(default=None, repr=False, compare=False)
     preview: Optional[bytes] = field(default=None, repr=False, compare=False)
     switches: Tuple[Tuple[str, str], ...] = field(default=(), repr=False, compare=False)
+    has_document: bool = False
 
 
 def _inside(rect, frame):
@@ -130,6 +132,7 @@ def arrange(elements, frame, listed: Dict[str, Identity]) -> Labels:
     inputs = []
     switches = []
     has_table = False
+    documents = 0
     total = 0
     for item, state, _ in elements:
         if state.get("offscreen") is not False:
@@ -154,6 +157,8 @@ def arrange(elements, frame, listed: Dict[str, Identity]) -> Labels:
                     inputs.append((item.control_type, prop, state[prop]))
         if item.control_type == TABLE:
             has_table = True
+        elif item.control_type == DOCUMENT:
+            documents += 1
         elif item.control_type == BUTTON:
             buttons.append(item)
         elif item.control_type == TEXT and item.name and not item.patterns:
@@ -167,7 +172,7 @@ def arrange(elements, frame, listed: Dict[str, Identity]) -> Labels:
     keys = Counter(button_key(item) for item in buttons)
     refs = {button_key(item): ref for ref, item in listed.items() if item.runtime_id}
     groups = defaultdict(list)
-    result = Labels(has_table=has_table)
+    result = Labels(has_table=has_table, has_document=documents == 1 and not has_table)
     result.identities = {ref: key for key, ref in refs.items() if keys[key] == 1}
 
     if inputs:

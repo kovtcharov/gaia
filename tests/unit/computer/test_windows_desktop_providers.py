@@ -701,10 +701,31 @@ def test_merge_marks_running_and_counts_windows():
     assert merged["chrome"].running and merged["chrome"].windows == 3
     assert not merged["notepad"].running and merged["notepad"].windows == 0
     assert not merged["help"].running
-    # A running app with a window that the Start menu does not list is added.
-    assert merged["tool"].running and merged["tool"].launch_id is None
+    # A window is discoverable even without a matching program to terminate.
+    assert merged["tool"].is_open and not merged["tool"].running
+    assert merged["tool"].launch_id is None
     # A background process without windows is not.
     assert "svchost" not in merged
+
+
+@pytest.mark.parametrize("app,host", [("writer", "office"), ("studio", "suitehost")])
+def test_running_app_includes_attributed_windows_without_process_actions(
+    monkeypatch, app, host
+):
+    row = {"key": app, "name": app.title(), "exe": app, "id": app.upper()}
+    entries = A.merge([*INDEX, row], {host}, {app: 1})
+    provider = _apps()
+    monkeypatch.setattr(provider, "_entries", lambda: entries)
+    address = "app:" + app
+    assert A.rank_matches(entries.values(), "")[0].key == app
+    assert [hit.address for hit in provider.find("app", "running")] == [address]
+    assert provider.get(address, "running") is True
+    assert provider.get(address, "windows") == 1
+    assert provider.describe(address).actions == ["launch"]
+
+    entries = A.merge([*INDEX, row], {host}, {})
+    assert provider.get(address, "running") is False
+    assert not provider.find("app", "running")
 
 
 def test_rank_matches_puts_running_apps_first():
@@ -770,6 +791,87 @@ def test_engine_finds_apps_and_classifies_risk(tmp_path):
     assert pc.classify("act", {"address": "app:notepad", "action": "launch"}) is (
         Risk.REVERSIBLE
     )
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+@pytest.mark.parametrize("verb", ["quit", "force_quit"])
+def test_window_alone_cannot_identify_a_process_to_end(
+    tmp_path, monkeypatch, indexed, verb
+):
+    provider = _FakeApps(tmp_path)
+    index = (
+        [{"key": "editor", "name": "Editor", "id": "suite", "exe": "editor"}]
+        if indexed
+        else []
+    )
+    shared = A.merge(index, {"suite"}, {"editor": 1})
+    direct = A.merge(index, {"editor"}, {"editor": 1})
+    monkeypatch.setattr(provider, "_entries", lambda fresh=False: shared)
+    targeted = []
+
+    def dispatched(*args):
+        targeted.append(True)
+        return {"confirmed": True}
+
+    monkeypatch.setattr(provider, "_" + verb, dispatched)
+    pc = _system_pc(provider)
+    address = "app:editor"
+    action = {"address": address, "action": verb}
+    try:
+        assert provider.get(address, "running")
+        assert verb not in provider.describe(address).actions
+        assert pc.classify("act", action) is Risk.REFUSED
+        with pytest.raises(ComputerError):
+            pc.act(address, verb)
+        # The private snapshot may change between risk classification and delivery.
+        monkeypatch.setattr(
+            provider, "_entries", lambda fresh=False: shared if fresh else direct
+        )
+        assert pc.classify("act", action) is Risk.CONSEQUENTIAL
+        with pytest.raises(NotSupported):
+            provider.act(address, verb, {})
+        assert not targeted
+    finally:
+        pc.close()
+
+
+@pytest.mark.parametrize("verb", ["quit", "force_quit"])
+def test_missing_process_does_not_prove_that_the_app_window_closed(monkeypatch, verb):
+    from types import SimpleNamespace
+
+    provider = _apps()
+    entry = A.AppEntry("editor", "Editor", "E", "editor", None, True, 1)
+    win = SimpleNamespace(app="editor", controllable=True, hwnd=77)
+    monkeypatch.setattr(provider, "_windows", lambda: [win])
+    monkeypatch.setattr(A, "_running_processes", lambda: {})
+    monkeypatch.setattr(
+        W, "_api", lambda: pytest.fail("Must not post to a shared host")
+    )
+    with pytest.raises(NotSupported):
+        if verb == "quit":
+            provider._quit(entry, 1)
+        else:
+            provider._force_quit(entry)
+
+
+def test_disappearing_process_during_quit_still_checks_for_open_windows(monkeypatch):
+    from types import SimpleNamespace
+
+    provider = _apps()
+    entry = A.AppEntry("editor", "Editor", "E", "editor", None, True, 1)
+    win = SimpleNamespace(app="editor", controllable=True, hwnd=77)
+    monkeypatch.setattr(provider, "_windows", lambda: [win])
+    snapshots = iter(({"editor": []}, {}))
+    monkeypatch.setattr(A, "_running_processes", lambda: next(snapshots))
+    monkeypatch.setattr(
+        W, "_api", lambda: SimpleNamespace(PostMessageW=lambda *args: True)
+    )
+    clock = iter((0, 0.2, 2))
+    monkeypatch.setattr(
+        A, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None)
+    )
+    outcome = provider._quit(entry, 1)
+    assert not outcome["confirmed"] and "still open" in outcome["detail"]
 
 
 def test_engine_refuses_apps_when_computer_use_is_off(tmp_path):
