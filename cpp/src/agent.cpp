@@ -3880,7 +3880,7 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     const bool deepArgs = !jsonDepthWithin(rawToolArgs);
     const ToolInfo* tool = nullptr;
     std::string resolvedName;
-    if (tools_.offNotice(toolName).empty()) {
+    if (!tools_.isKeptOut(toolName)) {
         tool = tools_.findTool(toolName);
         if (tool) {
             resolvedName = tool->name;
@@ -3916,6 +3916,10 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
             recordedName = innerName;
             limited["arguments"] = normalize(inner, limited["arguments"]);
             tool = inner;
+        } else if (tools_.isKeptOut(name)) {
+            unwrapped = true;
+            recordedName = name;
+            tool = nullptr;
         }
     }
     if (!deepArgs && turnDeadline_) {
