@@ -1127,6 +1127,70 @@ class AppProvider(Provider):
                 return f"window:{window.hwnd}"
         return None
 
+    def reuse_desktop_window(self, address: str, controls) -> Optional[Dict[str, Any]]:
+        """Handle open for an ordinary desktop app without launching a duplicate."""
+        entry = self._entry(address)
+        if (
+            not entry.exe
+            or "!" in (entry.launch_id or "")
+            or libreoffice.launcher(entry.launch_id, entry.exe)
+            or control_of(entry.exe, entry.key, entry.name) != TIER_FULL
+        ):
+            return None
+        windows = [w for w in self._windows() if w.app == entry.exe]
+        if not windows:
+            return None
+        if len(windows) != 1:
+            raise ComputerError(
+                "Several windows are already open. Specify a document title."
+            )
+        window = windows[0]
+        if window.state == "minimized":
+            return None
+        hwnd, pid = window.hwnd, window.pid
+        win = controls.win
+
+        def verify():
+            if (
+                not pid
+                or win.pid(hwnd) != pid
+                or controls._window_app(hwnd) != entry.exe
+            ):
+                raise ComputerError("The app window changed before activation.")
+            popup = win.user32.GetLastActivePopup(hwnd)
+            if popup and popup != hwnd and win.user32.IsWindowVisible(popup):
+                raise ComputerError("A dialog needs attention in the requested app.")
+
+        verify()
+        if not win.foreground():
+            # No foreground input target, for example on an inactive desktop.
+            # A unique live window can be inspected but activation is unverified.
+            return {
+                "address": address,
+                "running": True,
+                "reused": True,
+                "note": (
+                    "One window is already open. No launch or activation was sent. "
+                    "Inspect its controls."
+                ),
+            }
+        check = controls.input_guard.begin() if controls.input_guard else None
+        if check:
+            check()
+        verify()
+        if not controls.focus_window(hwnd, check, activation_only=True):
+            raise ComputerError("Windows did not bring the existing app to the front.")
+        if win.pid(hwnd) != pid or self.foreground_window(address) != f"window:{hwnd}":
+            raise ComputerError("The requested window is not in front.")
+        return {
+            "address": address,
+            "window": f"window:{hwnd}",
+            "running": True,
+            "confirmed": True,
+            "reused": True,
+            "detail": "Brought the existing window to the front.",
+        }
+
     def activate_packaged_window(self, address: str, controls) -> Optional[str]:
         """Bring an existing packaged app or Office component forward."""
         entry = self._entry(address)

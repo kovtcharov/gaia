@@ -18,6 +18,59 @@ class Label:
     standalone: bool
 
 
+def _ocr_size(size, limit):
+    """Keep readable UI at its native scale. Magnify only small surfaces."""
+    edge = max(size)
+    scale = min(2, max(1, 900 / edge), 2200 / edge, limit / edge)
+    return tuple(max(1, round(d * scale)) for d in size)
+
+
+def aligned_rows(labels):
+    """Report repeated left-to-right alignments, never targets or table facts."""
+    if not 6 <= len(labels) <= 96:
+        return []
+    # Windows may order whole columns before their neighbours. Regroup only
+    # non-overlapping labels that share a centre line and repeat horizontally.
+    lines = []
+    for label in sorted(labels, key=lambda v: v.rect[1] + v.rect[3]):
+        _, top, _, bottom = label.rect
+        if lines:
+            _, y, _, end = lines[-1][0].rect
+            if abs(top + bottom - y - end) <= min(bottom - top, end - y):
+                lines[-1].append(label)
+                continue
+        lines.append([label])
+
+    candidates = []
+    for line in lines:
+        if not 3 <= len(line) <= 6:
+            continue
+        line.sort(key=lambda v: v.rect[0])
+        if any(a.rect[2] >= b.rect[0] for a, b in zip(line, line[1:])):
+            continue
+        candidates.append(line)
+
+    def aligned(a, b):
+        if len(a) != len(b):
+            return False
+        for x, y in zip(a, b):
+            left, top, right, bottom = x.rect
+            x1, y1, x2, y2 = y.rect
+            if max(top, y1) < min(bottom, y2):
+                return False
+            if min(abs(left - x1), abs(right - x2)) > min(bottom - top, y2 - y1):
+                return False
+        return True
+
+    result = []
+    for line in candidates:
+        if any(other is not line and aligned(line, other) for other in candidates):
+            result.append([item.text for item in line])
+    if len(result) > 8 or sum(len(t) for line in result for t in line) > 768:
+        return []
+    return result
+
+
 async def _recognize(image):
     from winrt.windows.graphics.imaging import (
         BitmapAlphaMode,
@@ -30,10 +83,10 @@ async def _recognize(image):
     engine = OcrEngine.try_create_from_user_profile_languages()
     if engine is None:
         raise ComputerError("Windows has no OCR language installed for this profile.")
-    scale = min(
-        2, 2200 / max(image.size), OcrEngine.max_image_dimension / max(image.size)
-    )
-    scaled = image.resize(tuple(max(1, round(d * scale)) for d in image.size))
+    size = _ocr_size(image.size, OcrEngine.max_image_dimension)
+    scaled = image if size == image.size else image.resize(size)
+    if scaled.mode != "RGB":
+        scaled = scaled.convert("RGB")
     writer = DataWriter()
     writer.write_bytes(scaled.tobytes("raw", "BGRX"))
     bitmap = SoftwareBitmap.create_copy_from_buffer(

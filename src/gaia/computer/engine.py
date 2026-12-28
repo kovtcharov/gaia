@@ -666,7 +666,9 @@ class Computer:
                 if query
                 else f"No {kind} found."
             )
-            if query:
+            # An empty control query targets the foreground window. Never
+            # broaden a scoped lookup just to suggest names after a miss.
+            if query and closest_matches:
                 out["note"] += self._what_exists(providers, kind)
         if not ungranted:
             # Asking for an app is the way on from a hidden one, not a wrong guess.

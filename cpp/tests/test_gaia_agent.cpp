@@ -422,6 +422,7 @@ TEST(GaiaAgentTest, ThePromptAnswersSettledFactsAndLooksUpWhatChanges) {
     o.webTools = true;
     GaiaAgent agent(cfgFor(mock), o);
     const std::string prompt = agent.systemPrompt();
+    EXPECT_NE(prompt.find("Use the live app or document for values shown there"), std::string::npos);
     EXPECT_NE(prompt.find("anything else that changes are not in what you know"), std::string::npos) << prompt;
     EXPECT_NE(prompt.find("look them up with web_search"), std::string::npos);
     EXPECT_NE(prompt.find("Settled facts (geography, history, science) you know: answer them yourself"),
@@ -6473,6 +6474,23 @@ TEST(GaiaAgentTest, ARunClaimNeedsACommandThatRanThisTurn) {
           "Once the script ran successfully, it would print 45.0.", "The script reads people.csv and averages ages."}) {
         EXPECT_FALSE(GaiaAgent::unbackedRunClaim(request, honest, {})) << honest;
     }
+}
+
+TEST(GaiaAgentTest, SavingAProjectInAnAppDoesNotClaimLongTermMemory) {
+    const std::string request = "Keep the crop, save a version and leave it unpublished.";
+    const std::string answer = "I saved a new version of the project locally.";
+    GaiaAgent::CallSeen action{
+        "pc_app", {{"operation", "click"}, {"control", "Save version [e1e1e2f1150a]"}, {"app", "app:editor"}},
+        R"({"action":"click","confirmed":true,"address":"Save version [e1e1e2f1150a]","app":"app:editor"})", true};
+    EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim(request, answer, {action}));
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(request, "I saved it to memory.", {action}));
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim("Save a version and remember my preference.", "Saved.", {action}));
+    action.output = R"({"confirmed":false})";
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(request, answer, {action}));
+    action.succeeded = false;
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(request, answer, {action}));
+    action = {"pc_app", {{"operation", "controls"}}, R"({"results":["Save version"]})", true};
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(request, answer, {action}));
 }
 
 TEST(GaiaAgentTest, AMemoryClaimNeedsTheToolThisTurn) {

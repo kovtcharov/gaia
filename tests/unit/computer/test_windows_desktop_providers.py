@@ -1051,6 +1051,64 @@ def test_calculator_open_reuses_frontmost_visible_frame(monkeypatch):
     controls.focus_window.assert_called_once()
 
 
+def test_open_reuses_one_desktop_window_and_never_guesses(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    provider = A.AppProvider()
+    entry = A.AppEntry("editor", "Editor", None, "editor", None, True, 1)
+    monkeypatch.setattr(provider, "_entry", lambda address: entry)
+    window = SimpleNamespace(
+        hwnd=10, pid=44, app="editor", focused=False, state="normal"
+    )
+    windows = [window]
+    monkeypatch.setattr(provider, "_windows", lambda: windows)
+    controls = Mock()
+    controls._window_app.return_value = "editor"
+    win = controls.win
+    win.pid.return_value = 44
+    win.user32.GetLastActivePopup.return_value = 10
+    win.foreground.return_value = 0
+
+    def reuse():
+        return provider.reuse_desktop_window("app:editor", controls)
+
+    result = reuse()
+    assert result["running"] and result["reused"] and "confirmed" not in result
+    assert "window" not in result
+    assert "No launch" in result["note"]
+    controls.input_guard.begin.assert_not_called()
+    win.foreground.return_value = 12
+    windows.append(window)
+    with pytest.raises(A.ComputerError, match="Several"):
+        reuse()
+    windows.pop()
+    win.pid.return_value = 88
+    with pytest.raises(A.ComputerError, match="changed"):
+        reuse()
+    win.pid.return_value = 44
+    win.user32.GetLastActivePopup.return_value = 19
+    with pytest.raises(A.ComputerError, match="dialog"):
+        reuse()
+    win.user32.GetLastActivePopup.return_value = 10
+    controls.input_guard.begin.return_value.side_effect = A.ComputerError("busy")
+    with pytest.raises(A.ComputerError, match="busy"):
+        reuse()
+    controls.input_guard.begin.return_value.side_effect = None
+    controls.focus_window.assert_not_called()
+    with pytest.raises(A.ComputerError, match="not in front"):
+        reuse()
+    window.focused = True
+    result = reuse()
+    assert result["confirmed"] and result["window"] == "window:10"
+    controls.focus_window.assert_called_with(
+        10, controls.input_guard.begin.return_value, activation_only=True
+    )
+    win.pid.side_effect = [44, 44, 99]
+    with pytest.raises(A.ComputerError, match="not in front"):
+        reuse()
+
+
 def test_open_activates_only_one_verified_packaged_window(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
