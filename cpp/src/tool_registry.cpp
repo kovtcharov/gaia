@@ -629,6 +629,10 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                                           " Nobody is here to approve it, so tell the user what was not done."}};
             }
             noteApproved(resolvedName, callArgs);
+            // The user can switch a setting off while this card is open too.
+            if (settingsCheck_) {
+                if (auto refused = settingsCheck_(*tool, effectiveArgs)) return *refused;
+            }
         } else if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
             (!grantKey.empty() && allowedStore_ &&
              (chatOnlyGrant ? allowedStore_->isChatGrant(grantKey)
