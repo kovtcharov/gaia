@@ -266,6 +266,25 @@ function browserEditGroup(step: AgentStep): string[] | undefined {
     return fields;
 }
 
+/** Use the same vetted control names for the live line and the folded summary. */
+function browserControlName(step: AgentStep): string | undefined {
+    if (step.modelTitle || step.mcpServer || (step.tool !== 'browser_click' && step.tool !== 'browser_type')) return;
+    const prefix = tEn(step.tool === 'browser_type' ? 'tool.browser_type.active' : 'tool.browser_click.active') + ': ';
+    if (!step.narration?.startsWith(prefix)) return;
+    const name = step.narration.slice(prefix.length).trim();
+    if (name && name.length <= 48 && !/[<>\r\n]/.test(name)) return markStrayDirection(name);
+}
+
+function compactBrowserAction(step: AgentStep, t: Translate): string | undefined {
+    if ((!step.active && !ranFine(step)) || step.timedOut || declinedCall(step)) return;
+    const fields = browserEditGroup(step);
+    if (fields && fields.length > 1) return t('activity.editingFields', { n: fields.length });
+    if (step.tool === 'browser_click') {
+        const target = browserControlName(step);
+        if (target) return t('activity.clickingTarget', { target });
+    }
+}
+
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 /** `settled` words a finished step in the past tense; the live line keeps its words while the next step starts. */
 export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true): string {
@@ -729,27 +748,29 @@ const APPROVED_CHIP = {
 /** One short, completed form. Keep partial attempts and unrelated work in the normal summary. */
 function browserFormSummary(rows: ActivityRow[], t: Translate): string | undefined {
     const fields: string[] = [];
-    let button = '';
+    const buttons: string[] = [];
     for (const row of rows) {
         if (row.type === 'thinking') continue;
         if (row.type !== 'tool' || row.success !== true || row.active || row.timedOut || declinedCall(row)) return;
         if (row.tool === 'browser_snapshot') continue;
-        if (button || (row.count ?? 1) > 1 || row.modelTitle || row.mcpServer) return;
+        if ((buttons.length && row.tool !== 'browser_click') || (row.count ?? 1) > 1 || row.modelTitle || row.mcpServer) return;
         if (row.tool === 'browser_batch') {
             const group = browserEditGroup(row);
             if (!group || group.some(name => fields.includes(name))) return;
             fields.push(...group);
             continue;
         }
-        if (row.tool !== 'browser_type' && row.tool !== 'browser_click') return;
-        const prefix = tEn(row.tool === 'browser_type' ? 'tool.browser_type.active' : 'tool.browser_click.active') + ': ';
-        if (!row.narration?.startsWith(prefix)) return;
-        const target = markStrayDirection(row.narration.slice(prefix.length).trim());
-        if (!target || target.length > 48 || fields.includes(target)) return;
+        const target = browserControlName(row);
+        if (!target || fields.includes(target) || buttons.includes(target)) return;
         if (row.tool === 'browser_type') fields.push(target);
-        else button = target;
+        else buttons.push(target);
     }
-    if (!button || fields.length > 3) return;
+    const [button, next] = buttons;
+    if (!button || fields.length > 3 || buttons.length > 2) return;
+    if (next) {
+        if (fields.length < 2 || button.length + next.length > 32) return;
+        return t('activity.formClicks', { n: fields.length, target: button, next });
+    }
     // Summarize the observed action once. Field names stay in the
     // expanded steps. A successful click cannot verify the number of applied filters.
     if (fields.length > 1)
@@ -1653,7 +1674,7 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
     else if (current.type === 'thinking') title = t('activity.thinking');
     else if (waiting) title = t('activity.waiting');
     else if (current.active && status) title = localizeLiveStatus(t, status);
-    else title = toolRowText(current, t, false);
+    else title = compactBrowserAction(current, t) ?? toolRowText(current, t, false);
     // The turn's clock: it keeps counting while GAIA waits on the user, and never restarts mid-turn.
     const from = startedAt ?? rows[0]?.timestamp;
     const ms = from != null ? now - from : 0;

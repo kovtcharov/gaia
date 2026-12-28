@@ -61,6 +61,18 @@ describe('Browser activity', () => {
         expect(toolRowText({ ...batch, narration: 'Editing fields: A, B, C, D' })).not.toContain('Edited');
     });
 
+    it('names both clicks after a short form only when their targets are known and distinct', () => {
+        const batch = tool(5, 'browser_batch', { narration: 'Editing fields: Product, Country, Entry type' });
+        const detail = tool(6, 'browser_click', { narration: 'Clicking on page: 536922' });
+        expect(stepsSummary([page, batch, apply, page, detail])).toBe('Edited 3 fields · Clicked Apply filters, then 536922');
+        for (const change of [
+            { success: false }, { active: true }, { count: 2 }, { narration: apply.narration }, { mcpServer: 'external' },
+            { narration: 'Clicking on page: <input>' }, { narration: 'Clicking on page: An extremely long second button label' },
+        ]) expect(stepsSummary([batch, apply, { ...detail, ...change }])).not.toContain('Clicked Apply filters, then');
+        expect(stepsSummary([batch, apply, detail, apply])).not.toContain('Clicked Apply filters, then');
+        expect(stepsSummary([batch, apply, region, detail])).not.toContain('Clicked Apply filters, then');
+    });
+
     it('keeps retries, repeated actions and unfinished forms out of the completed summary', () => {
         const retry = { ...region, success: false, result: 'The page changed before the action ran.' };
         expect(toolRowText(retry)).toBe(retry.result);

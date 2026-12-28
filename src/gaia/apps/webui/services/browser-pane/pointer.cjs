@@ -4,7 +4,7 @@
 
 const { CursorSession, cursorLayer } = require("./cursor-session.cjs");
 const INTENTS = new Set(["Open date grid", "View prices", "Departure", "Return", "Search",
-  "Click", "Fill field", "Press key", "Scrolling"]);
+  "Click", "Fill field", "Choose option", "Press key", "Scrolling"]);
 
 // Runs in the main frame's isolated world. The overlay renders a fixed label
 // and moves in viewport coordinates. Paired field refs never carry values.
@@ -112,7 +112,7 @@ function install(capturing, mount) {
       const x = box.left + box.width / 2, y = box.top + box.height / 2;
       if (box.width < 1 || box.height < 1 || box.left < 0 || box.top < 0 ||
           box.right > innerWidth || box.bottom > innerHeight || document.elementFromPoint(x, y) !== next) return;
-      const delay = move({ x, y, label: "Fill field" });
+      const delay = move({ x, y, label: "Choose option" });
       ahead = { x, y, arrival: performance.now() + delay };
     }, press?.playState === "running" ? 320 : 150);
     return true;
@@ -147,7 +147,7 @@ function install(capturing, mount) {
   function move({ x, y, label }) {
     const cue = ahead;
     cancelPreview();
-    if (cue && label === "Fill field" && host.isConnected && !capturing &&
+    if (cue && label === "Choose option" && host.isConnected && !capturing &&
         Math.hypot(cue.x - x, cue.y - y) <= 1 && performance.now() < cue.arrival + 500)
       return Math.max(0, Math.ceil(cue.arrival - performance.now()));
     clearTimeout(timer);

@@ -300,6 +300,8 @@ describe("AgentCursor", () => {
     const pointer = new PanePointer(cdp);
     await pointer.command("move", 51, 32, "Fill field");
     expect(evalCalls(cdp).at(-1).expression).toContain("Fill field");
+    await pointer.command("move", 52, 32, "Choose option");
+    expect(evalCalls(cdp).at(-1).expression).toContain("Choose option");
     await pointer.command("move", 90, 40, "customer@example.invalid");
     expect(evalCalls(cdp).at(-1).expression).not.toContain("customer@");
   });

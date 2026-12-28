@@ -560,7 +560,9 @@ describe("elements inside frames", () => {
     const { leaf, target } = frameChain(wc, {
       boxes: [{ left: 26, top: 433 }], probe: { ...POINT, tag: "select", type: "" },
     });
+    cdp.pointer = { command: jest.fn().mockResolvedValue(0) };
     await host.agentAct("chat-1", null, { kind: "fill", text: "Pro", pressEnter: false }, target, APP);
+    expect(cdp.pointer.command).toHaveBeenCalledWith("move", 146, 481, "Choose option");
     expect(cdp.landingOrigin).toHaveBeenCalledWith(146, 481);
     const code = leaf.executeJavaScript.mock.calls.find(([js]) => js.includes("opt.selected = true"));
     expect(code[0]).toContain('"Pro",120,48]');
