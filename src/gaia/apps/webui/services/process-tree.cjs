@@ -88,6 +88,21 @@ function parseWindowsTable(stdout) {
   return rows;
 }
 
+// Every Windows shutdown waits for this query. Fetch only the four fields
+// used by the tree walk and write the table once. Keep multiline commands
+// in one UTF-8 row so comparisons still see the full executable and args.
+const WINDOWS_PROCESS_TABLE = [
+  '$ErrorActionPreference = "Stop"',
+  '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
+  '$out = [Text.StringBuilder]::new()',
+  'foreach ($p in (Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,CreationDate,CommandLine)) {',
+  '  $started = if ($p.CreationDate) { $p.CreationDate.ToFileTimeUtc() }',
+  '  $command = ([string]$p.CommandLine).Replace("`r", " ").Replace("`n", " ")',
+  '  [void]$out.AppendLine("$($p.ProcessId)`t$($p.ParentProcessId)`t$started`t$command")',
+  '}',
+  '[Console]::Write($out.ToString())',
+].join("\n");
+
 /**
  * Read the OS process table as `[{ pid, ppid, command }]`.
  * Rejects with what failed and which command ran; never returns an empty
@@ -102,12 +117,7 @@ function listProcesses({
     platform === "win32"
       ? [
           "powershell.exe",
-          [
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.ParentProcessId)`t$(if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() })`t$($_.CommandLine)\" }",
-          ],
+          ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROCESS_TABLE],
           parseWindowsTable,
         ]
       : ["ps", ["-A", "-ww", "-o", "pid=", "-o", "ppid=", "-o", "command="], parsePosixTable];
