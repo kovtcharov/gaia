@@ -1191,6 +1191,8 @@ const messages: Messages = {
     'activity.openedPair': '{first} und {second} geöffnet',
     'activity.checkingTabs': 'Tabs werden geprüft',
     'activity.checkedTabs': 'Tabs geprüft',
+    'activity.readingPage': 'Sichtbare Seite wird gelesen',
+    'activity.checkedPage': 'Sichtbare Seite geprüft',
     'activity.readingVisibleRows': 'Sichtbare Zeilen werden gelesen',
     'activity.lookingUpRecord': 'Datensatz wird gesucht',
     'activity.checkedTable': 'Tabelle geprüft',

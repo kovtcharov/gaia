@@ -1358,6 +1358,8 @@ const messages: Messages = {
     'activity.openedPair': 'Se abrieron {first} y {second}',
     'activity.checkingTabs': 'Revisando las pestañas',
     'activity.checkedTabs': 'Se revisaron las pestañas',
+    'activity.readingPage': 'Leyendo la página visible',
+    'activity.checkedPage': 'Se revisó la página visible',
     'activity.readingVisibleRows': 'Leyendo las filas visibles',
     'activity.lookingUpRecord': 'Buscando un registro',
     'activity.checkedTable': 'Se revisó la tabla',

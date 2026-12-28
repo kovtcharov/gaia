@@ -383,6 +383,8 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
 function desktopReadLabels(args: Record<string, unknown>): ToolLabels | undefined {
     if (args.operation !== 'controls') return;
     const query = windowQuery(args.query).toLowerCase();
+    if (query === 'visible document')
+        return { label: ref('activity.checkedPage'), activeLabel: ref('activity.readingPage') };
     if (query === 'tabs')
         return { label: ref('activity.checkedTabs'), activeLabel: ref('activity.checkingTabs') };
     if (/^visible table key .+$/.test(query))
@@ -1242,6 +1244,7 @@ function desktopTaskSummary(rows: ActivityRow[], t: Translate): string | undefin
     let app: string | undefined;
     let selectedWindow: string | undefined;
     let tabs = false;
+    let page = false;
     let table = false;
     let switched = false;
     let readAfterSwitch = false;
@@ -1262,6 +1265,12 @@ function desktopTaskSummary(rows: ActivityRow[], t: Translate): string | undefin
         app = target;
         const labels = desktopReadLabels(call);
         if (labels) {
+            if (labels.label.ref === 'activity.checkedPage') {
+                if (tabs || table || switched) return;
+                page = true;
+                continue;
+            }
+            if (page) return;
             tabs = labels.label.ref === 'activity.checkedTabs';
             if (!tabs) {
                 table = true;
@@ -1274,6 +1283,7 @@ function desktopTaskSummary(rows: ActivityRow[], t: Translate): string | undefin
         } else return;
     }
     if (switched) return readAfterSwitch ? t('activity.switchedAndRead') : undefined;
+    if (page) return t('activity.checkedPage');
     if (table) return t('activity.checkedTable');
     if (tabs) return t('activity.checkedTabs');
 }
@@ -1668,7 +1678,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         for (let i = SUMMARY_KINDS - 1; i >= 0; --i) {
             const entry = kinds[i];
             if (entry.failures || !['activity.desktop_find.done', 'activity.desktopLookedFor', 'activity.desktop_controls.done',
-                'activity.desktopChecked'].includes(entry.label.ref)) continue;
+                'activity.desktopChecked', 'activity.checkedPage', 'activity.checkedTable', 'activity.checkedTabs'].includes(entry.label.ref)) continue;
             const [read] = kinds.splice(i, 1);
             kinds.splice(click, 0, read);
             break;

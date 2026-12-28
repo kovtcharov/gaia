@@ -118,6 +118,7 @@ func notepadMenuName(label string) string {
 	return ""
 }
 
+var desktopReading = regexp.MustCompile(`(?i)^(?:window [^|]+\|\s*)?((?:visible|visual) table|visible document)$`)
 var desktopVisual = regexp.MustCompile(`(?i)^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview|question)(?:\s|$)`)
 var desktopRef = regexp.MustCompile(` \[[0-9a-f]{12}\]$`)
 var desktopRoute = regexp.MustCompile(`^(Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))( > (Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))){1,3}$`)
@@ -207,6 +208,14 @@ func desktopCall(args json.RawMessage) callInfo {
 				info.Derived = "Find date arrows"
 			case "flight_search":
 				info.Derived = "Check flight results"
+			}
+		}
+		if target != "primary display" {
+			if match := desktopReading.FindStringSubmatch(strings.TrimSpace(argValue(args, "query"))); match != nil {
+				info.Derived = "Read visible rows"
+				if strings.EqualFold(match[1], "visible document") {
+					info.Derived = "Read the visible page"
+				}
 			}
 		}
 	case "refresh":
