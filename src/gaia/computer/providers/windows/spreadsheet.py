@@ -422,6 +422,11 @@ def selected_fields(question: str) -> tuple[tuple[str, ...], bool] | None:
     return names, bool(match["first"] or match["last"])
 
 
+_CELL_CONTEXT = re.compile(
+    r"\b(?:(?:selected|active|highlighted|focused) cell|current selection"
+    r"|cell is (?:currently )?(?:selected|active|highlighted))\b",
+    re.I,
+)
 _CELL_FACTS = re.compile(
     rf"(?:(?:i(?:['’]?m| am) (?:checking|reviewing|looking at)|for) {_WORKBOOK}[.,] +|{_QUESTION_PREFIX})"
     r"(?P<ask>(?:which|what(?:['’]?s)?|read|give me|tell me) [\w ,’'-]{1,102}?)"
@@ -438,10 +443,40 @@ def asks_for_cell_facts(question: str) -> bool:
     """One selected cell's address, formula and displayed value, in any order."""
     if len(question) > 260:
         return False
-    match = _CELL_FACTS.fullmatch(question.strip())
-    if not match:
-        return False
-    ask = re.sub(r"\bcell['’]s\b", "cell", match["ask"].casefold())
+    text = question.strip()
+    match = _CELL_FACTS.fullmatch(text)
+    if match:
+        words_to_check = match["ask"]
+    else:
+        # The native window lookup also accepts a title in the middle of a
+        # read. Keep both clauses so a later edit cannot become a cell read.
+        text = re.sub(
+            r"[?.!] +(?:(?:please +)?just (?:check|read)(?: it)?|"
+            r"(?:please +)?(?:read[- ]only|no (?:changes|edits|clicks))|"
+            r"(?:just (?:check|read)(?: it)?[,.;]? +)?(?:please +)?"
+            r"(?:don['’]?t|do not) (?:(?:edit|change) (?:anything|it)|click anything))[.!]?$",
+            "?",
+            text,
+            flags=re.I,
+        )
+        text = re.sub(r"^please +", "", text, flags=re.I)
+        cue = _CELL_CONTEXT.search(text)
+        if not cue or not re.match(
+            r"^(?:how|which|what(?:['’]?s)?|read|tell me|give me|show me) ",
+            text,
+            re.I,
+        ):
+            return False
+        inline = re.fullmatch(
+            rf"(?P<before>[a-z0-9 ,’'-]{{0,86}}?) +(?:in|from|for) +{_WORKBOOK}(?: window)?"
+            r"(?P<after>[?.,! ][a-z0-9?!, .’'-]{0,95})",
+            text[cue.end() :],
+            re.I,
+        )
+        if not inline:
+            return False
+        words_to_check = text[: cue.end()] + inline["before"] + " " + inline["after"]
+    ask = re.sub(r"\bcell['’]s\b", "cell", words_to_check.casefold())
     # A request for another field, a computed answer or a second action
     # must not be answered from the selected cell alone.
     words = set(re.findall(r"[\w’']+", ask))
@@ -464,6 +499,12 @@ def asks_for_cell_facts(question: str) -> bool:
             "me",
             "read",
             "back",
+            "how",
+            "was",
+            "calculated",
+            "computed",
+            "show",
+            "shown",
             "cell",
             "address",
             "currently",
@@ -472,6 +513,7 @@ def asks_for_cell_facts(question: str) -> bool:
             "selected",
             "active",
             "highlighted",
+            "focused",
             "formula",
             "displayed",
             "value",
@@ -481,13 +523,7 @@ def asks_for_cell_facts(question: str) -> bool:
             "that",
             "this",
         }
-        and bool(
-            re.search(
-                r"\b(?:(?:selected|active|highlighted) cell|current selection"
-                r"|cell is (?:currently )?(?:selected|active|highlighted))\b",
-                ask,
-            )
-        )
+        and bool(_CELL_CONTEXT.search(ask))
     )
 
 
