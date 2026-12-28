@@ -36,6 +36,8 @@
 #ifdef _WIN32
 #include <process.h>
 #else
+#include <cerrno>
+#include <signal.h>
 #include <unistd.h>
 #endif
 
@@ -11195,16 +11197,71 @@ TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
     EXPECT_EQ(ij["model"]["ctx_size"], 65536) << ij.dump();
 }
 
-// Every chat starts its own copy of each MCP server, so a chat left alone gives its copy back.
-TEST_F(GaiacppSidecar, AnUnusedChatStopsItsMcpServersAndStartsThemOnTheNextCall) {
-    const fs::path log = root_ / "mcp.log";
+void configureLoggedMcp(const fs::path& root, const fs::path& log) {
 #ifdef _WIN32
     const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, true);
 #else
     const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, false);
 #endif
-    std::ofstream(root_ / "home" / "mcp_servers.json")
+    std::ofstream(root / "home" / "mcp_servers.json")
         << json{{"mcpServers", {{"h", {{"command", command}, {"args", {log.string()}}}}}}}.dump();
+}
+
+TEST_F(GaiacppSidecar, DeletingAChatStopsItsMcpServerEvenWhenTheReaderStopsReading) {
+    const fs::path log = root_ / "mcp.log";
+    configureLoggedMcp(root_, log);
+    mock().enableSseStreaming(true);
+    std::string piece;
+    while (piece.size() < 4096) piece += "A line from the report. ";
+    mock().pushSseStream(contentPieces(std::vector<std::string>(512, piece)));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    // Leave the reply in flight to a stalled reader, well beyond the socket buffers.
+    auto c = client();
+    c.set_socket_options([](socket_t sock) {
+        const int bytes = 4096;
+        EXPECT_EQ(setsockopt(sock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&bytes), sizeof(bytes)), 0);
+    });
+    const auto query = queryBody("slow-reader", "Write a report.", {{"session_id", "report"}});
+    auto stream = c.open_stream("POST", "/v1/gaia/query", {}, bearer(), query.dump(), "application/json");
+    ASSERT_TRUE(stream.is_valid()) << httplib::to_string(stream.error);
+    ASSERT_EQ(stream.response->status, 200);
+    ASSERT_TRUE(waitUntil([&] {
+        return readFile(root_ / "sidecar.stderr").find("turn slow-reader end ") != std::string::npos;
+    }, kTurnTimeout));
+
+    long pid = 0;
+    std::string label;
+    std::ifstream(log) >> label >> pid;
+    ASSERT_EQ(label, "pid");
+    ASSERT_GT(pid, 0);
+    const auto running = [pid] {
+#ifdef _WIN32
+        HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
+        if (!process) return false;
+        const bool alive = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+        CloseHandle(process);
+        return alive;
+#else
+        return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno != ESRCH;
+#endif
+    };
+    ASSERT_TRUE(running());
+    // The end marker precedes the final release of the turn's busy flag.
+    int status = 0;
+    ASSERT_TRUE(waitUntil([&] {
+        auto result = send("DELETE", "/v1/gaia/sessions/report", bearer());
+        status = result ? result->status : 0;
+        return status != 409;
+    }, kTurnTimeout));
+    ASSERT_EQ(status, 200);
+    EXPECT_TRUE(waitUntil([&] { return !running(); }, seconds(2))) << "the stream still owns the deleted chat";
+}
+
+// Every chat starts its own copy of each MCP server, so a chat left alone gives its copy back.
+TEST_F(GaiacppSidecar, AnUnusedChatStopsItsMcpServersAndStartsThemOnTheNextCall) {
+    const fs::path log = root_ / "mcp.log";
+    configureLoggedMcp(root_, log);
     const auto count = [&](const std::string& prefix) {
         std::istringstream in(readFile(log));
         int n = 0;

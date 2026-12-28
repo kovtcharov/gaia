@@ -3182,8 +3182,10 @@ private:
         }
 
         res.set_header("Cache-Control", "no-cache");
+        // A slow reader can outlive the turn and even the chat. Keep its frames
+        // available without holding the deleted chat's agent and MCP servers.
         res.set_chunked_content_provider(
-            "text/event-stream; charset=utf-8", [this, run, s](size_t, httplib::DataSink& sink) {
+            "text/event-stream; charset=utf-8", [run](size_t, httplib::DataSink& sink) {
                 auto last = std::chrono::steady_clock::now();
                 auto stopRun = [&] { run->cancel(); };  // the client went away: stop the run
                 for (;;) {
