@@ -8224,6 +8224,17 @@ TEST_F(GaiacppBrowserCards, CurrentPageOffersTheReaderImmediatelyAndResetsForOth
     named("From the Dispatch Center, which orders are on hold?");
     named("Show pending orders in Dispatch Center and tell me the total. Keep the filters.");
     named("Check the open requests on Dispatch Center then report their count.");
+    named("In Dispatch Center I'm reviewing orders. Show me the open ones.");
+    named("On Dispatch Center I need the latest tickets.");
+    named(u8"From Dispatch Center I’d like a count of closed cases.");
+    named("My manager needs an update. How many cases are open in Dispatch Center?");
+    named("Accounting requested a status update. Find the pending invoices in Dispatch Center.");
+    check("Our team wants an update. Check the orders in Dispatch Center and update Salesforce.", false);
+    check("Install an update. Check the tickets in Dispatch Center.", false);
+    check("Check orders on Dispatch Center Insights.", false);
+    check("My manager needs a status update. What's the weather in New York?", false);
+    check("My manager requested a status update. What is Dispatch Center?", false);
+    check("Check Dispatch Center I. How many cases are open?", false);
     named("Show open tickets in Dispatch Center and give me the count.");
     named("Search Dispatch Center for pending orders.");
     named("Search Dispatch Center for cancellations.");
