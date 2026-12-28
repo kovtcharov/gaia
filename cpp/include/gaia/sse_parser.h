@@ -20,6 +20,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -37,7 +38,7 @@ struct StreamMetadata {
     std::string finishReason;
     std::string reasoningField;
     bool reasoned = false;
-    bool sawData = false;
+    bool sawData = false;  // "data:" seen, even if its first payload is still arriving
 };
 
 /// Stateful SSE parser for OpenAI-compatible streaming chat completions.
@@ -142,17 +143,17 @@ public:
 
 private:
     /// Process one complete SSE line (after newline stripping).
-    void processLine(const std::string& line);
+    void processLine(std::string_view line);
 
     /// Handle the payload of a data: SSE line.
-    void processData(const std::string& payload);
+    void processData(std::string_view data);
 
     /// Merge one ``delta.tool_calls`` array into the accumulator.
     /// Throws, for processData to record, on arguments that cannot be kept as sent.
     /// @return true when a call gained an id, a name or arguments
     bool accumulateToolCalls(const json& deltaToolCalls);
 
-    void recordMalformed(const std::string& data);
+    void recordMalformed(std::string_view data);
 
     StreamMetadata* metadata_ = nullptr;
     TokenCallback callback_;
