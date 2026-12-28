@@ -108,6 +108,7 @@ export function ModelStatusPill() {
     const Icon = lost ? (active.place === 'cloud' ? MODE_ICONS.cloud : HelpCircle) : place ? MODE_ICONS[place.gateway ? 'gateway' : place.remote ? 'cloud' : 'local'] : HelpCircle;
     const name = active?.model ? displayModelName(active.model) : null;
     const placeText = lost ? lostModelShort(t, lost) : place?.label;
+    const showPlace = !!(placeText && name);
     const text = [placeText, name].filter(Boolean).join(' · ') || t('modelStatus.fallbackName');
     const title = lost ? lostModelText(t, lost) : !place
         ? UNKNOWN_PLACE_TITLE
@@ -123,7 +124,7 @@ export function ModelStatusPill() {
             <button
                 ref={anchor}
                 type="button"
-                className="sb-location"
+                className={showPlace ? 'sb-location has-place' : 'sb-location'}
                 onClick={() => setOpen((v) => !v)}
                 aria-haspopup="dialog"
                 aria-expanded={open}
@@ -132,7 +133,7 @@ export function ModelStatusPill() {
             >
                 <Icon size={13} aria-hidden="true" />
                 <span className="sb-location-text">
-                    {placeText && name && <span className={`sb-location-place${lost ? ' is-warning' : ''}`}>{placeText}</span>}
+                    {showPlace && <span className={`sb-location-place${lost ? ' is-warning' : ''}`}>{placeText}</span>}
                     <span className="sb-location-name" dir="auto">{name ?? place?.label ?? t('modelStatus.fallbackName')}</span>
                 </span>
                 {!place?.remote && !lost && (

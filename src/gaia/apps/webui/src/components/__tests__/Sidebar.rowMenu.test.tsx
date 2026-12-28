@@ -59,6 +59,7 @@ describe('Sidebar row menu', () => {
     it('shows one actions button per row on a phone, and the three icons on desktop', () => {
         setPhone(true);
         const { unmount } = render(<Sidebar onNewChat={vi.fn()} />);
+        expect(screen.getByRole('button', { name: 'Trip plan' })).not.toHaveClass('has-actions');
         expect(more('Trip plan')).toHaveAttribute('aria-haspopup', 'dialog');
         expect(more('Trip plan')).toHaveAttribute('aria-expanded', 'false');
         expect(screen.queryByRole('button', { name: 'Rename Trip plan' })).not.toBeInTheDocument();
@@ -68,6 +69,7 @@ describe('Sidebar row menu', () => {
 
         setPhone(false);
         render(<Sidebar onNewChat={vi.fn()} />);
+        expect(screen.getByRole('button', { name: 'Trip plan' })).toHaveClass('has-actions');
         expect(screen.queryByRole('button', { name: 'More actions for Trip plan' })).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Rename Trip plan' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Pin Trip plan' })).toBeInTheDocument();

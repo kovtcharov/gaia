@@ -233,7 +233,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                     ref={mainRef}
                     type="button"
                     id={rowId}
-                    className="sb-row-main"
+                    className={phone ? 'sb-row-main' : 'sb-row-main has-actions'}
                     onClick={() => onSelect(session.id)}
                     {...(active ? undefined : prefetchOnPointer(session.id))}
                     onDoubleClick={startEdit}
