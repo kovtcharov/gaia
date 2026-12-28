@@ -6,7 +6,7 @@ import { flushSync } from 'react-dom';
 import { Activity, Edit3, Download, EyeOff, Folder, Upload, ArrowDown, FolderSearch } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
-import { toolRowText } from './AgentActivity';
+import { applyToolUpdate, startToolActivity } from './toolActivity';
 import { agentEventToStep } from '../utils/streamSteps';
 import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
@@ -22,7 +22,7 @@ import { RecordingProgress } from './RecordingProgress';
 import { ensureModel, modelKnownReady } from '../stores/modelNeededStore';
 import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../stores/notificationStore';
-import { policyAlertNotification, showPermissionRequest, toolResultUpdates } from '../utils/toolEvents';
+import { policyAlertNotification, showPermissionRequest } from '../utils/toolEvents';
 import * as api from '../services/api';
 import { isStarting, mayBeStarting } from '../services/statusPoll';
 import { refreshActiveRuns } from '../services/activeRuns';
@@ -163,7 +163,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const {
         sessions, messages, setMessages, addMessage, removeMessage, removeMessagesFrom, updateSessionInList,
         isStreaming, streamingContent, setStreaming, setStreamContent, clearStreamContent,
-        agentSteps, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps,
+        agentSteps, addAgentStep, updateLastAgentStep, appendThinkingContent, clearAgentSteps,
         cards, appendCard, clearCards,
         setDocuments, setShowFileBrowser, isLoadingMessages, setLoadingMessages,
     } = useChatStore();
@@ -1112,43 +1112,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     return;
                 }
 
-                // Tool completion updates the last TOOL step (not just the last step,
-                // since thinking/status events may have been interleaved during execution)
-                // The call is over, so the live line must stop naming it; the model has the turn again.
-                if ((event.type === 'tool_end' || event.type === 'tool_result')
-                    && useChatStore.getState().livePhase === 'tool') {
-                    useChatStore.getState().setLiveStatus(null);
-                }
-                if (event.type === 'tool_end') {
-                    updateLastToolStep({ active: false, success: event.success !== false, liveOutput: undefined });
-                    return;
-                }
-                if (event.type === 'tool_result') {
-                    // Structured card (#2108): a non-empty render key mounts a
-                    // registered card component against event.data.
-                    if (typeof event.render === 'string' && event.render.length > 0) {
-                        appendCard({ render: event.render, data: event.data });
-                    }
-                    updateLastToolStep(toolResultUpdates(event));
-                    return;
-                }
-                // Tool args update the last TOOL step with detail
-                if (event.type === 'tool_args') {
-                    // A call with no arguments keeps its tool_start label, not "{}".
-                    const hasArgs = !!event.args && Object.keys(event.args).length > 0;
-                    const detail = event.detail || (hasArgs ? JSON.stringify(event.args) : '');
-                    updateLastToolStep({
-                        ...(detail ? { detail } : {}),
-                        ...(event.narration ? { narration: event.narration } : {}),
-                        ...(event.model_title ? { modelTitle: true } : {}),
-                    });
-                    const store = useChatStore.getState();
-                    const tool = [...store.agentSteps].reverse().find((s) => s.type === 'tool');
-                    if (event.narration && tool?.active && store.livePhase === 'tool') {
-                        store.setLiveStatus(toolRowText(tool, getT()), 'tool');
-                    }
-                    return;
-                }
+                if (applyToolUpdate(event)) return;
 
                 // A load_skill call is already its own row; other pickups get one.
                 if (event.type === 'skill_use') {
@@ -1226,10 +1190,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     addAgentStep(step);
                     if (event.type === 'tool_start') {
                         toolOccurredRef.current = true;
-                        // The model's phase ended with the call; say a tool runs, not the model.
-                        useChatStore.getState().setLiveStatus(toolRowText(step, getT()), 'tool');
-                        // A relayed agent sends no skill_use for load_skill; the panel still re-reads.
-                        if (event.tool === 'load_skill') useChatStore.getState().addSkillStep(null);
+                        startToolActivity(step, event.tool);
                     }
                 }
             },
@@ -1529,7 +1490,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         streamController = controller;
         abortRef.current = controller;
         return true;
-    }, [input, attach, isStreaming, sessionId, session, retiredAgent, addMessage, flushMessageDelete, hasDeletes, deleteRevision, deleteFailure, removeMessage, removeMessagesFrom, restoreReplaced, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
+    }, [input, attach, isStreaming, sessionId, session, retiredAgent, addMessage, flushMessageDelete, hasDeletes, deleteRevision, deleteFailure, removeMessage, removeMessagesFrom, restoreReplaced, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
 
     // Keep ref in sync so event listeners always call the latest sendMessage
     sendMessageRef.current = sendMessage;
