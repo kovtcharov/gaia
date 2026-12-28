@@ -593,6 +593,57 @@ TEST(SkillLibraryTest, RefreshDiscoversAddedSkillsAndPrunesRemovedLoadedSkills) 
     EXPECT_EQ(prompt.find("Alpha body."), std::string::npos);
 }
 
+TEST(SkillLibraryTest, RefreshSeesSameSizeEditsAndInvalidTextWithTheOriginalTimestamp) {
+    TempTree t;
+    t.skill("user", "alpha", "First.", "Alpha body.");
+    const auto file = t.path() / "user" / "alpha" / "SKILL.md";
+    const auto stamp = fs::last_write_time(file);
+    const auto size = fs::file_size(file);
+    SkillLibrary lib({t.root("user", "user")});
+    lib.refresh();
+    ASSERT_EQ(lib.skills().at("alpha").description, "First.");
+
+    t.skill("user", "alpha", "Other.", "Bravo body.");
+    ASSERT_EQ(fs::file_size(file), size);
+    fs::last_write_time(file, stamp);
+    lib.refresh();
+    EXPECT_EQ(lib.skills().at("alpha").description, "Other.");
+    EXPECT_TRUE(lib.skills().at("alpha").body.empty());
+    EXPECT_EQ(lib.loadFull("alpha").body, "Bravo body.");
+
+    t.skill("user", "alpha", "Other.", "Bravo body\xff");
+    ASSERT_EQ(fs::file_size(file), size);
+    fs::last_write_time(file, stamp);
+    lib.refresh();
+    EXPECT_EQ(lib.skills().count("alpha"), 0u);
+    ASSERT_EQ(lib.failures().size(), 1u);
+    EXPECT_NE(lib.failures()[0].find("UTF-8"), std::string::npos);
+    t.skill("user", "alpha", "First.", "Alpha body.");
+    lib.refresh();
+    EXPECT_TRUE(lib.failures().empty());
+    EXPECT_EQ(lib.skills().at("alpha").description, "First.");
+}
+
+TEST(SkillLibraryTest, IdenticalBytesDoNotCarryProvenanceAcrossRoots) {
+    TempTree t;
+    t.skill("builtin", "alpha", "First.", "Alpha body.");
+    t.skill("user", "alpha", "First.", "Alpha body.");
+    auto bundled = t.root("agent-bundled", "builtin");
+    auto installed = t.root("user", "user");
+    SkillLibrary lib({bundled, installed});
+    lib.refresh();
+    ASSERT_EQ(lib.skills().at("alpha").root, "agent-bundled");
+    lib.setRoots({installed, bundled});
+    EXPECT_EQ(lib.skills().at("alpha").root, "user");
+    EXPECT_EQ(fs::u8path(lib.skills().at("alpha").directory()), t.path() / "user" / "alpha");
+    installed.readOnly = true;
+    lib.setRoots({installed});
+    EXPECT_TRUE(lib.skills().at("alpha").readOnly);
+    installed.label = "agent-bundled";
+    lib.setRoots({installed});
+    EXPECT_EQ(lib.skills().at("alpha").root, "agent-bundled");
+}
+
 TEST(SkillLibraryTest, RealHubSkillsParse) {
     // The skills GAIA ships must load in the native runtime unchanged.
     const fs::path hub = fs::path(GAIA_CPP_SOURCE_DIR) / ".." / "hub" / "skills";
