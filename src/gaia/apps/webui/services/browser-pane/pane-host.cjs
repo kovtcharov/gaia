@@ -1897,7 +1897,24 @@ class PaneHost {
           // pages (e.g. modals/re-renders taking >100ms) are not mistaken for user input.
           if (done.dialog) stop.reason = STOPPED_FOR_DIALOG;
           else {
-            await this.settle(wc);
+            // Only the pointer may move during this wait. The next field
+            // still requires a fresh snapshot, approval and hit tests.
+            const settling = this.settle(wc);
+            const from = action.kind === "fill" && action.nextFieldRef && frame === wc.mainFrame &&
+              target?.selector?.match(/^\[data-gaia-ref="(g\d{1,10}e\d{1,3})"\]$/);
+            if (from && tab.cdp.pointer?.visible && !tab.state.dialog && !this.windowHidden()) {
+              const cancelCue = () => hideCursor(tab, true);
+              this.window.on("hide", cancelCue);
+              this.window.on("minimize", cancelCue);
+              tab.preparingField = true;
+              try {
+                await Promise.all([settling, tab.cdp.pointer.command("prepare", from[1], action.nextFieldRef)]);
+              } finally {
+                tab.preparingField = false;
+                this.window.removeListener("hide", cancelCue);
+                this.window.removeListener("minimize", cancelCue);
+              }
+            } else await settling;
             if (tab.cursor && tab.state.control === "shared") {
               tab.cursor.setStatus("Thinking...", { thinking: true, eyes: "think" }).catch(() => {});
             }
@@ -2657,7 +2674,8 @@ class PaneHost {
       }
       // Between previews a real movement yields the tab, but a stationary
       // hover event or the browser echo of our own click does not.
-      if (motion && tab.state.agentActing && !tab.dispatching && Date.now() >= tab.agentEchoUntil && live()) {
+      if (motion && (tab.preparingField ||
+          (tab.state.agentActing && !tab.dispatching && Date.now() >= tab.agentEchoUntil)) && live()) {
         this.noteUserInput(tab);
         return;
       }
@@ -2668,7 +2686,8 @@ class PaneHost {
       // While the page settles, unrelated keystrokes still belong to
       // the user. Only pointer input needs the extra echo window.
       const key = event.type === "keyDown" || event.type === "rawKeyDown";
-      if (!key && (tab.dispatching || Date.now() < tab.agentEchoUntil)) return;
+      // Let a real gesture cancel a queued glide after matching Chromium echoes.
+      if (!key && !tab.preparingField && (tab.dispatching || Date.now() < tab.agentEchoUntil)) return;
       if (event.type === "mouseDown" || event.type === "keyDown" || event.type === "rawKeyDown") {
         tab.userGestureAt = Date.now();
       }

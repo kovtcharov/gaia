@@ -1775,6 +1775,11 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
 
 json BrowserPaneSession::type(const std::string& ref, const std::string& text, bool pressEnter,
                               const std::string& cursorLabel) {
+    return fillField(ref, text, pressEnter, cursorLabel, {});
+}
+
+json BrowserPaneSession::fillField(const std::string& ref, const std::string& text, bool pressEnter,
+                                   const std::string& cursorLabel, const std::string& nextField) {
     const std::string sid = requireSessionId();
     if (!isValidRef(ref)) throw std::invalid_argument("Invalid element ref: " + ref);
 
@@ -1811,6 +1816,9 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
     auto performFill = [&](const std::string& targetRef, const json& targetFrameId,
                            const std::vector<std::string>& allowed) {
         json act = {{"kind", "fill"}, {"text", text}, {"pressEnter", pressEnter}};
+        if (!nextField.empty() && targetRef == ref && targetFrameId.is_null() &&
+            targetMeta && targetMeta->strictField && !wasDestructive)
+            act["nextFieldRef"] = nextField;
         if (!cursorLabel.empty()) act["label"] = cursorLabel;
         postBridge("act", {
             {"sessionId", sid},
@@ -2684,6 +2692,28 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         return false;
     };
 
+    // The next target is a visual hint, never an action. Only anticipate
+    // consecutive edits within a single already observed filter form.
+    std::vector<std::string> form;
+    if (total > 1) {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (filterObservation_ == Observation::Read) form = filterRefsLocked();
+    }
+    const auto nextField = [&](size_t i, const std::string& current) -> std::string {
+        if (i + 1 >= total || std::find(form.begin(), form.end(), current) == form.end()) return {};
+        auto next = browser_batch::parseStep(steps[i + 1]);
+        if (!next || next->tool != "type") return {};
+        const auto& a = next->args;
+        if (!a.contains("ref") || !a["ref"].is_string() || !a.contains("text") || !a["text"].is_string() ||
+            (a.contains("press_enter") && a["press_enter"] != false)) return {};
+        const auto& ref = a["ref"].get_ref<const std::string&>();
+        if (ref == current || std::find(form.begin(), form.end(), ref) == form.end()) return {};
+        std::lock_guard<std::mutex> lock(mu_);
+        auto target = refMeta_.find(ref);
+        return target != refMeta_.end() && target->second.strictField && target->second.role == "select"
+            ? ref : std::string{};
+    };
+
     json stepResults = json::array();
     json latestSnap = nullptr;
     std::string stoppedReason;
@@ -2754,7 +2784,7 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                     stoppedAt = static_cast<int>(i + 1);
                     break;
                 }
-                latestSnap = type(ref, text, pressEnter);
+                latestSnap = fillField(ref, text, pressEnter, {}, pressEnter ? std::string{} : nextField(i, ref));
                 if (!latestSnap.value("acted", true)) {
                     stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "type"}, {"status", "page_changed"}, {"ref", ref}});
                     stoppedReason = latestSnap.value("message", "The page updated before that step ran.");

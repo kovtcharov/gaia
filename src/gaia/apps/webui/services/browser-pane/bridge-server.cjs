@@ -151,7 +151,13 @@ function action(body) {
     return withLabel({ kind, files });
   }
   if (typeof a.text !== "string" || a.text.length > MAX_TYPED_CHARS) throw bad(`"action.text" must be text of at most ${MAX_TYPED_CHARS} characters.`);
-  return withLabel({ kind, text: a.text, pressEnter: bool(a, "pressEnter") });
+  const fill = { kind, text: a.text, pressEnter: bool(a, "pressEnter") };
+  if (a.nextFieldRef !== undefined) {
+    if (fill.pressEnter || typeof a.nextFieldRef !== "string" || !/^g\d{1,10}e\d{1,3}$/.test(a.nextFieldRef))
+      throw bad('"action.nextFieldRef" requires a non-submitting fill and a current field reference.');
+    fill.nextFieldRef = a.nextFieldRef;
+  }
+  return withLabel(fill);
 }
 
 function viewportSize(body) {

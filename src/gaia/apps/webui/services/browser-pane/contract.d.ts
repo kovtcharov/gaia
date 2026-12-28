@@ -389,7 +389,7 @@ export type AllowedKey =
 /** One trusted input action. fill picks a <select> option by its label. */
 export type ActAction =
   | { kind: "click" }
-  | { kind: "fill"; text: string; pressEnter: boolean }
+  | { kind: "fill"; text: string; pressEnter: boolean; nextFieldRef?: string }
   | { kind: "press"; key: AllowedKey }
   | { kind: "scroll"; deltaY: number }
   | { kind: "upload"; files: string[] };

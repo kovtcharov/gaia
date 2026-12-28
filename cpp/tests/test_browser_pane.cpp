@@ -755,6 +755,27 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_NE(oldMap.dump().find("use browser_type"), std::string::npos);
     EXPECT_EQ(fillCount(), countBefore + 1);
 
+    // A glide is never permission to fill a replacement field. The
+    // fixture replaces the select after the first successful edit.
+    ASSERT_EQ(reg.executeTool("browser_snapshot", {}).value("status", ""), "ok");
+    const auto pending = session->filterSteps(form);
+    ASSERT_TRUE(pending);
+    const auto changed = session->batch(*pending);
+    EXPECT_EQ(changed.value("completed_steps", -1), 1) << changed;
+    EXPECT_EQ(changed.value("stopped_at_step", 0), 2);
+    EXPECT_EQ(fillCount(), countBefore + 2);
+    {
+        std::lock_guard<std::mutex> lock(reqMu);
+        std::vector<gaia::json> hints;
+        for (const auto& [op, body] : calls) {
+            if (op == "act" && body.at("action").contains("nextFieldRef")) hints.push_back(body);
+        }
+        ASSERT_EQ(hints.size(), 1u);
+        EXPECT_EQ(hints.front().at("action").at("nextFieldRef"), "g1e10");
+        EXPECT_EQ(hints.front().at("action").at("text"), "Parcel");
+        EXPECT_EQ(hints.front().dump().find("North"), std::string::npos);
+    }
+
     // A choice that appears in two different dropdowns isn't a free-text topic.
     sharedOption = true;
     ASSERT_EQ(reg.executeTool("browser_snapshot", {}).value("status", ""), "ok");

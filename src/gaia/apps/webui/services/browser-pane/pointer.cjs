@@ -6,8 +6,8 @@ const { CursorSession, cursorLayer } = require("./cursor-session.cjs");
 const INTENTS = new Set(["Open date grid", "View prices", "Departure", "Return", "Search",
   "Click", "Fill field", "Press key", "Scrolling"]);
 
-// Runs in a separate world in the main frame. Only viewport coordinates and a
-// fixed label cross into the document. Never render field values or selectors.
+// Runs in the main frame's isolated world. The overlay renders a fixed label
+// and moves in viewport coordinates. Paired field refs never carry values.
 function install(capturing, mount) {
   globalThis.__gaiaAgentCursor?.destroy();
   const host = document.createElement("div");
@@ -87,7 +87,39 @@ function install(capturing, mount) {
     currentLabel = label;
   }
 
+  let pending, ahead;
+  function cancelPreview() {
+    clearTimeout(pending);
+    pending = ahead = undefined;
+  }
+
+  // Begin the cue only for the model's next edit, in the very same form.
+  // No scrolling, focus, value reads, events or input. The real action
+  // still locates the field again, even when this preview was accurate.
+  function prepare({ from, to }) {
+    cancelPreview();
+    if (capturing || motion.matches || !host.isConnected || from === to) return 0;
+    const field = ref => document.querySelector('[data-gaia-ref="' + ref + '"]');
+    const current = field(from);
+    const next = field(to);
+    if (!current?.form || next?.form !== current.form || next.tagName !== "SELECT") return 0;
+    pending = setTimeout(() => {
+      if (!host.isConnected || capturing || motion.matches || field(from) !== current ||
+          field(to) !== next || !current.form || next.form !== current.form ||
+          next.matches(":disabled") || next.closest('[inert],[hidden],[aria-disabled="true"]') ||
+          !next.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true })) return;
+      const box = next.getBoundingClientRect();
+      const x = box.left + box.width / 2, y = box.top + box.height / 2;
+      if (box.width < 1 || box.height < 1 || box.left < 0 || box.top < 0 ||
+          box.right > innerWidth || box.bottom > innerHeight || document.elementFromPoint(x, y) !== next) return;
+      const delay = move({ x, y, label: "Fill field" });
+      ahead = { x, y, arrival: performance.now() + delay };
+    }, press?.playState === "running" ? 320 : 150);
+    return true;
+  }
+
   function hide({ immediate = false } = {}) {
+    cancelPreview();
     glowAnimation?.cancel();
     press?.cancel();
     cancelAnimationFrame(animation);
@@ -113,6 +145,11 @@ function install(capturing, mount) {
   }
 
   function move({ x, y, label }) {
+    const cue = ahead;
+    cancelPreview();
+    if (cue && label === "Fill field" && host.isConnected && !capturing &&
+        Math.hypot(cue.x - x, cue.y - y) <= 1 && performance.now() < cue.arrival + 500)
+      return Math.max(0, Math.ceil(cue.arrival - performance.now()));
     clearTimeout(timer);
     glowAnimation?.cancel();
     press?.cancel();
@@ -138,6 +175,7 @@ function install(capturing, mount) {
   }
 
   function setVisible(visible) {
+    if (!visible) cancelPreview();
     capturing = !visible;
     layer.style.visibility = capturing ? "hidden" : "visible";
     return true;
@@ -151,7 +189,7 @@ function install(capturing, mount) {
   }
 
   window.addEventListener("pagehide", destroy, { once: true });
-  globalThis.__gaiaAgentCursor = { move, pulse, hide, setVisible, destroy };
+  globalThis.__gaiaAgentCursor = { move, prepare, pulse, hide, setVisible, destroy };
   return true;
 }
 
@@ -165,6 +203,9 @@ class PanePointer extends CursorSession {
       const delay = await this.show("move", { x, y, label: INTENTS.has(label) ? label : "GAIA" });
       return typeof delay === "number" ? delay : 0;
     }
+    if (operation === "prepare" && this.visible && !this.captureDepth &&
+        [x, y].every(ref => typeof ref === "string" && /^g\d{1,10}e\d{1,3}$/.test(ref)))
+      await this.invoke("prepare", { from: x, to: y });
     if (operation === "pulse" && this.visible) await this.invoke("pulse");
     if (operation === "hide") await this.hide({ immediate: true });
     return 0;
