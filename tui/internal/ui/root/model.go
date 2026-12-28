@@ -53,6 +53,7 @@ type FlagshipModel struct {
 	// between the gate and chat; computerUseAsked keeps it to once a launch.
 	computerUse      *modelsetup.Model
 	computerUseAsked bool
+	computerUseCheck *modelsetup.ComputerUseStep
 	activeView       view
 	agent            catalog.Agent
 	chat             *chat.ChatModel
@@ -437,6 +438,25 @@ func beginCmd() tea.Cmd { return func() tea.Msg { return beginMsg{} } }
 type beginMsg struct{}
 
 func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if result, ok := msg.(checkedComputerUse); ok {
+		return m.finishComputerUseCheck(result)
+	}
+	if m.computerUseCheck != nil {
+		switch key := msg.(type) {
+		case preflight.ProceedMsg, tea.MouseMsg:
+			return m, nil
+		case tea.KeyMsg:
+			switch key.String() {
+			case "enter", "esc":
+				m.computerUseCheck = nil
+				return m.proceedFromGate()
+			case "ctrl+c":
+				// Let the normal exit path cancel the gate.
+			default:
+				return m, nil
+			}
+		}
+	}
 	if m.providerPanel != nil {
 		switch v := msg.(type) {
 		case providers.ClosedMsg:
@@ -723,6 +743,9 @@ func (m FlagshipModel) updateGateway(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m FlagshipModel) View() string {
 	if m.providerPanel != nil {
 		return m.providerPanel.View()
+	}
+	if m.computerUseCheck != nil {
+		return "Checking computer use…  Enter to skip"
 	}
 	if m.computerUse != nil {
 		return m.computerUse.View()

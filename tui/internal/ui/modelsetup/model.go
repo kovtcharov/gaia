@@ -321,7 +321,7 @@ func (m Model) Outcome() (kind, detail string) {
 // them can still forward their ticks and status reads.
 func IsMsg(msg tea.Msg) bool {
 	switch msg.(type) {
-	case loadedMsg, appliedMsg, startedMsg, statusMsg, tickMsg, gpuMsg, cancelledMsg, removedMsg, redownloadMsg:
+	case loadedMsg, appliedMsg, startedMsg, statusMsg, tickMsg, gpuMsg, cancelledMsg, removedMsg, redownloadMsg, computerUseLoaded:
 		return true
 	}
 	return false
@@ -462,8 +462,16 @@ func (m Model) statusCmd() tea.Cmd {
 
 // Update applies one message.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
+	if loaded, ok := msg.(computerUseLoaded); ok {
+		if m.cu.loading && loaded.step == m.opts.ComputerUse {
+			loaded.state.changed = m.cu.changed
+			m.cu = loaded.state
+			return m.startComputerUseCheck(nil)
+		}
+		return m, nil
+	}
 	m, cmd := m.update(msg)
-	return m.loadComputerUse(), cmd
+	return m.startComputerUseCheck(cmd)
 }
 
 func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
