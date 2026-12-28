@@ -872,7 +872,8 @@ def test_the_mcp_server_builds_the_shared_engine_with_connector_hints(monkeypatc
 
     seen = {}
 
-    def providers(hint_fn=None):
+    def providers(hint_fn=None, *, cancelled):
+        assert callable(cancelled)
         seen["hint_fn"] = hint_fn
         return sim_providers()
 

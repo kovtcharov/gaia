@@ -618,6 +618,8 @@ class Computer:
         limit = max(1, min(limit, MAX_LIMIT))
         offset = max(0, int(_number(offset, "offset", 0)))
         providers = self._enter(kind)
+        if any(provider.scoped_query for provider in providers):
+            closest_matches = False
         found, ungranted = self._search(providers, kind, query)
         if not found and not ungranted:
             # Nothing a lower level may see; say so if a higher level exists.
