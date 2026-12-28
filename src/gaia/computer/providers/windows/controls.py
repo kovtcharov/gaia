@@ -4007,7 +4007,38 @@ class ControlProvider(Provider):
 
         return self._read_view(app, "document", read)
 
-    def _read_view(self, app, kind, read, *args, **selector):
+    def visual_table(self, app):
+        from gaia.computer.gate import visual_table_source
+
+        if not visual_table_source(app):
+            raise Refused(
+                "Choose a granted document editor or desktop app for the table."
+            )
+        return self._read_view(app, "table", self._table_image, window_image=True)
+
+    def _table_image(self, info, check):
+        from . import visual_table
+
+        if looks_secret(info.title):
+            raise Refused("This window cannot provide table data.")
+        frame, origin, verify = self._capture_window(info)
+
+        def current():
+            if check:
+                check()
+            verify()
+
+        page, box = visual_table.read(frame, current)
+        current()
+        expected = frame.crop(box).convert("RGB")
+        size = frame.size
+        del frame
+        visual_table.check_stable(
+            expected, box, size, origin, lambda: self._capture_window(info), current
+        )
+        return page
+
+    def _read_view(self, app, kind, read, *args, window_image=False, **selector):
         """Read only the requested, granted window. Never switch focus."""
 
         def target():
@@ -4023,7 +4054,9 @@ class ControlProvider(Provider):
                 if len(candidates) != 1:
                     raise Refused(f"Choose one visible window for the {kind}.")
                 info = self._window_info(candidates[0])
-            if info.app != app or info.class_name.startswith("Chrome_WidgetWin"):
+            if info.app != app or (
+                not window_image and info.class_name.startswith("Chrome_WidgetWin")
+            ):
                 raise Refused(f"Choose a native desktop {kind}.")
             self._check_window(info.hwnd)
             return info, self.win.window_frame(info.hwnd)
@@ -4036,11 +4069,20 @@ class ControlProvider(Provider):
                 check()
                 if self.win.foreground() == info.hwnd:
                     self._outline.mark(info.hwnd)
-            page = self._com(
-                lambda ui: read(
-                    ui, info.hwnd, info.pid, frame, *args, title=info.title, **selector
+            if window_image:
+                page = read(info, check)
+            else:
+                page = self._com(
+                    lambda ui: read(
+                        ui,
+                        info.hwnd,
+                        info.pid,
+                        frame,
+                        *args,
+                        title=info.title,
+                        **selector,
+                    )
                 )
-            )
             if check:
                 check()
             owner()
