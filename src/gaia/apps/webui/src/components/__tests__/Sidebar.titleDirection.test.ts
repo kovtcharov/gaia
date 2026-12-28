@@ -37,6 +37,11 @@ describe('sidebar title direction', () => {
         }
     });
 
+    it('keeps the row titles and icons out of page-wide :has() invalidations while typing', () => {
+        const css = sidebarCss.replace(/\/\*[\s\S]*?\*\//g, '');
+        expect(css).not.toMatch(/:has\([^{}]*\)\s*[^{}]*?(?:\.sb-row-title|\bsvg)\s*\{/);
+    });
+
     it('fills the row and fades a long title at its own end, never at a side fixed for every title', () => {
         const base = rule(sidebarCss, '.sb-row-title');
         expect(base).not.toMatch(/text-overflow:\s*ellipsis/);

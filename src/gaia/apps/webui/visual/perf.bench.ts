@@ -186,14 +186,18 @@ const resetBuffers = (page: Page) => page.evaluate(() => {
     p.loafs.length = 0;
 });
 
-/** Start a rAF watcher that records, in `slot`, the first frame where `selector`'s text contains `text` (or it just exists). */
+/** Wait for matching text, the expected form value, or just the element when text is null. */
 const watchFor = (page: Page, selector: string, text: string | null, slot = 'hit') => page.evaluate(([sel, txt, key]) => {
     const w = (window as unknown as { __hits: Record<string, number | null> });
     w.__hits ??= {};
     w.__hits[key as string] = null;
     const check = () => {
         const el = document.querySelector(sel as string);
-        if (el && (txt === null || (el.textContent ?? '').includes(txt as string))) {
+        // The input already exists before the keydown. Timing its presence can
+        // record a frame before the key arrives and yield a negative latency.
+        const ready = txt === null || (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+            ? el.value === txt : (el?.textContent ?? '').includes(txt));
+        if (el && ready) {
             // The frame after the DOM is ready is the one the user sees.
             requestAnimationFrame(() => { w.__hits[key as string] = performance.now(); });
             return;
@@ -306,8 +310,10 @@ test('typing in the message box of a long chat', async ({ page }) => {
         const before = await metrics(cdp);
         const keyLatency: number[] = [];
         await profiled(cdp, `type${run}`, async () => {
+            let typed = '';
             for (const ch of text) {
-                await watchFor(page, 'textarea', null);
+                typed += ch;
+                await watchFor(page, 'textarea', typed);
                 await page.keyboard.type(ch);
                 keyLatency.push(await readHit(page));
             }
@@ -337,8 +343,10 @@ test('filtering the sidebar', async ({ page }) => {
         const before = await metrics(cdp);
         const keyLatency: number[] = [];
         await profiled(cdp, `search${run}`, async () => {
+            let typed = '';
             for (const ch of 'kestrel') {
-                await watchFor(page, '.sb-search input', null);
+                typed += ch;
+                await watchFor(page, '.sb-search input', typed);
                 await page.keyboard.type(ch);
                 keyLatency.push(await readHit(page));
             }
