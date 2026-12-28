@@ -4770,6 +4770,15 @@ json typeTextArgs(const ToolRegistry& tools, const std::string& toolName, json a
 }
 } // namespace
 
+std::vector<Message> Agent::takeHistory() {
+    std::lock_guard<std::mutex> lock(configMutex_);
+    if (inFlight_.load()) {
+        throw std::runtime_error("Cannot take history while processQuery() is running");
+    }
+    priorReasoning_.clear();
+    return std::exchange(conversationHistory_, {});
+}
+
 void Agent::setHistory(std::vector<Message> history) {
     if (inFlight_.load()) {
         throw std::runtime_error("Cannot set history while processQuery() is running");

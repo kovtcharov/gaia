@@ -2859,8 +2859,8 @@ private:
                 s->agent->prepareAttachedDocuments(history, gone, lostDocuments, refreshedDocuments, s->documentReplay);
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 compactBrowserSnapshots(history);
-                s->agent->setHistory(history);
-                const size_t before = s->agent->history().size();
+                s->agent->setHistory(std::move(history));
+                const size_t before = s->agent->historySize();
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 GaiaAgent* liveAgent = s->agent.get();
                 liveAgent->setToolRunner([this, s, run](const ToolInfo* tool, const std::function<json()>& runTool) -> json {
@@ -3054,18 +3054,18 @@ private:
                     if (hasTurns) {
                         // Before this turn the history was exactly what the UI sent, less what the turn
                         // folded or dropped from its front; the rest is this turn.
-                        const auto all = s->agent->history();
+                        auto all = s->agent->takeHistory();
                         const size_t removed = s->agent->messagesRemovedLastTurn();
                         json msgs = json::array();
                         for (size_t i = std::min(before - std::min(before, removed), all.size()); i < all.size(); ++i) {
-                            Message m = all[i];
+                            Message& m = all[i];
                             // The UI records the turn as said; the summary is rebuilt from it next turn.
                             if (msgs.empty() && m.role == MessageRole::USER) {
                                 m.content = history_summary::withoutSummary(m.content);
                             }
                             msgs.push_back(m.toJson());
                         }
-                        terminal["model_messages"] = msgs;
+                        terminal["model_messages"] = std::move(msgs);
                     }
                 }
             } catch (const UnreadableAttachment& e) {
@@ -3089,6 +3089,9 @@ private:
                 // Anything else would end the process and every other chat with it.
                 terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}, {"status", 500}};
             }
+            // Legacy context, cancelled turns and errors have no model_messages to collect.
+            // The host resends the chat. Keeping a copy on every idle agent pins large documents.
+            if (s->agent && !terminal.contains("model_messages")) s->agent->takeHistory();
             if (!run->refusedAction.empty()) terminal = unattendedRefusal(*run);
             // Publish the final record before the host reads the terminal event.
             if (changes) {

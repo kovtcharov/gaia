@@ -1168,14 +1168,32 @@ TEST(HistoryFolding, AResumedSessionKeepsItsSummary) {
     fs::remove_all(dir, ec);
 }
 
+TEST(HistoryFolding, AHostCannotTakeTheTranscriptMidTurn) {
+    Rig rig;
+    rig.agent->setHistory({{MessageRole::USER, "Earlier"}, {MessageRole::ASSISTANT, "Noted."}});
+    bool checked = false;
+    rig.agent->setStepLogger([&](const json&) {
+        checked = true;
+        EXPECT_THROW(rig.agent->takeHistory(), std::runtime_error);
+    });
+    rig.turn("Continue.");
+    ASSERT_TRUE(checked);
+    const auto all = rig.agent->takeHistory();
+    ASSERT_EQ(all.size(), 4u);
+    EXPECT_EQ(all.front().content, "Earlier");
+    EXPECT_TRUE(rig.agent->history().empty());
+}
+
 TEST(HistoryFolding, AHostThatResendsTheWholeChatGetsTheSameSummaryBack) {
     Rig rig;
     std::vector<Message> chat;  // what the host keeps: every turn, as said
     auto hostTurn = [&](const std::string& text) {
         rig.agent->setHistory(chat);
-        const size_t before = chat.size();
+        const size_t before = rig.agent->historySize();
+        ASSERT_EQ(before, chat.size());
         rig.turn(text);
-        const auto all = rig.agent->history();
+        const auto all = rig.agent->takeHistory();
+        EXPECT_EQ(rig.agent->historySize(), 0u);
         const size_t from = before - std::min(before, rig.agent->messagesRemovedLastTurn());
         for (size_t i = from; i < all.size(); ++i) {
             Message m = all[i];
@@ -1184,7 +1202,7 @@ TEST(HistoryFolding, AHostThatResendsTheWholeChatGetsTheSameSummaryBack) {
         }
     };
     hostTurn("My locker code is 4719.");
-    hostTurn(rig.sized(0.6));
+    hostTurn(rig.sized(0.6, chat));
     rig.mock.pushResponse(answer("- locker code 4719"));
     hostTurn(rig.sized(0.95, chat));
     ASSERT_EQ(summaryCalls(rig.mock), 1u);
