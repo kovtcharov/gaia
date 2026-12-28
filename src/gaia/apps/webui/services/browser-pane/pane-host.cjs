@@ -1871,7 +1871,7 @@ class PaneHost {
                 params &&
                 (params.type === "keyDown" || params.type === "rawKeyDown")
               ) {
-                this.recordAgentEcho(tab, { type: params.type });
+                this.recordAgentEcho(tab, { type: params.type, code: params.code, key: params.key });
               }
               return baseCtx.send(method, params, sessionId);
             },
@@ -2197,7 +2197,10 @@ class PaneHost {
         return true;
       }
       if (event.type === "keyDown" || event.type === "rawKeyDown") {
-        return e.type === "keyDown" || e.type === "rawKeyDown";
+        if (e.type !== "keyDown" && e.type !== "rawKeyDown") return false;
+        // Chromium can report a dispatched keyDown as rawKeyDown. Match
+        // the key itself. A different or unidentified press is user input.
+        return e.code && event.code ? e.code === event.code : Boolean(e.key && e.key === event.key);
       }
       return false;
     });
@@ -2662,7 +2665,10 @@ class PaneHost {
       if (this.isPassiveKeyEvent(tab, event)) return;
       this.noteGesture(tab);
       if (this.consumeAgentEcho(tab, event)) return;
-      if (tab.dispatching || Date.now() < tab.agentEchoUntil) return;
+      // While the page settles, unrelated keystrokes still belong to
+      // the user. Only pointer input needs the extra echo window.
+      const key = event.type === "keyDown" || event.type === "rawKeyDown";
+      if (!key && (tab.dispatching || Date.now() < tab.agentEchoUntil)) return;
       if (event.type === "mouseDown" || event.type === "keyDown" || event.type === "rawKeyDown") {
         tab.userGestureAt = Date.now();
       }

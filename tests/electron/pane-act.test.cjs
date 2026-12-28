@@ -999,6 +999,41 @@ describe("the user takes over", () => {
     expect(tab.userTouchedSinceEval).toBe(true);
   });
 
+  test("a pending key echo cannot consume a different key or an unidentified user key", async () => {
+    const { host, tab, wc } = makeHost();
+    await host.agentAct("chat-1", null, { kind: "press", key: "Tab" }, null, APP);
+    const input = event => wc.emit("input-event", {}, event);
+    input({ type: "keyDown", code: "KeyA", key: "a" });
+    expect(tab.userTouchedSinceEval).toBe(true);
+    tab.userTouchedSinceEval = false;
+    input({ type: "rawKeyDown", code: "Tab", key: "Tab" });
+    expect(tab.userTouchedSinceEval).toBe(false);
+    input({ type: "keyDown", code: "Tab", key: "Tab" });
+    expect(tab.userTouchedSinceEval).toBe(true);
+    tab.userTouchedSinceEval = false;
+    host.recordAgentEcho(tab, { type: "rawKeyDown", code: "Enter", key: "Enter" });
+    input({ type: "rawKeyDown" });
+    expect(tab.userTouchedSinceEval).toBe(true);
+    tab.userTouchedSinceEval = false;
+    input({ type: "keyDown", key: "Enter" });
+    expect(tab.userTouchedSinceEval).toBe(false);
+  });
+
+  test("a user can take over with a different key while the page settles after Tab", async () => {
+    const { host, tab, wc } = makeHost();
+    const settle = jest.spyOn(host, "settle").mockImplementation(async () => {
+      expect(tab.dispatching).toBe(true);
+      wc.emit("input-event", {}, { type: "rawKeyDown", key: "a", code: "KeyA" });
+      expect(tab.userTouchedSinceEval).toBe(true);
+      tab.userTouchedSinceEval = false;
+      wc.emit("input-event", {}, { type: "keyDown", key: "Tab", code: "Tab" });
+      expect(tab.userTouchedSinceEval).toBe(false);
+    });
+    await host.agentAct("chat-1", null, { kind: "press", key: "Tab" }, null, APP);
+    expect(settle).toHaveBeenCalled();
+    expect(tab.userInputAt).toBeGreaterThan(0);
+  });
+
   test("a delayed CDP click echo arriving during settle is not mistaken for the user", async () => {
     const { host, tab, wc, cdp } = makeHost();
     pageSays(wc, POINT);
