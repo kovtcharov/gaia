@@ -9529,10 +9529,14 @@ TEST_F(GaiacppSidecar, DynamicFullTierOffersRequestedToolsOnCompactModel) {
             offered.insert(tool.at("function").at("name").get<std::string>());
         EXPECT_TRUE(offered.count("search_tools"));
         EXPECT_TRUE(offered.count("index_codebase"));
-        // Indexing is always available on the full tier. A held-back tool
-        // only joins the starting set when the first request asks for it.
+        // Keep the cached catalog stable. A named tool outside that catalog
+        // gets a callable signature on the requesting user turn only.
         EXPECT_TRUE(offered.count("get_index_status"));
-        EXPECT_EQ(offered.count("get_system_info"), specific ? 1u : 0u);
+        EXPECT_TRUE(offered.count("call_tool"));
+        EXPECT_FALSE(offered.count("get_system_info"));
+        const auto& last = body.at("messages").back();
+        ASSERT_EQ(last.at("role"), "user");
+        EXPECT_EQ(last.at("content").dump().find("- get_system_info(") != std::string::npos, specific);
     }
 }
 
@@ -10278,8 +10282,14 @@ TEST_F(GaiacppSidecar, DesktopLookupTemporarilyNarrowsChatToolsAndClearsOnReset)
             EXPECT_TRUE(names.count("search_tools"));
             EXPECT_TRUE(names.count("index_codebase"));
             EXPECT_TRUE(names.count("get_index_status"));
-            EXPECT_EQ(names.count("get_system_info"), i == 3 ? 0u : 1u) << prompts[i];
+            EXPECT_TRUE(names.count("call_tool"));
+            EXPECT_FALSE(names.count("get_system_info")) << prompts[i];
         }
+        const auto& messages = requests.back().at("messages");
+        ASSERT_EQ(messages.back().at("role"), "user");
+        const std::string hint = "- get_system_info(";
+        EXPECT_EQ(messages.back().at("content").dump().find(hint) != std::string::npos, i == 0) << prompts[i];
+        if (i == 3) EXPECT_EQ(messages.dump().find(hint), std::string::npos);
         chat["turns"].push_back(json::array({
             {{"role", "user"}, {"content", prompts[i]}},
             {{"role", "assistant"}, {"content", "Done."}}

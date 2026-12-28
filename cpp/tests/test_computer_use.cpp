@@ -252,6 +252,31 @@ TEST(ComputerUseAgentTest, SettingsLookupUsesStableSchemasAndResetsForOtherWork)
     EXPECT_TRUE(contains(schemas(2), "bash_execute"));
 }
 
+TEST(ComputerUseAgentTest, DesktopLookupRespectsHiddenDiscoveryTools) {
+    testsupport::EnvGuard mode(settingName(Setting::DynamicTools));
+    mode.set("yes");
+    for (const std::string hidden : {"search_tools", "call_tool"}) {
+        SCOPED_TRACE(hidden);
+        Rig rig;
+        auto config = rig.config();
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, rig.options());
+        ASSERT_TRUE(agent.toolRegistry().setListed(hidden, false));
+        rig.mock.pushResponse(answer("Done."));
+        agent.processQuery("Turn the speaker volume down to 40%.");
+        ASSERT_EQ(rig.mock.receivedBodies().size(), 1u);
+        const auto schemas = json::parse(rig.wholeRequest(0)).at("tools");
+        bool files = false;
+        for (const auto& tool : schemas) {
+            const auto& name = tool.at("function").at("name");
+            EXPECT_NE(name, hidden);
+            if (name == "list_files") files = true;
+        }
+        EXPECT_TRUE(files);
+        EXPECT_FALSE(contains(rig.systemPrompt(0), "Find each setting"));
+    }
+}
+
 TEST(ComputerUseAgentTest, AsyncSettingsServerRespectsTheCombinedMcpLimit) {
     Rig rig;
     auto config = rig.config();
