@@ -137,6 +137,14 @@ const AGENT_ECHO_MS = 100;
 // A page may open one popup within this long of a click or keypress, as Chromium allows.
 const POPUP_GESTURE_MS = 5000;
 const USER_INPUT = new Set(["mouseDown", "rawKeyDown", "keyDown", "touchStart"]);
+
+function desktopCursorPoint() {
+  // Electron cannot report the cursor position on Wayland. In that case
+  // every move still interrupts, just like a key or a mouse button.
+  if (process.platform === "linux" &&
+      (process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === "wayland")) return null;
+  return require("electron").screen?.getCursorScreenPoint?.();
+}
 const MODIFIER_KEYS = new Set(["Meta", "Shift", "Control", "Alt", "AltGraph", "CapsLock", "Fn", "OS", "Super", "Hyper"]);
 const PASSIVE_MODIFIERS = new Set(["meta", "cmd", "command", "control", "ctrl"]);
 const CONTROLS = new Set(["shared", "user", "private"]);
@@ -2074,6 +2082,7 @@ class PaneHost {
               if (stop.reason) return;
               // No agent input is dispatched during a glide. A user gesture wins.
               tab.dispatching = false;
+              tab.previewPoint = this.previewCursorPoint();
               tab.previewing = true;
               const started = tab.userInputAt;
               try {
@@ -2086,6 +2095,7 @@ class PaneHost {
               } finally {
                 if (!stop.reason) {
                   tab.previewing = false;
+                  tab.previewPoint = null;
                   tab.dispatching = true;
                 }
               }
@@ -2153,6 +2163,7 @@ class PaneHost {
           trouble = err;
         } finally {
           tab.previewing = false;
+          tab.previewPoint = null;
           tab.dispatching = false;
           if (!done || done.dialog) tab.agentEchoUntil = Date.now() + AGENT_ECHO_MS;
         }
@@ -2529,6 +2540,25 @@ class PaneHost {
       if (tab.lastBeforeKey.meta || tab.lastBeforeKey.control) return true;
     }
     return false;
+  }
+
+  // A page can refresh its hover under a stationary pointer. Compare the
+  // desktop position only during the glide, without polling or retaining it.
+  previewCursorPoint() {
+    try {
+      const p = this.deps.cursorPoint ? this.deps.cursorPoint() : desktopCursorPoint();
+      return Number.isFinite(p?.x) && Number.isFinite(p?.y) ? { x: p.x, y: p.y } : null;
+    } catch (error) {
+      console.warn(`[browser-pane] Could not check cursor position: ${error.message}`);
+      return null;
+    }
+  }
+
+  stationaryHover(tab, event) {
+    if (!tab.previewPoint || event.movementX || event.movementY ||
+        event.modifiers?.some(m => /ButtonDown$/i.test(m))) return false;
+    const point = this.previewCursorPoint();
+    return point && point.x === tab.previewPoint.x && point.y === tab.previewPoint.y;
   }
 
   /** Record user input for brief yielding and evaluate reporting, hiding the agent cursor while active. */
@@ -2986,7 +3016,8 @@ class PaneHost {
     wc.on("devtools-opened", update(() => { s.devToolsOpen = true; }));
     wc.on("devtools-closed", update(() => { s.devToolsOpen = false; }));
     wc.on("input-event", (_event, event) => {
-      if (tab.previewing && (USER_INPUT.has(event.type) || event.type === "mouseMove")) {
+      if (tab.previewing && (USER_INPUT.has(event.type) || event.type === "mouseMove" || event.type === "mouseWheel")) {
+        if (event.type === "mouseMove" && this.stationaryHover(tab, event)) return;
         this.noteUserInput(tab);
         return;
       }
