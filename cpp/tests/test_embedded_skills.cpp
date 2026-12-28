@@ -96,6 +96,41 @@ TEST(EmbeddedSkills, OnlyTheOriginalInstructionsAndTheirAssetsQualifyForAutoLoad
     EXPECT_FALSE(lib.loadMatched("demo", 32768, false));
 }
 
+TEST(EmbeddedSkills, NonAdjacentFilesShareNestedDirectoriesInAnyOrder) {
+    TempDir tmp;
+    const EmbeddedSkillFile files[] = {
+        {"demo/assets/icons/first.bin", kAsset, sizeof kAsset},
+        {"index.txt", kAsset, 0},
+        {"other/assets/second.bin", kAsset, sizeof kAsset},
+        {"demo/SKILL.md", kSkill, sizeof kSkill - 1},
+        {"demo/assets/icons/third.bin", kAsset, sizeof kAsset},
+    };
+    const auto pack = fs::u8path(unpackSkillFiles(files, std::size(files), "nested", tmp.path.u8string()));
+    ASSERT_TRUE(fs::is_regular_file(pack / ".complete"));
+    EXPECT_EQ(fs::file_size(pack / "index.txt"), 0u);
+    EXPECT_EQ(fs::file_size(pack / "demo/SKILL.md"), sizeof kSkill - 1);
+    for (const auto* asset : {"demo/assets/icons/first.bin", "other/assets/second.bin",
+                              "demo/assets/icons/third.bin"}) {
+        EXPECT_EQ(slurp(pack / asset), std::string("\x00\xff\x10", 3));
+    }
+}
+
+TEST(EmbeddedSkills, DirectoryFailureLeavesNoPartialPackAndTheNextLaunchCanRetry) {
+    TempDir tmp;
+    const EmbeddedSkillFile conflict[] = {
+        {"demo/assets", kAsset, sizeof kAsset},
+        {"demo/assets/blob.bin", kAsset, sizeof kAsset},
+    };
+    EXPECT_THROW(unpackSkillFiles(conflict, std::size(conflict), "retry", tmp.path.u8string()), std::runtime_error);
+    EXPECT_FALSE(fs::exists(tmp.path / "retry"));
+    for (const auto& entry : fs::directory_iterator(tmp.path)) {
+        EXPECT_NE(entry.path().filename().u8string().find(".unpacking-"), 0u);
+    }
+    const auto pack = fs::u8path(unpackSkillFiles(kPack, std::size(kPack), "retry", tmp.path.u8string()));
+    EXPECT_TRUE(fs::is_regular_file(pack / ".complete"));
+    EXPECT_EQ(slurp(pack / "demo/assets/blob.bin"), std::string("\x00\xff\x10", 3));
+}
+
 TEST(EmbeddedSkills, ACompletePackIsNotWrittenAgain) {
     TempDir tmp;
     const std::string pack = unpackSkillFiles(kPack, 3, "abc123", tmp.path.u8string());
