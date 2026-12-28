@@ -3031,6 +3031,30 @@ TEST_F(GaiacppSidecar, CancelDuringTheModelCallEndsTheTurnEmpty) {
     EXPECT_EQ(next.events().back()["answer"], "Second turn answered.") << next.describe();
 }
 
+TEST_F(GaiacppSidecar, ClosingAStreamKeepsTheChatButLeavesNoReplyForItsNextReader) {
+    mock().enableSseStreaming(true);
+    mock().pushPacedSseStream(contentPieces(std::vector<std::string>(80, "old reply ")), 25);
+    mock().pushSseStream(contentPieces({"New reply."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json chat = {{"session_id", "reconnected"}};
+    {
+        Turn first(port_, queryBody("before-close", "Start writing.", chat));
+        ASSERT_TRUE(first.waitType("token")) << first.describe();
+        // The reader goes away without posting a separate cancel request.
+    }
+    ASSERT_TRUE(waitUntil([&] {
+        return readFile(root_ / "sidecar.stderr").find("turn before-close end ") != std::string::npos;
+    }, kTurnTimeout));
+
+    Turn next(port_, queryBody("after-close", "Start again.", chat));
+    ASSERT_TRUE(next.waitDone()) << next.describe();
+    const auto events = next.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << next.describe();
+    EXPECT_FALSE(events.back().contains("session_created"));
+    EXPECT_EQ(events.back().value("answer", ""), "New reply.");
+    for (const auto& event : events) EXPECT_EQ(event.value("delta", "").find("old reply"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, CancellingInsideAThoughtDoesNotHideTheNextReply) {
     mock().enableSseStreaming(true);
     std::vector<std::string> pieces(100, " more");
