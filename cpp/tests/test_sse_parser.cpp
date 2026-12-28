@@ -60,6 +60,34 @@ TEST(SseParserTest, NewStreamClearsMetadataAndBlankReasoningDoesNotCount) {
     EXPECT_TRUE(info.response.is_null());
 }
 
+TEST(SseParserTest, IdentifiesASplitDataPrefixBeforeBufferingTheWholeFirstEvent) {
+    StreamMetadata info;
+    std::string answer;
+    SseParser parser([&](const std::string& piece) { answer += piece; });
+    parser.collectMetadata(info);
+    ASSERT_TRUE(feedString(parser, ": ping\r\nevent: message\nda"));
+    EXPECT_FALSE(info.sawData);
+    ASSERT_TRUE(feedString(parser, "ta:"));
+    EXPECT_TRUE(info.sawData);
+    ASSERT_TRUE(feedString(parser, R"( {"choices":[{"delta":{"content":")"));
+    const std::string piece(4096, 'x');
+    for (int i = 0; i < 64; ++i) ASSERT_TRUE(feedString(parser, piece));
+    EXPECT_TRUE(answer.empty());
+    EXPECT_FALSE(feedString(parser, "\"}}]}\r\ndata:  [DONE]\n\n"));
+    EXPECT_EQ(answer, std::string(64 * piece.size(), 'x'));
+    EXPECT_TRUE(parser.done());
+}
+
+TEST(SseParserTest, DataInsideAnUnfinishedPlainReplyDoesNotMarkItAsAStream) {
+    StreamMetadata info;
+    SseParser parser([](const std::string&) { FAIL() << "unexpected streamed text"; });
+    parser.collectMetadata(info);
+    ASSERT_TRUE(feedString(parser, "{\"answer\":\""));
+    ASSERT_TRUE(feedString(parser, "data: text\"}"));
+    parser.finish();
+    EXPECT_FALSE(info.sawData);
+}
+
 // ---------------------------------------------------------------------------
 // 1. Single complete event
 // ---------------------------------------------------------------------------
