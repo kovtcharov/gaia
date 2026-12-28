@@ -54,6 +54,15 @@ TEST(Utf8, SourceLiteralsMatchTheBytesInUserDocuments) {
     EXPECT_EQ("金 ر", expected);
 }
 
+TEST(Utf8, PrefixCountsWholeCharactersIncludingEmbeddedNulls) {
+    const std::string s = kEuro + std::string(1, '\0') + kFace + "!";
+    EXPECT_EQ(utf8PrefixBytes(s, 0), 0u);
+    EXPECT_EQ(utf8PrefixBytes(s, 1), 3u);
+    EXPECT_EQ(utf8PrefixBytes(s, 2), 4u);
+    EXPECT_EQ(utf8PrefixBytes(s, 3), 8u);
+    EXPECT_EQ(utf8PrefixBytes(s, 10), s.size());
+}
+
 TEST(Utf8, BoundaryMovesBackToTheStartOfACharacter) {
     const std::string s = "a" + kEuro + kFace;
     EXPECT_EQ(utf8Boundary(s, 0), 0u);

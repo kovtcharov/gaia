@@ -24,16 +24,23 @@ inline std::string utf8Clip(const std::string& s, size_t maxBytes) {
     return s.size() <= maxBytes ? s : s.substr(0, utf8Boundary(s, maxBytes));
 }
 
+/// Byte length of the first @p chars UTF-8 characters, as in Python's s[:chars].
+inline size_t utf8PrefixBytes(const std::string& s, size_t chars) {
+    if (s.size() <= chars) return s.size();
+    size_t seen = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80 && seen++ == chars) return i;
+    }
+    return s.size();
+}
+
 /// The first and last @p chars characters of @p s with @p note between them; @p s itself when it
 /// isn't longer than both. Cuts at a space when one is near, never inside a character.
 inline std::string utf8Ends(const std::string& s, size_t chars, const std::string& note) {
     const auto starts = [&](size_t i) { return (static_cast<unsigned char>(s[i]) & 0xC0) != 0x80; };
     const auto space = [&](size_t i) { return s[i] == ' ' || s[i] == '\n'; };
     constexpr size_t kNear = 80;
-    size_t head = 0, tail = s.size();
-    for (size_t n = 0; head < s.size(); ++head) {
-        if (starts(head) && n++ == chars) break;
-    }
+    size_t head = utf8PrefixBytes(s, chars), tail = s.size();
     for (size_t n = 0; tail > 0 && n < chars;) {
         if (starts(--tail)) ++n;
     }

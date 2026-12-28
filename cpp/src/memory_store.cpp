@@ -18,6 +18,7 @@
 #include "gaia/json_utils.h"
 #include "gaia/secrets.h"
 #include "gaia/types.h"
+#include "gaia/utf8.h"
 #include "gaia/visible_text.h"
 #include "gaia/security.h"
 #include "path_utils.h"
@@ -271,11 +272,7 @@ std::string newId() {
 
 // The first `n` characters of UTF-8 text, as Python's text[:n] cuts it.
 std::string firstChars(const std::string& text, size_t n) {
-    size_t chars = 0;
-    for (size_t i = 0; i < text.size(); ++i) {
-        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80 && chars++ == n) return text.substr(0, i);
-    }
-    return text;
+    return text.substr(0, utf8PrefixBytes(text, n));
 }
 
 // True when a stored turn still shows a credential. "API_KEY=[secret removed]"
@@ -1222,12 +1219,12 @@ std::optional<MemoryEntry> MemoryStore::entryById(const std::string& id) {
 void MemoryStore::storeTurn(const std::string& sessionId, const std::string& role, const std::string& content) {
     if (content.find_first_not_of(" \t\r\n") == std::string::npos) return;
     // As Python's _mask_credentials does before store_turn; URL credentials go too.
-    const std::string masked = redactCredentials(maskCredentials(content));
+    const std::string masked = maskedTurnPrefix(content, kMaxTurn);
     std::lock_guard<std::mutex> lock(mutex_);
     db_->prepare(
            "INSERT INTO conversations (session_id, role, content, context, timestamp) "
            "SELECT ?, ?, ?, 'global', ? WHERE NOT EXISTS (SELECT 1 FROM deleted_sessions WHERE session_id = ?)")
-        .bindAll(sessionId, role, firstChars(masked, kMaxTurn), nowIso(), sessionId)
+        .bindAll(sessionId, role, masked, nowIso(), sessionId)
         .execute();
 }
 
