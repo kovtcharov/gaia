@@ -432,8 +432,12 @@ export interface ApiSchemas {
   WarmUpStatus: WarmUpStatus;
   WindowVisibility: WindowVisibility;
   WorkCreation: WorkCreation;
+  WorkCreationFilter: WorkCreationFilter;
   WorkCreations: WorkCreations;
   WorkDesk: WorkDesk;
+  WorkExchange: WorkExchange;
+  WorkExchangeRequest: WorkExchangeRequest;
+  WorkExchanges: WorkExchanges;
   WorkInProgress: WorkInProgress;
   WorkLink: WorkLink;
   WorkProject: WorkProject;
@@ -5075,6 +5079,11 @@ export interface WorkCreation {
   path: string;
   session_id: string;
 }
+export interface WorkCreationFilter {
+  before: number | null;
+  project: string | null;
+  text: string;
+}
 export interface WorkCreations {
   before: number | null;
   items: WorkCreation[];
@@ -5128,6 +5137,24 @@ export interface WorkWatch {
   paused: boolean;
   seen: string;
   shelved: boolean;
+}
+export interface WorkExchange {
+  created_at: string;
+  excerpt: string;
+  message_id: number;
+  session_id: string;
+}
+export interface WorkExchangeRequest {
+  before: number | null;
+  chat: string | null;
+  /**
+   * @maxItems 500
+   */
+  selected: number[];
+}
+export interface WorkExchanges {
+  before: number | null;
+  items: WorkExchange[];
 }
 /**
  * Work that quitting or unloading the model would cut short.
