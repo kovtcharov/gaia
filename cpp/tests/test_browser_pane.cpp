@@ -674,6 +674,15 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     };
     EXPECT_EQ(proposed("Leave request 765 open in the current tab."), "");
     EXPECT_EQ(proposed("Keep the matching records open for me."), "");
+    const auto viewHint = [&](const std::string& text) {
+        return session->filterHint(text, "https://example.com/feed").find("keep visible") != std::string::npos;
+    };
+    EXPECT_TRUE(viewHint("In this tab, keep order 789 open. Who processed it?"));
+    EXPECT_TRUE(viewHint("Leave the selected record open for me."));
+    EXPECT_FALSE(viewHint("Keep the status Open."));
+    EXPECT_FALSE(viewHint("Keep the list open. Show only open orders."));
+    EXPECT_FALSE(viewHint("Show closed orders. Leave the results open."));
+    EXPECT_FALSE(viewHint(R"(Find "open" in the list.)"));
     EXPECT_EQ(proposed("Show closed orders. Keep the matching items open."), "closed");
     EXPECT_EQ(proposed("Keep the open orders open."), "open");
     EXPECT_EQ(proposed("Leave this view open. Show me open orders."), "open");

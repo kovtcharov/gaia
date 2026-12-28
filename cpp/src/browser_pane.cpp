@@ -2370,6 +2370,10 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
                         const auto lead = request.substr(0, pos);
                         if (std::regex_search(lead, view) && !std::regex_search(lead, status) &&
                             std::regex_search(request.substr(end), boundary)) {
+                            // An empty draft value alone can invite the model
+                            // to fill in Open. An explicit option below still
+                            // replaces this explanation with the actual match.
+                            guide[refs[i]] = "Keep or leave open means keep visible. Use Open only for a separate status request.";
                             pos = end;
                             continue;
                         }
