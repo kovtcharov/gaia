@@ -112,6 +112,27 @@ test("allocating backend ports leaves a neighboring listener alone", async () =>
   }
 });
 
+if (process.platform === "win32") {
+  test("Windows process lookup keeps a multiline child and its startup time in one row", async (t) => {
+    const { listProcesses } = require(path.join(path.dirname(portManagerPath), "process-tree.cjs"));
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000);\n// GAIA-東京"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    t.after(async () => {
+      const exited = waitExit(child, 5000);
+      child.kill();
+      assert.ok((await exited).exited);
+    });
+    await once(child, "spawn");
+    const rows = (await listProcesses()).filter((p) => p.pid === child.pid);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].ppid, process.pid);
+    assert.ok(rows[0].started > 0n);
+    assert.match(rows[0].command, /GAIA-東京/);
+  });
+}
+
 test("killBackend terminates a cooperative SIGTERM-responsive child", async () => {
   const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore", windowsHide: true });
   assert.ok(child.pid, "child should have a pid");
