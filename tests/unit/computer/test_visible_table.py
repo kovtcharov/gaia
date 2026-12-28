@@ -11,7 +11,7 @@ from gaia.computer import app_worker
 from gaia.computer.engine import Computer
 from gaia.computer.errors import ComputerError, Refused
 from gaia.computer.gate import Gate, PersonApproval
-from gaia.computer.model import Level
+from gaia.computer.model import Level, Resource
 from gaia.computer.providers.sim import sim_providers
 from gaia.computer.providers.windows import controls as c
 from gaia.computer.providers.windows import visible_table as t
@@ -441,5 +441,51 @@ def test_visible_table_worker_is_read_only_and_releases_approval(monkeypatch):
             worker.dispatch(
                 dict(request, query="visible table row 7", _turn=2), approval
             )
+    finally:
+        pc.close()
+
+
+@pytest.mark.parametrize("count", [12, 26, 32, 33])
+def test_native_tab_page_uses_the_real_engine(monkeypatch, count):
+    monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
+    gate = Gate()
+    approval = PersonApproval("practice tabs")
+    gate.set_level(Level.APPS, approval, keep=False)
+    pc = Computer(sim_providers(), gate=gate)
+    worker = app_worker.AppSession(pc)
+    try:
+        worker.dispatch(dict(operation="open", query="settings"), approval)
+        monkeypatch.setattr(app_worker, "simulated", lambda: False)
+        monkeypatch.setattr(app_worker, "sys", SimpleNamespace(platform="win32"))
+
+        provider = pc._providers_for("control")[0]
+
+        def months(kind, query):
+            assert kind == "control"
+            assert query == "settings tabs"
+            return [
+                Resource(
+                    address=f"control:settings:{n}",
+                    name=f"Page {n}",
+                    properties=dict(
+                        role="tab", app="settings", enabled=True, selected=n == 1
+                    ),
+                    actions=["click"],
+                )
+                for n in range(1, count + 1)
+            ]
+
+        monkeypatch.setattr(provider, "find", months)
+        monkeypatch.setattr(provider, "app_of", lambda _address: "settings")
+        page = worker.dispatch(
+            dict(operation="controls", query="tabs", app="app:settings"), approval
+        )
+        assert [row["name"] for row in page["results"]] == [
+            f"Page {n}" for n in range(1, min(count, 32) + 1)
+        ]
+        assert page["total"] == count
+        assert page["owner"] == "settings"
+        assert ("more" in page) == (count > 32)
+        assert len(pc.find("control", "settings tabs", limit=32)["results"]) <= 25
     finally:
         pc.close()

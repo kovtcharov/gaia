@@ -22,7 +22,7 @@ from gaia.computer.errors import (
     UserInterrupted,
 )
 from gaia.computer.gate import TIER_CLICK, TIER_FULL, TIER_VIEW, Gate, PersonApproval
-from gaia.computer.model import Level
+from gaia.computer.model import MAX_TAB_ITEMS, Level
 from gaia.computer.providers import simulated
 
 if TYPE_CHECKING:
@@ -1607,6 +1607,11 @@ class AppSession:
                     return {"app": address, "table": table}
                 read_form = native_form and not query.strip()
                 limit = 25 if managed else _FORM_PAGE_SIZE if read_form else 10
+                # Keep a whole native tab strip in one observation, including
+                # later months in a workbook. Larger collections still page.
+                tab_listing = native_form and query.strip().casefold() == "tabs"
+                if tab_listing:
+                    limit = MAX_TAB_ITEMS
                 # Retry only reads while a newly opened document is populating.
                 # An immediate read after launching Chrome has no intervening
                 # model turn for the new accessibility tree to populate.
@@ -1900,6 +1905,9 @@ class AppSession:
                             break
                     time.sleep(0.15)
                 page["app"] = address
+                if tab_listing:
+                    # A Start menu alias can point to a differently named process.
+                    page["owner"] = owner
                 if "not_granted" in page:
                     raise Refused(
                         "The requested window could not be isolated. Check the app."

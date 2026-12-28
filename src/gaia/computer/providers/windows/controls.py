@@ -284,6 +284,9 @@ class Identity:
     scroll_position: Optional[float] = None
     scroll_pane: str = ""
     scroll_peers: Tuple[Tuple[Tuple[int, ...], float], ...] = ()
+    # Snapshot-only evidence for accessible tabs without runtime IDs.
+    tab_peers: Tuple[Tuple[str, Tuple[int, int, int, int]], ...] = ()
+    tab_selected: str = ""
 
     def in_visual_frame(self, frame: tuple[int, ...]) -> "Identity":
         """Translate only a whole-window move. Caller must revalidate the target."""
@@ -358,6 +361,23 @@ class Identity:
             return []
         if self.date_step:
             return ["click"]
+        if self.tab_peers:
+            # An ID-less SelectionItem may acknowledge a request without
+            # changing the view. Only the guarded pointer path can prove it.
+            if (
+                self.control_type == TABITEM
+                and self.tab_selected
+                and self.name != self.tab_selected
+                and not self.is_password
+                and not looks_secret(self.name, self.automation_id)
+                and action_risk(self, "click") is Risk.REVERSIBLE
+            ):
+                return ["click"]
+            return []
+        if self.control_type == TABITEM and not self.runtime_id:
+            # Automation IDs can be reused across tab strips. Without a
+            # runtime ID we need the verified pointer path above.
+            return []
         if self.control_type == SLIDER and RANGE in self.patterns:
             actions = [] if self.read_only or self.is_password else ["type"]
             return actions + (["focus"] if self.focusable else [])
@@ -788,6 +808,8 @@ def best_match(ident: Identity, candidates: Sequence[Identity]) -> Optional[int]
 
 
 def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
+    if ident.tab_peers:
+        return ("tab strip", ident.name, ident.tab_peers, ident.tab_selected)
     if ident.scroll_position is not None:
         return (
             "scroll",
@@ -1981,7 +2003,11 @@ class _Uia:
         if VALUE in patterns and not is_password:
             state["value"] = value
         if SELECT in patterns:
-            state["selected"] = bool(cached(U.UIA_SelectionItemIsSelectedPropertyId))
+            selected = cached(U.UIA_SelectionItemIsSelectedPropertyId)
+            if ident.control_type != TABITEM or (
+                type(selected) in (bool, int) and selected in (0, -1, 1)
+            ):
+                state["selected"] = bool(selected)
         if EXPAND in patterns:
             state["expanded"] = cached(
                 U.UIA_ExpandCollapseExpandCollapseStatePropertyId
@@ -3828,11 +3854,18 @@ class ControlProvider(Provider):
 
     def _list(self, ui: _Uia, info: WindowInfo, words=()):
         rows = []
-        for ident, state, el in ui.walk(
+        scanned = ui.walk(
             info.hwnd,
             listing=True,
             **({"document": True} if info.app == "managedchrome" else {}),
+        )
+        if info.app != "managedchrome" and not info.class_name.startswith(
+            "Chrome_WidgetWin"
         ):
+            from .tab_strip import certify
+
+            scanned = certify(scanned, info.pid)
+        for ident, state, el in scanned:
             if not ident.name and ident.role not in ("field", "combo box", "slider"):
                 continue
             # WinUI grids can list both an inert container and its toggle
@@ -4035,6 +4068,14 @@ class ControlProvider(Provider):
     ):
         """The live element for the control, with its fresh identity and state."""
         ui.cancel.check()
+        if ident.tab_peers:
+            from .tab_strip import target
+
+            # A cached element with no runtime ID could have been recycled.
+            fresh = target(ui.walk(hwnd, listing=True), self.win.pid(hwnd), ident)
+            if fresh is None:
+                raise NotFound(ident.name, "The tabs changed. Find the tab again.")
+            return fresh
         if ident.scroll_position is not None:
             from . import scroll
 
@@ -5296,6 +5337,15 @@ class ControlProvider(Provider):
             names.add("Code")
 
         def sample(ui):
+            if target.tab_peers:
+                from . import tab_strip
+
+                fresh = tab_strip.target(
+                    ui.walk(hwnd, listing=True), self.win.pid(hwnd), target
+                )
+                if fresh is None or fresh[1].tab_selected != target.name:
+                    return None
+                return target.tab_peers, target.name
             matches = [
                 (item, state)
                 for item, state, _ in ui.walk(hwnd, listing=True)
@@ -5393,6 +5443,8 @@ class ControlProvider(Provider):
                 found.control_type == ident.control_type
                 and found.runtime_id == ident.runtime_id
                 and found.name == ident.name
+                and found.tab_peers == ident.tab_peers
+                and found.tab_selected == ident.tab_selected
                 and "click" in found.actions
             )
 
@@ -5440,6 +5492,16 @@ class ControlProvider(Provider):
                 # The final window and foreground checks still run in win.click.
                 return x, y, state
             hit = ui.auto.ElementFromPoint(ui.U.tagPOINT(x, y))
+            if found.tab_peers:
+                from .tab_strip import hits_tab
+
+                if win.foreground() != hwnd or not hits_tab(
+                    ui, hit, el, found, win.pid(hwnd)
+                ):
+                    raise ComputerError(
+                        "The tab under the pointer changed. Did not click."
+                    )
+                return x, y, state
             # Some Windows hosts return the desktop for every point. Never
             # override a different control or a real obstruction reported by UIA.
             if (
