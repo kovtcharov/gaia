@@ -3720,7 +3720,7 @@ TEST_F(GaiacppSidecar, DesktopLookupSheetTaskInDesktopOnlyChatDoesNotRecommendSh
     EXPECT_NE(prompt.find("## Desktop environment"), std::string::npos);
     EXPECT_EQ(prompt.find("## Unattended desktop work"), std::string::npos);
     EXPECT_EQ(prompt.find("bash_execute"), std::string::npos);
-    EXPECT_EQ(prompt.find("Working directory:"), std::string::npos);
+    EXPECT_EQ(prompt.find("Working folder:"), std::string::npos);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupSheetNavigationDoesNotHideToolsForMixedWork) {
