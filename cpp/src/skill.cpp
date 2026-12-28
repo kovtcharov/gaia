@@ -886,6 +886,21 @@ std::string resolveSkillFile(const std::string& path) {
     return path;
 }
 
+std::string readSkillBytes(std::ifstream& stream, const std::string& path) {
+    // Discovery reads every installed skill on each turn. Read in blocks
+    // directly into one string instead of copying a stringstream's buffer.
+    std::string text;
+    char block[16 * 1024];
+    while (stream) {
+        stream.read(block, sizeof block);
+        text.append(block, static_cast<std::size_t>(stream.gcount()));
+    }
+    if (stream.bad() || !stream.eof()) {
+        throw SkillValidationError("Could not read " + path + " completely.");
+    }
+    return text;
+}
+
 }  // namespace
 
 Skill parseSkillFile(const std::string& path, const std::string& root, bool readOnly,
@@ -908,9 +923,7 @@ Skill parseSkillFile(const std::string& path, const std::string& root, bool read
             "Could not open " + skillFile +
             ". Check the file's permissions and that the path is readable.");
     }
-    std::ostringstream buffer;
-    buffer << stream.rdbuf();
-    const std::string text = buffer.str();
+    const auto text = readSkillBytes(stream, skillFile);
     if (!isValidUtf8(text)) {
         throw SkillValidationError(
             "Could not read " + skillFile +
@@ -939,8 +952,9 @@ Skill parseSkillFile(const std::string& path, const std::string& root, bool read
 
 Skill parseSkillMetadata(const std::string& path, const std::string& root,
                          bool readOnly) {
-    Skill skill = parseSkillFile(resolveSkillFile(path), root, readOnly);
-    skill.body.clear();
+    Skill skill = parseSkillFile(path, root, readOnly);
+    // clear() would leave every instruction buffer resident in the catalog.
+    std::string{}.swap(skill.body);
     return skill;
 }
 
@@ -999,10 +1013,9 @@ Skill parseProjectSkillFile(const std::string& path, const std::string& root, bo
     }
 
     std::ifstream stream(fs::u8path(skillFile), std::ios::binary);
-    std::ostringstream buffer;
-    if (stream) buffer << stream.rdbuf();
-    const std::string text = buffer.str();
-    if (!stream || !isValidUtf8(text)) throw SkillValidationError(reason);
+    if (!stream) throw SkillValidationError(reason);
+    const auto text = readSkillBytes(stream, skillFile);
+    if (!isValidUtf8(text)) throw SkillValidationError(reason);
 
     std::string body;
     const SkillJson frontmatter = loadFrontmatter(text, skillFile, body);
@@ -1064,8 +1077,8 @@ Skill parseProjectSkillFile(const std::string& path, const std::string& root, bo
 
 Skill parseProjectSkillMetadata(const std::string& path, const std::string& root, bool readOnly,
                                 bool checkDirectoryName) {
-    Skill skill = parseProjectSkillFile(resolveSkillFile(path), root, readOnly, checkDirectoryName);
-    skill.body.clear();
+    Skill skill = parseProjectSkillFile(path, root, readOnly, checkDirectoryName);
+    std::string{}.swap(skill.body);
     return skill;
 }
 
