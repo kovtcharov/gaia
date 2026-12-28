@@ -2833,21 +2833,53 @@ def _window_ocr(monkeypatch):
         "stolen",
         "takeover",
         "not_activated",
+        "during_geometry",
+        "during_capture",
+        "scaled",
         "focus_event",
         "after_focus",
+        "minimized",
+        "resized",
+        "moved",
+        "empty",
     ],
 )
 def test_formula_activation_stays_on_the_requested_document(monkeypatch, case):
     from unittest.mock import Mock
 
-    from gaia.computer.providers.windows import spreadsheet
+    from gaia.computer.providers.windows import spreadsheet, windows
 
-    provider, _, _ = _window_ocr(monkeypatch)
+    # The embedding thread may have a virtualized desktop at 150%.
+    # Capture always uses physical pixels, even when the host does not.
+    dpi = [-1]
+    api = Mock()
+
+    def set_context(value):
+        dpi.append(value)
+        return dpi[-2]
+
+    api.SetThreadDpiAwarenessContext.side_effect = set_context
+    monkeypatch.setattr(windows, "_api", lambda: api)
+
+    provider, _, captured = _window_ocr(monkeypatch)
     info = c.WindowInfo(10, 5, "scalc", "Audit.xlsx", "Win")
     win = provider._win
     win.text = lambda hwnd: "West.xlsx" if case == "renamed" else info.title
-    front = [11]
+    front = [10 if case == "during_capture" else 11]
     win.foreground = lambda: front[0]
+    win.top_windows = lambda: [] if case == "minimized" else [10]
+    win.window_frame = lambda hwnd: (
+        4 if case == "moved" else 0,
+        0,
+        0 if case == "empty" else 300,
+        199 if case == "resized" else 200,
+    )
+    if case == "scaled":
+        win.window_frame = lambda hwnd: (
+            (0, 0, 300, 200)
+            if dpi[-1] == windows.DPI_PER_MONITOR_V2
+            else (0, 0, 200, 133)
+        )
     provider._require_visible = lambda hwnd: "scalc"
     provider.window_targets["scalc"] = None if case == "ambiguous" else info
     provider._outline = Mock()
@@ -2858,12 +2890,35 @@ def test_formula_activation_stays_on_the_requested_document(monkeypatch, case):
             raise ComputerError("Interrupted")
 
     provider.input_guard.watch.return_value = guard
+    if case in ("during_geometry", "during_capture"):
+        # Input between choosing a window and reading its pixels must
+        # invalidate the read before any activation or interpretation.
+        seen = []
+        original = win.window_frame
+
+        def geometry(hwnd):
+            seen.append(hwnd)
+            return original(hwnd)
+
+        win.window_frame = geometry
+
+        def watch():
+            before = (len(seen), len(captured))
+
+            def check():
+                if before != (len(seen), len(captured)):
+                    raise ComputerError("Interrupted")
+
+            return check
+
+        provider.input_guard.watch.side_effect = watch
     if case == "after_focus":
         provider.input_guard.check_since.side_effect = ComputerError("Interrupted")
 
     def activate(hwnd, check, *, activation_only, on_focus_input):
         check()
         assert hwnd == 10 and activation_only
+        assert not captured
         if case != "not_activated":
             front[0] = hwnd
         if case in ("focus_event", "after_focus"):
@@ -2888,21 +2943,34 @@ def test_formula_activation_stays_on_the_requested_document(monkeypatch, case):
     }.get(
         case, "In the Audit.xlsx window, what does the formula bar show? Just read it."
     )
-    if case in ("valid", "focus_event"):
+    if case in ("valid", "focus_event", "scaled"):
         (row,) = provider._visual_question(info, query)
+        if case == "scaled":
+            assert dpi == [-1, windows.DPI_PER_MONITOR_V2, -1]
         if case == "focus_event":
             provider.input_guard.check_since.assert_called_with(73)
+        assert captured == [10, 10]  # First paint and independent confirmation.
         assert row.properties["value"] == "The formula is =D8-C8."
         assert row.properties["source"] == "Windows OCR"
         provider._outline.mark.assert_called_once_with(10)
     else:
         with pytest.raises(ComputerError, match="Bring|changed|Interrupted"):
             provider._visual_question(info, query)
-        if case in ("ambiguous", "renamed"):
+        if case in (
+            "ambiguous",
+            "renamed",
+            "minimized",
+            "empty",
+            "during_geometry",
+            "during_capture",
+        ):
             provider.focus_window.assert_not_called()
         if case != "stolen":
             reader.assert_not_called()
+        if case not in ("stolen", "resized", "moved"):
             provider._outline.mark.assert_not_called()
+            assert captured == ([10] if case == "during_capture" else [])
+    assert dpi[-1] == -1
 
 
 @pytest.mark.parametrize(
