@@ -3321,7 +3321,8 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
                 {{"ref", "g" + std::to_string(n) + "e3"}, {"role", "select"}, {"name", "Origin"}, {"disabled", n == 4},
                  {"strictField", true}, {"filterOrder", 2}, {"filterChoices", gaia::json::array({"North", "West"})}},
                 {{"ref", "g" + std::to_string(n) + "e4"}, {"role", "select"}, {"name", "Destination"}, {"disabled", n == 4},
-                 {"strictField", true}, {"filterOrder", 3}, {"filterChoices", gaia::json::array({"North", "North West", "East", "Order", "Return"})}},
+                 {"strictField", true}, {"filterOrder", 3}, {"emptyChoice", n == 8},
+                 {"filterChoices", gaia::json::array({"North", "North West", "East", "Order", "Return"})}},
                 {{"ref", "g" + std::to_string(n) + "e1"}, {"role", "link"}, {"name", "Story"},
                  {"href", "https://example.com/story/1"}},
             })},
@@ -3414,6 +3415,16 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
     ASSERT_EQ(planned->size(), 2u);
     EXPECT_EQ(planned->front().at("args").at("ref"), "g8e3");
     EXPECT_EQ(planned->back().at("args").at("ref"), "g8e4");
+    const gaia::json partial = {{"g8e2", "Item"}, {"g8e3", "West"}};
+    const auto keepDefault = session->filterSteps(partial);
+    ASSERT_TRUE(keepDefault);
+    EXPECT_EQ(keepDefault, session->filterSteps({{"g8e2", "Item"}, {"g8e3", "West"}, {"g8e4", ""}}));
+    ASSERT_EQ(keepDefault->size(), 2u);
+    EXPECT_EQ(keepDefault->front().at("args").at("ref"), "g8e2");
+    EXPECT_EQ(keepDefault->back().at("args").at("ref"), "g8e3");
+    EXPECT_FALSE(session->filterSteps({{"g8e2", ""}, {"g8e3", "West"}}));
+    EXPECT_FALSE(session->filterSteps({{"g8e2", "Item"}, {"g8e3", "Unknown"}}));
+    EXPECT_FALSE(session->filterSteps({{"g8e2", "Item"}, {"g7e3", "West"}}));
     for (const auto& invalid : std::vector<gaia::json>{
              {{"g8e3", "West"}, {"g8e4", ""}},
              {{"g8e3", "West"}, {"g8e4", "Unknown"}},
