@@ -2394,17 +2394,31 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
             return pos < hit.end && hit.begin < pos + size;
         });
     };
+    bool multiple = false;
+    std::vector<size_t> distinct(refs.size(), 0);
     for (const auto& hit : mentions) {
-        if (std::any_of(mentions.begin(), mentions.end(), [&](const auto& other) {
-                return &other != &hit && (hit.field == other.field ||
-                    (hit.begin < other.end && other.begin < hit.end));
-            })) continue;
+        bool competing = false;
+        bool overlap = false;
+        for (const auto& other : mentions) {
+            if (&other == &hit) continue;
+            if (hit.begin < other.end && other.begin < hit.end) {
+                overlap = true;
+                break;
+            }
+            if (hit.field == other.field) competing = true;
+        }
+        if (overlap) continue;
         const auto len = hit.end - hit.begin;
         // A requested plural can identify a singular option. Keep it as
         // the record noun in a heading such as "North chair orders".
         const auto stem = hit.exact ? len : len - 1;
         if (!hit.exact && (stem < 3 || request[hit.end - 2] == 's' ||
             !std::isalpha(static_cast<unsigned char>(request[hit.end - 2])))) continue;
+        if (competing) {
+            // Count only unambiguous spans. “North West” can itself be an option.
+            if (++distinct[hit.field] == 2) multiple = true;
+            continue;
+        }
         const auto value = user.substr(hit.begin, stem);
         const auto& ref = refs[hit.field];
         guide[ref] = "match " + value;
@@ -2517,6 +2531,12 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
                 "'Open shoe orders in Rome' means search 'shoe'. 'Open orders in Rome' means empty.";
     }
     hint += topicHint;
+    // Two distinct options can mean a breakdown or one combined count. A
+    // blank in the draft does not say which view the user wants first.
+    if (multiple)
+        hint += " Several choices from one field appear in the request. For separate counts, plan which view "
+                "must remain visible. Respect explicit order. Otherwise apply the requested final view last. "
+                "For one combined count, use All only if it covers exactly the requested categories.";
     const json draft = {{"fields", fields}};
     return hint + " Review the proposed options. Fill in missing criteria, including a specific keyword or ID "
            "for search. Keep all " + std::to_string(refs.size()) +
