@@ -606,6 +606,8 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_EQ(resultHint.find("unrelated words"), std::string::npos);
     EXPECT_NE(resultHint.find("stale"), std::string::npos);
     EXPECT_NE(resultHint.find("Never resubmit"), std::string::npos);
+    EXPECT_NE(resultHint.find("count in the original category"), std::string::npos);
+    EXPECT_NE(resultHint.find("Use browser_type for a requested filter change"), std::string::npos);
     EXPECT_NE(resultHint.find("If All covers exactly those categories"), std::string::npos);
     EXPECT_NE(resultHint.find("unless the user asked for a breakdown"), std::string::npos);
     EXPECT_EQ(resultHint.find("browser_batch"), std::string::npos);
