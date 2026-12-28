@@ -48,6 +48,7 @@ from gaia.computer.model import (
 )
 from gaia.computer.providers.windows import app_launch, libreoffice
 from gaia.computer.providers.windows._com import ComThread
+from gaia.computer.providers.windows.app_names import APP_ALIASES
 from gaia.computer.providers.windows.windows import add_hint
 from gaia.home import gaia_home
 from gaia.logger import get_logger
@@ -375,8 +376,10 @@ def merge(
 
 
 def rank_matches(entries: Iterable[AppEntry], query: str) -> List[AppEntry]:
-    """Entries whose name, key or category hold every query word; running apps first."""
+    """Match search words or a complete window alias, with open apps first."""
     words = str(query or "").casefold().replace("_", " ").split()
+    running = words[:1] == ["running"]
+    aliases = APP_ALIASES.get(" ".join(words[1:] if running else words), ())
     hits = []
     for e in entries:
         hay = " ".join(
@@ -389,7 +392,10 @@ def rank_matches(entries: Iterable[AppEntry], query: str) -> List[AppEntry]:
                 "running" if e.is_open else "",
             )
         ).casefold()
-        if all(w in hay for w in words):
+        # The menu key can differ from the owning process. Include direct
+        # matches too: an alias is a search term, never a launch decision.
+        alias = (e.exe or "").casefold() in aliases
+        if all(w in hay for w in words) or (alias and (not running or e.is_open)):
             hits.append(e)
     return sorted(hits, key=lambda e: (not e.is_open, e.name.casefold()))
 
