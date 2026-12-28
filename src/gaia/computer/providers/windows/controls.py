@@ -3194,16 +3194,24 @@ class ControlProvider(Provider):
         return out
 
     @staticmethod
-    def _document_caption(title):
+    def _document_caption(title, app=None):
         if re.fullmatch(r"[\w][\w .-]*\.[a-z0-9]{1,8}", title):
+            # In Calc the document name itself can contain a dash followed
+            # by another filename. Only accept the actual component suffix.
+            suffix = (
+                r"(?: [—–-] (?:libreoffice )?calc)?\Z"
+                if app == "scalc"
+                else r"(?:$| [—–-] )"
+            )
             return re.compile(
-                r"^[*•]?\s*" + re.escape(title) + r"(?: \(read-only\))?(?:$| [—–-] )"
+                r"^[*•]?\s*" + re.escape(title) + r"(?: \(read-only\))?" + suffix
             )
         return None
 
     def document_window(self, title: str) -> WindowInfo:
         """Resolve a literal filename across apps before granting its owner."""
-        document = self._document_caption(title.strip().casefold())
+        title = title.strip().casefold()
+        document = self._document_caption(title)
         if not document:
             raise Refused("Choose a complete document filename.")
         matches = []
@@ -3211,9 +3219,10 @@ class ControlProvider(Provider):
             app = self._window_app(hwnd)
             if not app or tier_of(app) == TIER_NEVER:
                 continue
-            if document.match(self.win.text(hwnd).casefold()):
+            caption = self._document_caption(title, app) if app == "scalc" else document
+            if caption.match(self.win.text(hwnd).casefold()):
                 info = self._window_info(hwnd)
-                if info.app == app and document.match(info.title.casefold()):
+                if info.app == app and caption.match(info.title.casefold()):
                     matches.append(info)
         if len(matches) != 1:
             raise Refused(
@@ -3233,7 +3242,7 @@ class ControlProvider(Provider):
             raise AppNotGranted(app)
         # A literal document name must not bind to a longer filename, even
         # when that is the only window open. Keep fragment searches for titles.
-        document = self._document_caption(title)
+        document = self._document_caption(title, app)
         # A spoken file type must match a document suffix, never an arbitrary
         # title fragment or an extension in the application name.
         if re.fullmatch(r"\.[a-z0-9]{2,8}", title):
@@ -3935,6 +3944,101 @@ class ControlProvider(Provider):
 
         return observe
 
+    def _read_sheet(self, info, reader, prior_input=None):
+        """Return verified sheet evidence and an input check for an immediate second read."""
+        from gaia.computer.providers.windows import spreadsheet
+
+        check_input = prior_input
+        if check_input is None and self.input_guard:
+            check_input = self.input_guard.watch()
+        # A background document will have to be activated before the first
+        # reliable read. Bind its geometry now without printing a full frame
+        # that would be discarded as soon as the shared toolbar repaints.
+        activate = self.win.foreground() != info.hwnd
+        expected_size = None
+        if activate:
+            check_owner = self._window_guard(info)
+            self._check_window(info.hwnd)
+            if info.hwnd not in self.win.top_windows():
+                raise Refused("Bring the requested workbook to the front.")
+            # Match the capture thread even when the embedding process
+            # already set a different DPI mode.
+            from .windows import _DpiAware
+
+            with _DpiAware():
+                x, y, width, height = self.win.window_frame(info.hwnd)
+            if width <= 0 or height <= 0:
+                raise Refused("The selected window changed.")
+            expected_size = (width, height)
+        else:
+            frame, (x, y), check_owner = self._capture_window(info)
+
+        focus_marker = None
+
+        def on_focus_input(marker):
+            # SetFocus can advance Windows' last-input timestamp. Only
+            # this read and its paired read may follow the verified event.
+            nonlocal focus_marker
+            focus_marker = marker
+
+        def check_input_now():
+            if focus_marker is not None:
+                self.input_guard.check_since(focus_marker)
+            elif check_input:
+                check_input()
+
+        def check_document():
+            check_input_now()
+            check_owner()
+            if self.win.text(info.hwnd) != info.title:
+                raise ComputerError("The selected window changed.")
+
+        def recapture():
+            check_document()
+            fresh, origin, check = self._capture_window(info)
+            check()
+            check_document()
+            if (
+                origin != (x, y)
+                or (expected_size is not None and fresh.size != expected_size)
+                or self.win.foreground() != info.hwnd
+            ):
+                raise ComputerError("The selected window changed.")
+            return fresh
+
+        # Calc can paint the worksheet but leave its input line empty
+        # when another document owns the shared toolbar. Activate this
+        # document only. No key, cell selection or clipboard change.
+        if activate:
+            if not self.input_guard or self.window_targets.get(info.app) != info:
+                raise Refused("Bring the requested workbook to the front.")
+            check_document()
+            if not self.focus_window(
+                info.hwnd,
+                check_document,
+                activation_only=True,
+                on_focus_input=on_focus_input,
+            ):
+                raise Refused("Bring the requested workbook to the front.")
+            check_document()
+            if self.win.foreground() != info.hwnd:
+                raise Refused("Bring the requested workbook to the front.")
+            self._outline.mark(info.hwnd)
+            # A foreground HWND can precede the first completed paint.
+            for delay in (0, 0.05, 0.1, 0.2):
+                time.sleep(delay)
+                frame = recapture()
+                if spreadsheet._formula_crop(frame):
+                    break
+        else:
+            check_document()
+            if self.win.foreground() != info.hwnd:
+                raise Refused("The selected window changed.")
+        result = reader(frame, (x, y), recapture)
+        check_document()
+        self._check_window(info.hwnd)
+        return result, check_input_now
+
     def _visual_question(self, info, question):
         from gaia.computer.providers.windows import icons
 
@@ -3985,108 +4089,26 @@ class ControlProvider(Provider):
             or bool(fields)
             or (info.app == "scalc" and spreadsheet.asks_for_selected_formula(question))
         )
-        check_input = (
-            self.input_guard.watch() if sheet_read and self.input_guard else None
-        )
-        # A background document will have to be activated before the first
-        # reliable read. Bind its geometry now without printing a full frame
-        # that would be discarded as soon as the shared toolbar repaints.
-        activate = sheet_read and self.win.foreground() != info.hwnd
-        expected_size = None
-        if activate:
-            check_owner = self._window_guard(info)
-            self._check_window(info.hwnd)
-            if info.hwnd not in self.win.top_windows():
-                raise Refused("Bring the requested workbook to the front.")
-            # Match the capture thread even when the embedding process
-            # already set a different DPI mode.
-            from .windows import _DpiAware
-
-            with _DpiAware():
-                x, y, width, height = self.win.window_frame(info.hwnd)
-            if width <= 0 or height <= 0:
-                raise Refused("The selected window changed.")
-            expected_size = (width, height)
-        else:
-            frame, (x, y), check_owner = self._capture_window(info)
-
         if sheet_read:
-            focus_marker = None
 
-            def on_focus_input(marker):
-                # SetFocus can advance Windows' last-input timestamp. Only
-                # this read may follow its verified event. The original check
-                # stays bound to the prior input for any future action.
-                nonlocal focus_marker
-                focus_marker = marker
+            def read(frame, origin, recapture):
+                if cell or fields:
+                    from . import sheet_summary
 
-            def check_document():
-                if focus_marker is not None:
-                    self.input_guard.check_since(focus_marker)
-                elif check_input:
-                    check_input()
-                check_owner()
-                if self.win.text(info.hwnd) != info.title:
-                    raise ComputerError("The selected window changed.")
-
-            def recapture():
-                check_document()
-                fresh, origin, check = self._capture_window(info)
-                check()
-                check_document()
-                if (
-                    origin != (x, y)
-                    or (expected_size is not None and fresh.size != expected_size)
-                    or self.win.foreground() != info.hwnd
-                ):
-                    raise ComputerError("The selected window changed.")
-                return fresh
-
-            # Calc can paint the worksheet but leave its input line empty
-            # when another document owns the shared toolbar. Activate this
-            # document only. No key, cell selection or clipboard change.
-            if activate:
-                if not self.input_guard or self.window_targets.get(info.app) != info:
-                    raise Refused("Bring the requested workbook to the front.")
-                check_document()
-                if not self.focus_window(
-                    info.hwnd,
-                    check_document,
-                    activation_only=True,
-                    on_focus_input=on_focus_input,
-                ):
-                    raise Refused("Bring the requested workbook to the front.")
-                check_document()
-                if self.win.foreground() != info.hwnd:
-                    raise Refused("Bring the requested workbook to the front.")
-                self._outline.mark(info.hwnd)
-                # A foreground HWND can precede the first completed paint.
-                for delay in (0, 0.05, 0.1, 0.2):
-                    time.sleep(delay)
-                    frame = recapture()
-                    if spreadsheet._formula_crop(frame):
-                        break
-            else:
-                check_document()
-                if self.win.foreground() != info.hwnd:
-                    raise Refused("The selected window changed.")
-            if cell or fields:
-                from . import sheet_summary
-
-                if cell:
-                    observation, source = sheet_summary.selected_cell(
-                        self, info, frame, (x, y), recapture
+                    if cell:
+                        return sheet_summary.selected_cell(
+                            self, info, frame, origin, recapture
+                        )
+                    return sheet_summary.selected_row(
+                        self, info, frame, origin, fields, recapture
                     )
-                else:
-                    observation, source = sheet_summary.selected_row(
-                        self, info, frame, (x, y), fields, recapture
-                    )
-            else:
                 formula = spreadsheet.selected_formula(frame, recapture)
-                observation = f"The formula is {formula}."
-                source = "Windows OCR"
-            check_document()
-        elif info.app == "mspaint" and re.search(
+                return f"The formula is {formula}.", "Windows OCR"
+
+            (observation, source), _ = self._read_sheet(info, read)
+            return self._observation_row(info, observation, source)
+        frame, (x, y), check_owner = self._capture_window(info)
+        if info.app == "mspaint" and re.search(
             r"\b(canvas|drawing|picture)\b", question, re.I
         ):
             from gaia.computer.providers.windows import paint
@@ -4192,6 +4214,9 @@ class ControlProvider(Provider):
             observation = icons.describe(frame, question)
         check_owner()
         self._check_window(info.hwnd)
+        return self._observation_row(info, observation, source)
+
+    def _observation_row(self, info, observation, source):
         row = self._visual_resource(info, Identity(name="Window image", visual=True))[0]
         row.properties["value"] = observation
         row.properties["source"] = source

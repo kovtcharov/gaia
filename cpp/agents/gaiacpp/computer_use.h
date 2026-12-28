@@ -31,6 +31,13 @@ bool desktopInputError(const json& error);
 std::string calculatorExpression(const std::string& request);
 // An explicit document window in a user request, never inferred from app output.
 std::string desktopWindowTitle(const std::string& request);
+struct WorkbookComparison {
+    std::string first;
+    std::string second;
+    std::string measure;
+};
+WorkbookComparison workbookComparison(const std::string& request);
+
 // A money question has a literal starting amount but needs the model to plan the operations.
 std::string calculatorAmount(const std::string& request);
 bool validCalculatorPlan(const std::string& expression);

@@ -4,6 +4,7 @@
 
 import re
 import time
+from decimal import Decimal, localcontext
 
 from gaia.computer.errors import ComputerError, Refused
 
@@ -853,8 +854,8 @@ def _visible_table(info, selection):
     return title, address[1], address[2], read
 
 
-def selected_cell(provider, info, frame, origin, recapture):
-    """Verify address and value on both sides of the formula-bar read."""
+def _cell_facts(provider, info, frame, origin, recapture, *, include_formula=True):
+    """Verify address and value twice, with the formula between if requested."""
     from . import grid_ocr
 
     def read(image, height):
@@ -877,7 +878,9 @@ def selected_cell(provider, info, frame, origin, recapture):
             return tab, column, row, value
 
         result = provider._com(accessible)
+        source = "Windows accessibility"
         if result is None:
+            source = "Windows OCR"
             # Only the name, row and cell itself. Adjacent text often touches
             # the amount, so keep the selection border outside the OCR tile.
             boxes = grid_ocr.cell_boxes(image, bar, bounds)
@@ -895,7 +898,7 @@ def selected_cell(provider, info, frame, origin, recapture):
             and not re.fullmatch(r"#+", value.strip())
         ):
             raise Refused("Cannot verify the selected cell's address and value.")
-        return bounds, tab, column + row, value
+        return bounds, tab, column + row, value, source
 
     first = read(frame, 27)
 
@@ -905,9 +908,123 @@ def selected_cell(provider, info, frame, origin, recapture):
             raise Refused("The selected cell changed while I was reading it.")
         return fresh
 
-    formula = sheet.selected_formula(frame, final_frame)
-    _, _, address, value = first
+    if include_formula:
+        formula = sheet.selected_formula(frame, final_frame)
+    else:
+        final_frame()
+        formula = None
+    _, _, address, value, source = first
+    return address, formula, value, source
+
+
+def selected_cell(provider, info, frame, origin, recapture):
+    address, formula, value, _ = _cell_facts(provider, info, frame, origin, recapture)
     return f"{address} · Formula {formula} · Value {value}", "Windows OCR"
+
+
+def _number(value):
+    # A period with a three-digit tail may also be a grouping separator.
+    # Do not silently choose a locale, a currency or a percentage convention.
+    text = value.strip().replace("−", "-")
+    if not re.fullmatch(
+        r"[+-]?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,8})?", text
+    ) or re.fullmatch(r"[+-]?[1-9][0-9]{0,2}\.[0-9]{3}", text):
+        raise Refused("Both selected cells must show unambiguous numbers.")
+    return Decimal(text)
+
+
+def compare_selections(provider, titles, mode):
+    """Read two exact Calc windows in order. A replacement cannot inherit a read."""
+    if (
+        not isinstance(titles, list)
+        or len(titles) != 2
+        or not all(
+            isinstance(t, str)
+            and re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9 _-]{0,55}\.(?:xlsx?|ods)", t, re.I | re.ASCII
+            )
+            for t in titles
+        )
+        or titles[0].casefold() == titles[1].casefold()
+        or mode not in ("values", "formulas")
+        or not provider.input_guard
+        or not provider._visible("scalc")
+        or "scalc" in provider.window_targets
+    ):
+        raise Refused("Choose two different open Calc workbooks.")
+    check = provider.input_guard.watch()
+    windows = [provider.document_window(t) for t in titles]
+    if (
+        any(w.app != "scalc" or not w.hwnd or not w.pid for w in windows)
+        or windows[0].hwnd == windows[1].hwnd
+    ):
+        raise Refused("Choose two different open Calc workbooks.")
+
+    def verify():
+        check()
+        if not provider._visible("scalc") or any(
+            provider.document_window(t) != w for t, w in zip(titles, windows)
+        ):
+            raise Refused("The selected window or document changed.")
+        check()
+
+    def read(frame, origin, recapture):
+        if mode == "formulas":
+            return sheet.selected_formula(frame, recapture), "Windows OCR"
+        address, _, value, source = _cell_facts(
+            provider, window, frame, origin, recapture, include_formula=False
+        )
+        return (address, _number(value)), source
+
+    readings = []
+    sources = []
+    for window in windows:
+        verify()
+        provider.window_targets["scalc"] = window
+        try:
+            (result, source), check = provider._read_sheet(
+                window, read, prior_input=check
+            )
+        finally:
+            provider.window_targets.pop("scalc", None)
+        readings.append(result)
+        sources.append(source)
+    verify()
+
+    if mode == "formulas":
+        for text in readings:
+            if (
+                not isinstance(text, str)
+                or not text.startswith("=")
+                or not text.isprintable()
+                or len(text) > 200
+                or any(c in text for c in "<>[]`")
+                or "://" in text
+            ):
+                raise Refused("I couldn't verify both formulas.")
+        match = "match" if readings[0] == readings[1] else "differ"
+        answer = f"The formulas {match}. " + " · ".join(
+            f"{name} {text}" for name, text in zip(titles, readings)
+        )
+        return answer, sources
+
+    left, right = (value for _, value in readings)
+    if left == right:
+        head = "Both values are equal."
+    else:
+        larger = titles[0] if left > right else titles[1]
+        with localcontext() as context:
+            context.prec = 24  # 15 whole digits, up to 8 fractional digits and carry
+            head = f"{larger} is higher by {abs(left - right):f}."
+    return (
+        head
+        + " "
+        + " · ".join(
+            f"{name} {addr} = {value:f}"
+            for name, (addr, value) in zip(titles, readings)
+        ),
+        sources,
+    )
 
 
 def selected_row(provider, info, frame, origin, fields, recapture):

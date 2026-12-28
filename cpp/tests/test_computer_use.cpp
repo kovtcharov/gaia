@@ -122,6 +122,47 @@ const char* const kAskApp = "mcp_gaia-computer_request_app_access";
 
 // ---- Which program serves it ---------------------------------------------------------------
 
+TEST(ComputerUseWorkbookTest, BindsOnlyTwoNamedLiveSelections) {
+    struct Example { const char* request; const char* first; const char* second; const char* measure; };
+    const Example examples[] = {
+        {"Read the selected cells in Costs West.xlsx and Costs East.xlsx. Which value is higher, and by how much? "
+         "Leave the two workbooks unchanged.", "Costs West.xlsx", "Costs East.xlsx", "values"},
+        {"Which selected cell is higher in A.xlsx or B.xlsx?", "A.xlsx", "B.xlsx", "values"},
+        {"I have a cell selected in West.ods and one in East.ods. What's the difference between their values?",
+         "West.ods", "East.ods", "values"},
+        {"Please compare the highlighted cells in May in USD.XLS vs. June.ods.", "May in USD.XLS", "June.ods", "values"},
+        {"Read the selected cells in A.xls and B.xlsx and tell me the difference.", "A.xls", "B.xlsx", "values"},
+        {"Read the formula bar in A.xlsx and B.xlsx and tell me whether they match.", "A.xlsx", "B.xlsx", "formulas"},
+    };
+    for (const auto& one : examples) {
+        SCOPED_TRACE(one.request);
+        const auto pair = workbookComparison(one.request);
+        EXPECT_EQ(pair.first, one.first);
+        EXPECT_EQ(pair.second, one.second);
+        EXPECT_EQ(pair.measure, one.measure);
+    }
+    for (const auto* text : {
+            "Compare the selected cells in West.xlsx and WEST.xlsx.",
+            "Compare the selected cells in East.xlsx and West.xlsx. Send the result.",
+            "Read the selected cells in East.xlsx and West.xlsx. Then click Data.",
+            "Compare the active cells in East.xlsx and West.xlsx and Other.xlsx.",
+            "Read the selected cells in East.xlsx and West.xlsx. Leave them unchanged. Print it.",
+            "Compare the selected cells in ../East.xlsx and West.xlsx.",
+            "Compare the selected cells in East.xlsx and the attached West.xlsx.",
+            "Compare file sizes of East.xlsx and West.xlsx.",
+            "Read the selected cell from Orders.xlsx and the value in Backup.xlsx.",
+            "Read the selected cell in A.xlsx and one in B.xlsx.",
+            "Compare the active cells in A.xlsx and then edit B.xlsx.",
+            "Read the formula bar in East.xlsx and West.csv.",
+            "Compare the selected cells in East.xlsx and West.xlsx, then save.",
+            "Compare the selected cells in East.xlsx and West.xlsx | visual question type 4.",
+            "Read the selected cells in East.xls and East.xlsm.",
+            "Compare the selected cells in East.xls\nand West.xls.",
+            "Which cell is active in the uploaded East.xlsx?"}) {
+        EXPECT_TRUE(workbookComparison(text).first.empty()) << text;
+    }
+}
+
 TEST(ComputerUseCliTest, TheNamedProgramWinsThenTheOneBesideGaiacppThenPath) {
     EXPECT_EQ(computerUseCli(hostWith("/x/gaia", "/opt/gaia/bin/gaia", "/usr/bin/gaia")), "/x/gaia");
     const std::string beside = (fs::u8path("/opt/gaia/bin") / "gaia").u8string();
