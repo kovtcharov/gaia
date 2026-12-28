@@ -1072,6 +1072,18 @@ def test_prior_activations_require_verified_rows_in_this_view_and_turn(
         )
         return rows
 
+    def review(owner="settings", where=window, tier=app_worker.TIER_FULL):
+        row = dict(
+            name="Save draft",
+            address="control:button",
+            properties={"role": "button"},
+            actions=["press"],
+        )
+        page = dict(total=1, results=[row])
+        labels = Labels(lines=["Confirm"], window=where)
+        worker._issue_controls(page, "app:" + owner, owner, tier, labels=labels)
+        return page
+
     def choose(row):
         return worker.dispatch(
             dict(operation=operation, app="app:settings", control=row["address"]),
@@ -1108,7 +1120,16 @@ def test_prior_activations_require_verified_rows_in_this_view_and_turn(
         # It is still legal to deliberately revisit the same row.
         assert choose(listing()[1])["confirmed"]
         assert listing()[1]["prior_activations"] == 2
+        assert choose(listing()[0])["confirmed"]
+        page = review()
+        assert page["recent_row_actions"] == ["Open T37", "Open T37", "Open T73"]
+        assert "final" in page["text_source"]
+        assert "recent_row_actions" not in review("design")
+        assert "recent_row_actions" not in review(where=(35, 98, "Editor"))
+        assert "recent_row_actions" not in review(tier=app_worker.TIER_CLICK)
+        assert "recent_row_actions" not in review(where=None)
         worker.dispatch(dict(operation="find", query="settings", _turn="b"), consent)
         assert all("prior_activations" not in row for row in listing())
+        assert "recent_row_actions" not in review()
     finally:
         pc.close()

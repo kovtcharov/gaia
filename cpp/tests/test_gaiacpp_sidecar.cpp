@@ -3928,6 +3928,47 @@ TEST_F(GaiacppSidecar, DesktopLookupSheetActionsRequireTheCurrentOfferedTab) {
     }
 }
 
+TEST_F(GaiacppSidecar, ScheduledDesktopChecksLinkedRowsOnceWithoutHidingOtherTools) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:studio","results":[{"name":"Rush","row_text":["24 hours"]}]})"}
+    }));
+    json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},
+                  {"memory", "off"}, {"no_web", true},
+                  {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                  {"allowed_tools", {"pc_app", "load_skill*", "read_tool_output*", "search_tools*", "call_tool*", "file_read"}}};
+    const std::string marker = "Check one record at a time";
+    for (const auto* mode : {"source", "repeat", "disabled"}) {
+        SCOPED_TRACE(mode);
+        const auto offset = modelRequests().size();
+        if (std::string(mode) == "disabled")
+            flags["allowed_tools"] = {"pc_app", "read_tool_output*", "search_tools*", "call_tool*", "file_read"};
+        for (const auto* key : {"Rush", "Priority"})
+            mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", key}}));
+        mock().pushResponse(answerReply("I checked the rows and left them unchanged."));
+        Turn run(port_, queryBody(std::string("linked-") + mode,
+            "Compare both revisions in Studio with the project notes and prepare drafts if they fit.", flags));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_EQ(requests.size(), offset + 3) << run.describe();
+        const auto& initial = requests.at(offset);
+        EXPECT_EQ(initial.dump().find(marker), std::string::npos);
+        const auto& last = requests.back();
+        EXPECT_NE(last.at("tools").dump().find("file_read"), std::string::npos);
+        const auto& messages = last.at("messages");
+        EXPECT_EQ(messages.front().at("content"), initial.at("messages").front().at("content"));
+        int hints = 0;
+        for (const auto& msg : messages) {
+            if (msg.dump().find(marker) != std::string::npos) {
+                EXPECT_EQ(msg.at("role"), "tool");
+                EXPECT_NE(msg.dump().find("Rush"), std::string::npos);
+                ++hints;
+            }
+        }
+        EXPECT_EQ(hints, std::string(mode) == "disabled" ? 0 : 1);
+    }
+}
+
 TEST_F(GaiacppSidecar, ScheduledDesktopKeepsRecordsFocusedOnlyWhenNoOtherWorkIsEnabled) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},

@@ -872,6 +872,7 @@ private:
     std::optional<bool> turnThinking(const std::string& model) const override;
     std::optional<int> stepReplyLimit(const AgentConfig& cfg) const override;
     std::string desktopGuide_;  // checked once for the current turn
+    bool scheduledRowHint_ = false;
     std::set<std::string> selectedTools_;
     std::set<std::string> explicitlyListedTools_;  // pinned by the launch policy
     void selectChatTools();
