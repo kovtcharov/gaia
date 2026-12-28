@@ -2759,9 +2759,10 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
         "A name or code identifying who needs the report is background. Never narrow an unrestricted field. "
         "Verify edits before applying. Edit dependent fields individually.";
     if (prefix.empty() && audienceEnd) {
-        hint += " The requester is " + json(user.substr(0, who.length(1))).dump() +
-                ". Do not use a team name alone as a filter. Use the requested criteria in " +
-                json(user.substr(audienceEnd)).dump() + ".";
+        // Do not echo a team name next to an invitation to fill a missing
+        // keyword. The user still sees their full request and the model
+        // can distinguish a repeated criterion in the actual task.
+        hint += " After the requester, the task is " + json(user.substr(audienceEnd)).dump() + ".";
     } else if (plain && remaining != user && prefix.empty()) {
         hint += " After direct option matches, the request reads " +
                 json(detail::trimAllSpace(remaining)).dump() +
@@ -2776,6 +2777,11 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
                 "must remain visible. Respect explicit order. Otherwise apply the requested final view last. "
                 "For one combined count, use All only if it covers exactly the requested categories.";
     const json draft = {{"fields", fields}};
+    if ((audienceEnd && prefix.empty()) || !unrestricted.empty())
+        return hint + " Keep all " + std::to_string(refs.size()) + " keys. Check each dropdown against the task. "
+               "Leave search field " + refs.front() + " empty unless the task itself specifies a keyword or ID. "
+               "Skip names used only to identify the audience. Keep explicit record filters. "
+               "Draft from literal matches: " + draft.dump();
     return hint + " Review the proposed options. Fill in missing criteria, including a specific keyword or ID "
            "for search. Keep all " + std::to_string(refs.size()) +
            " keys even when a field is unused (\"\"). Draft from literal matches: " + draft.dump();
