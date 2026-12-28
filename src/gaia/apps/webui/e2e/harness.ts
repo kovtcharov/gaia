@@ -8,6 +8,7 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, type WriteStream } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -199,6 +200,7 @@ export class Journey {
     readonly root = mkdtempSync(join(tmpdir(), 'gaia-setup-journey-'));
     readonly home = join(this.root, 'home');
     readonly logs = join(this.root, 'logs');
+    private readonly temp = join(this.root, 'tmp');
     private readonly requestLog = join(this.logs, 'fake-requests.jsonl');
     private backend: Service | null = null;
     private fake: Service | null = null;
@@ -214,6 +216,7 @@ export class Journey {
     constructor() {
         mkdirSync(this.home);
         mkdirSync(this.logs);
+        mkdirSync(this.temp);
         // Keys go to a file in the journey's home, never this PC's credential store; keyring
         // reads this config even in a frozen agent (Windows: LOCALAPPDATA, else XDG_CONFIG_HOME).
         const config = `[backend]\ndefault-keyring = journey_keyring.JourneyKeyring\nkeyring-path = ${JOURNEY_PYTHON}\n`;
@@ -240,12 +243,15 @@ export class Journey {
         const env: NodeJS.ProcessEnv = { ...process.env };
         // Nothing of this machine's GAIA, Lemonade or proxy may reach the journey.
         for (const name of Object.keys(env)) {
-            if (/^(GAIA_|LEMONADE_|PYTHONPATH$|VIRTUAL_ENV_DISABLE)/.test(name) || /^(all|http|https)_proxy$/i.test(name)) delete env[name];
+            if (/^(GAIA_|LEMONADE_|PYTHONPATH$|VIRTUAL_ENV_DISABLE)/.test(name) || /^(all|http|https|no)_proxy$/i.test(name)) delete env[name];
         }
         return {
             ...env,
             HOME: this.home,
             USERPROFILE: this.home,
+            TEMP: this.temp,
+            TMP: this.temp,
+            TMPDIR: this.temp,
             APPDATA: join(this.home, 'AppData', 'Roaming'),
             LOCALAPPDATA: join(this.home, 'AppData', 'Local'),
             XDG_CONFIG_HOME: join(this.home, '.config'),
@@ -268,11 +274,17 @@ export class Journey {
         return freePort();
     }
 
-    /** Answer TCP connections on *port*, which is all the gateway check asks of a host. */
-    async listen(port: number): Promise<void> {
-        const server = createServer((socket) => socket.end());
-        await new Promise<void>((done) => server.listen(port, '127.0.0.1', done));
+    /** Answer the gateway test's TCP probe, or reserve a private port that refuses downloads. */
+    async listen(port: number, refuse = false): Promise<number> {
+        // A proxy client can write a CONNECT request immediately. Leaving
+        // those bytes unread with end() would keep server.close() waiting.
+        const server = createServer((socket) => refuse ? socket.destroy() : socket.end());
+        server.listen(port, '127.0.0.1');
+        await once(server, 'listening');
         this.listeners.push(server);
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+        return address.port;
     }
 
     hasCompatibilityLauncher(): boolean {
@@ -350,22 +362,29 @@ export class Journey {
     }
 
     async startBackend(env: Record<string, string> = {}, noServer = false): Promise<void> {
+        // A missed health check on the simulated embedded server can trigger a
+        // real reinstall. Keep downloads local, as on the empty-PC journey.
+        // External-server tests need a proxy-free environment for gateway checks.
+        let lemonade: Record<string, string>;
+        if (this.ownKey || noServer) {
+            const blocked = `http://127.0.0.1:${await this.listen(0, true)}`;
+            const local = ['127.0.0.1', 'localhost', '::1', this.lemonadeHost].join(',');
+            lemonade = { HTTP_PROXY: blocked, HTTPS_PROXY: blocked, NO_PROXY: local, no_proxy: local };
+        } else {
+            lemonade = { LEMONADE_BASE_URL: this.lemonadeUrl };
+        }
         this.backendPort = await freePort();
         const argv = [PYTHON, '-m', 'gaia.ui.server', '--host', '127.0.0.1', '--port', String(this.backendPort), '--ui-dist', UI_DIST];
-        // GAIA's own server has no address to hand over: it is found from the home.
-        const lemonade = this.ownKey || noServer ? env : { LEMONADE_BASE_URL: this.lemonadeUrl, ...env };
-        this.backend = new Service('the GAIA backend', join(this.logs, 'backend.log'), argv, this.env(lemonade), this.root);
+        this.backend = new Service('the GAIA backend', join(this.logs, 'backend.log'), argv, this.env({ ...lemonade, ...env }), this.root);
         await this.backend.waitUntilServing(`${this.url}/api/health`);
     }
 
     /**
      * A PC with no Lemonade at all: setup finds none, and GAIA's own can't be
-     * downloaded (every request off this PC goes to a closed port), so it fails fast.
+     * downloaded, so it fails fast.
      */
     async startBackendOnEmptyPc(env: Record<string, string> = {}): Promise<void> {
-        const blocked = `http://127.0.0.1:${await this.closedPort()}`;
-        const local = ['127.0.0.1', 'localhost'].join(',');
-        await this.startBackend({ HTTP_PROXY: blocked, HTTPS_PROXY: blocked, NO_PROXY: local, no_proxy: local, ...env }, true);
+        await this.startBackend(env, true);
     }
 
     /** Point a backend at a Lemonade that isn't running yet. */
