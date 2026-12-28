@@ -7804,6 +7804,28 @@ TEST(AgentOddReply, AWholeReplyToAStreamingRequestKeepsItsFinishReasonAndUsage) 
     EXPECT_NE(warnings[1].find("retry 2/2 now"), std::string::npos) << warnings[1];
 }
 
+TEST(AgentOddReply, AFinishedChoiceWithoutAMessageKeepsItsUsageOnAStreamRequest) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg = replyCfg(mock, false);
+    cfg.streaming = true;
+    cfg.llmRetries = 6;
+    mock.pushResponse(R"({"choices":[{"finish_reason":"stop"}],
+                           "usage":{"prompt_tokens":9,"completion_tokens":1,"total_tokens":10}})");
+    mock.pushResponse(answer("Recovered."));
+    std::vector<std::string> warnings;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<WarningsConsole>(&warnings));
+    const json r = agent.processQuery("go");
+    EXPECT_EQ(r["result"], "Recovered.") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(r["llm_retries"], 1);
+    EXPECT_EQ(r["usage"]["prompt_tokens"], 9);
+    EXPECT_EQ(r["usage"]["completion_tokens"], 1);
+    ASSERT_FALSE(warnings.empty());
+    EXPECT_NE(warnings[0].find("retry 1/2 now"), std::string::npos) << warnings[0];
+}
+
 // A server going down or coming back can end a reply before anything is in it.
 TEST(AgentOddReply, AnEmptyReplyTheServerNeverFinishedStillGetsTheWait) {
     for (const std::string& reply : {std::string("\n"), std::string("data: [DONE]\n\n"),
