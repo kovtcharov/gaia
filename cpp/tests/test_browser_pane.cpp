@@ -454,7 +454,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                              {{"ref", b.at("args").value("formObservation", "") == "edit" ? "g2e10" : "g1e10"},
                               {"role", "select"}, {"name", "Region"}, {"strictField", true},
                               {"filterOrder", filters ? 2 : 0}, {"value", filters ? "North" : ""},
-                              {"filterChoices", gaia::json::array({"North", "East", "Redirect"})}},
+                              {"filterChoices", gaia::json::array({"North", "East", "Redirect", "Open", "Closed"})}},
                          })},
                          {"truncated", false},
                          {"statusText", "0 results"},
@@ -667,6 +667,21 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
         if (begin == std::string::npos || end == std::string::npos) return gaia::json();
         return gaia::json::parse(text.substr(begin, end + 2 - begin)).at("fields");
     };
+    const auto proposed = [&](const std::string& text) {
+        return draftFields(session->filterHint(text, "https://example.com/feed")).at("g1e10").get<std::string>();
+    };
+    EXPECT_EQ(proposed("Leave request 765 open in the current tab."), "");
+    EXPECT_EQ(proposed("Keep the matching records open for me."), "");
+    EXPECT_EQ(proposed("Show closed orders. Keep the matching items open."), "closed");
+    EXPECT_EQ(proposed("Keep the open orders open."), "open");
+    EXPECT_EQ(proposed("Leave this view open. Show me open orders."), "open");
+    EXPECT_EQ(proposed("Leave the status Open."), "Open");
+    EXPECT_EQ(proposed("Keep the status set to Open."), "Open");
+    EXPECT_EQ(proposed("Leave the status filter on Open."), "Open");
+    EXPECT_EQ(proposed("Keep only records marked as open."), "open");
+    EXPECT_EQ(proposed("Keep the status report open."), "");
+    EXPECT_EQ(proposed("Show closed orders. Leave the filter open."), "closed");
+    EXPECT_EQ(proposed("How many items are still open?"), "open");
     const auto allNorth = session->filterHint("North orders first.", "https://example.com/feed");
     const auto draft = draftFields(allNorth);
     EXPECT_EQ(draft, (gaia::json{{"g1e8", ""}, {"g1e10", "North"}}));
@@ -3398,6 +3413,7 @@ TEST(BrowserPanePhase1Test, SnapshotSurfacesUserInteractedFlagAndNote) {
     EXPECT_NE(textHint.find("active dialog text"), std::string::npos);
     EXPECT_NE(textHint.find("requested work is complete"), std::string::npos);
     EXPECT_NE(textHint.find("keep this view untouched"), std::string::npos);
+    EXPECT_NE(textHint.find("already open. 'Keep open' and 'leave open'"), std::string::npos);
     EXPECT_NE(textHint.find("only if explicitly requested"), std::string::npos);
     EXPECT_EQ(complete.value("snapshot", "").find("[UNTRUSTED PAGE CONTENT_"), 0u);
 
