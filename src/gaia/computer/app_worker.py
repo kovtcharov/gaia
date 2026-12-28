@@ -1479,6 +1479,34 @@ class AppSession:
             return self.pc._enter("app")[0].desktop_layout()
         if op == "find":
             page = self.pc.find("app", query, offset=offset)
+            # App discovery can identify the right reader before a model
+            # spends a turn enumerating the toolbar. No window access here.
+            if (
+                not offset
+                and page.get("total") == 1
+                and "note" not in page
+                and "not_granted" not in page
+                and len(page["results"]) == 1
+                and sys.platform == "win32"
+                and not simulated()
+            ):
+                from gaia.computer.gate import tier_of, visual_table_source
+
+                row = page["results"][0]
+                props = row.get("properties", {})
+                if (
+                    props.get("category") == "editor"
+                    and props.get("control") == TIER_CLICK
+                    and props.get("running") is True
+                    and props.get("windows") == 1
+                    and (owner := self.pc.app_for(row["address"]))
+                    and tier_of(owner) == TIER_CLICK
+                    and visual_table_source(owner)
+                ):
+                    page["visual_hint"] = (
+                        "To read a document or list, start with controls query 'visual overview' "
+                        "in this editor. For missing cells or conditions use 'visual table' once."
+                    )
             for row in page["results"]:
                 self.apps.add(row["address"])
                 row["actions"] = [a for a in row.get("actions", []) if a == "launch"]
