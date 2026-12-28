@@ -3742,6 +3742,9 @@ TEST_F(GaiacppSidecar, ScheduledDesktopReadsTablesWithoutAskingForButtonLookups)
     EXPECT_NE(prompt.find("visual table"), std::string::npos);
     EXPECT_NE(prompt.find("only to locate a control"), std::string::npos);
     EXPECT_NE(prompt.find("## Reading a window"), std::string::npos);
+    EXPECT_NE(prompt.find("If aligned_rows answer the question, stop"), std::string::npos);
+    EXPECT_NE(prompt.find("Limit negative findings to the rows you could read"), std::string::npos);
+    EXPECT_EQ(prompt.find("once for aligned text"), std::string::npos);
     EXPECT_EQ(prompt.find("For visual checks use"), std::string::npos);
     EXPECT_EQ(prompt.find("## Unattended desktop work"), std::string::npos);
     EXPECT_EQ(prompt.find("then `visual label`"), std::string::npos);
@@ -10817,6 +10820,10 @@ TEST_F(GaiacppSidecar, DesktopLookupLanguageHintsDoNotRestrictAppOperations) {
         const auto system = request.at("messages").at(0).at("content").get<std::string>();
         EXPECT_NE(system.find("## App inventory"), std::string::npos) << prompt;
         EXPECT_NE(system.find("## Interaction"), std::string::npos) << prompt;
+        EXPECT_NE(system.find("visual row <row name> | <button text>"), std::string::npos) << prompt;
+        EXPECT_NE(system.find("Skip unclear rows"), std::string::npos) << prompt;
+        EXPECT_NE(system.find("Limit negative findings to the rows you could read"), std::string::npos) << prompt;
+        EXPECT_EQ(system.find("refresh after every change"), std::string::npos) << prompt;
         const auto& tools = request.at("tools");
         auto app = std::find_if(tools.begin(), tools.end(), [](const json& tool) {
             return tool.at("function").at("name") == "pc_app";
@@ -12677,6 +12684,8 @@ TEST_F(GaiacppSidecar, DesktopLookupPointerInspectionUsesOnlyRelevantSkillSectio
             continue;
         }
         EXPECT_NE(system.find("## Pointer navigation"), std::string::npos);
+        EXPECT_NE(system.find("updated aligned_rows from a confirmed click"), std::string::npos);
+        EXPECT_NE(system.find("A partial page cannot prove absence"), std::string::npos);
         EXPECT_NE(system.find("Never type to test a field"), std::string::npos);
         EXPECT_NE(system.find("skip the click and still check"), std::string::npos);
         EXPECT_EQ(system.find("## App inventory"), std::string::npos);
