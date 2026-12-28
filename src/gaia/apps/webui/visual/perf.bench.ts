@@ -11,6 +11,7 @@
  *
  * Run with `npm run perf`; config in perf.playwright.config.ts.
  * Set PERF_SOAK=1 and PERF_CPU=1 to also sample retained memory over 40 chat switches.
+ * Set PERF_SOAK_SWITCHES=240 for a longer run with the same sampling interval.
  */
 
 import * as fs from 'node:fs';
@@ -461,9 +462,19 @@ test('a reply streaming into a long chat', async ({ page }) => {
 
 if (process.env.PERF_SOAK === '1') {
     test('retained memory after switching chats and closing settings', async ({ page }) => {
-        test.setTimeout(600_000);
+        const switchCount = Number(process.env.PERF_SOAK_SWITCHES ?? 40);
+        if (!Number.isSafeInteger(switchCount) || switchCount <= 0 || switchCount % 10 !== 0) {
+            throw new Error('PERF_SOAK_SWITCHES must be a positive multiple of 10');
+        }
+        test.setTimeout(600_000 * Math.ceil(switchCount / 40));
         const errors: string[] = [];
         page.on('pageerror', (error) => errors.push(error.message));
+        // A caught exception on each poll is retained by the browser console
+        // and can look like a leak even when the page stays responsive.
+        page.on('console', (message) => {
+            if (message.type() !== 'warning' && message.type() !== 'error') return;
+            if (/\b(?:Type|Reference|Range|Syntax)Error:/.test(message.text())) errors.push(message.text());
+        });
         const cdp = await openApp(page, HEAVY_A, false);
         expect(await page.evaluate(() => '__perf' in window)).toBe(false);
         const samples: Sample[] = [];
@@ -476,7 +487,7 @@ if (process.env.PERF_SOAK === '1') {
             samples.push({ switches, jsHeapBytes: heap.usedSize, ...dom });
         };
         await snapshot(0);
-        for (let i = 1; i <= 40; i++) {
+        for (let i = 1; i <= switchCount; i++) {
             const target = i % 2 ? 2 : 1;
             await page.locator(`.sb-row-main[title="${session(target).title}"]`).click();
             await expect(page.locator('.messages-scroll [data-message-id="1"]')).toContainText(
