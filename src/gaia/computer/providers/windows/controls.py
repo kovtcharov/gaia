@@ -3208,6 +3208,34 @@ class ControlProvider(Provider):
             )
         return None
 
+    def workbook_names(self, stems):
+        """Complete two spoken names from the captions of open Calc windows."""
+        matches = {stem.lower(): [] for stem in stems}
+        for hwnd in self.win.top_windows():
+            if self._window_app(hwnd) != "scalc":
+                continue
+            text = self.win.text(hwnd).lstrip("*•").lstrip()
+            name = re.sub(
+                r"(?: \(read-only\))?(?: [—–-] (?:libreoffice )?calc)?\Z",
+                "",
+                text,
+                count=1,
+                flags=re.I,
+            )
+            key = name.rsplit(".", 1)[0].casefold()
+            if key in matches:
+                matches[key].append(name)
+        # An unsupported or unsaved workbook still competes for a spoken
+        # name. Only accept a single match with a supported extension.
+        for names in matches.values():
+            if (
+                len(names) != 1
+                or not names[0].isascii()
+                or not names[0].lower().endswith((".xlsx", ".xls", ".ods"))
+            ):
+                raise Refused("No unique open Calc workbook matches that name.")
+        return [matches[stem.lower()][0] for stem in stems]
+
     def document_window(self, title: str) -> WindowInfo:
         """Resolve a literal filename across apps before granting its owner."""
         title = title.strip().casefold()

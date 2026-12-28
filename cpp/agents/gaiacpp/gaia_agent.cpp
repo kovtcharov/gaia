@@ -967,8 +967,17 @@ bool confirmedCellPair(const json& page, const WorkbookComparison& requested) {
         page.contains("status") || page.contains("success") || page.contains("not_executed") ||
         !page.contains("app") || page.at("app") != "app:scalc" ||
         !page.contains("comparison") || page.at("comparison") != requested.measure ||
-        !page.contains("workbooks") || page.at("workbooks") != json::array({requested.first, requested.second}) ||
-        !page.contains("source") || !page.contains("sources")) return false;
+        !page.contains("workbooks") || !page.contains("source") || !page.contains("sources")) return false;
+    const auto& books = page.at("workbooks");
+    const auto matches = [](const json& name, const std::string& requestedName) {
+        if (requestedName.find('.') != std::string::npos) return name == requestedName;
+        if (!name.is_string()) return false;
+        const auto actual = detail::lowerAscii(name.get_ref<const std::string&>());
+        const auto stem = detail::lowerAscii(requestedName);
+        return actual == stem + ".xlsx" || actual == stem + ".xls" || actual == stem + ".ods";
+    };
+    if (!books.is_array() || books.size() != 2 || !matches(books[0], requested.first) ||
+        !matches(books[1], requested.second)) return false;
     // Formula bars use pixels. Numeric selections can use separate evidence
     // paths in the two windows, so retain both sources in workbook order.
     const auto& sources = page.at("sources");
@@ -8691,6 +8700,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         if (std::regex_match(message, unreadableCell) && !visualQuestionApp(inspectionRequest()).empty())
             return message;
     }
+    if (error == "No unique open Calc workbook matches that name.")
+        return "I couldn't match both names to open Calc windows. What are the two full filenames, including extensions?";
     if (error == "No unique visible window matches that title. Check the title or bring the document into view.")
         return "I couldn't identify one visible window with that title. Which window should I use?";
     if (error == "I need an exact row or identifier lookup to verify that record. Specify the workbook, identifier column and requested fields.")

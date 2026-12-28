@@ -24,6 +24,11 @@ from gaia.computer.providers.windows import (
     "case",
     [
         "valid",
+        "spoken",
+        "spoken collision",
+        "spoken xlsm collision",
+        "spoken late collision",
+        "spoken late xlsm collision",
         "first in front",
         "second in front",
         "second formula in front",
@@ -171,6 +176,19 @@ def test_comparison_uses_one_live_grant_and_an_unbroken_input_watch(monkeypatch,
         ),
         focus_window=activate,
     )
+    if case.startswith("spoken"):
+        titles[53] = "Audit West.xlsm" if "xlsm" in case else "Audit West.ods"
+
+        def visible_handles():
+            if "collision" in case and ("late" not in case or reads):
+                return [51, 52, 53]
+            return [51, 52]
+
+        provider.win.top_windows = visible_handles
+        provider._window_app = lambda hwnd: "scalc"
+        provider.workbook_names = MethodType(
+            controls.ControlProvider.workbook_names, provider
+        )
     provider._read_sheet = MethodType(controls.ControlProvider._read_sheet, provider)
     worker = app_worker.AppSession(
         SimpleNamespace(
@@ -185,11 +203,14 @@ def test_comparison_uses_one_live_grant_and_an_unbroken_input_watch(monkeypatch,
         app="LibreOffice Calc",
         query="visual question",
         _turn=1,
-        _cell_pair=requested,
+        _cell_pair=(
+            ["audit east", "AUDIT WEST"] if case.startswith("spoken") else requested
+        ),
         _compare="formulas" if "formula" in case else "values",
     )
     expected = {
         "valid": "Audit East.xlsx is higher by 145.",
+        "spoken": "Audit East.xlsx is higher by 145.",
         "first in front": "Audit East.xlsx is higher by 145.",
         "second in front": "Audit East.xlsx is higher by 145.",
         "second formula in front": "The formulas differ.",
@@ -237,12 +258,49 @@ def test_comparison_uses_one_live_grant_and_an_unbroken_input_watch(monkeypatch,
             worker.dispatch(request, approval)
         if case in {"second interrupted", "first replaced"}:
             assert reads == [52] and not activated
+        elif case in {"spoken collision", "spoken xlsm collision"}:
+            assert not reads and not activated
+        elif case in {"spoken late collision", "spoken late xlsm collision"}:
+            assert reads == [51] and activated == [51]
         elif case in {"wrong owner", "missing", "same handle", "unsupported"}:
             assert not activated
         elif case not in {"changed", "after second", "unsafe formula"}:
             assert activated == [51]
     assert not provider.window_targets
     assert gate.tier("scalc") is None
+
+
+@pytest.mark.parametrize("suffix", ["xls", "xlsx", "ods"])
+def test_spoken_names_require_one_complete_visible_calc_stem_each(suffix):
+    provider = controls.ControlProvider()
+    captions = {
+        41: "*Audit East." + suffix + " — LibreOffice Calc",
+        42: "AUDIT WEST.ods (read-only) - Calc",
+        43: "Audit West Old.xlsx - LibreOffice Calc",
+        44: "Audit East.ods - Copy.xlsx - LibreOffice Calc",
+        45: "Audit West.xls - Excel",
+        46: "Archive - Audit West.xlsx - LibreOffice Calc",
+    }
+    provider._win = SimpleNamespace(
+        top_windows=lambda: list(captions), text=captions.get
+    )
+    provider._window_app = lambda hwnd: "excel" if hwnd == 45 else "scalc"
+    assert provider.workbook_names(["audit west", "Audit East"]) == [
+        "AUDIT WEST.ods",
+        "Audit East." + suffix,
+    ]
+    for name in ("Audit", "West", "Other"):
+        with pytest.raises(Refused, match="No unique"):
+            provider.workbook_names([name, "Audit East"])
+    for competing in (
+        "Audit West.ods",
+        "Audit West.xlsm",
+        "Audit West",
+        "Audit West.csv",
+    ):
+        captions[47] = competing + " - Calc"
+        with pytest.raises(Refused, match="No unique"):
+            provider.workbook_names(["Audit West", "Audit East"])
 
 
 @pytest.mark.parametrize(
@@ -256,6 +314,8 @@ def test_comparison_uses_one_live_grant_and_an_unbroken_input_watch(monkeypatch,
         ["../A.xlsx", "B.xlsx"],
         [None, "A.xlsx"],
         ["A.txt", "B.xlsx"],
+        ["A", "B.xlsx"],
+        ["A", "a"],
         ["A\n.xlsx", "B.xlsx"],
         ["D.xlsx|X", "B.xlsx"],
     ],

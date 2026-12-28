@@ -951,10 +951,13 @@ def compare_selections(provider, titles, mode):
         or not all(
             isinstance(t, str)
             and re.fullmatch(
-                r"[A-Za-z0-9][A-Za-z0-9 _-]{0,55}\.(?:xlsx?|ods)", t, re.I | re.ASCII
+                r"[A-Za-z0-9][A-Za-z0-9 _-]{0,55}(?:\.(?:xlsx?|ods))?",
+                t,
+                re.I | re.ASCII,
             )
             for t in titles
         )
+        or ("." in titles[0]) != ("." in titles[1])
         or titles[0].casefold() == titles[1].casefold()
         or mode not in ("values", "formulas")
         or not provider.input_guard
@@ -963,6 +966,9 @@ def compare_selections(provider, titles, mode):
     ):
         raise Refused("Choose two different open Calc workbooks.")
     check = provider.input_guard.watch()
+    stems = titles if "." not in titles[0] else None
+    if stems:
+        titles = provider.workbook_names(stems)
     windows = [provider.document_window(t) for t in titles]
     if (
         any(w.app != "scalc" or not w.hwnd or not w.pid for w in windows)
@@ -972,8 +978,10 @@ def compare_selections(provider, titles, mode):
 
     def verify():
         check()
-        if not provider._visible("scalc") or any(
-            provider.document_window(t) != w for t, w in zip(titles, windows)
+        if (
+            not provider._visible("scalc")
+            or (stems and provider.workbook_names(stems) != titles)
+            or any(provider.document_window(t) != w for t, w in zip(titles, windows))
         ):
             raise Refused("The selected window or document changed.")
         check()
@@ -1022,7 +1030,7 @@ def compare_selections(provider, titles, mode):
         answer = f"The formulas {match}. " + " · ".join(
             f"{name} {text}" for name, text in zip(titles, readings)
         )
-        return answer, sources
+        return answer, sources, titles
 
     left, right = (value for _, value in readings)
     if left == right:
@@ -1040,6 +1048,7 @@ def compare_selections(provider, titles, mode):
             for name, (addr, value) in zip(titles, readings)
         ),
         sources,
+        titles,
     )
 
 

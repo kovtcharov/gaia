@@ -151,7 +151,32 @@ TEST(ComputerUseWorkbookTest, BindsOnlyTwoNamedLiveSelections) {
         EXPECT_EQ(pair.measure, one.measure);
     }
     for (const auto* text : {
+            "Compare the selected cells in Dispatch Audit East and Dispatch Audit West.",
+            "Can you compare the selected cells in Dispatch Audit East and Dispatch Audit West?",
+            "In calc, compare the selected cells in Dispatch Audit East and Dispatch Audit West. Which one is higher?",
+            "In Calc, compare the active numbers in Dispatch Audit East and Dispatch Audit West.",
+            "Compare my selected cells in Dispatch Audit East and Dispatch Audit West, please."}) {
+        SCOPED_TRACE(text);
+        const auto pair = workbookComparison(text);
+        EXPECT_EQ(pair.first, "Dispatch Audit East");
+        EXPECT_EQ(pair.second, "Dispatch Audit West");
+        EXPECT_EQ(pair.measure, "values");
+    }
+    for (const auto* text : {
             "Can you compare those same two cells again?",
+            "Compare the selected values in Chrome and Firefox.",
+            "Compare the active numbers in Chrome and Edge.",
+            "Compare selected numbers in Cell A and Cell B.",
+            "Compare the selected cells in East and West and North.",
+            "Compare the selected cells in East and West, then send them.",
+            "Compare the selected cells in East and West and tell me about the other sheets.",
+            "Compare the selected cells in East and East.",
+            "Compare the selected cells in East.xls and West.",
+            "Compare the selected cells in East and West.csv",
+            "Compare the selected cells in East and the attached West.",
+            "Compare the selected cells in East and save West.",
+            "Compare the selected cells in East and West. Then buy one.",
+            "Compare the selected cells in East and West then open Excel.",
             "Between Invoice Values.xlsx and Budget.xlsx, which one is higher?",
             "For Numbers.ods and Active cell.xls, which one is smaller?",
             "In Highlighted cell.xlsx and Selected number.xlsx, which one is bigger?",
