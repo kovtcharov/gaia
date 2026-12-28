@@ -71,19 +71,22 @@ it('releases a microphone that opens after leaving the chat', async () => {
     expect(onText).not.toHaveBeenCalled();
 });
 
-it('inserts a local transcript only on a successful recording', async () => {
+it.each([
+    'Open Calculator.',
+    'First line\n second line\n\nSecond paragraph.',
+])('keeps the editable transcript intact after a successful recording (%s)', async text => {
     const { stop } = setup();
     vi.stubGlobal('OfflineAudioContext', class {
         async decodeAudioData() { return { getChannelData: () => new Float32Array(16000) }; }
     });
     vi.stubGlobal('Blob', class { async arrayBuffer() { return new ArrayBuffer(2); } });
-    vi.mocked(dictate).mockResolvedValueOnce('Open Calculator.');
+    vi.mocked(dictate).mockResolvedValueOnce(text);
     const onText = vi.fn();
     render(<DictationButton onText={onText} />);
     await act(async () => { fireEvent.click(screen.getByRole('button')); });
     await act(async () => { fireEvent.click(screen.getByRole('button')); });
     expect(stop).toHaveBeenCalled();
-    expect(onText).toHaveBeenCalledWith('Open Calculator.');
+    expect(onText).toHaveBeenCalledWith(text);
 });
 
 
@@ -112,6 +115,23 @@ function voiceSetup() {
     const begin = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: /Voice command/ })); });
     return { begin, stop, track: stream.getAudioTracks()[0], close, onCommand, onText, view, tick };
 }
+
+it.each([
+    ['Compare the selected cells in East\n and West?', 'Compare the selected cells in East and West?'],
+    ['In Calc, compare the selected cells in East and\r\n West.\n Which one is higher?',
+        'In Calc, compare the selected cells in East and West. Which one is higher?'],
+    ['In Slack,\nopen Files.', 'In Slack, open Files.'],
+    ['Read A  B.\n\nNext paragraph.', 'Read A  B.\n\nNext paragraph.'],
+    ['A\nB\nC', 'A B C'],
+])('joins soft wraps in one automatic voice command (%s)', async (text, expected) => {
+    const { begin, tick, onCommand, onText } = voiceSetup();
+    vi.mocked(dictate).mockResolvedValue(text);
+    await begin();
+    await tick(400, 0.1);
+    await tick(1600);
+    expect(onCommand).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(onText).not.toHaveBeenCalled();
+});
 
 it('sends one voice command after speech and a pause, then releases the mic', async () => {
     const { begin, tick, onCommand, onText, stop, close } = voiceSetup();

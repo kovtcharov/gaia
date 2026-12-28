@@ -186,7 +186,10 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
                     const spokenReply = Boolean(voice && job.send && !limited && callbacks.current.onCommand);
                     const text = dictationDraft(await dictate(toPcm(input), job.controller.signal, spokenReply));
                     if (current.current !== job) return;
-                    const commandText = text.trim();
+                    // Speech recognition can wrap a sentence between words. Join
+                    // those breaks before resolving an app or choosing tools.
+                    // Keep paragraph breaks, literal spaces and the editable draft.
+                    const commandText = text.trim().replace(/(\S)[ \t]*\r?\n[ \t]*(?=\S)/g, '$1 ');
                     if (voice && !commandText) { finish(t('composer.noVoice')); return; }
                     if (spokenReply && callbacks.current.onCommand) {
                         const suggestion = ambiguousApp(commandText);
