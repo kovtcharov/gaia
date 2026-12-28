@@ -4099,16 +4099,17 @@ void GaiaAgent::registerTools() {
         ToolInfo app;
         app.name = "pc_app";
         app.enabled = computerUseFitsModel();
-        app.description = "Discover installed and running desktop apps, open one and use its controls. "
-                          "For controls, app is REQUIRED (app name), query filters by control label. "
-                          "Never launch to inspect. Only when asked to open an app use open with its exact name in query. "
-                          "For running apps use find with query running. Never launch for discovery. Only use an action "
-                          "listed for a returned control. Copy app and control (full address) for actions. "
-                          "For a combo box offering select, use select with the exact option in value. Omit query on actions. Verify the result. Never retry an uncertain action.";
+        app.description = "To work inside a named desktop app, start with controls and app (name), no query. "
+                          "Read the returned fields. To open an item use its listed button once. "
+                          "Copy app and control (full addresses) for actions. Omit query on actions. "
+                          "For a combo box offering select, use select with the exact option in value. "
+                          "Verify the result. Never retry an uncertain action. "
+                          "Find lists applications only (query running for running apps). "
+                          "Only use open when asked to start an app, with its exact name in query. Never launch to inspect.";
         app.parameters = {
             {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (listed dropdown or template picker), type, focus, click, scroll (controls query scroll area, value up/down), reorder (tabs only), drag (query visual object COLOR then value left/right/up/down to move a solid object, or query canvas in Paint or canvas rectangle/oval/line on a blank drawing page), calculate (Calculator only), refresh (Google Flights only), workflow (named native steps)"},
             {"app", ToolParamType::STRING, false, "Required for controls: app name. For actions use exact app: address from results"},
-            {"query", ToolParamType::STRING, false, "App name for open or find, label for controls"},
+            {"query", ToolParamType::STRING, false, "App name for open or find. Optional label filter for controls."},
             {"offset", ToolParamType::INTEGER, false, "Next page offset"},
             {"control", ToolParamType::STRING, false, "Exact address with label and reference returned by controls. For reorder use source tab here and before or after plus the exact destination reference in value"},
             {"value", ToolParamType::STRING, false, "Text for type or exact combo box option for select. For drag use canvas percentages like 25,25 75,75. For workflow use query for name, value for listed action with control to draft, or save, discard, review, run, forget"}};
@@ -4464,7 +4465,16 @@ void GaiaAgent::registerTools() {
                     throw std::invalid_argument("Workflows require an interactive chat with memory enabled.");
                 return DesktopLessons::validate(args);
             }
-            if (op == "find") return args;
+            if (op == "find") {
+                // Discovery only uses query. Silently ignoring an app scope here
+                // would search the desktop for a subject, name or document title.
+                const auto app = detail::lowerAscii(detail::trim(args.value("app", "")));
+                if (!app.empty() && app != detail::lowerAscii(detail::trim(args.value("query", ""))))
+                    throw std::invalid_argument(
+                        "Find lists applications by query. To read inside the named app, use controls "
+                        "with app only. Omit query to see the visible rows.");
+                return args;
+            }
             if (op == "click" && desktopLookup_ && !options_.scheduledDesktop && !turnToolCalls().empty() &&
                 (args.value("app", "").empty() || !args.contains("control"))) {
                 const auto& last = turnToolCalls().back();
@@ -9086,6 +9096,25 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "The grid didn't load and I couldn't verify the starting trip for the listings. I stopped before changing dates.";
     if (error == "Argument validation failed: Use only the requested Impress control and action.")
         return "I couldn't match the request to a verified Impress control. I stopped before changing the slide.";
+    // A later validation failure can follow a delivered click. Count only
+    // successful, confirmed row receipts for this turn. Never echo app text.
+    const auto stoppedAction = [&](const char* withoutReceipt) -> std::string {
+        size_t count = 0;
+        for (const auto& call : turnToolCalls()) {
+            if (call.name != "pc_app" || !call.executed || !call.succeeded || !call.args.is_object()) continue;
+            const auto op = call.args.find("operation");
+            if (op == call.args.end() || (*op != "click" && *op != "press")) continue;
+            const auto page = json::parse(call.output, nullptr, false);
+            if (!page.is_object() || !page.contains("confirmed") || page.at("confirmed") != true ||
+                !page.contains("action") || page.at("action") != *op) continue;
+            const auto id = page.find(*op == "click" ? "clicked_record" : "pressed_record");
+            if (id != page.end() && id->is_string() && !id->get_ref<const std::string&>().empty()) ++count;
+        }
+        if (!count) return withoutReceipt;
+        return "I confirmed " + std::to_string(count) +
+               (count == 1 ? " earlier row action." : " earlier row actions.") +
+               " I couldn't verify the next control, so I stopped. Please check the selection.";
+    };
     const bool missingTarget = error == "Argument validation failed: Use the app: address from controls and the full control reference.";
     if ((missingTarget || error == "Find the app's controls again and choose an available action.") &&
         !turnToolCalls().empty()) {
@@ -9098,7 +9127,7 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
                 if (it->succeeded) continue;
                 auto prior = json::parse(it->output, nullptr, false);
                 if (prior.is_object() && prior["error"] == error) {
-                    if (missingTarget) return "I couldn't match the action to a verified control. I stopped before sending it.";
+                    if (missingTarget) return stoppedAction("I couldn't match the action to a verified control. I stopped before sending it.");
                     return "That control still doesn't offer the requested action. I stopped without trying again.";
                 }
             }
@@ -9117,7 +9146,7 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         if (last.name == name && prior.name == name && !prior.succeeded && prior.args == last.args) {
             const auto previous = json::parse(prior.output, nullptr, false);
             if (previous.contains("error") && previous.at("error") == error)
-                return "I couldn't verify the requested desktop action. I stopped before sending it.";
+                return stoppedAction("I couldn't verify the requested desktop action. I stopped before sending it.");
         }
     }
     if (error == "This control requires separate confirmation. The direct app tool cannot perform this action yet.")

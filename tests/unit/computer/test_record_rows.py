@@ -261,6 +261,7 @@ def test_relisting_a_record_does_not_authorize_a_second_click(monkeypatch, outco
         }
         result = run("click", control=first)
         assert "visible_text" in result["note"]
+        assert "keep it displayed" in result["note"]
         assert result["clicked_record"] == "010"
     page = run()
     fresh = button(page)

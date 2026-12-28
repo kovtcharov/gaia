@@ -2734,10 +2734,10 @@ class AppSession:
                     )
                 elif fresh:
                     result["note"] = (
-                        "Activated once. New visible_text includes the record key. "
-                        "Use these fields directly. To leave this record open, "
-                        "stop interacting with this window. Write any requested "
-                        "files from the supplied sources. Do not repeat the action."
+                        "The selected ID is displayed. Read visible_text for the "
+                        "answer. If this is the requested item, keep it displayed "
+                        "and finish any file work. Only open another item if "
+                        "the user asked for more than one."
                     )
                 elif any(heading.match(text) for text in changed):
                     result["note"] = (

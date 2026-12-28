@@ -9485,6 +9485,82 @@ TEST_F(GaiacppSidecar, DesktopRecordRequestUsesNamedWindowAndHonorsNoInput) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopRecordLookupInsideAppNeverSearchesTheDesktopForContent) {
+    const auto log = work_ / "lookup.log";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG", log.string()}, {"GAIA_COMPUTER_BACKEND", "sim"},
+        {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:orders","results":[],"records":[{"fields":{"ID":"17","Name":"Sample"}}]})"}
+    }));
+    for (const bool subject : {false, true}) {
+        const std::string id = subject ? "subject" : "no-query";
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        json proposed = {{"operation", "find"}, {"app", "Orders"}};
+        if (subject) proposed["query"] = "Sample";
+        const auto before = modelRequests().size();
+        mock().pushResponse(nativeToolReply("pc_app", proposed));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","controls"},{"app","Orders"}}));
+        mock().pushResponse(answerReply("17"));
+        Turn run(port_, queryBody(id, "In Orders, check the entry for Sample and tell me its ID.", opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        const auto n = modelRequests().size();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        EXPECT_EQ(n, before + 2) << run.describe();
+        const auto reqs = modelRequests();
+        ASSERT_GE(reqs.size(), before + 3);
+        EXPECT_NE(reqs[before + 1].at("messages").dump().find("To read inside the named app"), std::string::npos);
+    }
+    const auto dispatched = readFile(log);
+    EXPECT_EQ(dispatched.find(R"("operation":"find")"), std::string::npos) << dispatched;
+    EXPECT_EQ(dispatched.find("Sample"), std::string::npos) << dispatched;
+    EXPECT_NE(dispatched.find(R"("operation":"controls")"), std::string::npos) << dispatched;
+}
+
+TEST_F(GaiacppSidecar, DesktopRecordReportsOnlyMatchingReceiptsWhenALaterLookupIsInvalid) {
+    const auto log = work_ / "confirmed.log";
+    const auto reply = json::parse(R"({"by_target":{
+        "":{"app":"app:orders","results":[
+            {"address":"View / 024 [abcdef123456]","actions":["click"]},
+            {"address":"View / 025 [abcdef123457]","actions":["press"]},
+            {"address":"View / 026 [abcdef123458]","actions":["click"]}]},
+        "View / 024 [abcdef123456]":{"app":"app:orders","action":"click","clicked_record":"024","confirmed":true},
+        "View / 025 [abcdef123457]":{"app":"app:orders","action":"press","pressed_record":"025","confirmed":true},
+        "View / 026 [abcdef123458]":{"app":"app:orders","action":"click","pressed_record":"026","confirmed":true}
+    }})");
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG", log.string()}, {"GAIA_COMPUTER_BACKEND", "sim"},
+        {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN}, {"FAKE_GAIA_DESKTOP_REPLY", reply.dump()}
+    }));
+    struct Case { const char* op; const char* address; bool matched; };
+    int index = 0;
+    for (const auto& c : {Case{"click", "View / 024 [abcdef123456]", true},
+                          Case{"press", "View / 025 [abcdef123457]", true},
+                          Case{"click", "View / 026 [abcdef123458]", false}}) {
+        SCOPED_TRACE(c.address);
+        const auto id = "receipt-" + std::to_string(++index);
+        const json opts = {{"surface", "tui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","controls"},{"app","Orders"}}));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation",c.op},{"app","app:orders"},{"control",c.address}}));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","controls"},{"query","View"}}));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","controls"}}));
+        Turn run(port_, queryBody(id, "In Orders, use View on a shipment and tell me its status.", opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final) << run.describe();
+        const auto answer = final->value("answer", "");
+        EXPECT_EQ(answer.find("confirmed 1 earlier row action") != std::string::npos, c.matched) << run.describe();
+        EXPECT_EQ(answer.find("before sending it") == std::string::npos, c.matched) << answer;
+        EXPECT_NE(readFile(log).find(c.address), std::string::npos);
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopRecordQuestionThatFirstOpensAnAppRetainsLaunch) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json chat = {{"session_id", "launch-and-read"}, {"model", "Qwen4-35B-A3B-GGUF"}};

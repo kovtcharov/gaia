@@ -642,11 +642,62 @@ TEST(AgentTest, FollowupRefusedOnFinalAllowedStep) {
     EXPECT_EQ(mock.requestCount(), 1);
 }
 
+TEST(AgentTest, FailedWrappedCallsPauseOnTheResolvedToolInBothProtocols) {
+    class PauseAgent final : public MockAgent {
+    public:
+        using MockAgent::MockAgent;
+        mutable std::vector<std::string> pauses;
+        std::string toolPauseAnswer(const std::string& name, const json&) const override {
+            pauses.push_back(name);
+            return "Stopped on the inner action.";
+        }
+    };
+    struct Case { bool native; bool encoded; };
+    for (const auto& c : {Case{false, false}, Case{false, true}, Case{true, false}, Case{true, true}}) {
+        SCOPED_TRACE(c.native);
+        SCOPED_TRACE(c.encoded);
+        bench::MockLlmServer mock;
+        json args = {{"name", "pc_app"}, {"arguments", {{"operation", "controls"}}}};
+        if (c.encoded) args["arguments"] = args.at("arguments").dump();
+        if (c.native) {
+            const json call = {{"id", "action"}, {"type", "function"},
+                               {"function", {{"name", "call_tool"}, {"arguments", args.dump()}}}};
+            const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+            mock.pushResponse(json{{"choices", json::array({{{"message", msg}, {"finish_reason", "tool_calls"}}})}}.dump());
+        } else {
+            const json call = {{"thought", "inspect"}, {"goal", "read"}, {"tool", "call_tool"}, {"tool_args", args}};
+            mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", call.dump()}}}}})}}.dump());
+        }
+        auto cfg = mockLoopConfig(mock, 3);
+        cfg.nativeToolCalls = c.native ? NativeToolCalls::Always : NativeToolCalls::Never;
+        PauseAgent agent(cfg);
+        int attempts = 0;
+        agent.tools().registerTool("pc_app", "Inspect a window", [&](const json&) {
+            ++attempts;
+            return json{{"status","error"},{"error","Unverified control"}};
+        }, {makeParam("operation", ToolParamType::STRING, true, "Operation")});
+        agent.tools().setListed("pc_app", false);
+        agent.tools().registerTool("call_tool", "Call a tool", [&agent](const json& args) {
+            return agent.tools().callHeldBackTool(args.at("name").get<std::string>(), args.at("arguments"));
+        }, {makeParam("name", ToolParamType::STRING, true, "Name"),
+            makeParam("arguments", ToolParamType::OBJECT, true, "Arguments")});
+        const auto result = agent.processQuery("Inspect the window.");
+        EXPECT_EQ(attempts, 1);
+        EXPECT_EQ(agent.pauses, std::vector<std::string>{"pc_app"}) << result.dump();
+        EXPECT_EQ(mock.requestCount(), 1);
+    }
+}
+
 TEST(AgentTest, FixedNativeSelectionRefusesUnlistedToolsBeforeHostAndRecovers) {
     class SelectedAgent final : public MockAgent {
     public:
         using MockAgent::MockAgent;
         bool fixed = true;
+        mutable int pauses = 0;
+        std::string toolPauseAnswer(const std::string&, const json&) const override {
+            ++pauses;
+            return "Unexpected pause on an unlisted tool.";
+        }
         std::set<std::string> exposed{"add", "call_tool"};
         const std::set<std::string>* nativeToolSelection() const override { return &exposed; }
         bool fixedToolSelection() const override { return fixed; }
@@ -692,6 +743,7 @@ TEST(AgentTest, FixedNativeSelectionRefusesUnlistedToolsBeforeHostAndRecovers) {
         EXPECT_EQ(result.at("tool_calls"), calls.size());
         EXPECT_EQ(agent.turnToolCallCounts().calls, static_cast<int>(calls.size()));
         EXPECT_EQ(agent.turnToolCallCounts().errors, fixed ? 4 : 0);
+        EXPECT_EQ(agent.pauses, 0);
         for (size_t i = 0; i + 1 < calls.size(); ++i) {
             EXPECT_EQ(calls[i].at("refused"), fixed);
             EXPECT_EQ(calls[i].at("ok"), !fixed);
