@@ -3033,6 +3033,31 @@ TEST_F(GaiacppSidecar, CancelDuringTheModelCallEndsTheTurnEmpty) {
     EXPECT_EQ(next.events().back()["answer"], "Second turn answered.") << next.describe();
 }
 
+TEST_F(GaiacppSidecar, ATokenBurstKeepsEveryEventInOrderAcrossHttpChunks) {
+    mock().enableSseStreaming(true);
+    std::vector<std::string> pieces;
+    std::string answer;
+    for (int i = 0; i < 2048; ++i) {
+        pieces.push_back((i ? " " : "") + std::to_string(i) + u8" café 🌳");
+        answer += pieces.back();
+    }
+    mock().pushSseStream(contentPieces(pieces));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("burst", "Write the list."));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
+    size_t index = 0;
+    for (const auto& event : events) {
+        if (event.value("type", "") != "token") continue;
+        ASSERT_LT(index, pieces.size());
+        ASSERT_EQ(event.value("delta", ""), pieces[index]) << "token " << index;
+        ++index;
+    }
+    EXPECT_EQ(index, pieces.size());
+    EXPECT_EQ(events.back().value("answer", ""), answer);
+}
+
 TEST_F(GaiacppSidecar, ClosingAStreamKeepsTheChatButLeavesNoReplyForItsNextReader) {
     mock().enableSseStreaming(true);
     mock().pushPacedSseStream(contentPieces(std::vector<std::string>(80, "old reply ")), 25);

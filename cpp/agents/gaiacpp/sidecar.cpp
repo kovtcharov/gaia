@@ -208,17 +208,28 @@ struct Run {
         cv.notify_all();
     }
 
+    // Under mu. If the writer is still sending the previous batch, put
+    // already queued events in one HTTP chunk. Never wait for another event.
+    void enqueue(const json& ev) {
+        constexpr size_t batchBytes = 16 * 1024;
+        auto next = frame(ev);
+        if (!frames.empty() && frames.back().size() + next.size() <= batchBytes)
+            frames.back() += next;
+        else
+            frames.push_back(std::move(next));
+    }
+
     void push(const json& ev) {
         {
             std::lock_guard<std::mutex> lock(mu);
-            frames.push_back(frame(ev));
+            enqueue(ev);
         }
         cv.notify_all();
     }
     void finish(const json& terminal) {
         {
             std::lock_guard<std::mutex> lock(mu);
-            frames.push_back(frame(terminal));
+            enqueue(terminal);
             finished = true;
         }
         cv.notify_all();
@@ -1089,7 +1100,7 @@ private:
             std::unique_lock<std::mutex> lock(run->mu);
             if (!run->questionId.empty() || run->cancelled)
                 return {{"status", "error"}, {"error", "Cannot ask another question now"}};
-            run->frames.push_back(frame(card));
+            run->enqueue(card);
             run->questionId = id;
             const auto asked = std::chrono::steady_clock::now();
             run->cv.notify_all();
