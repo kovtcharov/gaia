@@ -82,7 +82,7 @@
     font-variant-numeric: tabular-nums;
 }
 @media (prefers-reduced-motion: no-preference) {
-    .desktop-dock .dock-answer { animation: dock-status-in 180ms ease-out; }
+    .desktop-dock .dock-answer { animation: dock-status-in var(--duration) var(--ease); }
 }
 .desktop-dock .desktop-read-time {
     position: absolute;

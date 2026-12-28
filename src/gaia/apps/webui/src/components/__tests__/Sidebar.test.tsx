@@ -403,6 +403,7 @@ describe('Sidebar width', () => {
         useChatStore.setState({ sidebarCollapsed: true });
         const { container } = render(<Sidebar onNewChat={vi.fn()} />);
         expect(container.querySelector('.sb-brand img')).not.toBeNull();
+        expect(width()).toBe('var(--sb-rail-width, 56px)');
         expect(screen.queryByText('GAIA')).not.toBeInTheDocument();
         expect(screen.queryByRole('separator', { name: 'Resize sidebar' })).not.toBeInTheDocument();
     });

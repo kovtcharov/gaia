@@ -87,6 +87,78 @@ describe('while the turn runs', () => {
     });
 });
 
+describe('browser activity while the agent finishes a step', () => {
+    const fields = shell(1, '', { tool: 'browser_batch', narration: 'Editing fields: Region, Queue' });
+    const click = shell(2, '', { tool: 'browser_click', narration: 'Clicking on page: Apply filters' });
+    const live = (steps: AgentStep[], modelWorking = true, awaitingUser = false) =>
+        <AgentActivity steps={steps} isActive running modelWorking={modelWorking} awaitingUser={awaitingUser}
+            liveLine={<span>{awaitingUser ? 'Waiting for approval' : 'Thinking about the result'}</span>} />;
+    const line = () => document.querySelector('.flow-live-row')!.textContent;
+    const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+
+    it('keeps short decisions and streamed words from flashing over the current action', () => {
+        vi.useFakeTimers();
+        const { rerender } = render(live([fields]));
+        advance(850);
+        expect(line()).toContain('Region, Queue');
+        rerender(live([fields, { ...click, active: true, success: undefined }]));
+        expect(line()).toContain('Apply filters');
+        rerender(live([fields, click]));
+        advance(700);
+        rerender(live([fields, click], false));
+        advance(200);
+        expect(line()).toContain('Apply filters');
+        rerender(<AgentActivity steps={[fields, click]} isActive={false} running={false} />);
+        expect(screen.getByRole('button', { name: /Edited Region, Queue · Clicked Apply filters/ })).toBeTruthy();
+        expect(document.querySelector('.flow-live-row')).toBeNull();
+    });
+
+    it('lets a long decision show and starts fresh even for actions that finish in one render', () => {
+        vi.useFakeTimers();
+        const { rerender } = render(live([fields]));
+        advance(2500);
+        expect(line()).toContain('Thinking about the result');
+        rerender(live([fields, click]));
+        expect(line()).toContain('Apply filters');
+        advance(1700);
+        rerender(live([fields, click], false));
+        expect(line()).toContain('Apply filters');
+        advance(800);
+        expect(line()).toContain('Writing');
+    });
+
+    it('keeps an interruption visible immediately, even as the reply starts', () => {
+        vi.useFakeTimers();
+        const desktop = shell(3, '', { tool: 'pc_app', detail: 'operation: controls, app: Settings' });
+        const { rerender } = render(live([desktop]));
+        const interrupted = { ...desktop, success: false, result: 'The user resumed control.' };
+        rerender(live([interrupted], false));
+        expect(screen.getByRole('status')).toHaveTextContent(/paused/i);
+        advance(2600);
+        expect(screen.getByRole('status')).toHaveTextContent(/paused/i);
+    });
+
+    it('uses the regular timing after an unsuccessful desktop action in a mixed turn', () => {
+        vi.useFakeTimers();
+        const desktop = shell(2, '', { tool: 'pc_app', detail: 'operation: controls, app: Settings' });
+        const { rerender } = render(live([fields]));
+        for (const flags of [{ success: false }, { timedOut: true }, { declined: true }]) {
+            rerender(live([fields, { ...desktop, ...flags }], false));
+            expect(line()).toContain('Writing');
+        }
+    });
+
+    it('never delays a request for approval or extends the delay after a failed action', () => {
+        vi.useFakeTimers();
+        const { rerender } = render(live([fields]));
+        rerender(live([fields], true, true));
+        expect(line()).toContain('Waiting for approval');
+        rerender(live([fields, { ...click, success: false }]));
+        advance(600);
+        expect(line()).toContain('Thinking about the result');
+    });
+});
+
 describe('once the turn ends', () => {
     it('folds to one muted line with a check, the counts, and the time last', () => {
         const { container } = render(<AgentActivity steps={done} isActive={false} workedMs={130_000} />);
