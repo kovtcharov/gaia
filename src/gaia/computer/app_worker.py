@@ -651,7 +651,7 @@ class AppSession:
         if labels and labels.has_table:
             page["table_hint"] = (
                 "For cells use controls with query 'visible table', 'visible table row N' for a specific "
-                "row or 'visible table key ID' for exact matches in the first column."
+                "row, 'visible table key ID' for one ID or 'visible table keys A,B' for a group in column A."
             )
         if labels and (labels.lines or labels.beside):
             if labels.lines:
@@ -1692,20 +1692,37 @@ class AppSession:
                     query.strip(),
                     re.IGNORECASE,
                 )
-                if table_query:
+                group_query = re.fullmatch(
+                    r"visible table keys(?: (.*))?",
+                    query.strip(),
+                    re.IGNORECASE | re.DOTALL,
+                )
+                if table_query or group_query:
                     if not native_form:
                         raise Refused(
                             "Choose one approved native Windows app for the table."
                         )
                     provider = self.pc._providers_for("control")[0]
                     selector = {}
-                    if table_query[1]:
+                    from .providers.windows.visible_table import Cursor, validate_keys
+
+                    if group_query:
+                        keys = tuple(
+                            k.strip() for k in (group_query[1] or "").split(",")
+                        )
+                        validate_keys(keys)
+                        selector["keys"] = keys
+                    elif table_query[1]:
                         selector["row"] = int(table_query[1])
                     elif table_query[2]:
                         selector["key"] = table_query[2]
-                    from .providers.windows.visible_table import Cursor
 
-                    scope = (owner, table_query[1], table_query[2])
+                    scope = (
+                        owner,
+                        selector.get("row"),
+                        selector.get("key"),
+                        selector.get("keys"),
+                    )
                     cursor = self._table_pages.pop(scope, None)
                     if not offset:
                         cursor = Cursor()

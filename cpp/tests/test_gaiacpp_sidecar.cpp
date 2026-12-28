@@ -3760,6 +3760,7 @@ TEST_F(GaiacppSidecar, DesktopLookupSheetChangesUseTheLiveWindowAndKeepOtherTask
         EXPECT_EQ(prompt.find("## Unattended desktop work"), std::string::npos);
         if (!live) continue;
         EXPECT_NE(prompt.find("visible table key ID"), std::string::npos);
+        EXPECT_NE(prompt.find("visible table keys A,B"), std::string::npos);
         EXPECT_NE(prompt.find("## Safety and honesty"), std::string::npos);
         EXPECT_EQ(prompt.find("openpyxl"), std::string::npos);
         const auto schemas = request.at("tools").dump();
@@ -12517,6 +12518,7 @@ TEST_F(GaiacppSidecar, DesktopLookupKeepsVisibleRowsSeparateFromFilesAndMixedWor
         const auto& tools = request.at("tools");
         const auto system = request.at("messages").at(0).at("content").get<std::string>();
         EXPECT_EQ(system.find("visible table key ID") != std::string::npos, scoped);
+        EXPECT_EQ(system.find("visible table keys A,B") != std::string::npos, scoped);
         if (scoped) {
             ASSERT_EQ(tools.size(), 1u);
             const auto& params = tools.at(0).at("function").at("parameters");

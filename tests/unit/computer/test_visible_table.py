@@ -65,6 +65,11 @@ def test_large_table_reads_one_bounded_page_with_no_action_references():
     assert result["next_offset"] == t.MAX_ROWS
     assert result.keys() == {"rows", "next_offset", "note", "label"}
     assert result["label"] == "Inventory"
+    assert "switch to 'visible table keys A,B'" in result["note"]
+    assert "request or source document" in result["note"]
+    assert "selected_rows_on_page" not in result
+    assert "grand total" in result["note"]
+    assert "For counts or totals continue" not in result["note"]
     assert "label" not in page(replace(pane(), name="file:///local/private.ods"))
     full = {chr(65 + c) + str(r): "a" * 140 for r in range(1, 6) for c in range(10)}
     capped = page(pane(rows=5, columns=10, inputs=full))
@@ -91,6 +96,205 @@ def test_exact_key_scans_noncontiguous_matches_and_preserves_headers():
     assert len(hits) == 40 + 3 * 3 + 3
     missing = t._page([pane(rows=12)], 0, lambda: None, key="unlisted")
     assert missing["rows"] == [] and len(missing["checked_first_column"]) == 12
+
+
+def test_key_set_reads_exact_first_column_matches_and_preserves_repeats():
+    sheet = {
+        "A1": "Invoice",
+        "B1": "Code",
+        "A3": "BC7",
+        "A4": "BC70",
+        "A5": "other",
+        "B5": "DE9",
+        "A6": "de9",
+        "A7": "BC7",
+        "A18": "DE9",
+    }
+    hits = []
+    result = t._page(
+        [pane(rows=22, inputs=sheet, hits=hits)], 0, lambda: None, keys=("BC7", "DE9")
+    )
+    assert [r[0] for r in result["rows"]] == ["A3:D3", "A6:D6", "A7:D7", "A18:D18"]
+    assert result["header"][:2] == ["Invoice", "Code"]
+    assert result["checked_first_column"] == [f"A{n}" for n in range(1, 23)]
+    assert "next_offset" not in result
+    assert len(hits) == (22 + 5 * 3) * 2
+    assert "checked cells" in result["note"]
+    assert "excluding other records" in result["note"]
+    assert "sum their subtotals" in result["note"]
+    assert result["selected_rows_on_page"] == [
+        {"id": "BC7", "rows": 2},
+        {"id": "de9", "rows": 2},
+    ]
+    assert "switch to" not in result["note"]
+
+
+def test_absent_ids_are_not_invented_or_echoed():
+    p = pane(rows=3, inputs={"A2": "AA"})
+    result = t._page([p], 0, lambda: None, keys=("aa", "Mystery"))
+    assert result["selected_rows_on_page"] == [{"id": "AA", "rows": 1}]
+    assert "Mystery" not in str(result)
+
+
+def test_key_set_detects_an_unrelated_row_becoming_a_match():
+    p = pane(rows=8, inputs={"A3": "ID1", "A8": "ID2"})
+    visited = set()
+
+    def changed(x, y):
+        cell = p.read(x, y)
+        if cell.name == "A5" and cell.name in visited:
+            return replace(cell, value="ID1")
+        visited.add(cell.name)
+        return cell
+
+    with pytest.raises(Refused, match="moved"):
+        t._page([replace(p, read=changed)], 0, lambda: None, keys=("ID1", "ID2"))
+
+
+@pytest.mark.parametrize("mutation", ["quantity", "reorder"])
+def test_group_scan_rejects_edits_behind_the_cursor(mutation):
+    cells = {f"A{r}": "AA" if r < 12 else "BB" for r in range(2, 22)}
+    rows = [pane(rows=21, inputs=cells)]
+    cursor = t.Cursor()
+
+    def read(n):
+        return t._page(rows, n, lambda: None, keys=("AA", "BB"), cursor=cursor)
+
+    offset = read(0)["next_offset"]
+    if mutation == "quantity":
+        cells["C9"] = "99"
+    else:
+        cells.update(B4="b5", B5="b4")
+    with pytest.raises(Refused):
+        read(offset)
+
+
+def test_key_set_page_is_bound_to_the_original_selection_and_region(monkeypatch):
+    sheet = pane(
+        rows=42, inputs={f"A{r}": "AA" if r % 2 == 0 else "BB" for r in range(2, 38)}
+    )
+    monkeypatch.setattr(t, "_visible_panes", lambda *a: [sheet])
+    ui = SimpleNamespace(cancel=SimpleNamespace(check=lambda: None))
+    cursor = t.Cursor()
+
+    def read(offset, keys=("AA", "BB")):
+        return t.read(ui, 11, 12, (0, 0, 320, 900), offset, cursor=cursor, keys=keys)
+
+    first = read(0)
+    assert len(first["rows"]) == 16
+    with pytest.raises(Refused):
+        read(first["next_offset"], ("AA", "CC"))
+    second = read(first["next_offset"])
+    assert len(second["rows"]) == 16
+    last = read(second["next_offset"])
+    assert "next_offset" not in last
+    for part, count in ((first, 8), (second, 8), (last, 2)):
+        assert part["selected_rows_on_page"] == [
+            {"id": "AA", "rows": count},
+            {"id": "BB", "rows": count},
+        ]
+    assert sum((p["checked_first_column"] for p in (first, second, last)), []) == [
+        f"A{i}" for i in range(1, 43)
+    ]
+    assert sum(([r[0] for r in p["rows"]] for p in (first, second, last)), []) == [
+        f"A{i}:D{i}" for i in range(2, 38)
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"keys": ("a",)},
+        {"keys": ("A", "a")},
+        {"keys": ("A", "B"), "row": 1},
+        {"keys": ("A", "B"), "key": "A"},
+        {"keys": (None, "B")},
+        {"keys": ("A", "X" * 65)},
+        {"keys": tuple(map(str, range(9)))},
+        {"keys": ("1", "2 3")},
+        {"keys": ("1", "2,3")},
+        {"keys": "ABC"},
+    ],
+)
+def test_key_set_rejects_malformed_requests_before_reading(bad):
+    with pytest.raises(Refused):
+        t.read(None, 1, 2, (), 0, **bad)
+
+
+@pytest.mark.parametrize("cost", [0.02, 0.04])
+def test_dense_group_reserves_time_for_verification(monkeypatch, cost):
+    clock = [0.0]
+    source = pane(
+        rows=50,
+        columns=10,
+        inputs={f"A{n}": ("A1" if n % 2 else "A2") for n in range(2, 51)},
+    )
+
+    def slow(x, y):
+        clock[0] += cost
+        return source.read(x, y)
+
+    data = replace(source, read=slow)
+    monkeypatch.setattr(t, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(t, "_visible_panes", lambda *a: [data])
+    ui = SimpleNamespace(cancel=SimpleNamespace(check=lambda: None))
+    cursor = t.Cursor()
+    offset = 0
+    checked = []
+    for attempt in range(3):
+        start = clock[0]
+        result = t.read(
+            ui, 2, 1, (0, 0, 810, 1520), offset, cursor=cursor, keys=("A1", "A2")
+        )
+        assert clock[0] - start < 9
+        assert "sum their subtotals" not in result["note"]
+        checked.extend(result["checked_first_column"])
+        if result.get("partial"):
+            break
+        offset = result["next_offset"]
+    assert result["partial"] and "next_offset" not in result and cursor.offset == 0
+    assert "Do not report" in result["note"]
+    assert checked == [f"A{i}" for i in range(1, len(checked) + 1)]
+    assert 2 <= len(checked) < 30 and attempt == (1 if cost == 0.02 else 0)
+
+
+@pytest.mark.parametrize("slow_on", ["prefix", "verify"])
+def test_group_slowdown_stops_before_losing_the_worker(monkeypatch, slow_on):
+    clock = [0.0]
+    source = pane(rows=45, columns=10, inputs={f"A{n}": "Match" for n in range(2, 46)})
+    seen = set()
+
+    def slow(x, y):
+        cell = source.read(x, y)
+        if slow_on == "prefix" or cell.name in seen:
+            clock[0] += 0.06
+        seen.add(cell.name)
+        return cell
+
+    data = replace(source, read=slow)
+    monkeypatch.setattr(t, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(t, "_visible_panes", lambda *a: [data])
+    ui = SimpleNamespace(cancel=SimpleNamespace(check=lambda: None))
+    cursor = t.Cursor()
+    first = t._page(
+        [source],
+        0,
+        lambda: None,
+        keys=("Match", "Other"),
+        cursor=cursor,
+        view=(2, 1, (0, 0, 810, 1520), ""),
+    )
+    with pytest.raises(Refused, match="partial"):
+        t.read(
+            ui,
+            2,
+            1,
+            (0, 0, 810, 1520),
+            first["next_offset"],
+            cursor=cursor,
+            keys=("Match", "Other"),
+        )
+    assert clock[0] < 9
 
 
 def test_selected_record_preserves_verified_trailing_blank_under_header():
@@ -303,6 +507,13 @@ def test_clipped_cell_never_reads_name_or_value():
         t._legacy_cell(obj, None, 5, 6, bounds=(1, 1, 90, 60))
 
 
+def test_group_scan_limit_does_not_suggest_a_total():
+    capped = t._page([pane(rows=105)], 0, lambda: None, keys=("A1", "A2"))
+    assert capped["scan_limit"] == 96
+    assert "Do not report" in capped["note"]
+    assert "sum their subtotals" not in capped["note"]
+
+
 def test_key_search_distinguishes_scan_limit_from_end_of_view():
     limited = t._page([pane(rows=105)], 0, lambda: None, key="missing")
     assert limited["scan_limit"] == 96
@@ -432,10 +643,35 @@ def test_visible_table_worker_is_read_only_and_releases_approval(monkeypatch):
                 dict(request, query="visible table " + key, offset=0), approval
             )
             assert calls[-1] == ("settings", 0, expected) and not worker.listed
+        multiple = dict(request, query="visible table keys CD-42, xy99")
+        worker.dispatch(dict(multiple, offset=0), approval)
+        assert calls[-1] == ("settings", 0, {"keys": ("CD-42", "xy99")})
+        with pytest.raises(Refused, match="first page"):
+            worker.dispatch(
+                dict(multiple, query="visible table keys CD-42,xy9"), approval
+            )
+        assert worker.dispatch(multiple, approval)["table"]["rows"] == [
+            ["A17:A17", "0"]
+        ]
+        for keys in (
+            "",
+            "only-one",
+            "AA,aa",
+            "A,,B",
+            "A,b\nc",
+            "A,three words",
+            "1,2,3,4,5,6,7,8,9",
+        ):
+            with pytest.raises(Refused):
+                worker.dispatch(
+                    dict(multiple, query="visible table keys " + keys, offset=0),
+                    approval,
+                )
+        assert not worker.listed and len(calls) == 6
         monkeypatch.setattr(gate, "tier", lambda name: app_worker.TIER_VIEW)
         with pytest.raises(Refused):
             worker.dispatch(request, approval)
-        assert len(calls) == 4
+        assert len(calls) == 6
         monkeypatch.setattr(gate, "tier", lambda name: app_worker.TIER_FULL)
         with pytest.raises(Refused, match="first page"):
             worker.dispatch(
