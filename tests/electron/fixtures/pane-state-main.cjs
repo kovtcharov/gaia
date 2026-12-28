@@ -428,19 +428,27 @@ app.whenReady().then(async () => {
     '<form><input type="search" aria-label="Global"></form>'; true;`);
   const emptySearches = async gen =>
     (await readStatus(gen)).elements.filter(el => el.emptySearch).map(el => el.name);
+  const filledSearches = async gen =>
+    (await readStatus(gen)).elements.filter(el => el.filledSearch).map(el => el.name);
   assert.deepEqual(await emptySearches(57), [], "populated search and unrelated blanks");
+  assert.deepEqual(await filledSearches(57), ["Search"], "review the existing keyword");
+  assert.ok(!(await readStatus(57)).elements.some(el => el.filterOrder), "no new edit map after typing");
   await run("document.querySelector('#answer').value = ''; true");
   assert.deepEqual(await emptySearches(58), ["Search"]);
+  assert.deepEqual(await filledSearches(58), []);
   const groupedFields = async gen =>
     (await readStatus(gen)).elements.filter(el => el.filterOrder).map(el => [el.name, el.filterOrder]);
   assert.deepEqual(await groupedFields(58), [["Search", 1], ["Team", 2]], "exclude Notes and global search");
   await run("document.querySelector('#answer').readOnly = true; true");
   assert.deepEqual(await emptySearches(59), [], "read-only search");
   assert.deepEqual(await groupedFields(59), []);
+  await run("document.querySelector('#answer').value = 'existing'; true");
+  assert.deepEqual(await filledSearches(59), [], "read-only values are not editable search criteria");
   await run(`document.querySelector('#answer').readOnly = false;
     document.querySelector('form').insertAdjacentHTML('beforeend', '<input role="searchbox" aria-label="Another">'); true;`);
   assert.deepEqual(await emptySearches(60), [], "ambiguous search fields");
   assert.deepEqual(await groupedFields(60), []);
+  assert.deepEqual(await filledSearches(60), [], "do not single out one of two searches");
   await run(`document.body.innerHTML = '<form><select aria-label="Team"><option>All</option></select>' +
     '<input aria-label="Title" type="search"></form><form><select aria-label="Other"><option>All</option></select></form>'; true;`);
   assert.deepEqual(await groupedFields(61), [["Team", 2], ["Title", 1]], "search before choices across DOM order");
