@@ -294,6 +294,98 @@ def test_sparse_controls_suggest_window_ocr_without_taking_an_image(monkeypatch)
         pc.close()
 
 
+@pytest.mark.parametrize("compact", [False, True])
+def test_caption_uri_is_redacted_for_display_only(compact, monkeypatch):
+    gate = Gate()
+    gate.set_level(Level.APPS, PersonApproval("fixture"), keep=False)
+    pc = Computer(sim_providers(), gate=gate)
+    worker = app_worker.AppSession(pc)
+    name = "file:///C:/Private/folder/Report%20final.odt"
+    raw = "control:4"
+    row = dict(
+        address=raw,
+        actions=["press"],
+        name=name,
+        properties={
+            "role": "button",
+            "window": name,
+            "value": "file:///C:/Private/fold…",
+        },
+    )
+    labels = Labels(lines=[name], beside={raw: (name,)})
+    page = dict(total=1, results=[row])
+    try:
+        worker._issue_controls(
+            page,
+            "app:editor",
+            "editor",
+            app_worker.TIER_FULL,
+            labels=labels,
+            compact=compact,
+        )
+        monkeypatch.setattr(worker, "_dispatch", lambda *a, **kw: page)
+        page = worker.dispatch({"operation": "controls"}, PersonApproval("fixture"))
+        assert "Private" not in str(page) and "file:" not in str(page)
+        assert (
+            page["visible_text"] == row["row_text"] == ["Local file Report final.odt"]
+        )
+        if not compact:
+            assert row["properties"]["window"] == "Local file"
+        assert row["properties"]["value"] == "Local file"
+        assert worker.listed[row["address"]].row_text == (name,)
+        assert labels.lines == [name]
+    finally:
+        pc.close()
+
+
+@pytest.mark.parametrize("sep", [" | ", " / ", " · ", "\n"])
+def test_uri_in_receipt_cannot_hide_a_changed_setting(monkeypatch, sep):
+    gate = Gate()
+    approval = PersonApproval("fixture")
+    gate.set_level(Level.APPS, approval, keep=False)
+    pc = Computer(sim_providers(), gate=gate)
+    worker = app_worker.AppSession(pc)
+
+    def checked(*args, **kw):
+        page = dict(total=0, results=[], confirmed=True)
+        line = sep.join(["Notifications off", "file:///C:/Private/report.odt"])
+        worker._issue_controls(
+            page,
+            "app:editor",
+            "editor",
+            app_worker.TIER_FULL,
+            labels=Labels(lines=[line]),
+        )
+        worker._readback(page, (("Notifications", "on"),))
+        return page
+
+    try:
+        monkeypatch.setattr(worker, "_dispatch", checked)
+        result = worker.dispatch({"operation": "press"}, approval)
+        assert result["changed_option"] == "Notifications"
+        assert result["observed_state"] == "off" and result["acted"]
+        assert "Notifications off" in result["visible_text"][0]
+        assert "Private" not in str(result) and "file:" not in str(result)
+    finally:
+        pc.close()
+
+
+def test_stale_tab_does_not_quote_a_local_file_uri(monkeypatch):
+    from gaia.computer.providers.windows import tab_strip
+
+    name = "file:///C:/Private/Report.odt"
+    item = c.Identity(name=name, tab_peers=((name, (12, 30, 80, 50)),))
+    provider = c.ControlProvider()
+    provider._win = SimpleNamespace(pid=lambda _: 42)
+    ui = SimpleNamespace(
+        cancel=SimpleNamespace(check=lambda: None), walk=lambda *a, **kw: []
+    )
+    monkeypatch.setattr(tab_strip, "target", lambda *a: None)
+    with pytest.raises(ComputerError, match="tabs changed") as error:
+        provider._locate(ui, 10, 3, 8, item)
+    assert "Private" not in str(error.value) and "file:" not in str(error.value)
+
+
 def test_filtered_button_list_gets_only_matching_rows(monkeypatch):
     monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
     gate = Gate()
@@ -870,6 +962,8 @@ def test_submission_uses_form_content_instead_of_ephemeral_aliases(monkeypatch):
         first = issue("Report")
         result = submit(first)
         assert result["confirmed"] and "Do not resubmit" in result["note"]
+        assert "requested facts from the receipt" in result["note"]
+        assert "report the mismatch" in result["note"]
         again = issue("Report")
         assert again != first
         assert submit(again, "click")["repeat_submission"]
