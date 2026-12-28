@@ -1487,6 +1487,27 @@ bool inspectDesktopOnly(const std::string& request) {
     return !std::regex_search(rest, action) && !(preserve && std::regex_search(rest, edit));
 }
 
+// Recompute only for this app and turn. A mutation invalidates the previous
+// picture, even when its receipt omits the next view.
+template <typename Calls>
+DesktopRowScope currentRowScope(const Calls& calls, const std::string& request, const json& app) {
+    DesktopRowScope scope(request);
+    if (!scope.active() || !app.is_string()) return scope;
+    for (const auto& call : calls) {
+        if (call.name != "pc_app" || !call.executed || !call.args.is_object()) continue;
+        const auto page = json::parse(call.output, nullptr, false);
+        if (page.contains("app") ? page.at("app") != app :
+            !call.args.contains("app") || call.args.at("app") != app) continue;
+        if (call.succeeded && !page.contains("error") && !page.contains("observation_error") &&
+            page.contains("aligned_rows"))
+            scope.observe(page.at("aligned_rows"));
+        else if (call.args.contains("operation") && call.args.at("operation") != "controls" &&
+                 call.args.at("operation") != "find")
+            scope.invalidate();
+    }
+    return scope;
+}
+
 bool hasLiveTablePage(const json& page) {
     return page.is_object() && !page.contains("error") && page.contains("table") &&
            page.at("table").is_object() && page.at("table").contains("rows") &&
@@ -2924,6 +2945,15 @@ void GaiaAgent::registerTools() {
                         !listedDesktopControl(page, value.substr(split + 1))) continue;
                 }
                 if (listedDesktopControl(page, args.at("control"))) {
+                    // A reference may predate the latest overview. Recheck it
+                    // even if the lookup already carried a provider note.
+                    for (const auto& row : page.at("results")) {
+                        if (!row.contains("address") || row.at("address") != args.at("control") ||
+                            !row.contains("properties") || !row.at("properties").contains("visual_row")) continue;
+                        const auto scope = currentRowScope(turnToolCalls(), turnRequest(), args.at("app"));
+                        const auto reason = scope.conflict(row.at("properties").at("visual_row"));
+                        if (!reason.empty()) throw std::invalid_argument(reason);
+                    }
                     // A checkbox is not an ordinary press. Correct the proposal
                     // before asking for access, without switching verbs for the model.
                     if (op == "press") {
@@ -5905,20 +5935,34 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
                              "once with just the status text. Keep quoted labels exact. An icon cannot verify text.";
         }
     }
+    if (name == "pc_app" && result.contains("aligned_rows") && result.contains("app") &&
+        !result.contains("error") && !result.contains("observation_error")) {
+        auto scope = currentRowScope(turnToolCalls(), turnRequest(), result.at("app"));
+        scope.observe(result.at("aligned_rows"));
+        if (auto check = scope.exclusions(); check.is_object()) result["row_check"] = std::move(check);
+    }
     // Give small models the exact usable reference at the point of discovery.
     // This is evidence, not permission or an automatic action.
     if (name == "pc_app" && args.is_object() && args.value("operation", "") == "controls" &&
         result.contains("results") && result.at("results").is_array() && result.at("results").size() == 1 &&
         !result.contains("error") && !result.contains("note") && result.contains("app")) {
-        const auto& row = result.at("results").front();
+        auto& row = result.at("results").front();
         if (row.contains("properties") && row.at("properties").contains("source") &&
             row.at("properties").at("source") == "window image" && row.contains("address") &&
             row.contains("actions") && row.at("actions") == json::array({"click"})) {
             const auto& props = row.at("properties");
+            if (props.contains("visual_row")) {
+                const auto scope = currentRowScope(turnToolCalls(), turnRequest(), result.at("app"));
+                if (const auto reason = scope.conflict(props.at("visual_row")); !reason.empty()) {
+                    row.erase("address");
+                    row["actions"] = json::array();
+                    result["note"] = reason;
+                }
+            }
             if (props.contains("expanded") && props.at("expanded") == true) {
                 result["note"] = "Menu already open. Clicking it would close it. Read the requested item "
                                  "with controls now. Leave the menu open unless asked to close it.";
-            } else {
+            } else if (row.contains("address")) {
                 result["note"] = "One image target found. No click performed by this lookup.";
                 result["available_action"] = {{"operation", "click"}, {"app", result.at("app")},
                                               {"control", row.at("address")}};

@@ -3789,6 +3789,121 @@ TEST_F(GaiacppSidecar, ScheduledDesktopRejectsForcedClickDuringExplicitInspectio
     EXPECT_EQ(indexOf(run.events(), "needs_confirmation"), -1);
 }
 
+TEST_F(GaiacppSidecar, ScheduledDesktopWithholdsConflictingRowEvenForAForcedClick) {
+    const json reply = {{"by_target", {
+        {"visual overview", {{"app", "app:studio"},
+            {"aligned_rows", {{"Alpha", "Test", "44 min", "Running", "Pause"},
+                              {"Beta", "Release", "59 min", "Running", "Pause"}}}}},
+        {"visual row Beta | Pause", {{"app", "app:studio"}, {"results", json::array({
+            {{"address", "Pause in row Beta [abcdef123456]"}, {"actions", {"click"}},
+             {"properties", {{"source", "window image"},
+                             {"visual_row", {"Beta", "Release", "59 min", "Running", "Pause"}}}}}})}}}
+    }}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_COMPUTER", "disconnect-after-click"}, {"FAKE_GAIA_DESKTOP_REPLY", reply.dump()}
+    }));
+    const json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},
+                        {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    for (const auto& query : {"visual overview", "visual row Beta | Pause"})
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "app:studio"},
+                                                       {"query", query}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:studio"},
+                                                   {"control", "Pause in row Beta [abcdef123456]"}}));
+    mock().pushResponse(answerReply("No change made."));
+    Turn run(port_, queryBody("excluded-row",
+        "In Studio pause any running tests over 40 minutes using the mouse. If none qualify leave it alone.", flags));
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 4u) << run.describe();
+    EXPECT_NE(requests[1].dump().find("row_check"), std::string::npos);
+    EXPECT_NE(requests[2].dump().find("Row conflicts"), std::string::npos);
+    EXPECT_EQ(requests[2].dump().find("available_action"), std::string::npos);
+    EXPECT_EQ(requests[2].dump().find("abcdef123456"), std::string::npos);
+    EXPECT_NE(requests[3].dump().find("Use a control from this turn"), std::string::npos) << run.describe();
+    EXPECT_EQ(indexOf(run.events(), "needs_confirmation"), -1);
+}
+
+TEST_F(GaiacppSidecar, ScheduledDesktopChecksEarlierReferencesAgainstTheLatestOverview) {
+    const auto reply = R"({
+        "by_target":{
+            "visual row Beta | Pause":{"app":"app:studio","note":"Lookup only.","results":[{
+                "address":"Pause in row Beta [abcdef123456]","actions":["click"],
+                "properties":{"source":"window image","visual_row":["Beta","Release","59 min","Running","Pause"]}}]},
+            "visual overview":{"app":"app:studio","aligned_rows":[
+                ["Alpha","Test","44 min","Running","Pause"],["Beta","Release","59 min","Running","Pause"]]}
+        }})";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_COMPUTER", "disconnect-after-click"}, {"FAKE_GAIA_DESKTOP_REPLY", reply}
+    }));
+    const json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},
+                        {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    for (const auto& query : {"visual row Beta | Pause", "visual overview"})
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "app:studio"},
+                                                       {"query", query}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:studio"},
+                                                   {"control", "Pause in row Beta [abcdef123456]"}}));
+    mock().pushResponse(answerReply("No change made."));
+    Turn run(port_, queryBody("earlier-row", "In Studio pause any running tests over 40 minutes.", flags));
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 4u) << run.describe();
+    EXPECT_NE(requests[1].dump().find("abcdef123456"), std::string::npos);
+    EXPECT_NE(requests[2].dump().find("row_check"), std::string::npos);
+    EXPECT_NE(requests[3].dump().find("Row conflicts"), std::string::npos) << run.describe();
+    EXPECT_EQ(indexOf(run.events(), "needs_confirmation"), -1);
+}
+
+class FilteredQueue : public GaiacppSidecar, public ::testing::WithParamInterface<bool> {};
+
+TEST_P(FilteredQueue, ScheduledDesktopChecksRowsEvenAfterTheLastMatchLeaves) {
+    const auto reply = json::parse(R"({
+        "by_target":{
+            "visual overview":{"app":"app:studio","aligned_rows":[
+                ["Alpha","Test","44 min","Running","Pause"],["Beta","Release","59 min","Running","Pause"]]},
+            "visual row Alpha | Pause":{"app":"app:studio","results":[{
+                "address":"Pause in row Alpha [abcdef111111]","actions":["click"],
+                "properties":{"source":"window image","visual_row":["Alpha","Test","44 min","Running","Pause"]}}]},
+            "Pause in row Alpha [abcdef111111]":{"app":"app:studio","action":"click","confirmed":true},
+            "visual row Beta | Pause":{"app":"app:studio","results":[{
+                "address":"Pause in row Beta [abcdef222222]","actions":["click"],
+                "properties":{"source":"window image","visual_row":["Beta","Release","59 min","Running","Pause"]}}]},
+            "Pause in row Beta [abcdef222222]":{"app":"app:studio","action":"click","confirmed":true}
+        }})");
+    const bool fresh = GetParam();
+    auto worker = reply;
+    if (fresh)
+        worker["by_target"]["Pause in row Alpha [abcdef111111]"]["aligned_rows"] =
+            json::array({{"Beta", "Release", "59 min", "Running", "Pause"}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", worker.dump()}
+    }));
+    const json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},
+                        {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    for (const std::string target : {"visual overview", "visual row Alpha | Pause", "Pause in row Alpha [abcdef111111]",
+                                     "visual row Beta | Pause", "Pause in row Beta [abcdef222222]"}) {
+        const bool lookup = target.rfind("visual ", 0) == 0;
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", lookup ? "controls" : "click"},
+                              {"app", "app:studio"}, {lookup ? "query" : "control", target}}));
+    }
+    mock().pushResponse(answerReply("Paused Alpha only."));
+    Turn run(port_, queryBody(fresh ? "shrinking-row" : "missing-view",
+        "In Studio pause any running tests over 40 minutes.", flags));
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 6u) << run.describe();
+    EXPECT_NE(requests[2].dump().find("available_action"), std::string::npos);
+    EXPECT_NE(requests[4].dump().find(fresh ? "Row conflicts" : "Refresh visual overview"),
+              std::string::npos) << run.describe();
+    EXPECT_EQ(requests[4].dump().find("abcdef222222"), std::string::npos);
+    EXPECT_NE(requests[5].dump().find("Use a control from this turn"), std::string::npos) << run.describe();
+    EXPECT_EQ(indexOf(run.events(), "needs_confirmation"), -1);
+}
+
+INSTANTIATE_TEST_SUITE_P(GaiacppSidecar, FilteredQueue, ::testing::Bool());
+
 TEST_F(GaiacppSidecar, ScheduledDesktopReadsTablesWithoutAskingForButtonLookups) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
