@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/sse_parser.h"
-#include "gaia/json_utils.h"
+#include "json_bounds.h"
 
 #include <algorithm>
 #include <limits>
@@ -44,9 +44,9 @@ bool SseParser::feed(const char* data, size_t len) {
         if (nl == std::string::npos) break; // Incomplete line — wait for more data
 
         // Extract the line, stripping trailing \r if present (\r\n support)
-        std::string line = buffer_.substr(pos, nl - pos);
+        std::string_view line(buffer_.data() + pos, nl - pos);
         if (!line.empty() && line.back() == '\r') {
-            line.pop_back();
+            line.remove_suffix(1);
         }
 
         processLine(line);
@@ -65,30 +65,22 @@ bool SseParser::feed(const char* data, size_t len) {
         buffer_.erase(0, pos);
     }
 
+    // Stop saving a second copy of a large first event as soon as it is clearly SSE.
+    if (metadata_ && !metadata_->sawData && buffer_.compare(0, 5, "data:") == 0) {
+        metadata_->sawData = true;
+    }
     return !done_;
 }
 
-void SseParser::processLine(const std::string& line) {
-    // Empty lines are SSE event separators — ignore
-    if (line.empty()) return;
-
-    // SSE comments start with ':'
-    if (line[0] == ':') return;
-
-    // Handle data: lines — strip the prefix and process the payload
-    if (line.size() >= 6 && line.substr(0, 6) == "data: ") {
-        processData(line.substr(6));
-    } else if (line.size() >= 5 && line.substr(0, 5) == "data:") {
-        processData(line.substr(5));
-    }
-    // Ignore event:, id:, retry: lines — not needed for chat completions
+void SseParser::processLine(std::string_view line) {
+    if (line.substr(0, 5) != "data:") return;
+    line.remove_prefix(5);
+    // Keep accepting a second space before the [DONE] marker.
+    for (int i = 0; i < 2 && !line.empty() && line.front() == ' '; ++i) line.remove_prefix(1);
+    processData(line);
 }
 
-void SseParser::processData(const std::string& payload) {
-    // Trim a single leading space that SSE may add after 'data:'
-    const std::string& data = (!payload.empty() && payload[0] == ' ')
-                              ? payload.substr(1) : payload;
-
+void SseParser::processData(std::string_view data) {
     if (metadata_) metadata_->sawData = true;
 
     // [DONE] sentinel signals end of stream
@@ -109,7 +101,7 @@ void SseParser::processData(const std::string& payload) {
 
     std::string token;
     try {
-        const json j = parseBoundedJson(data);
+        json j = detail::parseBoundedJsonView(data);
 
         if (j.is_object() && j.contains("error") && !j["error"].is_null()) {
             if (errorEvent_.is_null()) errorEvent_ = j;
@@ -142,7 +134,7 @@ void SseParser::processData(const std::string& payload) {
             return;
         }
 
-        const auto& choice = j["choices"][0];
+        auto& choice = j["choices"][0];
         // Some servers send an empty finish_reason with every piece.
         if (const auto finish = choice.find("finish_reason");
             finish != choice.end() && finish->is_string() && !finish->get_ref<const std::string&>().empty()) {
@@ -151,7 +143,7 @@ void SseParser::processData(const std::string& payload) {
         }
         if (!choice.contains("delta")) return;
 
-        const auto& delta = choice["delta"];
+        auto& delta = choice["delta"];
 
         if (delta.contains("tool_calls") && delta["tool_calls"].is_array()) {
             if (accumulateToolCalls(delta["tool_calls"])) progress.made = true;
@@ -175,7 +167,7 @@ void SseParser::processData(const std::string& payload) {
 
         if (!delta.contains("content") || delta["content"].is_null()) return;
 
-        token = delta["content"].get<std::string>();
+        token = std::move(delta["content"].get_ref<std::string&>());
     } catch (const json::exception&) {
         recordMalformed(data);
         return;
@@ -191,11 +183,11 @@ void SseParser::processData(const std::string& payload) {
     }
 }
 
-void SseParser::recordMalformed(const std::string& data) {
+void SseParser::recordMalformed(std::string_view data) {
     if (malformedEvents_++ == 0) {
         constexpr size_t kMaxSnippet = 200;
-        firstMalformed_ = data.size() > kMaxSnippet ? data.substr(0, kMaxSnippet) + "..."
-                                                    : data;
+        firstMalformed_ = data.substr(0, kMaxSnippet);
+        if (data.size() > kMaxSnippet) firstMalformed_ += "...";
     }
 }
 
