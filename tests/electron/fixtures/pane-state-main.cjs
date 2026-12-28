@@ -507,6 +507,48 @@ app.whenReady().then(async () => {
   await run("document.querySelector('table').removeAttribute('aria-rowcount'); document.body.insertAdjacentHTML('beforeend',document.querySelector('table').outerHTML); true");
   assert.ok(!(await readStatus(210)).elements.some(e => e.tableRow));
 
+  const signedTable = '<table><thead><tr><th>Line</th><th>Net change</th><th>Price</th></tr></thead><tbody>' +
+    '<tr><td><button>1</button></td><td>-1</td><td>-1.20</td></tr>' +
+    '<tr><td><button>2</button></td><td>−2</td><td>0.20</td></tr>' +
+    '<tr><td><button>3</button></td><td>+1</td><td>1.00</td></tr></tbody></table>';
+  const signedSnapshot = async (html) => {
+    await run('document.body.innerHTML = ' + JSON.stringify(html) + '; true');
+    return (await readStatus(211)).text;
+  };
+  assert.doesNotMatch(await signedSnapshot(signedTable + '<p>Page 1 of 3</p>'), /Signed sums/);
+  const subtotal = await signedSnapshot(signedTable);
+  assert.match(subtotal, /Signed sums for the 3 rows on this page only: Net change = -2$/);
+  assert.doesNotMatch(subtotal, /Price =|Line =/);
+  const onePage = '<div role="status">3 rows</div>' + signedTable +
+    '<div>Page 1 of 1</div><button disabled>Previous</button><button disabled>Next</button>';
+  assert.match(await signedSnapshot(onePage), /Net change = -2$/);
+  assert.match(await signedSnapshot('<div role="status">Showing 3 of 3 rows</div>' + signedTable), /Net change = -2$/);
+  assert.match(await signedSnapshot(signedTable + '<p>Showing 1–3 of 3</p>'), /Net change = -2$/);
+  for (const html of [signedTable.repeat(2), signedTable.replace('>−2<', '>0.5<'),
+    onePage.replace('3 rows', '93 rows'), onePage.replace('Page 1 of 1', 'Page 1 of 51'),
+    signedTable + '<div>Page 2/2</div>', signedTable + '<p>Showing 1–3 of 3,011</p>',
+    signedTable + '<p>4-6 of 6</p>', signedTable + '<button>Next</button>',
+    signedTable + '<a href="/more">Load more</a>', signedTable + '<button>Previous page</button>',
+    signedTable + '<a href="/page/2">Next</a>', signedTable + '<a href="/before">Previous page</a>',
+    signedTable + '<a href="/more" rel="next">→</a>', signedTable + '<p>1 to 3 of 21</p>',
+    '<div role="status">Showing 3 of 93 rows</div>' + signedTable,
+    '<div role="status">Displaying 3 / 90</div>' + signedTable,
+    '<style>td.loss::before { content: "−" }</style>' + signedTable.replace('>−2<', ' class="loss">2<'),
+    '<style>td.unit::after { content: "%" }</style>' + signedTable.replace('>−2<', ' class="unit">−2<'),
+    signedTable.replace('</tbody>', '<tr><td>Total</td><td>-2</td><td>0</td></tr></tbody>'),
+    signedTable.replace('>2</button>', '>Grand Total</button>'),
+    signedTable.replace('>2</button>', '>Sub-total</button>'),
+    signedTable.replace('<button>2</button>', 'Summary'),
+    signedTable.replace('>−2<', '>01<'), signedTable.replace('>−2<', '>1,002<'),
+    signedTable.replace('>−2<', '>9999999999999999<'), signedTable.replace('>−2<', '>—<'),
+    signedTable.replace('>−2<', ' hidden>−2<'), signedTable.replace('>−2<', ' style="opacity:0">−2<'),
+    signedTable.replace('>−2<', ' colspan="2">−2<'), signedTable.replace('Price', 'Net change'),
+    signedTable.replace('<table>', '<table aria-rowcount="60">'),
+    signedTable.replace('>−2<', '><span>−2</span><'), signedTable + '<p>' + 'a'.repeat(4096) + '</p>',
+    signedTable.replace('>−2<', '>4<').replace('>-1<', '>1<').replace('>+1<', '>1<')]) {
+    assert.doesNotMatch(await signedSnapshot(html), /Signed sums/);
+  }
+
   // Use the native role for standalone search fields without reclassifying
   // explicit roles, password-like inputs or fields with suggestions.
   await run(`document.body.innerHTML = '<input type="SEARCH" aria-label="Find an item">' +

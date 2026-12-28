@@ -285,6 +285,7 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
   ]);
   const elements = [];
   const rowControls = [], pageControls = [];
+  let moreRows = false;
   const buttonLabelCounts = Object.create(null);
   const seenLinkKey = new Map();
   let optionBudget = 1200;
@@ -316,6 +317,12 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
         }
       }
     }
+    // Ordinary links are deduplicated before the button path below.
+    // Observe pagination before either path drops duplicate labels.
+    if (state && !modal && !moreRows && (role === 'link' || role === 'button') &&
+        (/^(?:previous|prev|next)(?: page)?$/i.test(name) ||
+         /(?:^|\s)(?:next|prev)(?:\s|$)/i.test(el.getAttribute('rel') || '')) &&
+        !isDisabled(el)) moreRows = true;
     if (role === 'link' && !name) continue;
     if (!name && !href && !INPUT_ROLES.has(role)) continue;
     if ((role === 'button' || role === 'clickable') && name) {
@@ -493,6 +500,8 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
   // A row can have multiple controls, or none at all. Count rendered
   // data rows, never button labels. Skip virtual grids and ambiguous layouts.
   let pageChanged = false;
+)JS"
+R"JS(  let signedSums = '';
   if (state) {
     const prior = state.tablePage;
     state.tablePage = null;
@@ -520,6 +529,69 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
         }
         if (ordered && positions.size && rowControls.every(({ row }) => positions.has(row))) {
           for (const { rec, row } of rowControls) rec.tableRow = positions.get(row);
+          // Keep arithmetic over the same complete, rendered rows as the
+          // ordinals. A page subtotal must never imply an all-pages total.
+          // Plain signed integers only. Leave decimals, formatted amounts,
+          // hidden cells and partial text for the model to handle explicitly.
+          const head = table.tHead;
+          // Avoid suggesting a subtotal when the status, range or paging
+          // controls indicate more records than the table contains.
+          const complete = () => {
+            if (moreRows || status.length > 1 || (count && count !== String(positions.size))) return false;
+            const shown = /\b(?:showing|displaying|viewing|loaded)\s+(\d+)\s*(?:of|\/)\s*([\d,.]+)/gi;
+            for (const p of rawText.matchAll(shown)) {
+              if (p[1] !== String(positions.size) || p[2] !== p[1]) return false;
+            }
+            if (/\b(?:load|show) more\b/i.test(rawText)) return false;
+            const pages = /\bpage\s+([\d,.]+)\s*(?:of|\/)\s*([\d,.]+)/gi;
+            for (const p of rawText.matchAll(pages)) if (p[1] !== '1' || p[2] !== '1') return false;
+            const ranges = /\b(\d+)\s*(?:[-–—]|to)\s*(\d+)\s*(?:of|\/)\s*([\d,.]+)/gi;
+            for (const p of rawText.matchAll(ranges)) {
+              if (p[1] !== '1' || p[2] !== String(positions.size) || p[3] !== p[2]) return false;
+            }
+            return true;
+          };
+          if (rawText.length <= maxTextChars && /(?:^|\s)[+\u2212-]\d/.test(rawText) && complete() &&
+              positions.size === section.rows.length && positions.size * width <= 512 &&
+              head?.rows.length === 1 && head.rows[0].cells.length === width &&
+              !table.tFoot && document.querySelectorAll('table').length === 1) {
+            const headers = Array.from(head.rows[0].cells);
+            const names = headers.map(h => h.innerText.trim());
+            // innerText omits CSS-generated signs and accounting marks.
+            const plain = cell => cell && !cell.childElementCount && !cell.isContentEditable &&
+              cell.colSpan === 1 && cell.rowSpan === 1 && visible(cell) &&
+              cell.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+              ['::before', '::after'].every(p => /^(?:none|normal)$/.test(getComputedStyle(cell, p).content));
+            // Some tables put a running total in tbody. Require a detail
+            // control on each row and reject explicit summary labels too.
+            const details = new Set(rowControls.map(({ row }) => row));
+            const summary = /\b(?:sub[ -]?totals?|totals?|averages?|summary|carried forward|brought forward)\b/i;
+            const totals = [];
+            if (details.size === positions.size && headers.every(h => h.tagName === 'TH' && plain(h)) &&
+                !Array.from(details).some(row => summary.test(row.innerText))) {
+              for (let i = 0; i < width && totals.length < 4; ++i) {
+                const name = names[i];
+                if (!/^\p{L}[\p{L}\p{N} _-]{0,35}$/u.test(name) ||
+                    names.filter(s => s.toLowerCase() === name.toLowerCase()).length !== 1) continue;
+                let total = 0, valid = true, signed = false;
+                for (const row of positions.keys()) {
+                  const cell = row.cells[i];
+                  const value = cell.innerText.trim().replace(/^\u2212/, '-');
+                  if (!/^[+-]?(?:0|[1-9]\d{0,11})$/.test(value) || !plain(cell)) {
+                    valid = false;
+                    break;
+                  }
+                  total += Number(value);
+                  signed ||= /^[+-]/.test(value);
+                }
+                if (valid && signed && Number.isSafeInteger(total)) totals.push(name + ' = ' + total);
+              }
+            }
+            if (totals.length) {
+              const note = '\nSigned sums for the ' + positions.size + ' rows on this page only: ' + totals.join(', ');
+              if (rawText.length + note.length <= maxTextChars) signedSums = note;
+            }
+          }
           // Tie a page transition to a click in the adjacent pager and
           // replacement of this table's rows. Keep no record text in state.
           const pager = table.nextElementSibling || (table.parentElement?.childElementCount === 1 &&
@@ -569,7 +641,7 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
     title: document.title || '',
     elements,
     truncated,
-    text: rawText.slice(0, maxTextChars),
+    text: rawText.slice(0, maxTextChars) + signedSums,
     text_truncated: rawText.length > maxTextChars,
   };
 }
