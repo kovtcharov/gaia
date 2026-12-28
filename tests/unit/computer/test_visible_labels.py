@@ -446,6 +446,9 @@ def test_row_change_and_fresh_page_after_control_action(monkeypatch, after):
                 dispatch("toggle", control=current["address"])
             first_return = dispatch("toggle", control=new["address"])
             assert first_return["confirmed"]
+            for current_view in (response, first_return):
+                assert "linked conditions before editing" in current_view["note"]
+                assert "before leaving" not in current_view["note"]
             repeated = dispatch(
                 "toggle",
                 control=next(
@@ -455,6 +458,7 @@ def test_row_change_and_fresh_page_after_control_action(monkeypatch, after):
                 ),
             )
             assert repeated["confirmed"] and "seen the same" in repeated["note"]
+            assert "missing or changed facts" in repeated["note"]
         else:
             assert "results" not in response and not worker.listed
             if after == "interrupted":
@@ -1017,3 +1021,94 @@ def test_dense_table_keeps_each_buttons_cells_and_hides_unlisted_rows():
 def test_too_much_text_omits_the_whole_form():
     text = [caption("x" * 220, 90, 15 + 36 * i) for i in range(8)]
     assert arrange(screen(FIRST, *text), FRAME, {"k": FIRST}) == Labels()
+
+
+@pytest.mark.parametrize("operation", ["press", "click", "select"])
+def test_prior_activations_require_verified_rows_in_this_view_and_turn(
+    monkeypatch, operation
+):
+    monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
+    consent = PersonApproval("test prompt")
+    gate = Gate()
+    gate.set_level(Level.APPS, consent, keep=False)
+    pc = Computer(sim_providers(), gate=gate)
+    worker = app_worker.AppSession(pc)
+    window = (35, 89, "Editor")
+    confirmed = False
+
+    @contextmanager
+    def match(owner, target, identity, cells):
+        assert target == window and cells == ("Rehearsal",)
+        yield
+
+    def listing(where=window, title="Today's work", names=("T73", "T37")):
+        buttons = {
+            f"control:{i}": replace(button, name=f"Open {item}")
+            for i, (button, item) in enumerate(zip((FIRST, SECOND), names))
+        }
+        labels = arrange(
+            screen(
+                *buttons.values(),
+                caption(title, 30, 10),
+                caption("Rehearsal", 160, 60),
+                caption("Rehearsal", 160, 110),
+            ),
+            FRAME,
+            buttons,
+        )
+        labels.window = where
+        rows = [
+            dict(
+                name=item.name,
+                address=key,
+                properties={"role": "button"},
+                actions=[operation],
+            )
+            for key, item in buttons.items()
+        ]
+        page = dict(total=2, results=rows)
+        worker._issue_controls(
+            page, "app:settings", "settings", app_worker.TIER_FULL, labels=labels
+        )
+        return rows
+
+    def choose(row):
+        return worker.dispatch(
+            dict(operation=operation, app="app:settings", control=row["address"]),
+            consent,
+        )
+
+    try:
+        worker.dispatch(dict(operation="open", query="settings", _turn="a"), consent)
+        monkeypatch.setattr(pc, "app_for", lambda addr: "settings")
+        monkeypatch.setattr(pc, "needs_person", lambda *a: False)
+        monkeypatch.setattr(pc, "act", lambda *a, **kw: {"confirmed": confirmed})
+        monkeypatch.setattr(
+            pc._providers_for("control")[0], "match_row", match, raising=False
+        )
+        provider = pc._providers_for("control")[0]
+        monkeypatch.setattr(provider, "input_guard", None, raising=False)
+        monkeypatch.setattr(provider, "current_form", lambda *a: False, raising=False)
+        assert not choose(listing()[1])["confirmed"]
+        a, b = listing()
+        assert all("prior_activations" not in row for row in (a, b))
+        confirmed = True
+        assert choose(b)["confirmed"]
+        with pytest.raises(Refused):
+            choose(b)
+        a2, b2 = listing()
+        assert "prior_activations" not in a2
+        assert b2["address"] != b["address"] and b2["prior_activations"] == 1
+        for rows in (
+            listing(where=(35, 99, "Editor")),
+            listing(title="Yesterday"),
+            listing(names=("T37", "T37")),
+        ):
+            assert all("prior_activations" not in row for row in rows)
+        # It is still legal to deliberately revisit the same row.
+        assert choose(listing()[1])["confirmed"]
+        assert listing()[1]["prior_activations"] == 2
+        worker.dispatch(dict(operation="find", query="settings", _turn="b"), consent)
+        assert all("prior_activations" not in row for row in listing())
+    finally:
+        pc.close()

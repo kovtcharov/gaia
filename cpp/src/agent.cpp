@@ -6644,7 +6644,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 budgetLevelSent = level->stepsLeft;
                 Message notice;
                 notice.role = MessageRole::USER;
-                notice.content = budgetNotice(level->stepsLeft, stepsTaken - 1, stepsLimit, stepsLeft);
+                const auto advice = taskBudgetGuidance();
+                notice.content = advice.empty() ? budgetNotice(level->stepsLeft, stepsTaken - 1, stepsLimit, stepsLeft) :
+                    "Step budget: " + std::to_string(stepsLeft) + " of " + std::to_string(stepsLimit) +
+                    " steps left. " + advice;
                 budgetNotices.push_back(notice.content);
                 messages.push_back(notice);
                 break;
@@ -6674,8 +6677,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (level) {
                 Message notice;
                 notice.role = MessageRole::USER;
+                const auto advice = taskBudgetGuidance();
                 notice.content = "[Time] " + minutes(left) + " left (this task's limit is " +
-                                 std::to_string(cfg.timeLimitSec) + " s). " + level;
+                                 std::to_string(cfg.timeLimitSec) + " s). " + (advice.empty() ? level : advice);
                 budgetNotices.push_back(notice.content);
                 messages.push_back(notice);
             }

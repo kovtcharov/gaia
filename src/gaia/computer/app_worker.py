@@ -111,6 +111,7 @@ class _Listed(NamedTuple):
     preview: Optional[bytes] = None
     switches: Tuple[Tuple[str, str], ...] = ()
     row_key: Optional["RowKey"] = None
+    visit: Optional[Tuple] = None
 
 
 class AppSession:
@@ -123,6 +124,7 @@ class AppSession:
         self.interrupted_launch = None
         self.listed = {}
         self._form_steps = []
+        self._row_visits = []
         self._submitted = set()
         self._selected_rows = {}
         self._table_pages = {}
@@ -644,6 +646,7 @@ class AppSession:
                 switches = self._switches(
                     page["results"], labels.switches if labels else ()
                 )
+        marked = False
         for row in page["results"]:
             raw = row["address"]
             full_label = " ".join(row.get("name", "").split())
@@ -683,6 +686,24 @@ class AppSession:
                 amount = _row_sum(row_text)
                 if amount is not None:
                     row["computed_sum"] = amount
+            key = labels.row_keys.get(raw) if labels else None
+            visit = None
+            if (
+                tier == TIER_FULL
+                and not managed
+                and row_text
+                and labels.window
+                and labels.preview
+                and key
+                and key.fingerprint
+                and raw not in submissions
+            ):
+                # Remember matching visible content, never an old action address.
+                visit = (owner, labels.window, labels.preview, key.fingerprint)
+                count = self._row_visits.count(visit)
+                if count:
+                    row["prior_activations"] = count
+                    marked = True
             self.listed[ref] = _Listed(
                 address,
                 owner,
@@ -703,7 +724,8 @@ class AppSession:
                     else None
                 ),
                 switches if raw in submissions else (),
-                labels.row_keys.get(raw) if labels else None,
+                key,
+                visit,
             )
             row["address"] = ref
             if compact:
@@ -726,6 +748,11 @@ class AppSession:
                 for key in ("value", "selected", "checked", "expanded"):
                     if key in props:
                         row[key] = props[key]
+        if marked:
+            page["text_source"] += (
+                " prior_activations counts recent actions on matching rows this turn. "
+                "Check what still needs doing. A visit alone proves no outcome."
+            )
         if len(self.listed) > 1024:
             self.listed = dict(list(self.listed.items())[-512:])
 
@@ -774,15 +801,14 @@ class AppSession:
         )
         result.update(app=address, **page)
         result["note"] = (
-            "Fresh screen. Use only these new addresses. If the choice fits, finish the "
-            "requested edits here before leaving. Revisit a choice only if facts changed. "
-            "When the requested state is visible, report it and stop."
+            "Use these new addresses. Match the current record. Check all linked "
+            "conditions before editing. Once eligible, finish here first if order allows."
         )
 
         if repeated:
             result["note"] = (
-                "You have seen the same visible details before. Avoid repeating the same path. "
-                "Use the fresh addresses here to finish the remaining work or report the verified result."
+                "You have seen the same details. Use the new addresses. Keep verified "
+                "results and check only missing or changed facts before editing."
             )
 
     def _submission_keys(self, owner, page, labels):
@@ -1113,6 +1139,7 @@ class AppSession:
                 self.window_titles.clear()
                 self.window_provider = None
             self._form_steps.clear()
+            self._row_visits.clear()
             self._submitted.clear()
             self._selected_rows.clear()
             self._table_pages.clear()
@@ -2250,6 +2277,9 @@ class AppSession:
                     # Keep the parent selection through detail-page navigation.
                     # Even the last remaining row can match a sibling we saw
                     # before saving the first record.
+                    if previous.visit:
+                        self._row_visits.append(previous.visit)
+                        del self._row_visits[:-32]
                     slot = (owner, previous.window)
                     seen = self._selected_rows.get(slot)
                     key = previous.row_key
