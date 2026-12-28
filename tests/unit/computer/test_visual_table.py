@@ -323,6 +323,96 @@ def test_digit_shapes_need_a_unique_match_and_a_related_code():
     assert not vt._digit_hints(cells, [["PO", "0"], ["P1", "1"]])
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "",
+        "blank",
+        "divider",
+        "offset",
+        "disagree",
+        "last",
+        "gap",
+        "missing word",
+        "missing column",
+        "outer column",
+        "displaced",
+    ],
+)
+def test_wide_columns_require_matching_complete_rows(monkeypatch, failure):
+    frame = Image.new("RGB", (460, 310), "white")
+    draw = ImageDraw.Draw(frame)
+    layout = [
+        [word(20, 50, "Name"), word(123, 50, "Stock", 60), word(270, 50, "Units", 60)]
+    ]
+    records = [["Oak", str(i), "12"] for i in range(5)]
+    for i, (name, stock, units) in enumerate(records):
+        y = 70 + i * 20
+        row = [word(20, y, name), word(149, y, stock, 8), word(292, y, units, 16)]
+        if failure == "blank" and i == 2:
+            row.pop(1)
+        if failure == "offset" and i == 1:
+            row[1] = word(176, y, stock, 8)
+        if failure == "gap":
+            row[-1] = word(405, y, units, 16)
+        layout.append(row)
+    if failure == "gap":
+        layout[0][-1] = word(383, 50, "Units", 60)
+    if failure == "divider":
+        draw.line((94, 31, 94, 172), fill="#eeeeee")
+    if failure == "last":
+        layout.append([word(20, 170, "Maple")])
+    for row in layout:
+        for w in row:
+            draw.rectangle((w.x, w.y, w.right - 1, w.bottom - 1), fill="black")
+    if failure == "outer column":
+        for y in range(50, 160, 20):
+            draw.rectangle((395, y - 6, 412, y + 4), fill="black")
+    if failure == "displaced":
+        draw.rectangle((149, 83, 157, 97), fill="white")
+        draw.rectangle((220, 84, 227, 95), fill="black")
+        layout[2].pop(1)
+    if failure == "missing word":
+        layout[2].pop(1)
+    if failure == "missing column":
+        for row in layout[1:]:
+            row.pop(1)
+    if failure == "disagree":
+        records[1][1] = "7"
+    if failure not in ("", "missing word"):
+        with pytest.raises(Refused):
+            observe(monkeypatch, frame, layout, [records] * 3)
+    else:
+        table, _ = observe(monkeypatch, frame, layout, [records] * 3)
+        assert table["rows"] == records
+        assert table["columns"] == ["Name", "Stock", "Units"]
+
+
+def test_verify_spaced_grid_rechecks_left_column_margin(monkeypatch):
+    frame = Image.new("RGB", (640, 230), "white")
+    layout = []
+    records = [["Pine", "30", "10"]] * 3
+    for i, values in enumerate([["Batch", "Size", "Cost"], *records]):
+        row = [word(x, 50 + i * 20, value) for x, value in zip((220, 330, 440), values)]
+        for w in row:
+            ImageDraw.Draw(frame).rectangle(
+                (w.x, w.y, w.right - 1, w.bottom - 1), fill="black"
+            )
+        layout.append(row)
+    _, box = observe(monkeypatch, frame, layout, [records] * 3)
+    after = frame.copy()
+    ImageDraw.Draw(after).rectangle((85, 65, 105, 75), fill="black")
+    with pytest.raises(Refused, match="changed"):
+        vt.check_stable(
+            frame.crop(box),
+            box,
+            frame.size,
+            (0, 0),
+            lambda: (after, (0, 0), lambda: None),
+            lambda: None,
+        )
+
+
 def test_read_preserves_last_row_across_sidebar_labels(monkeypatch):
     frame, layout, records = drawn()
     table, bounds = observe(monkeypatch, frame, layout, [records] * 3)
