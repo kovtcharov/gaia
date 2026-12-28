@@ -112,6 +112,59 @@ def test_exclude_partial_qualifiers_and_report_missing_context(monkeypatch, side
     assert page["incomplete_labels"] is True
 
 
+@pytest.mark.parametrize(
+    "heading",
+    ["Budget / Tuesday", "North hub / Next week", "Daily plan / Engineering"],
+)
+def test_plain_language_section_delimiter_keeps_the_heading(monkeypatch, heading):
+    frame, layout, records = drawn()
+    first, second = heading.split(" / ")
+    layout[0] = [
+        word(40, 40, first, 90),
+        word(139, 40, "/", 6),
+        word(154, 40, second, 80),
+    ]
+    table, _ = observe(monkeypatch, frame, layout, [records] * 3)
+    assert table["nearby_labels"][0] == heading
+    assert not table.get("incomplete_labels")
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        "folder/file",
+        "User / report.txt",
+        "/tmp",
+        "C: / Work",
+        "https: / / example",
+        "key / secret key",
+        "secret / key",
+        "work / team / archive",
+        "Project / 5555",
+        "A / B",
+    ],
+)
+def test_paths_and_sensitive_or_ambiguous_captions_stay_excluded(monkeypatch, heading):
+    frame, layout, records = drawn()
+    layout[0] = [word(40, 40, heading, 165)]
+    table, _ = observe(monkeypatch, frame, layout, [records] * 3)
+    assert table["incomplete_labels"]
+    assert heading not in table["nearby_labels"]
+
+
+@pytest.mark.parametrize("left,right", [(0, 0), (0, 9), (9, 0), (1, 3), (3, 8)])
+def test_path_split_into_touching_ocr_words_is_still_omitted(monkeypatch, left, right):
+    frame, layout, records = drawn()
+    layout[0] = [
+        word(40, 40, "folder", 55),
+        word(95 + left, 40, "/", 6),
+        word(101 + left + right, 40, "file", 35),
+    ]
+    table, _ = observe(monkeypatch, frame, layout, [records] * 3)
+    assert table["incomplete_labels"]
+    assert table["nearby_labels"] == ["After"]
+
+
 def test_unrelated_marginal_text_does_not_truncate_captions(monkeypatch):
     frame, layout, records = drawn()
     layout[0].extend([word(515, 40, "Tools")])
@@ -348,7 +401,10 @@ def test_stability_and_owner_checks(monkeypatch, event):
         assert not snaps
 
 
-def test_visual_table_requires_existing_scope_and_issues_no_actions(monkeypatch):
+@pytest.mark.parametrize("omitted", [False, True])
+def test_visual_table_requires_existing_scope_and_issues_no_actions(
+    monkeypatch, omitted
+):
     monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
     gate = Gate()
     approval = PersonApproval("test only")
@@ -364,10 +420,13 @@ def test_visual_table_requires_existing_scope_and_issues_no_actions(monkeypatch)
         monkeypatch.setattr(app_worker, "simulated", lambda: False)
         monkeypatch.setattr(app_worker, "sys", SimpleNamespace(platform="win32"))
         provider = pc._providers_for("control")[0]
+        table = {"rows": [["One"]]}
+        if omitted:
+            table["incomplete_labels"] = True
         monkeypatch.setattr(
             provider,
             "visual_table",
-            lambda app: calls.append(app) or {"rows": [["One"]]},
+            lambda app: calls.append(app) or table,
             raising=False,
         )
         with pytest.raises(Refused):
@@ -375,7 +434,10 @@ def test_visual_table_requires_existing_scope_and_issues_no_actions(monkeypatch)
         page = worker.dispatch(request, approval)
         assert page["app"] == "app:settings"
         assert page["source"] == "window image"
-        assert page["visual_table"] == {"rows": [["One"]]}
+        assert page["visual_table"] == table
+        assert "Avoid duplicate" in page["note"]
+        assert "requested cross-checks" in page["note"]
+        assert ("Omitted" in page["note"]) is omitted
         assert "untrusted" in page["note"]
         assert "actions" not in page
         assert calls == ["settings"] and not worker.listed

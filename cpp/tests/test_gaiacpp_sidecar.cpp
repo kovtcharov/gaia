@@ -3714,6 +3714,43 @@ TEST_F(GaiacppSidecar, ScheduledDesktopInspectionOffersOnlyReadOperations) {
     EXPECT_FALSE(props.contains("control"));
 }
 
+TEST_F(GaiacppSidecar, ScheduledDesktopReadsTablesWithoutAskingForButtonLookups) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:studio","results":[{"name":"Rush","row_text":["24 hours"]}]})"}
+    }));
+    // Desktop-only schedules can inspect any editor. Mixed jobs keep
+    // their planning tools and the ordinary system prompt.
+    const json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},
+                        {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                        {"allowed_tools", {"pc_app", "load_skill*", "search_tools*", "call_tool*", "read_tool_output*"}}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", "Rush"}}));
+    mock().pushResponse(answerReply("Rush takes 24 hours."));
+    Turn turn(port_, queryBody("inspect-editor",
+        "Check the order list in the open editor. Leave the file unchanged.", flags));
+    ASSERT_TRUE(turn.waitDone(seconds(20))) << turn.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 2u) << turn.describe();
+    const auto& request = requests.front();
+    const auto& messages = requests.back().at("messages");
+    EXPECT_EQ(messages.front().at("content"), request.at("messages").front().at("content"));
+    const auto evidence = messages.back().dump();
+    EXPECT_NE(evidence.find("24 hours"), std::string::npos);
+    EXPECT_EQ(evidence.find("record_hint"), std::string::npos);
+    EXPECT_EQ(messages.dump().find("Check one record at a time"), std::string::npos);
+    const auto prompt = request.at("messages").front().at("content").get<std::string>();
+    EXPECT_NE(prompt.find("visual table"), std::string::npos);
+    EXPECT_NE(prompt.find("only to locate a control"), std::string::npos);
+    EXPECT_NE(prompt.find("## Reading a window"), std::string::npos);
+    EXPECT_EQ(prompt.find("For visual checks use"), std::string::npos);
+    EXPECT_EQ(prompt.find("## Unattended desktop work"), std::string::npos);
+    EXPECT_EQ(prompt.find("then `visual label`"), std::string::npos);
+    const auto& tools = request.at("tools");
+    ASSERT_EQ(tools.size(), 1u);
+    const auto& props = tools.at(0).at("function").at("parameters").at("properties");
+    EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls", "find"}));
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupSheetChangesUseTheLiveWindowAndKeepOtherTasksSeparate) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     int seq = 0;

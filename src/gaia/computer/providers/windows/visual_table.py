@@ -347,6 +347,29 @@ def _safe(text):
     )
 
 
+def _safe_caption(text, items, pitch):
+    if _safe(text):
+        return True
+    # A single spaced slash can separate two plain labels. Do not open up
+    # general path characters, URLs or numbers, or split a sensitive phrase.
+    # OCR can tokenize a path at a slash even when there is no visible space.
+    slashes = [i for i, item in enumerate(items) if item.text == "/"]
+    if len(slashes) != 1 or not 0 < slashes[0] < len(items) - 1:
+        return False
+    i = slashes[0]
+    if min(items[i].x - items[i - 1].right, items[i + 1].x - items[i].right) < max(
+        4, pitch * 0.2
+    ):
+        return False
+    return bool(
+        len(text) <= 96
+        and re.fullmatch(
+            r"[A-Za-z]{2,}(?: [A-Za-z]+)* / [A-Za-z]{2,}(?: [A-Za-z]+)*", text
+        )
+        and _safe(text.replace(" / ", " "))
+    )
+
+
 def _captions(layout, grid, region):
     # Read only adjacent short labels aligned with the same left edge.
     # Blank lines may have numbers in a separate gutter.
@@ -385,7 +408,7 @@ def _captions(layout, grid, region):
                 incomplete = True
                 break
             label = " ".join(w.text for w in items)
-            if not _safe(label):
+            if not _safe_caption(label, items, grid.pitch):
                 incomplete = True
                 break
             values.append(label)

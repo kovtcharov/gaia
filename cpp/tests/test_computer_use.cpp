@@ -2116,6 +2116,51 @@ TEST(ComputerUseAgentTest, SubmissionConflictStopsBeforeRecoveryOrMoreActions) {
     }
 }
 
+TEST(ComputerUseAgentTest, WindowTableReviewProjectsOneReadWithoutForcingAnAnswer) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    const json good = {{"app", "app:editor"}, {"source", "window image"},
+                       {"visual_table", {{"columns", {"ID", "Count", "State"}},
+                                         {"rows", {{"A", "5", "PrivateLabel"}}},
+                                         {"incomplete_labels", true}}}};
+    for (const std::string scenario : {"table", "scoped", "empty", "failed", "other", "null", "short", "blank", "number"}) {
+        SCOPED_TRACE(scenario);
+        json reply = good;
+        if (scenario == "empty") reply["visual_table"]["rows"] = json::array();
+        if (scenario == "null") reply["visual_table"]["rows"][0] = nullptr;
+        if (scenario == "short") reply["visual_table"]["rows"][0] = {"A", "5"};
+        if (scenario == "blank") reply["visual_table"]["columns"][0] = " ";
+        if (scenario == "number") reply["visual_table"]["rows"][0][0] = 1;
+        if (scenario == "failed") reply["error"] = "The table changed.";
+        observation.set(reply.dump());
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        auto cfg = rig.config();
+        cfg.maxSteps = 6;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        const char* query = scenario == "other" ? "text" : "Visual Table";
+        if (scenario == "scoped") query = "window Report | Visual Table";
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Editor"}, {"query", query}}));
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Orders"}, {"query", "text"}}));
+        rig.mock.pushResponse(answer("I checked the order count."));
+        agent.processQuery("Read the review in the open editor and compare it with Orders. Leave the document unchanged.");
+        ASSERT_EQ(rig.mock.receivedBodies().size(), 3u);
+        for (int i : {0, 1, 2}) {
+            const auto request = json::parse(rig.wholeRequest(i));
+            EXPECT_NE(request.value("tool_choice", ""), "none");
+            const auto tools = request.at("tools").dump();
+            EXPECT_EQ(tools.find("PrivateLabel"), std::string::npos);
+            EXPECT_EQ(tools.find("You have the window table") != std::string::npos,
+                      i == 1 && (scenario == "table" || scenario == "scoped"));
+        }
+    }
+}
+
 TEST(ComputerUseAgentTest, RepeatedTableReadsStopOnlyForTheSameLivePage) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");
