@@ -3,11 +3,14 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <random>
 #include <string>
+#include <vector>
 
 #include "../agents/gaiacpp/embedded_skills.h"
 #include "support/unique_temp.h"
@@ -100,6 +103,43 @@ TEST(EmbeddedSkills, ACompletePackIsNotWrittenAgain) {
 
     EXPECT_EQ(unpackSkillFiles(kPack, 3, "abc123", tmp.path.u8string()), pack);
     EXPECT_EQ(slurp(fs::u8path(pack) / "demo" / "SKILL.md"), "edited");
+}
+
+TEST(EmbeddedSkills, ConcurrentColdStartsUnpackThePackOnlyOnce) {
+    TempDir tmp;
+    std::vector<std::string> paths;
+    for (int i = 0; i < 64; ++i) paths.push_back("skill-" + std::to_string(i) + "/SKILL.md");
+    std::vector<EmbeddedSkillFile> files;
+    for (const auto& path : paths) files.push_back({path.c_str(), kSkill, sizeof kSkill - 1});
+
+    std::vector<std::future<std::string>> starts;
+    std::promise<void> go;
+    auto gate = go.get_future().share();
+    for (int i = 0; i < 4; ++i) {
+        starts.push_back(std::async(std::launch::async, [&, gate] {
+            gate.wait();
+            return unpackSkillFiles(files.data(), files.size(), "same", tmp.path.u8string());
+        }));
+    }
+    go.set_value();
+    // A second staging name, even briefly, means a second copy of the whole pack.
+    std::string staging;
+    for (auto& start : starts) {
+        while (start.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {
+            for (const auto& entry : fs::directory_iterator(tmp.path)) {
+                const auto leaf = entry.path().filename().u8string();
+                if (leaf.rfind(".unpacking-", 0) != 0) continue;
+                if (staging.empty()) staging = leaf;
+                ASSERT_EQ(staging, leaf);
+            }
+        }
+        EXPECT_EQ(fs::u8path(start.get()), tmp.path / "same");
+        EXPECT_TRUE(fs::is_regular_file(tmp.path / "same" / ".complete"));
+    }
+    for (const auto& path : paths) {
+        EXPECT_EQ(slurp(tmp.path / "same" / path),
+                  std::string(reinterpret_cast<const char*>(kSkill), sizeof kSkill - 1));
+    }
 }
 
 TEST(EmbeddedSkills, APackLeftHalfWrittenIsReplaced) {
