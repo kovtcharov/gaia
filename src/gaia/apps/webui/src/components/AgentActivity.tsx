@@ -1,13 +1,14 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo, useRef } from 'react';
+import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo } from 'react';
 import {
     ChevronRight,
     PauseCircle,
     Hourglass,
     ListChecks,
     AlertCircle,
+    Files,
     Check,
     ShieldAlert,
     ShieldHalf,
@@ -21,7 +22,8 @@ import remarkGfm from 'remark-gfm';
 import { SAFE_DISALLOWED_ELEMENTS, rehypeRemoteImageLinks, safeUrlTransform } from '../utils/markdown';
 import type { AgentStep, StageStatus } from '../types';
 import { CodeBlock } from './PermissionPrompt';
-import { LiveOutput, StepsWindow } from './ActivityRows';
+import { StepsWindow, useRevealSteps } from './StepsWindow';
+import { LiveOutput } from './ActivityRows';
 import { StepResult } from './LongContent';
 import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
@@ -1055,6 +1057,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
     const [openGroups, setOpenGroups] = useState<Set<number>>(new Set());
     // The live line is one line for the whole turn, so the card the user opened stays open as a stage is ticked off.
     const [liveOpen, setLiveOpen] = useState(false);
+    const liveCard = useRevealSteps(liveOpen);
     const [earlierOpen, setEarlierOpen] = useState(false);
     const cardIdBase = useId();
     const [expandedTools, setExpandedTools] = useState<Set<number>>(new Set());
@@ -1242,7 +1245,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
                 {/* The live line above already wears the eyes, so the steps in its card keep still. */}
                 {cardOpen && (
                     <EyesOnLine.Provider value={live}>
-                        <div className={`flow-card${!live && rows.length === 1 ? ' lone' : ''}`} id={cardId}>
+                        <div className={`flow-card${!live && rows.length === 1 ? ' lone' : ''}`} id={cardId} ref={live ? liveCard : undefined}>
                             {live || shown.length >= STEPS_WINDOW_MIN_ROWS ? (
                                 <StepsWindow rows={shown.length} follow={live} label={t('activity.stepsWindow')}>
                                     {history}
@@ -1409,8 +1412,15 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
     if (desktop && (desktop.urgent || (!writing && !between))) {
         return <div className="flow-live"><DesktopProgress now={now} {...desktop} open={open} toggle={onToggle} /></div>;
     }
+    // Keep a stable line through a batch. A specific status or the model's own
+    // explanation always wins, and each filename stays in the disclosure.
+    const reading = !between && !waiting && !status && !writing && steps.length >= 3
+        && current === steps[steps.length - 1] && steps.slice(-3).every((r) =>
+            r.type === 'tool' && (r.tool === 'read_file' || r.tool === 'file_read')
+            && !r.modelTitle && r.success !== false && !r.skipped && !r.timedOut && !declinedCall(r));
     let title: string;
-    if (writing && !current?.active) title = t('activity.writing');
+    if (reading) title = t('activity.readingFiles');
+    else if (writing && !current?.active) title = t('activity.writing');
     else if (!current) title = t('activity.thinking');
     // The line's clock already counts, so the title never carries a second time.
     else if (current.type === 'thinking') title = t('activity.thinking');
@@ -1444,8 +1454,10 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
                     settled={Icon ? <Icon size={13} className="flow-tool-icon" /> : 'brain'}
                 />
                 {/* Keyed by what runs, so the words fade over when the turn moves on. */}
-                <span key={between ? 'between' : current?.id ?? 'start'} className="flow-live-title" dir="auto">
-                    {between ? <InLiveRow.Provider value={{ clock: ms >= 1000 }}>{between}</InLiveRow.Provider> : <RowLine text={title} />}
+                <span key={reading ? 'reads' : between ? 'between' : current?.id ?? 'start'} className="flow-live-title" dir="auto">
+                    {between ? <InLiveRow.Provider value={{ clock: ms >= 1000 }}>{between}</InLiveRow.Provider> : reading ? (
+                        <span className="flow-read-stack"><Files size={15} />{title}</span>
+                    ) : <RowLine text={title} />}
                 </span>
                 <UnaskedMark mode={call?.autoApproved} />
                 {doneSteps > 0 && <span className="flow-live-count">{t.plural('activity.stepsDone', doneSteps)}</span>}

@@ -4195,6 +4195,7 @@ export interface SetupDevice {
 export interface SetupDisk {
   free_gb: number | null;
   path: string | null;
+  reserve_gb: number;
   source: ("lemonade" | "local") | null;
   [k: string]: unknown | undefined;
 }
@@ -4222,6 +4223,7 @@ export interface SetupLemonade {
  */
 export interface SetupModelNeedResponse {
   disk_free_gb: number | null;
+  disk_reserve_gb?: number | null;
   job: "chat" | "vision" | "embedding" | "speech" | "voice" | "image_creation";
   model: SetupNeedModel | null;
   needed: boolean;
@@ -5088,6 +5090,7 @@ export interface Gaia_Ui_Routers_Setup__DownloadModelRequest {
   model_id: string;
 }
 export interface Gaia_Ui_Routers_System__DownloadModelRequest {
+  acknowledge_low_disk?: boolean;
   force?: boolean;
   load_after?: boolean;
   model_name: string;
