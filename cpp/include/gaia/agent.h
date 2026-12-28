@@ -278,7 +278,8 @@ public:
     };
     TurnToolCallCounts turnToolCallCounts() const {
         TurnToolCallCounts counts;
-        counts.calls = static_cast<int>(turnToolCalls_.size());
+        counts.calls = static_cast<int>(turnToolCalls_.size() + turnUnlisted_.size());
+        counts.errors = static_cast<int>(turnUnlisted_.size());
         for (const auto& call : turnToolCalls_) counts.errors += call.ok() ? 0 : 1;
         return counts;
     }
@@ -605,7 +606,8 @@ protected:
     /// Override to customize agent behavior.
     virtual std::string getSystemPrompt() const { return ""; }
 
-    /// Native schema projection only. Null keeps every enabled tool. Never grants permission.
+    /// Native schema selection. Null keeps every enabled tool. Never grants permission.
+    /// A fixed selection also limits which tools a model may invoke this turn.
     virtual const std::set<std::string>* nativeToolSelection() const { return nullptr; }
 
     /// A fixed selection cannot discover more tools or handle new requests
@@ -784,7 +786,9 @@ protected:
     /// Count `seconds` the running tool spent waiting on a person to answer a prompt.
     void addApprovalWait(double seconds) { toolApprovalWait_ += seconds; }
 
-    /// Every tool call of the query in progress, in order (for answer review).
+    /// Calls sent to the registry this turn, including refusals at approval.
+    /// An unlisted model request is logged separately and cannot consume a
+    /// step in a verified observation or action sequence.
     const std::vector<ToolCallRecord>& turnToolCalls() const { return turnToolCalls_; }
 
     /// The user's request for the query in progress, as textForChecks() gives it
@@ -952,7 +956,8 @@ private:
 
     /// Execute a single tool call. @p callId, when set, keeps the named file's state as
     /// this call left it, so a stored output of the call can tell when it is out of date.
-    json executeTool(const std::string& toolName, const json& toolArgs, const std::string& callId = "");
+    json executeTool(const std::string& toolName, const json& toolArgs, const std::string& callId = "",
+                     const std::set<std::string>* fixedSelection = nullptr);
 
     /// Compose the full system prompt from parts, using a live config snapshot.
     std::string composeSystemPrompt() const;
@@ -1085,6 +1090,8 @@ private:
     std::optional<ServerModelInfo> lookupServerModel(const AgentConfig& cfg, bool* fetched = nullptr);
 
     std::vector<ToolCallRecord> turnToolCalls_;
+    // Position in the full trace, then the refusal. Keep large results in one place.
+    std::vector<std::pair<size_t, ToolCallRecord>> turnUnlisted_;
     std::string turnRequest_;
     bool turnUsesNativeTools_ = false;
     /// setTurnMaterial() text as the model gets it: fenced, and cut to `maxBytes`.
