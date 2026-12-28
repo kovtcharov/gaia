@@ -4,6 +4,7 @@
 #include "embedded_skills.h"
 
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <map>
 #include <set>
@@ -19,6 +20,7 @@
 #include <windows.h>
 #endif
 
+#include "gaia/process.h"
 #include "gaia/security.h"
 
 namespace gaia {
@@ -30,6 +32,17 @@ namespace {
 const char* const kComplete = ".complete";
 const auto kStalePack = std::chrono::hours(24 * 30);
 const auto kStaleStaging = std::chrono::hours(24);
+
+std::string cacheLockName(const fs::path& root) {
+    // FNV-1a gives the same short lock name across processes, including when
+    // two launchers spell the same cache path differently.
+    std::uint64_t key = 14695981039346656037ULL;
+    for (const unsigned char c : fs::canonical(root).generic_u8string()) {
+        key ^= c;
+        key *= 1099511628211ULL;
+    }
+    return "gaiacpp-skills-" + std::to_string(key);
+}
 
 std::string randomSuffix() {
     std::random_device rd;
@@ -104,8 +117,18 @@ std::string unpackSkillFiles(const EmbeddedSkillFile* files, std::size_t count,
         return pack.u8string();
     }
 
-    // Unpack beside the final folder, then rename: a second gaiacpp starting
-    // at the same moment must never read half a pack.
+    // Only cold starts wait. Serialize extraction and stale-pack cleanup for
+    // this cache so concurrent sessions don't all write the same files or
+    // remove a pack another session just published. The OS releases the lock
+    // if the unpacking process dies.
+    fs::create_directories(root);
+    MachineLock lock(cacheLockName(root));
+    if (!lock.acquire(60000)) {
+        throw std::runtime_error("timed out waiting for another gaiacpp to unpack skills in " + cacheRoot);
+    }
+    if (fs::is_regular_file(pack / kComplete, ec)) return pack.u8string();
+
+    // Publish by rename so readers never see a half-written pack.
     const fs::path staging = root / (std::string(".unpacking-") + randomSuffix());
     try {
         for (std::size_t i = 0; i < count; ++i) {
