@@ -728,6 +728,56 @@ def test_running_app_includes_attributed_windows_without_process_actions(
     assert not provider.find("app", "running")
 
 
+@pytest.mark.parametrize(
+    ("query", "key"),
+    [
+        ("VS Code", "code"),
+        ("VsCode", "code"),
+        (" visual   studio CODE ", "code"),
+        ("Task Manager", "taskmgr"),
+        ("File Explorer", "explorer"),
+        ("PowerPoint", "powerpnt"),
+        ("clock", "time"),
+        ("Calculator", "calc"),
+    ],
+)
+def test_find_matches_the_window_alias_even_when_only_process_is_known(query, key):
+    entries = A.merge([], {key}, {key: 1})
+    assert [e.key for e in A.rank_matches(entries.values(), query)] == [key]
+
+
+def test_exact_alias_keeps_direct_matches_and_requires_the_canonical_key():
+    editor = A.AppEntry("code", "code", None, "code", "editor", True, 1)
+    other = A.AppEntry("trainer", "VS Code lessons", None, None, "utility")
+    unrelated = A.AppEntry(
+        "code-helper", "helper", None, "code-helper.exe", None, True, 1
+    )
+    assert A.rank_matches([other, unrelated, editor], "VS Code") == [editor, other]
+    assert A.rank_matches([editor], "VS Code lessons") == []
+    assert A.rank_matches([editor], "VS") == []
+    assert A.rank_matches([editor], "running vs code") == [editor]
+    assert A.rank_matches([other], "running vs code") == []
+    assert A.rank_matches([editor], "code") == [editor]
+
+
+def test_shortcut_name_does_not_identify_a_process_for_an_alias():
+    shortcut = {"key": "time", "name": "Time", "id": "SomeOtherTimeApp", "exe": None}
+    apps = A.merge([shortcut], {"time"}, {"time": 1})
+    assert [e.key for e in A.rank_matches(apps.values(), "clock")] == ["time-running"]
+    assert len(A.rank_matches(apps.values(), "time")) == 2
+    assert A.rank_matches([apps["time"]], "clock") == []
+
+
+def test_installed_alias_uses_the_executable_identity(monkeypatch):
+    entry = {"key": "ms-ide", "name": "Visual Studio Code", "exe": "code", "id": "IDE"}
+    different = {"key": "code", "name": "Snippet shelf", "exe": "other", "id": "OTHER"}
+    apps = A.merge([entry, different], {"code"}, {"code": 1})
+    provider = _apps()
+    monkeypatch.setattr(provider, "_entries", lambda: apps)
+    assert [r.address for r in provider.find("app", "vs code")] == ["app:ms-ide"]
+    assert A.rank_matches(apps.values(), "vscode") == [apps["ms-ide"]]
+
+
 def test_rank_matches_puts_running_apps_first():
     merged = A.merge(INDEX, {"chrome": None}, {"chrome": 1})
     names = [e.name for e in A.rank_matches(merged.values(), "")]
