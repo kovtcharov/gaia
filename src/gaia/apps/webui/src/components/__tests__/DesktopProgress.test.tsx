@@ -16,6 +16,71 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('names a verified pair of distinct known launches and leaves failures or reuse visible', () => {
+    const open = (query: string, i: number) => ({
+        ...reads[i], detail: JSON.stringify({ operation: 'open', query }),
+    });
+    const a = open('Notepad', 0);
+    const b = open('Settings', 1);
+    expect(stepsSummary(consolidateSteps([a, b], false))).toBe('Opened Notepad and Settings');
+    expect(transcriptSummary([a, b])).toBe('Opened Notepad and Settings');
+    for (const other of [{ ...b, reusedWindow: true }, { ...b, success: false }, { ...b, declined: true },
+        { ...b, timedOut: true }, { ...b, active: true }, { ...b, count: 2 }, open('settings-private', 1)])
+        expect(stepsSummary([a, other])).not.toBe('Opened Notepad and Settings');
+    expect(stepsSummary([a, open('settings-private', 1)])).not.toContain('settings-private');
+    expect(stepsSummary([a, a])).not.toContain('Notepad and Notepad');
+});
+
+it('describes table paging and verified tab switches without revealing document data', () => {
+    const read = (query: string, i: number) => ({
+        ...reads[i], detail: JSON.stringify({ operation: 'controls', app: 'app:scalc', query }),
+    });
+    const tabs = read('tabs', 0);
+    const rows = read('visible table', 2);
+    const one = read('visible table row 26', 3);
+    const keyed = read('visible table key secret-124', 4);
+    const change = {
+        ...reads[1], detail: JSON.stringify({ operation: 'click', app: 'app:scalc', control: 'private [abcdef123456]' }),
+        ...toolResultUpdates({ type: 'tool_result', tool: 'pc_app', success: true,
+            data: { confirmed: true, action: 'click', now: 'selected' } } as StreamEvent),
+    };
+    for (const [item, label] of [[tabs, 'Checking tabs'], [rows, 'Reading visible rows'],
+        [one, 'Reading visible rows'], [keyed, 'Looking up a record']] as const) {
+        const live = desktopProgress([{ ...item, active: true }], false);
+        expect(live?.label).toBe(label);
+        expect(live?.readingSince).toBe(item.timestamp);
+    }
+    expect(desktopProgress([keyed], true)?.urgent).toBe(true);
+    expect(stepsSummary([keyed, one, rows])).toBe('Checked the table');
+    expect(stepsSummary([tabs, change, keyed, rows])).toBe('Switched tabs and checked the table');
+    expect(stepsSummary([tabs, change, keyed, rows])).not.toMatch(/secret|private|abcdef/);
+    for (const other of [{ ...change, desktopObservation: undefined }, { ...change, success: false },
+        { ...change, skipped: true }, { ...change, active: true }, { ...change, timedOut: true },
+        { ...change, detail: change.detail.replace('scalc', 'other') }])
+        expect(stepsSummary([tabs, other, rows])).not.toBe('Switched tabs and checked the table');
+    expect(stepsSummary([change, rows])).not.toBe('Switched tabs and checked the table');
+    expect(stepsSummary([tabs, rows, { ...keyed, success: false }])).not.toBe('Checked the table');
+});
+
+it('keeps the result of the last table read visible after discovery and a confirmed switch', () => {
+    const call = (args: object, i: number) => ({ ...reads[i], detail: JSON.stringify(args) });
+    const find = call({ operation: 'find', query: 'running' }, 0);
+    const tabs = call({ operation: 'controls', query: 'tabs', app: 'app:scalc' }, 1);
+    const click = { ...call({ operation: 'click', app: 'app:scalc' }, 2), desktopObservation: 'clicked_tab' as const };
+    const page = call({ operation: 'controls', app: 'app:scalc', query: 'visible table' }, 3);
+    const stopped = { ...page, result: undefined, success: undefined };
+    const visit = [find, tabs, click];
+    for (const summary of [stepsSummary, transcriptSummary]) {
+        expect(summary([page, tabs, click])).not.toBe('Switched tabs and checked the table');
+        expect(summary([tabs, stopped])).toMatch(/didn't finish/i);
+        expect(summary([...visit, stopped])).toMatch(/didn't finish/i);
+        expect(summary([...visit, { ...stopped, active: true }])).toMatch(/reading visible rows/i);
+        expect(summary([...visit, { ...page, result: 'Table unavailable', success: false }])).toMatch(/failed/i);
+        expect(summary([...visit, { ...page, declined: true, success: false }])).toMatch(/declined/i);
+        expect(summary([...visit, { ...page, timedOut: true, success: false }])).toMatch(/timed out/i);
+    }
+});
+
 it('describes tab order without leaking filenames or assuming a move', () => {
     const inspect = { ...reads[0], detail: 'operation: controls, app: Notepad, query: tabs' };
     const move = { ...reads[1], detail: 'operation: reorder, app: app:notepad, control: private.txt' };
@@ -949,8 +1014,8 @@ it('distinguishes confirmed window reuse from launch without displaying arbitrar
     expect(desktopProgress([row], false)?.label).toBe('Used the existing Clock window');
     expect(transcriptSummary([JSON.parse(JSON.stringify(row))])).toContain('Used the existing Clock window');
     expect(stepsSummary([open('private project', true)])).toBe('Used an existing window');
-    expect(stepsSummary([open('Clock', 'false')])).toBe('Opened app · Clock');
-    expect(stepsSummary([open('LibreOffice Calc', false)])).toBe('Opened app · LibreOffice Calc');
+    expect(stepsSummary([open('Clock', 'false')])).toBe('Opened Clock');
+    expect(stepsSummary([open('LibreOffice Calc', false)])).toBe('Opened LibreOffice Calc');
     expect(stepsSummary([open('LibreOffice Impress', true)])).toBe('Used the existing LibreOffice Impress window');
     expect(stepsSummary([open('LibreOffice Impress - Private', true)])).toBe('Used an existing window');
     expect(stepsSummary([open('private project', false)])).toBe('Opened app');
