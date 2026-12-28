@@ -381,8 +381,8 @@ app.whenReady().then(async () => {
     '<button>Apply</button></form><div role="status">16 results</div>' +
     '<table><tr><td>8</td><td>Carton</td></tr></table>';
     document.querySelector('form').onsubmit = event => event.preventDefault(); true;`);
-  const readStatus = async gen => {
-    const args = { attr: "data-test-ref", gen, maxNameChars: 120, maxElements: 120, maxTextChars: 4000,
+  const readStatus = async (gen, clickedRef = "") => {
+    const args = { attr: "data-test-ref", gen, clickedRef, maxNameChars: 120, maxElements: 120, maxTextChars: 4000,
       formObservation: "read" };
     const code = `(${snapshotJs})(${JSON.stringify(args)}, globalThis.formState ??= {})`;
     return win.webContents.executeJavaScriptInIsolatedWorld(258, [{ code }], false);
@@ -470,6 +470,42 @@ app.whenReady().then(async () => {
   assert.ok(!regions.options.includes('Area 24'));
   await run("document.querySelector('select').innerHTML = '<option>Same</option><option>same</option>'; true");
   assert.deepEqual(await groupedFields(65), [], "ambiguous dropdown labels");
+
+  // Two actions on the first row, an invisible row and a row with no button.
+  // An unrelated counter, even after a click, does not prove list navigation.
+  await run(`document.body.innerHTML = '<table><thead><tr><th>Requests</th></tr></thead><tbody>' +
+    '<tr><td><button>Show</button><button>Pin</button></td></tr>' +
+    '<tr hidden><td><button>Hidden</button></td></tr><tr><td>Read only</td></tr>' +
+    '<tr><td><button>Show</button></td></tr></tbody></table>' +
+    '<footer><p>Page 1 of 5</p><button>Next</button></footer>'; true`);
+  const pageOne = await readStatus(201);
+  assert.deepEqual(pageOne.elements.map(e => e.tableRow), [1, 1, 3, undefined]);
+  assert.equal(pageOne.pageChanged, false);
+  await run("document.querySelector('p').textContent='Page 2 of 5'; true");
+  const sameRows = await readStatus(202, pageOne.elements.at(-1).ref);
+  assert.equal(sameRows.pageChanged, false);
+  const move = async page => run(`document.querySelector("p").textContent="Page ${page} of 5";
+    document.querySelector("tbody").innerHTML='<tr><td><button>Show ${page}</button></td></tr>'; true`);
+  await move(3);
+  const unrelated = await readStatus(203, sameRows.elements[0].ref);
+  assert.equal(unrelated.pageChanged, false);
+  await move(4);
+  assert.equal((await readStatus(204, unrelated.elements.at(-1).ref)).pageChanged, true);
+  const repeated = await readStatus(205);
+  assert.equal(repeated.pageChanged, false);
+  await move(5);
+  await run("document.querySelector('table').outerHTML=document.querySelector('table').outerHTML; true");
+  const replaced = await readStatus(206, repeated.elements.at(-1).ref);
+  assert.equal(replaced.pageChanged, false);
+  await move(1);
+  await run("document.body.insertAdjacentHTML('beforeend','<p>Page 4 of 5</p>'); true");
+  assert.equal((await readStatus(207, replaced.elements.at(-1).ref)).pageChanged, false);
+  await run("document.querySelector('tbody').insertAdjacentHTML('afterbegin','<tr><td colspan=3>Today</td></tr>'); true");
+  assert.ok(!(await readStatus(208)).elements.some(e => e.tableRow));
+  await run("document.querySelector('tbody tr').remove(); document.querySelector('table').setAttribute('aria-rowcount','99'); true");
+  assert.ok(!(await readStatus(209)).elements.some(e => e.tableRow));
+  await run("document.querySelector('table').removeAttribute('aria-rowcount'); document.body.insertAdjacentHTML('beforeend',document.querySelector('table').outerHTML); true");
+  assert.ok(!(await readStatus(210)).elements.some(e => e.tableRow));
 
   // Use the native role for standalone search fields without reclassifying
   // explicit roles, password-like inputs or fields with suggestions.

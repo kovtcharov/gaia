@@ -8401,6 +8401,35 @@ TEST_F(GaiacppBrowserCards, NamedAppKeepsDiscoveryAndExpandsOnlyWhenRequested) {
     EXPECT_EQ(pane.acts, 0);
 }
 
+TEST_F(GaiacppBrowserCards, PagingKeepsListStatusSeparateFromAnOpenRecord) {
+    const auto list = [](bool moved) {
+        auto row = pageElement(moved ? "g2e1" : "g1e1", "button", moved ? "412" : "214");
+        row["tableRow"] = 1;
+        return json{{"url", FakePane::kPage}, {"title", "Gate"}, {"text", moved ? "Page 2 of 3. Request 412 status Open" : "Page 1 of 3"},
+                    {"pageChanged", moved}, {"elements", json::array({row,
+                        pageElement(moved ? "g2e2" : "g1e2", "button", "Next")})}};
+    };
+    FakePane pane(root_ / "home", {list(false), list(true)});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--native-tools", "always"}));
+    mock().pushResponse(nativeToolReply("browser_snapshot", json::object()));
+    mock().pushResponse(nativeToolReply("browser_click", {{"ref", "g1e2"}}));
+    mock().pushResponse(answerReply("Request 412 is open."));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "paged-view"},
+                       {"model", "accounts/fireworks/models/deepseek-v4p1-flash-1214"}};
+    Turn run(port_, queryBody("paged-view",
+        "On the Gate tab keep the request list open. Is the first request on page two open?", opts));
+    auto card = nextCard(run);
+    ASSERT_TRUE(card) << run.describe();
+    ASSERT_TRUE(decideFor("paged-view", "always", card->at("confirm_id").get<std::string>()));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 3u) << run.describe();
+    EXPECT_EQ(pane.acts, 1);
+    const auto view = json::parse(requests[2].at("messages").back().at("content").get<std::string>());
+    EXPECT_NE(view.at("snapshot").get<std::string>().find("button \"412\" (row 1)"), std::string::npos);
+    EXPECT_NE(view.at("next_step").get<std::string>().find("For facts alone read the list"), std::string::npos);
+}
+
 TEST_F(GaiacppBrowserCards, CurrentPageChecksTheEditedDialogBeforeReportingItsResult) {
     auto form = [](const std::string& prefix, const std::string& value) {
         return json{{"url", FakePane::kPage}, {"title", "Gate"}, {"modal", true}, {"text", ""},
@@ -8455,6 +8484,7 @@ TEST_F(GaiacppBrowserCards, CurrentPageChecksTheEditedDialogBeforeReportingItsRe
     EXPECT_NE(views[1].value("snapshot", "").find("value=\"Returns\""), std::string::npos);
     EXPECT_NE(views[2].value("snapshot", "").find("Page status: 0 matches"), std::string::npos);
     EXPECT_EQ(views[2].dump().find("Returns"), std::string::npos);
+    EXPECT_NE(views[2].value("next_step", "").find("previous dialog closed"), std::string::npos);
     EXPECT_NE(views[2].value("next_step", "").find("preceding field values"), std::string::npos);
     EXPECT_NE(views[2].value("next_step", "").find("Never clear or broaden"), std::string::npos);
     EXPECT_NE(views[2].value("next_step", "").find("do not claim success"), std::string::npos);

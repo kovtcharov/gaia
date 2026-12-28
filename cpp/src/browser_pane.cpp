@@ -284,6 +284,7 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
     'combobox', 'searchbox', 'switch', 'file', 'range', 'color', 'date', 'time',
   ]);
   const elements = [];
+  const rowControls = [], pageControls = [];
   const buttonLabelCounts = Object.create(null);
   const seenLinkKey = new Map();
   let optionBudget = 1200;
@@ -350,6 +351,11 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
     const ref = formRef(el, role, name, 'g' + gen + 'e' + (++n));
     el.setAttribute(attr, ref);
     const rec = { ref, role, name };
+    if (state && !modal && (role === 'button' || role === 'link')) {
+      const row = el.closest('tbody > tr');
+      if (row) rowControls.push({ rec, row });
+      else if (/^(?:previous|next)(?: page)?$/i.test(name)) pageControls.push({ ref, el });
+    }
     if (state && el.matches('input,textarea,select')) {
       rec.strictField = true;
       if (el.form && !isDisabled(el)) {
@@ -484,6 +490,58 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
   // innerText uses tabs for table cells and newlines for rows.
   const rawText = (((body && body.innerText) || '') + '\n' + shadowText(root))
     .replace(/[^\S\n\t]+/g, ' ').replace(/ *\t */g, ' | ').replace(/ *\n[ \n]*/g, '\n').trim();
+  // A row can have multiple controls, or none at all. Count rendered
+  // data rows, never button labels. Skip virtual grids and ambiguous layouts.
+  let pageChanged = false;
+  if (state) {
+    const prior = state.tablePage;
+    state.tablePage = null;
+    if (!modal && !truncated && rowControls.length) {
+      const section = rowControls[0].row.parentElement;
+      const table = section.parentElement;
+      if (table?.tagName === 'TABLE' && table.tBodies.length === 1 &&
+          section.rows.length <= maxElements && !table.closest('[aria-rowcount],[role=grid]') &&
+          rowControls.every(({ row }) => row.parentElement === section)) {
+        const positions = new Map();
+        let bottom = -Infinity, width = 0, ordered = true;
+        for (const row of section.rows) {
+          if (!visible(row)) continue;
+          const box = row.getBoundingClientRect();
+          // Headers, grouped rows and merged cells can shift every ordinal.
+          width ||= row.cells.length;
+          if (!width || width > 80 || row.cells.length !== width || box.top + 0.5 < bottom ||
+              row.hasAttribute('aria-rowindex') || Array.from(row.cells).some(cell =>
+                cell.tagName !== 'TD' || cell.colSpan !== 1 || cell.rowSpan !== 1)) {
+            ordered = false;
+            break;
+          }
+          bottom = box.bottom;
+          positions.set(row, positions.size + 1);
+        }
+        if (ordered && positions.size && rowControls.every(({ row }) => positions.has(row))) {
+          for (const { rec, row } of rowControls) rec.tableRow = positions.get(row);
+          // Tie a page transition to a click in the adjacent pager and
+          // replacement of this table's rows. Keep no record text in state.
+          const pager = table.nextElementSibling || (table.parentElement?.childElementCount === 1 &&
+            table.parentElement.nextElementSibling);
+          const pages = pager && rawText.length <= maxTextChars &&
+            rawText.match(/^Page [1-9]\d{0,5} of [1-9]\d{0,5}$/gim);
+          if (pages && pages.length === 1 && pager.innerText?.split('\n').some(t => t.trim() === pages[0])) {
+            const refs = pageControls.filter(p => pager.contains(p.el)).map(p => p.ref);
+            const [page, total] = pages[0].match(/\d+/g).map(Number);
+            if (page <= total && refs.length) {
+              pageChanged = Boolean(sameView && !refreshed && prior?.table.has(table) &&
+                prior.pager.has(pager) && prior.refs.includes(args.clickedRef) &&
+                prior.total === total && prior.page !== page &&
+                Array.from(positions.keys()).every(row => !prior.rows.has(row)));
+              state.tablePage = { table: new WeakSet([table]), pager: new WeakSet([pager]),
+                rows: new WeakSet(positions.keys()), refs, page, total };
+            }
+          }
+        }
+      }
+    }
+  }
   // Show an observed substring collision next to the field inside the page
   // fence. It is a clue, not a count. Scan only the bounded, visible table text.
   if (refreshed && !modal) {
@@ -506,7 +564,7 @@ R"JS(  const textForms = new Set(), selectForms = new Set(), searches = [], choi
     // embedded surface or clipped result may require another operation.
     dialogTextComplete: Boolean(modal && !truncated && rawText && rawText.length <= maxTextChars &&
       !modal.isContentEditable && !embeddedOrEditable && !elements.some(el => INPUT_ROLES.has(el.role))),
-    statusText, refreshed,
+    statusText, refreshed, pageChanged,
     url: window.location.href,
     title: document.title || '',
     elements,
@@ -1277,7 +1335,8 @@ json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
     return takeSnapshot(cursorLabel.empty() ? "Observing page..." : cursorLabel);
 }
 
-json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observation cause) {
+json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observation cause,
+                                      const std::string& clickedRef) {
     const bool editing = cause == Observation::Edit || cause == Observation::FilterEdit;
     const std::string sid = sessionId_;
     int gen = 0;
@@ -1295,7 +1354,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
         {"tabId", nullptr},
         {"script", kSnapshotJs},
         {"args", {{"attr", kRefAttr}, {"gen", gen}, {"maxElements", 120}, {"maxNameChars", 120}, {"maxTextChars", 4000},
-                  {"formObservation", editing ? "edit" : "read"}}},
+                  {"formObservation", editing ? "edit" : "read"}, {"clickedRef", clickedRef}}},
         {"frames", "all"},
         {"allowedOrigins", originsJson},
     };
@@ -1462,10 +1521,15 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
         out["next_step"] = "This dialog is already open. If the requested information or view is here, "
                            "leave it visible and report it now. Otherwise use only the controls needed "
                            "to complete the requested task, respecting existing permissions.";
+    } else if (cause == Observation::Activate && merged.value("pageChanged", false) &&
+               !merged.value("refreshed", false)) {
+        out["next_step"] = "The list changed pages. This alone does not show an open record. "
+                           "For a requested detail view, check the row number on this page, open that record "
+                           "only if still needed, and verify the view. For facts alone read the list.";
     } else if (closedDialog && !merged.value("statusText", "").empty()) {
         if (cause == Observation::Activate) {
-            out["next_step"] = "Check the preceding field values and the new page status. A verified empty "
-                               "result is a complete answer. Preserve the user's criteria. Never clear or broaden "
+            out["next_step"] = "The previous dialog closed. Check the preceding field values and the new page status. "
+                               "A verified empty result is a complete answer. Preserve the user's criteria. Never clear or broaden "
                                "them to get matches unless asked. If done, answer now without reopening the form. "
                                "If cancelled or stale, do not claim success.";
         } else {
@@ -1521,6 +1585,8 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
             body << "[" << el.value("ref", "") << "] " << el.value("role", "element");
             const std::string name = el.value("name", "");
             if (!name.empty()) body << " \"" << name << "\"";
+            const int row = el.value("tableRow", 0);
+            if (row > 0) body << " (row " << row << ")";
             const std::string href = el.value("href", "");
             if (!href.empty()) body << " -> " << href;
             const std::string val = el.value("value", "");
@@ -1683,7 +1749,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
     try {
         performClick(ref, frameId, origins);
         commitClickStreak();
-        return takeSnapshot("Observing page...", Observation::Activate);
+        return takeSnapshot("Observing page...", Observation::Activate, ref);
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
 
@@ -1707,7 +1773,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
                 try {
                     performClick(matchedRef, matchedFrameId, retryOrigins);
                     commitClickStreak();
-                    return takeSnapshot("Observing page...", Observation::Activate);
+                    return takeSnapshot("Observing page...", Observation::Activate, matchedRef);
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
                     freshSnap = takeSnapshot("Refreshing page...");
