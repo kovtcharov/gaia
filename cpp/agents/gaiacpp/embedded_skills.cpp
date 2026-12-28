@@ -54,9 +54,6 @@ std::string randomSuffix() {
 }
 
 void writeFile(const fs::path& path, const unsigned char* data, std::size_t size) {
-    std::error_code ec;
-    fs::create_directories(path.parent_path(), ec);
-    if (ec) throw std::runtime_error("can't create " + path.parent_path().u8string() + ": " + ec.message());
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (size > 0) out.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
     out.close();
@@ -130,9 +127,21 @@ std::string unpackSkillFiles(const EmbeddedSkillFile* files, std::size_t count,
 
     // Publish by rename so readers never see a half-written pack.
     const fs::path staging = root / (std::string(".unpacking-") + randomSuffix());
+    if (!fs::create_directory(staging)) {
+        throw std::runtime_error("can't unpack skills into an existing folder: " + staging.u8string());
+    }
     try {
+        // On Windows create_directories revisits every ancestor, including
+        // the user's home and cache. Only create each new subfolder once.
+        std::set<fs::path> created;
         for (std::size_t i = 0; i < count; ++i) {
-            writeFile(staging / fs::u8path(files[i].path), files[i].data, files[i].size);
+            const auto relative = fs::u8path(files[i].path);
+            auto parent = staging;
+            for (const auto& part : relative.parent_path()) {
+                parent /= part;
+                if (created.insert(parent).second) fs::create_directory(parent);
+            }
+            writeFile(staging / relative, files[i].data, files[i].size);
         }
         writeFile(staging / kComplete, nullptr, 0);
     } catch (...) {
