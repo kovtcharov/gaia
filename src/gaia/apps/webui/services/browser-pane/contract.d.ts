@@ -612,6 +612,7 @@ export type BridgeErrorCode =
   | "private_tab"
   | "not_actionable"
   | "already_sent"
+  | "action_interrupted" // Input may have reached the tab before sharing stopped. Do not retry.
   | "window_hidden"
   | "dialog_open"
   | "dev_server_failed"

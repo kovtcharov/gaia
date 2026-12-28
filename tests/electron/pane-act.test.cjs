@@ -1566,6 +1566,115 @@ describe("the user takes over", () => {
 });
 
 describe("private tabs", () => {
+  test.each(["open", "script", "dialog"])("an interrupted %s reports possible input without reading the tab", async (kind) => {
+    const { host, wc, tab } = makeHost();
+    const withdraw = (current) => host.setControl(current.state.id, "private");
+    let pending;
+    if (kind === "open") {
+      jest.spyOn(host, "agentLoad").mockImplementationOnce(async (current) => withdraw(current));
+      pending = host.agentOpen("chat-1", "http://127.0.0.1:5000/new.html", APP);
+    } else if (kind === "script") {
+      wc.mainFrame.executeJavaScript.mockImplementationOnce(async () => {
+        withdraw(tab);
+        return { text: "private result" };
+      });
+      pending = host.agentScript("chat-1", null, "1", APP);
+    } else {
+      host.openDialog(tab, { type: "confirm", message: "Continue?", defaultText: "", url: wc.getURL() }, jest.fn());
+      jest.spyOn(host, "settle").mockImplementationOnce(async () => withdraw(tab));
+      pending = host.agentAnswerDialog("chat-1", null, false, null, APP);
+    }
+    await expect(pending).rejects.toMatchObject({ code: "action_interrupted", message: expect.stringContaining("do not repeat") });
+  });
+
+  test("a click waiting on user activity expires when the tab goes private, even after resuming", async () => {
+    const { host, wc, tab, cdp } = makeHost();
+    pageSays(wc, POINT);
+    const click = () => host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    jest.useFakeTimers();
+    try {
+      tab.userInputAt = Date.now();
+      const pending = expect(click()).rejects.toMatchObject({ code: "no_such_tab" });
+      host.setControl(tab.state.id, "private");
+      host.setControl(tab.state.id, "shared");
+      await jest.advanceTimersByTimeAsync(USER_PAUSE_MS + 1);
+      await pending;
+      expect(inputSent(cdp)).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+    await click();
+    expect(inputSent(cdp).filter(([, params]) => params.type === "mousePressed")).toHaveLength(1);
+  });
+
+  test.each(["origin", "screenshot", "navigation"])("a queued %s ends on withdrawal", async (kind) => {
+    const { host, tab } = makeHost();
+    let resume;
+    const waiting = new Promise((resolve) => { resume = resolve; });
+    const load = jest.spyOn(host, "agentLoad");
+    const image = jest.spyOn(host, "takePicture");
+    const request = () => {
+      if (kind === "origin") {
+        host.deps.session.cookies.get.mockReturnValueOnce(waiting);
+        return host.agentOrigin("chat-1", null);
+      }
+      if (kind === "screenshot") {
+        tab.shooting = waiting;
+        return host.agentScreenshot("chat-1", null, null, 800, APP);
+      }
+      jest.spyOn(host, "checkAgentAddress").mockReturnValueOnce(waiting);
+      return host.agentNavigate("chat-1", null, "http://127.0.0.1:5000/next.html", APP);
+    };
+    const result = request();
+    host.setControl(tab.state.id, "private");
+    host.setControl(tab.state.id, "shared");
+    resume([]);
+    await expect(result).rejects.toMatchObject({ code: "no_such_tab" });
+    expect(load).not.toHaveBeenCalled();
+    expect(image).not.toHaveBeenCalled();
+  });
+
+  test("sharing again starts a new read, never resumes the previous observation", async () => {
+    const { host, wc, tab } = makeHost();
+    wc.mainFrame.executeJavaScript.mockImplementationOnce(async () => {
+      host.setControl(tab.state.id, "private");
+      host.setControl(tab.state.id, "shared");
+      return "stale";
+    }).mockResolvedValueOnce("current");
+    const read = () => host.agentEvaluate("chat-1", null, "() => document.title", {}, "main", APP);
+    await expect(read()).rejects.toMatchObject({ code: "no_such_tab" });
+    await expect(read()).resolves.toMatchObject({ frames: [expect.objectContaining({ value: "current" })] });
+  });
+
+  test("making a field private after mouse down releases the button without typing", async () => {
+    const { host, wc, tab, cdp } = makeHost();
+    pageSays(wc, { ...POINT, tag: "input", type: "text" });
+    cdp.send.mockImplementation(async (_method, params) => {
+      if (params?.type === "mousePressed") host.setControl(tab.state.id, "private");
+    });
+    const fill = host.agentAct("chat-1", null, { kind: "fill", text: "Example", pressEnter: true }, TARGET, APP);
+    await expect(fill).rejects.toMatchObject({ code: "action_interrupted", message: expect.stringContaining("do not repeat") });
+    expect(inputSent(cdp).map(([, params]) => params.type)).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
+  });
+
+  test.each(["click", "navigate"])("a private handoff during %s settle withholds completion metadata", async (kind) => {
+    const { host, wc, tab } = makeHost();
+    pageSays(wc, POINT);
+    const title = jest.spyOn(wc, "getTitle");
+    const settle = jest.spyOn(host, "settle").mockImplementation(async () => {
+      host.setControl(tab.state.id, "private");
+      jest.spyOn(wc, "getURL").mockReturnValue("http://127.0.0.1:5000/private.html");
+      title.mockClear();
+      title.mockReturnValue("Private work");
+    });
+    const action = kind === "navigate"
+      ? host.agentNavigate("chat-1", null, "http://127.0.0.1:5000/next.html", APP)
+      : host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    await expect(action).rejects.toMatchObject({ code: "action_interrupted", message: expect.stringContaining("do not repeat") });
+    expect(settle).toHaveBeenCalled();
+    expect(title).not.toHaveBeenCalled();
+  });
+
   test("never appear in the agent's tab list, and an active one reads as none", () => {
     const { host } = makeHost();
     const mine = host.activeTabId;

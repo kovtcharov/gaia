@@ -896,6 +896,9 @@ class PaneHost {
     if (!CONTROLS.has(control)) throw new Error(`Unknown tab control "${control}"; use shared, user or private.`);
     const tab = this.userTab(id);
     tab.state.control = control;
+    // Sharing again starts a new operation. It cannot revive a read or edit
+    // that crossed the boundary, even if Chromium replies after Resume.
+    if (control === "private") tab.sharingVersion++;
     tab.state.pauseReason = control === "user" ? "user" : null;
     tab.state.loginReason = null;
     // Resume means go now, not after the last click's pause runs out.
@@ -1340,8 +1343,17 @@ class PaneHost {
     if (wc && !wc.isDestroyed()) wc.setBackgroundThrottling(!awake);
   }
 
+  requireVisibleTab(tab, version = tab.scope?.sharingVersion ?? tab.sharingVersion) {
+    if (tab.state.control !== "private" && version === tab.sharingVersion) return;
+    if (tab.scope?.sent) {
+      throw new BridgeError("action_interrupted", "The tab is no longer available. The step may have completed. Stop here and do not repeat it.");
+    }
+    throw new BridgeError("no_such_tab", "This tab is no longer available.");
+  }
+
   /** Agent input lands only when the user has not paused the tab (manually or for sign-in). */
   requireAgentInput(tab) {
+    this.requireVisibleTab(tab);
     if (tab.state.control === "user") {
       if (tab.state.pauseReason === "login") {
         throw new BridgeError(
@@ -1370,6 +1382,7 @@ class PaneHost {
   }
 
   requirePage(tab, allowedOrigins) {
+    this.requireVisibleTab(tab);
     const wc = tab.view && tab.view.webContents;
     if (!wc || tab.state.url === null) {
       throw new BridgeError("no_page", "The browser pane shows a new tab page with no web page in it. Open one with browser_open(url).");
@@ -1421,13 +1434,20 @@ class PaneHost {
       clearTimeout(tab.actTimer);
       tab.state.agentActing = true;
     }
-    tab.scope = { allowed: allowedOrigins, blocked: null, acting, opened: [] };
+    tab.scope = { allowed: allowedOrigins, blocked: null, acting, opened: [], sharingVersion: tab.sharingVersion, sent: false };
     this.publish();
     try {
+      this.requireVisibleTab(tab);
       const result = await fn();
+      this.requireVisibleTab(tab);
       if (tab.scope.refused) throw tab.scope.refused;
       if (tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
       return result;
+    } catch (err) {
+      // A late error may contain page text. Retain the generic refusal from
+      // agentTab only if the active tab became private before any input.
+      if (!(err instanceof BridgeError && err.code === "private_tab" && !tab.scope.sent)) this.requireVisibleTab(tab);
+      throw err;
     } finally {
       tab.scope = null;
       tab.busy -= 1;
@@ -1470,7 +1490,10 @@ class PaneHost {
     this.activeByChat.set(sessionId, id);
     this.syncViews();
     this.deps.onShowRequest(sessionId);
-    await this.withAgent(tab, allowedOrigins, () => this.agentLoad(tab, url));
+    await this.withAgent(tab, allowedOrigins, () => {
+      tab.scope.sent = true;
+      return this.agentLoad(tab, url);
+    });
     return this.listTabs(sessionId);
   }
 
@@ -1538,9 +1561,11 @@ class PaneHost {
    */
   async agentNavigate(sessionId, id, to, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
+    const version = tab.sharingVersion;
     this.requireAgentInput(tab);
     if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
       await this.yieldToUserInput(tab);
+      this.requireVisibleTab(tab, version);
     }
     this.requireNoDialog(tab, allowedOrigins);
     if (to === "back" || to === "forward" || to === "reload") {
@@ -1556,6 +1581,7 @@ class PaneHost {
       if (!inScope(dest, allowedOrigins)) throw this.offScopeError(dest, "open");
       const reply = await this.withAgent(tab, allowedOrigins, async () => {
         const done = this.nextLoad(wc);
+        tab.scope.sent = true;
         this.historyStep(tab, to);
         let went;
         try {
@@ -1577,9 +1603,15 @@ class PaneHost {
       this.checkAgentUrl(to, allowedOrigins);
       const resolving = this.checkAgentAddress(to);
       if (resolving) await resolving;
+      this.requireVisibleTab(tab, version);
+      this.requireAgentInput(tab);
       this.deps.onShowRequest(sessionId);
-      await this.withAgent(tab, allowedOrigins, () => this.agentLoad(tab, to));
+      await this.withAgent(tab, allowedOrigins, () => {
+        tab.scope.sent = true;
+        return this.agentLoad(tab, to);
+      });
     }
+    this.requireVisibleTab(tab, version);
     const wc = tab.view.webContents;
     // Where a page lands is the agent's to read only on an approved site.
     if (!inScope(wc.getURL(), allowedOrigins)) throw this.offScopeError(wc.getURL(), "read");
@@ -1739,6 +1771,7 @@ class PaneHost {
       const code = `(${script})(${JSON.stringify(args)})`;
       const results = [];
       for (const frame of targets) {
+        this.requireVisibleTab(tab);
         const frameId = frame === main ? null : `${frame.processId}:${frame.routingId}`;
         // A frame from another site is read only once that site is approved, like a page on it.
         if (frame !== main && isUnapprovedFrame(frame, allowedOrigins)) {
@@ -1768,9 +1801,11 @@ class PaneHost {
   /** @param {string} sessionId @param {TabId | null} id */
   async agentOrigin(sessionId, id) {
     const tab = this.agentTab(sessionId, id);
+    const version = tab.sharingVersion;
     const url = tab.view ? tab.view.webContents.getURL() || tab.state.url : tab.state.url;
     const origin = url ? originOf(url) : null;
     const hasCookies = origin ? (await this.deps.session.cookies.get({ url: origin })).length > 0 : false;
+    this.requireVisibleTab(tab, version);
     const main = tab.view ? tab.view.webContents.mainFrame : null;
     const frameOrigins = main
       ? [...new Set(main.framesInSubtree.filter((f) => f !== main).map(frameOriginOf))].filter((o) => o && o !== origin)
@@ -1780,6 +1815,7 @@ class PaneHost {
 
   async agentScreenshot(sessionId, id, clip, maxWidth, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
+    const version = tab.sharingVersion;
     // One at a time per tab: overlapping captures of a page can leave it at the wrong size.
     const before = tab.shooting;
     let done;
@@ -1788,6 +1824,7 @@ class PaneHost {
     });
     try {
       await before;
+      this.requireVisibleTab(tab, version);
       const wc = this.requirePage(tab, allowedOrigins);
       this.requireNoDialog(tab, allowedOrigins);
       // In the tray nothing is drawn, so a capture would only ever time out.
@@ -1937,10 +1974,12 @@ class PaneHost {
    */
   async agentAct(sessionId, id, action, target, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
+    const version = tab.sharingVersion;
     this.requireAgentInput(tab);
     if (this.missedWhileHidden && POINTER_ACTIONS.has(action.kind)) throw input.windowHiddenError();
     if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
       await this.yieldToUserInput(tab);
+      this.requireVisibleTab(tab, version);
     }
     const wc = this.requirePage(tab, allowedOrigins);
     this.requireNoDialog(tab, allowedOrigins);
@@ -1980,10 +2019,16 @@ class PaneHost {
         try {
           const ctx = {
             ...baseCtx,
+            exec: (...args) => {
+              this.requireVisibleTab(tab);
+              return baseCtx.exec(...args);
+            },
             // Page traffic during the preview predates the press. Start watching
             // at the first input, before even a synchronous mouse-down handler.
             onFirstInput: () => {
               if (stop.reason) return;
+              this.requireAgentInput(tab);
+              tab.scope.sent = true;
               this.noteGesture(tab);
               tab.agentGestureAt = Date.now();
               if (press) this.presses.start(tab.cdp, press);
@@ -2012,6 +2057,10 @@ class PaneHost {
             },
             send: (method, params, sessionId) => {
               if (stop.reason) return baseCtx.send(method, params, sessionId);
+              // Finish an existing press even if the user took the tab back.
+              const release = (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") ||
+                (method === "Input.dispatchKeyEvent" && params?.type === "keyUp");
+              if (!release) this.requireAgentInput(tab);
               if (method === "Input.dispatchMouseEvent" && params && params.type === "mousePressed") {
                 this.recordAgentEcho(tab, { type: "mouseDown", x: Math.round(params.x), y: Math.round(params.y) });
               } else if (
@@ -2048,6 +2097,7 @@ class PaneHost {
             if (!sent.did) throw this.dialogError(done.dialog, allowedOrigins);
           } else {
             await this.settle(wc);
+            this.requireVisibleTab(tab);
             if (press && tab.scope.opened.length) this.presses.opened(press, tab.scope.opened.map(({ url }) => url));
             if (press) await this.raceDialog(tab, this.presses.settled(press));
             if (tab.cursor && tab.state.control === "shared") {
@@ -2097,6 +2147,7 @@ class PaneHost {
    * @param {Error | null} trouble
    */
   actedReply(tab, wc, trouble) {
+    this.requireVisibleTab(tab);
     const { allowed, opened, blocked, refused } = tab.scope;
     tab.scope.blocked = null;
     tab.scope.refused = null;
@@ -2105,6 +2156,7 @@ class PaneHost {
     let stranger = null;
     for (const { id, url } of opened) {
       const popup = this.tabs.get(id);
+      if (popup?.state.control === "private") continue;
       const popupWc = popup && popup.view && popup.view.webContents;
       const shown = popupWc && !popupWc.isDestroyed() ? popupWc.getURL() : "";
       const now = originOf(shown) ? shown : url;
@@ -2177,7 +2229,9 @@ class PaneHost {
         tab.agentGestureAt = Date.now();
         let ran;
         try {
-          ran = await this.raceDialog(tab, withTimeout(wc.mainFrame.executeJavaScript(scriptSource(expression), false), SCRIPT_TIMEOUT_MS, "The script"));
+          const code = scriptSource(expression);
+          tab.scope.sent = true;
+          ran = await this.raceDialog(tab, withTimeout(wc.mainFrame.executeJavaScript(code, false), SCRIPT_TIMEOUT_MS, "The script"));
         } catch (err) {
           return answer({ ok: false, error: err.code === "timeout" ? `${err.message} It had started, so part of it may have run.` : err.message });
         }
@@ -2305,6 +2359,7 @@ class PaneHost {
       allowedOrigins,
       async () => {
         tab.agentGestureAt = Date.now();
+        tab.scope.sent = true;
         const { dialog, leaving } = this.answerDialog(tab, accept, text);
         const wc = tab.view.webContents;
         let trouble = null;
@@ -2540,6 +2595,7 @@ class PaneHost {
       actTimer: null,
       scope: null,
       userInputAt: 0,
+      sharingVersion: 0,
       userTouchedSinceEval: false,
       userGestureAt: 0,
       agentGestureAt: 0,
