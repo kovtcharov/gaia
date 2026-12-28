@@ -10320,6 +10320,43 @@ TEST_F(GaiacppSidecar, AnEventPostedDuringATurnReachesTheModelInThatTurn) {
         << notices[0];
 }
 
+TEST_F(GaiacppSidecar, AFullSidecarRetiresAnIdleChatAndDeliversAnOlderChatsPendingEvent) {
+    mock().pushResponses(answerReply("ok"), 4);
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json waiting = {{"session_id", "waiting"}};
+    Turn first(port_, queryBody("first", "hi", waiting));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    auto posted = send("POST", "/v1/gaia/events", bearer(), eventBody("waiting", "build", "ready").dump());
+    ASSERT_TRUE(posted);
+    ASSERT_EQ(posted->status, 200) << posted->body;
+    Turn idle(port_, queryBody("second", "hi", {{"session_id", "idle"}}));
+    ASSERT_TRUE(idle.waitDone()) << idle.describe();
+
+    // Fill the other 254 slots and cross the limit by one. A pre-cancelled
+    // query creates its session without loading a model or starting helpers.
+    for (int i = 0; i < 255; ++i) {
+        const auto id = "filler-" + std::to_string(i);
+        auto cancel = send("POST", "/v1/gaia/query/" + id + "/cancel", bearer());
+        ASSERT_TRUE(cancel) << id;
+        ASSERT_EQ(cancel->status, 200) << cancel->body;
+        auto turn = send("POST", "/v1/gaia/query", bearer(), queryBody(id, "stop", {{"session_id", id}}).dump());
+        ASSERT_TRUE(turn) << id;
+        ASSERT_EQ(turn->status, 200) << turn->body;
+    }
+    EXPECT_EQ(mock().requestCount(), 2);
+    auto gone = send("GET", "/v1/gaia/sessions/idle/tools", bearer());
+    ASSERT_TRUE(gone);
+    EXPECT_EQ(gone->status, 404);
+    Turn next(port_, queryBody("last", "hi again", waiting));
+    ASSERT_TRUE(next.waitDone()) << next.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(next.events(), "final"));
+    const auto requests = modelRequests();
+    ASSERT_GE(requests.size(), 3u);
+    const auto notices = eventNotices(requests[2]);  // first model call after eviction
+    ASSERT_EQ(notices.size(), 1u);
+    EXPECT_NE(notices.front().find("ready"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, AnEventPostedWhileIdleGoesWithTheChatsNextQueryOnly) {
     mock().pushResponses(answerReply("ok"), 4);
     ASSERT_NO_FATAL_FAILURE(startSidecar());

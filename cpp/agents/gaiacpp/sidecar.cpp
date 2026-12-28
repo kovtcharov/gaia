@@ -969,7 +969,19 @@ private:
         return it == sessions_.end() ? nullptr : it->second;
     }
 
+    // A turn can have found this chat just before removal. Reserve it while
+    // idle and clear the old holder so the turn never waits for a retired chat.
+    static bool retireIdle(Session& s) {
+        bool idle = false;
+        if (!s.busy.compare_exchange_strong(idle, true)) return false;
+        std::lock_guard<std::mutex> lock(s.currentMu);
+        s.holder.reset();
+        return true;
+    }
+
     std::shared_ptr<Session> session(const std::string& id) {
+        // Destroy the evicted agents and stop their MCP servers after unlocking.
+        std::vector<std::shared_ptr<Session>> retired;
         std::lock_guard<std::mutex> lock(sessionsMu_);
         auto it = sessions_.find(id);
         if (it != sessions_.end()) {
@@ -992,6 +1004,8 @@ private:
             }
             if (oldest == sessions_.end()) oldest = oldestWaiting;
             if (oldest == sessions_.end()) break;  // every chat is mid-turn
+            if (!retireIdle(*oldest->second)) continue;
+            retired.emplace_back(std::move(oldest->second));
             sessions_.erase(oldest);
         }
         auto s = std::make_shared<Session>();
@@ -1008,9 +1022,7 @@ private:
         std::lock_guard<std::mutex> lock(sessionsMu_);
         const auto it = sessions_.find(id);
         if (it == sessions_.end()) return Ended::Unknown;
-        bool idle = false;
-        // Kept claimed, so a turn that already looked this chat up can't start on it.
-        if (!it->second->busy.compare_exchange_strong(idle, true)) return Ended::Busy;
+        if (!retireIdle(*it->second)) return Ended::Busy;
         s = std::move(it->second);
         sessions_.erase(it);
         return Ended::Done;
