@@ -598,7 +598,11 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     const auto resultHint = enterRes.value("next_step", "");
     EXPECT_NE(resultHint.find("including zero"), std::string::npos);
     EXPECT_NE(resultHint.find("Zero matches is a complete result"), std::string::npos);
-    EXPECT_NE(resultHint.find("clear filters"), std::string::npos);
+    EXPECT_NE(resultHint.find("change case or clear filters"), std::string::npos);
+    EXPECT_NE(resultHint.find("without another tool call"), std::string::npos);
+    EXPECT_NE(resultHint.find("Leave the results on screen"), std::string::npos);
+    EXPECT_NE(resultHint.find("unless another action was requested"), std::string::npos);
+    EXPECT_NE(resultHint.find("no other requested work remains"), std::string::npos);
     EXPECT_EQ(resultHint.find("unrelated words"), std::string::npos);
     EXPECT_NE(resultHint.find("stale"), std::string::npos);
     EXPECT_NE(resultHint.find("Never resubmit"), std::string::npos);
@@ -731,7 +735,10 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     // Quoted matches must be live, literal, unambiguous and on the same page.
     const auto reviewUrl = "https://example.com/feed";
     const auto absent = session->filterHint("I'm checking bolts. Find all orders in North.", reviewUrl);
-    EXPECT_NE(absent.find("browser_type on g1e8 for \"bolts\" before applying"), std::string::npos) << absent;
+    EXPECT_NE(absent.find(R"(browser_type {"ref":"g1e8","text":"bolts"})"), std::string::npos) << absent;
+    const auto generic = session->filterHint("I'm reviewing orders. Find all orders in North.", reviewUrl);
+    EXPECT_NE(generic.find("entire list"), std::string::npos) << generic;
+    EXPECT_EQ(generic.find(R"("text":"orders")"), std::string::npos) << generic;
     const auto missing = session->filterHint("I need the North garden chair orders.", reviewUrl);
     EXPECT_NE(missing.find("search field is empty"), std::string::npos);
     EXPECT_NE(missing.find("garden chair"), std::string::npos);
