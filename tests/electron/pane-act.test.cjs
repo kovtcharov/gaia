@@ -170,6 +170,32 @@ describe("agent pointer", () => {
     expect(inputSent(cdp)).toEqual([]);
   });
 
+  test.each([
+    ["a stationary hover", { type: "mouseMove" }, { x: -240, y: 40 }, false],
+    ["a real movement", { type: "mouseMove" }, { x: -239, y: 40 }, true],
+    ["a relative movement", { type: "mouseMove", movementY: 1 }, { x: -240, y: 40 }, true],
+    ["a drag", { type: "mouseMove", modifiers: ["leftButtonDown"] }, { x: -240, y: 40 }, true],
+    ["a button press", { type: "mouseDown" }, { x: -240, y: 40 }, true],
+    ["a wheel event", { type: "mouseWheel" }, { x: -240, y: 40 }, true],
+    ["a key press", { type: "rawKeyDown" }, { x: -240, y: 40 }, true],
+    ["a missing point", { type: "mouseMove" }, null, true],
+  ])("the pointer preview distinguishes %s from a handoff", async (_label, event, point, stop) => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    const sample = jest.fn().mockReturnValueOnce({ x: -240, y: 40 }).mockReturnValue(point);
+    host.deps.cursorPoint = sample;
+    cdp.pointer = { command: jest.fn(async op => {
+      if (op === "move") wc.emit("input-event", {}, event);
+      return 0;
+    }) };
+    const action = host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    if (stop) await expect(action).rejects.toThrow(/took over/);
+    else await expect(action).resolves.toEqual(expect.any(Object));
+    expect(inputSent(cdp)).toHaveLength(stop ? 0 : 3);
+    expect(host.shownTab().previewPoint).toBeNull();
+    expect(sample.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
   test("uses fixed labels, then pulses only after the click", async () => {
     const { host, wc, cdp } = makeHost();
     pageSays(wc, { ...POINT, name: "Date grid" });
