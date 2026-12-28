@@ -10,7 +10,7 @@ import { agentEventToStep } from '../utils/streamSteps';
 import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
 import { carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, lastTurnMessage, keptAfterFailedResend, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, resendStart, stripStreamingEnvelope } from '../utils/chatStream';
-import { useChatStore } from '../stores/chatStore';
+import { startDocumentRead, useChatStore } from '../stores/chatStore';
 import { endingMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
 import { useModelStore } from '../stores/modelStore';
@@ -66,6 +66,9 @@ import { SessionDocsBar } from './SessionDocsBar';
 import { ResourceMonitor, lastAnswerPlace } from './ResourceMonitor';
 import { OfflineNotice } from './session-panel/OfflineNotice';
 import { ExportErrorBar } from './ExportErrorBar';
+import { useWorkStore } from '../stores/workStore';
+import { isChat } from '../workspace/workModel';
+import { useHoldComposer, useWorkJump } from '../workspace/composer';
 import { useSessionPanelStore } from '../stores/sessionPanelStore';
 import { useResourceMonitorStore } from '../stores/resourceMonitorStore';
 import { useLiveSpeedStore } from '../stores/liveSpeedStore';
@@ -195,7 +198,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const [isDragOver, setIsDragOver] = useState(false);
     const [showScrollBtn, setShowScrollBtn] = useState(false);
     // Store agent steps snapshot for completed messages
+    const canCollect = useWorkStore((s) => !!s.desk && !s.unavailable);
     const attach = useAttachments();
+    useHoldComposer(attach.attachments.length > 0);
     const { policyToast, showPolicyToast, dismissPolicyToast } = usePolicyToast();
     const [pendingReceiptScroll, setPendingReceiptScroll] = useState<string | null>(null);
     const { exportChat, exportError, clearExportError } = useChatExport(sessionId, session?.title);
@@ -382,12 +387,16 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     carryMessageKeys(shown, msgs, messageKeysRef.current);
                     setMessages(keepFailedReply(shown, msgs));
                     lastMsgCountRef.current = msgs.length;
+                    // The opening read may have failed. A recovered transcript
+                    // can now reveal a requested turn, including a missing one.
+                    setHistoryLoaded(true);
                 }
                 if (isInitial) setHistoryLoaded(true);
             } catch (err) {
                 if (cancelled) return;
                 if (isInitial) {
                     log.chat.error(`Failed to load messages for session=${sessionId}`, err);
+                    lastMsgCountRef.current = -1;
                     setMessages([]);
                 }
             } finally {
@@ -408,9 +417,16 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     // Load indexed documents on mount (so context bar is always up to date)
     useEffect(() => {
-        api.listDocuments()
-            .then((data) => setDocuments(data.documents || []))
-            .catch((err) => log.doc.error('Could not load the document list', err));
+        const controller = new AbortController();
+        const read = startDocumentRead();
+        api.listDocuments(controller.signal)
+            .then((data) => {
+                if (!controller.signal.aborted) setDocuments(data.documents || [], read);
+            })
+            .catch((err) => {
+                if (!controller.signal.aborted) log.doc.error('Could not load the document list', err);
+            });
+        return () => controller.abort();
     }, [setDocuments]);
 
     const mountedRef = useRef(true);
@@ -427,6 +443,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         isPrivate: session?.private, consumeOpening,
     });
     const { allRows, firstShown, shownRows, jumpToMessage } = useTranscriptRows(rows, messagesScrollRef, isNearBottomRef);
+    useWorkJump(sessionId, historyLoaded, jumpToMessage, setActionError);
 
     // Auto-scroll (throttled) — scrolls at most once per 100ms while
     // streaming, and also schedules a trailing scroll so the final chunk
@@ -2067,6 +2084,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             <TranscriptRow
                                 key={openingKey(msg) ?? rowKey}
                                 message={msg}
+                                collectLabel={canCollect && session && isChat(session) && !temporaryRepliesRef.current.has(msg) ? t('work.saveExchange') : undefined}
                                 className={deletingMsgId === msg.id ? 'msg-deleting' : settledIdsRef.current.has(rowKey) ? 'msg-settled' : undefined}
                                 earlierKept={msg.role === 'assistant' && messages[idx - 1]?.retryOf != null}
                                 notice={msg.role === 'assistant' ? msg.historyNotice ?? historyNotices.get(msg.id) : undefined}

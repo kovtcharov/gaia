@@ -49,6 +49,8 @@ interface ComposerProps {
     answering?: boolean;
     /** Blocks typing and sending, with the reason shown as the placeholder. */
     disabledReason?: string | null;
+    /** The draft can still be edited while a selected file needs attention. */
+    submitBlock?: string;
     /** GAIA is starting: typing and sending work (the message waits), and only the plus menu is off. */
     starting?: boolean;
     /** The first send owns the files until a chat opens. Text follow-ups may still queue. */
@@ -87,7 +89,7 @@ export { MAX_MESSAGE_CHARS };
 
 export function Composer({
     value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, waitingMessages = false, answering = false, disabledReason, starting = false, creatingChat = false, attachments,
-    placeholder, autoFocus, inputRef, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
+    placeholder, autoFocus, inputRef, submitBlock, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
 }: ComposerProps) {
     const t = useT();
     const ownRef = useRef<HTMLTextAreaElement | null>(null);
@@ -124,7 +126,7 @@ export function Composer({
     const selectionBlock = useElementChipsBlock(streaming || starting || waitingMessages);
     const pageWaiting = !answering && (streaming || creatingChat || waitingMessages)
         && browserPaneApi() && hasGaiaBrowserCommand(sentText);
-    const chipsBlock = selectionBlock ?? (pageWaiting ? t('browserPane.block.streaming') : null);
+    const chipsBlock = submitBlock ?? selectionBlock ?? (pageWaiting ? t('browserPane.block.streaming') : null);
     // A refused file would silently vanish on send, so it must be removed first.
     const showSummary = manyErrors && !batchOpen;
     // Put failures first on the shelf without changing the order sent to GAIA.
@@ -169,7 +171,8 @@ export function Composer({
     // The caret, or null while a range is selected: the `/` menu follows the word it is in.
     const [caret, setCaret] = useState<number | null>(null);
     const readCaret = useCallback((el: HTMLTextAreaElement) => {
-        setCaret(el.selectionStart === el.selectionEnd ? el.selectionStart : null);
+        // Only a slash can open the skill menu. Avoid a second render on every ordinary edit.
+        setCaret(el.value.includes('/') && el.selectionStart === el.selectionEnd ? el.selectionStart : null);
     }, []);
     const skillMenu = useSkillCommands(disabled ? '' : value, caret);
     const placeCaret = useRef<number | null>(null);
@@ -191,7 +194,7 @@ export function Composer({
     const focusBox = useCallback(() => textareaRef.current?.focus(), [textareaRef]);
 
     // The skill or built-in command that runs on send, marked in the text.
-    const hasSlash = namesASkill(value);
+    const hasSlash = value.includes('/') && namesASkill(value);
     const skills = useInstalledSkills(hasSlash);
     const allCommands = useMemo(
         () => (hasSlash ? mergeWithBuiltinCommands(skills, !!browserPaneApi(), (key) => t(key)) : null),
