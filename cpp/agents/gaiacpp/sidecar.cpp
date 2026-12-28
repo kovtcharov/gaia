@@ -539,7 +539,9 @@ struct Session {
     SidecarConsole* console = nullptr;  // owned by agent
     std::atomic<bool> busy{false};
     std::mutex startMu;  // held to start a turn, and while an idle chat's MCP servers are stopped
-    std::shared_ptr<Run> holder;  // the run that last took `busy`, under currentMu
+    // Only inspect the turn while it's busy. A disconnected reader can leave an
+    // entire reply in its queue, which must not stay alive with the idle chat.
+    std::weak_ptr<Run> holder;  // under currentMu
     std::atomic<bool> bypass{false};
     std::mutex workspaceMu;
     std::vector<std::string> workspaceFolders;  // trusted edits and sandboxed commands, independent of readable roots
@@ -1367,7 +1369,8 @@ private:
                     s.holder = run;
                     return true;
                 }
-                if (!s.holder || !s.holder->cancelled) return false;
+                const auto holder = s.holder.lock();
+                if (!holder || !holder->cancelled) return false;
             }
             if (std::chrono::steady_clock::now() >= deadline) return false;
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
