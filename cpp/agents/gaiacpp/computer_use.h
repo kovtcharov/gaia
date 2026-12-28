@@ -31,6 +31,25 @@ bool desktopInputError(const json& error);
 std::string calculatorExpression(const std::string& request);
 // An explicit document window in a user request, never inferred from app output.
 std::string desktopWindowTitle(const std::string& request);
+// Tell the worker when an unquoted ID might be just the first word of a visible key.
+std::string desktopRecordId(const std::string& request, bool* mayContinue = nullptr);
+bool desktopRecordRequest(const std::string& request);
+// Verbs the user explicitly ruled out for this turn. Never inferred from app data.
+std::vector<std::string> desktopExcludedRecordActions(const std::string& request);
+// A literal button and its own row, independent of the selected tool set.
+struct DesktopRecordTarget {
+    std::string button;
+    std::string key;
+    bool mayContinue = false;
+    bool keepOpen = false;
+};
+DesktopRecordTarget desktopRecordTarget(const std::string& request);
+// A single already-open app named in a short question or click request.
+struct DesktopControlWindow {
+    std::string app;
+    bool readOnly = false;
+};
+DesktopControlWindow desktopControlWindow(const std::string& request);
 struct WorkbookComparison {
     std::string first;
     std::string second;

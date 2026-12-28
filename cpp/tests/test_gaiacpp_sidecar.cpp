@@ -9429,6 +9429,340 @@ TEST_F(GaiacppSidecar, DesktopLookupScopesSpokenStatusChecksToReadOnlyApps) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopRecordRequestUsesNamedWindowAndHonorsNoInput) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json chat = {{"session_id", "record-list"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int index = 0;
+    for (const auto& prompt : {
+             "In the Orders app, what does the Owner column show for ID 024? Do not click or change anything.",
+             "In the Orders app, click View for the second row marked Paid.",
+             "In the Orders app, check ID 024 then write a file.",
+             "In the Orders app, who owns ID 024?",
+             "How many rows are pending in the Orders app?",
+             "In the Orders app, click View if ID 024 is ready.",
+             "In the Orders app, is ID 024 open?",
+             "How many rows are Open in the Orders app?",
+             "Count pending rows in the Orders app.",
+             "In the Orders app, which button should I click for ID 024?",
+             "Could you click View for ID 024 in the Orders app?",
+             "Count Pending and Open rows in the Orders app.",
+             "In the Orders app, what is the status of ID 024: Open or Closed?",
+             "On the Orders window, click View for ID 024.",
+             "From the Orders window, who owns ID 024?",
+             "In the Orders app, find the most urgent record and leave it open.",
+             "In the Orders window, check the latest record and leave it open.",
+             "In the Orders app, find the top record and leave it open. Don't click anything.",
+             "In the Orders window, check the latest record and leave it open without clicking.",
+             "In the Orders window, check the current record and leave it open. Don't click any buttons.",
+             "In the Orders app, find the top record and leave it open. Don't click  anything."}) {
+        SCOPED_TRACE(prompt);
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn t(port_, queryBody("records-" + std::to_string(++index), prompt, chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto request = modelRequests().back();
+        const auto& tools = request.at("tools");
+        if (index == 3) {
+            EXPECT_NE(tools.dump().find("file_write"), std::string::npos);
+            continue;
+        }
+        ASSERT_EQ(tools.size(), 1u);
+        const auto& fn = tools.front().at("function");
+        EXPECT_EQ(fn.at("name"), "pc_app");
+        const auto& params = fn.at("parameters");
+        const auto& props = params.at("properties");
+        EXPECT_EQ(params.at("required"), json::array({"operation", "app"}));
+        EXPECT_FALSE(props.contains("_record_id"));
+        EXPECT_FALSE(props.contains("_record_list"));
+        EXPECT_FALSE(props.contains("_record_may_continue"));
+        EXPECT_FALSE(props.contains("_record_excluded_actions"));
+        EXPECT_FALSE(props.contains("_record_button"));
+        EXPECT_FALSE(props.contains("_record_keep_open"));
+        const bool change = index == 2 || index == 6 || index == 11 || index == 14 ||
+                            index == 16 || index == 17;
+        EXPECT_EQ(props.contains("control"), change);
+        EXPECT_EQ(props.at("operation").at("enum"),
+                  change ? json::array({"controls", "click", "press"}) : json::array({"controls"}));
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopRecordLookupInsideAppNeverSearchesTheDesktopForContent) {
+    const auto log = work_ / "lookup.log";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG", log.string()}, {"GAIA_COMPUTER_BACKEND", "sim"},
+        {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:orders","results":[],"records":[{"fields":{"ID":"17","Name":"Sample"}}]})"}
+    }));
+    for (const bool subject : {false, true}) {
+        const std::string id = subject ? "subject" : "no-query";
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        json proposed = {{"operation", "find"}, {"app", "Orders"}};
+        if (subject) proposed["query"] = "Sample";
+        const auto before = modelRequests().size();
+        mock().pushResponse(nativeToolReply("pc_app", proposed));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","controls"},{"app","Orders"}}));
+        mock().pushResponse(answerReply("17"));
+        Turn run(port_, queryBody(id, "In Orders, check the entry for Sample and tell me its ID.", opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        const auto n = modelRequests().size();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        EXPECT_EQ(n, before + 2) << run.describe();
+        const auto reqs = modelRequests();
+        ASSERT_GE(reqs.size(), before + 3);
+        EXPECT_NE(reqs[before + 1].at("messages").dump().find("To read inside the named app"), std::string::npos);
+    }
+    const auto dispatched = readFile(log);
+    EXPECT_EQ(dispatched.find(R"("operation":"find")"), std::string::npos) << dispatched;
+    EXPECT_EQ(dispatched.find("Sample"), std::string::npos) << dispatched;
+    EXPECT_NE(dispatched.find(R"("operation":"controls")"), std::string::npos) << dispatched;
+}
+
+TEST_F(GaiacppSidecar, DesktopObstructedButtonStopsBeforeAnotherRowCanBeSelected) {
+    const auto log = work_ / "obstructed.log";
+    const auto reply = json::parse(R"({"by_target":{
+        "":{"app":"app:orders","results":[
+            {"address":"View / 024 [abcdef123456]","actions":["click"]},
+            {"address":"View / 025 [abcdef123457]","actions":["click"]}]},
+        "View / 024 [abcdef123456]":{"status":"error","executed":false,"needs_attention":"unverified_target",
+            "error":"The record or list order changed. Read the controls again."},
+        "View / 025 [abcdef123457]":{"app":"app:orders","action":"click","clicked_record":"025","confirmed":true}
+    }})");
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG", log.string()}, {"GAIA_COMPUTER_BACKEND", "sim"},
+        {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN}, {"FAKE_GAIA_DESKTOP_REPLY", reply.dump()}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "covered"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","controls"},{"app","Orders"}}));
+    auto click = [](const char* target) {
+        return nativeToolReply("pc_app", {{"operation","click"},{"app","app:orders"},{"control",target}});
+    };
+    mock().pushResponse(click("View / 024 [abcdef123456]"));
+    mock().pushResponse(click("View / 025 [abcdef123457]"));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("covered", "In Orders, use View on a shipment and tell me its status.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("covered", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final) << run.describe();
+    EXPECT_NE(final->value("answer", "").find("stopped before that click"), std::string::npos) << run.describe();
+    EXPECT_EQ(modelRequests().size(), 2u);
+    EXPECT_NE(readFile(log).find("View / 024 [abcdef123456]"), std::string::npos);
+    EXPECT_EQ(readFile(log).find("View / 025 [abcdef123457]"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopRecordReportsOnlyMatchingReceiptsWhenALaterLookupIsInvalid) {
+    const auto log = work_ / "confirmed.log";
+    const auto reply = json::parse(R"({"by_target":{
+        "":{"app":"app:orders","results":[
+            {"address":"View / 024 [abcdef123456]","actions":["click"]},
+            {"address":"View / 025 [abcdef123457]","actions":["press"]},
+            {"address":"View / 026 [abcdef123458]","actions":["click"]}]},
+        "View / 024 [abcdef123456]":{"app":"app:orders","action":"click","clicked_record":"024","confirmed":true},
+        "View / 025 [abcdef123457]":{"app":"app:orders","action":"press","pressed_record":"025","confirmed":true},
+        "View / 026 [abcdef123458]":{"app":"app:orders","action":"click","pressed_record":"026","confirmed":true}
+    }})");
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG", log.string()}, {"GAIA_COMPUTER_BACKEND", "sim"},
+        {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN}, {"FAKE_GAIA_DESKTOP_REPLY", reply.dump()}
+    }));
+    struct Case { const char* op; const char* address; bool matched; };
+    int index = 0;
+    for (const auto& c : {Case{"click", "View / 024 [abcdef123456]", true},
+                          Case{"press", "View / 025 [abcdef123457]", true},
+                          Case{"click", "View / 026 [abcdef123458]", false}}) {
+        SCOPED_TRACE(c.address);
+        const auto id = "receipt-" + std::to_string(++index);
+        const json opts = {{"surface", "tui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","controls"},{"app","Orders"}}));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation",c.op},{"app","app:orders"},{"control",c.address}}));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","controls"},{"query","View"}}));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","controls"}}));
+        Turn run(port_, queryBody(id, "In Orders, use View on a shipment and tell me its status.", opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final) << run.describe();
+        const auto answer = final->value("answer", "");
+        EXPECT_EQ(answer.find("confirmed 1 earlier row action") != std::string::npos, c.matched) << run.describe();
+        EXPECT_EQ(answer.find("before sending it") == std::string::npos, c.matched) << answer;
+        EXPECT_NE(readFile(log).find(c.address), std::string::npos);
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopRecordQuestionThatFirstOpensAnAppRetainsLaunch) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json chat = {{"session_id", "launch-and-read"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(answerReply("Unable to confirm."));
+    Turn t(port_, queryBody("launch-record", "Could you open the Orders desktop app and check ID 024?", chat));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto tools = modelRequests().back().at("tools");
+    bool launch = false;
+    for (const auto& tool : tools) {
+        const auto& fn = tool.at("function");
+        if (fn.at("name") != "pc_app") continue;
+        const auto& op = fn.at("parameters").at("properties").at("operation");
+        launch = !op.contains("enum") || op.at("enum").dump().find("\"open\"") != std::string::npos;
+    }
+    EXPECT_TRUE(launch);
+}
+
+TEST_F(GaiacppSidecar, DesktopRecordButtonAndIdSurviveAnExplicitExclusion) {
+    const auto log = work_ / "record.log";
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG", log.string()}, {"GAIA_COMPUTER_BACKEND", "sim"},
+        {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:orders","results":[]})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "row-id"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Orders"}}));
+    mock().pushResponse(answerReply("I couldn't verify the button."));
+    Turn run(port_, queryBody("row-id", "In the Orders app, click View for ID 024. Leave it open. Don't send anything.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("row-id", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    const auto dispatched = readFile(log);
+    EXPECT_NE(dispatched.find(R"("_record_id":"024")"), std::string::npos) << dispatched;
+    EXPECT_NE(dispatched.find(R"("_record_button":"View")"), std::string::npos) << dispatched;
+    EXPECT_NE(dispatched.find(R"("_record_keep_open":true)"), std::string::npos) << dispatched;
+    EXPECT_NE(dispatched.find(R"("_record_excluded_actions":["send"])"), std::string::npos) << dispatched;
+}
+
+TEST_F(GaiacppSidecar, DesktopWindowAndSourceFileAreBothAvailable) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int index = 0;
+    for (const auto* prompt : {"In the Orders window, which records match stock.csv?",
+                               "In the Orders app, which records match stock.tsv?",
+                               "In the Orders window, which records match receipts.pdf?"}) {
+        const auto id = "row-file-" + std::to_string(++index);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(answerReply("Unable to compare these sources."));
+        Turn run(port_, queryBody(id, prompt, opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto tools = modelRequests().back().at("tools").dump();
+        EXPECT_NE(tools.find(R"("name":"pc_app")"), std::string::npos) << prompt;
+        EXPECT_NE(tools.find(R"("name":"file_read")"), std::string::npos) << prompt;
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopRecordReadRecognizesAFilteredHitWithoutButtonReferences) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:orders","results":[],"records":[{"row":2,"fields":{"ID":"024","Owner":"Jules"}}]})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "row-hit"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Orders"}, {"query", "024"}}));
+    mock().pushResponse(answerReply("Jules"));
+    Turn run(port_, queryBody("row-hit", "In the Orders app, who owns ID 024?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("row-hit", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    const auto last = modelRequests().back().dump();
+    EXPECT_NE(last.find("Jules"), std::string::npos);
+    EXPECT_EQ(last.find("No match is not proof"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopFilePromptRespectsTheToolsAvailableForThisRun) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN}
+    }));
+    for (bool shell : {false, true}) {
+        auto allowed = json::array({"pc_app", "file_read", "file_write", "file_edit"});
+        if (shell) allowed.push_back("bash_execute");
+        const std::string id = shell ? "desktop-shell" : "desktop-files";
+        const json opts = {{"surface", "agent_ui"}, {"allowed_tools", allowed}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        const auto first = modelRequests().size();
+        mock().pushResponse(answerReply("I can read files and check desktop apps."));
+        Turn run(port_, queryBody(id, "What can you do with files and apps?", opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_GT(requests.size(), first) << run.describe();
+        const std::string prompt = requests[first]["messages"][0]["content"];
+        EXPECT_EQ(prompt.find("compute with a program") != std::string::npos, shell);
+        EXPECT_EQ(prompt.find("run a program with bash_execute") != std::string::npos, shell);
+        EXPECT_EQ(prompt.find("scratch scripts") != std::string::npos, !shell);
+        EXPECT_EQ(prompt.find("Only use pc_app for desktop tasks") != std::string::npos, !shell);
+        if (!shell) {
+            EXPECT_EQ(prompt.find("Use analyze_data_file"), std::string::npos);
+            EXPECT_EQ(prompt.find("Use query_documents"), std::string::npos);
+        }
+        EXPECT_NE(prompt.find("pc_app"), std::string::npos);
+        EXPECT_NE(prompt.find("file_read"), std::string::npos);
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopRecordReconciliationStaysWithTheTableObservation) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:orders","results":[],"records":[{"row":1,"fields":{"ID":"705","Qty":"8"}}]})"}
+    }));
+    const auto source = work_ / "stock.CSV";
+    std::ofstream(source) << "ID,Qty\n705,8\n";
+    struct Case {
+        const char* prompt;
+        bool read;
+        bool hint;
+    };
+    const Case cases[] = {
+        {"Check the Orders app against stock.CSV. What quantity matches?", true, true},
+        {"Read stock.CSV. In the Orders app, what quantity is shown for ID 705?", true, false},
+        {"In Orders, find the match for ID 705.", false, false},
+        {"Export the visible Orders rows to report.csv.", false, false},
+    };
+    int i = 0;
+    for (const auto& task : cases) {
+        const auto before = modelRequests().size();
+        const auto id = "reconcile-" + std::to_string(++i);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"},
+                           {"allowed_paths", json::array({work_.string()})}};
+        if (task.read) mock().pushResponse(nativeToolReply("file_read", {{"path", source.string()}}));
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Orders"}}));
+        mock().pushResponse(answerReply("8"));
+        Turn run(port_, queryBody(id, task.prompt, opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(id, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        const auto controls = before + (task.read ? 1 : 0);
+        ASSERT_GT(requests.size(), controls + 1);
+        EXPECT_EQ(requests[controls].dump().find("match_hint"), std::string::npos);
+        // A missed file write can trigger further model requests for review.
+        const auto observed = requests[controls + 1].dump();
+        EXPECT_NE(observed.find("Qty"), std::string::npos);
+        EXPECT_EQ(observed.find("match_hint") != std::string::npos, task.hint) << task.prompt;
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopControlWindowStartsOnTheNamedAppWithoutAnId) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json chat = {{"session_id", "named-window"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(answerReply("Unable to confirm."));
+    Turn t(port_, queryBody("window-lookup", "In the Travel Desk window, who owns the urgent ticket?", chat));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto request = modelRequests().back();
+    const auto& tools = request.at("tools");
+    ASSERT_EQ(tools.size(), 1u);
+    const auto& fn = tools.front().at("function");
+    EXPECT_EQ(fn.at("name"), "pc_app");
+    const auto& props = fn.at("parameters").at("properties");
+    EXPECT_EQ(props.size(), 2u);
+    EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
+    EXPECT_EQ(props.at("app").at("enum"), json::array({"Travel Desk"}));
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupNarrowsNamedAppMouseClicksOnly) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json chat = {{"session_id", "mouse-controls"}, {"model", "Qwen4-35B-A3B-GGUF"}};
@@ -9496,6 +9830,45 @@ TEST_F(GaiacppSidecar, DesktopLookupNarrowsNamedAppMouseClicksOnly) {
         const auto tools = modelRequests().back().at("tools").dump();
         EXPECT_EQ(tools.find("file_write") == std::string::npos, narrow);
         if (narrow) EXPECT_NE(tools.find("pc_app"), std::string::npos);
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupWithoutARowKeywordHonorsLeaveItAsItIs) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json chat = {{"session_id", "quiet-lookup"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int id = 0;
+    for (const auto& prompt : {
+             "Is the current job running? Check the print queue and tell me how many pages. Leave the queue as it is.",
+             "What is the newest item in the inbox? Leave it unchanged.",
+             "Check the queue. Leave it as is.",
+             "I am on a deadline. Is the document still queued? Leave the queue as it is.",
+             "How many tickets are open? Leave the queue as it is.",
+             "How many open jobs are there? Leave it as is.",
+             "Check pending and open jobs in the print queue. Leave it unchanged.",
+             "Count Pending and Open tickets? Leave the queue unchanged.",
+             "Check the print queue and cancel job 42. Leave the others unchanged.",
+             "Check the queue and open the longest job. Leave the queue unchanged.",
+             "Check the queue and open job 41. Leave the queue as it is.",
+             "Check the queue and open the longest job. Leave the others unchanged.",
+             "Check the queue, then open an item. Leave the queue unchanged.",
+             "What is the earliest train? Leave the matching departure open."}) {
+        SCOPED_TRACE(prompt);
+        mock().pushResponse(answerReply("Unable to verify."));
+        Turn turn(port_, queryBody("quiet-" + std::to_string(++id), prompt, chat));
+        ASSERT_TRUE(turn.waitDone()) << turn.describe();
+        const auto request = modelRequests().back();
+        const auto& tools = request.at("tools");
+        const auto tool = std::find_if(tools.begin(), tools.end(), [](const json& t) {
+            return t.at("function").at("name") == "pc_app";
+        });
+        ASSERT_NE(tool, tools.end());
+        const auto& operation = tool->at("function").at("parameters").at("properties").at("operation");
+        const auto options = operation.value("enum", json::array());
+        if (id <= 8) {
+            EXPECT_EQ(options, json::array({"controls", "find"}));
+        } else {
+            EXPECT_TRUE(!operation.contains("enum") || std::find(options.begin(), options.end(), "click") != options.end());
+        }
     }
 }
 

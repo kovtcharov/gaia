@@ -3420,16 +3420,23 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     std::string unwrappedName;
     json unwrappedArgs;
     bool unwrapped = false;
-    if (resolvedName == "call_tool" && !deepArgs && rawToolArgs.is_object() &&
-        rawToolArgs.contains("name") && rawToolArgs["name"].is_string() && rawToolArgs.contains("arguments") &&
-        rawToolArgs["arguments"].is_object()) {
-        const auto& requested = rawToolArgs["name"].get_ref<const std::string&>();
+    const bool wrapper = resolvedName == "call_tool" && !deepArgs && rawToolArgs.is_object();
+    // Match the registry when a local model encodes the arguments object
+    // as JSON text. Fixed selections still require an actual object.
+    json normalized;
+    if (wrapper && !fixedSelection && tool && !tool->validateArgs && rawToolArgs.contains("arguments") &&
+        rawToolArgs.at("arguments").is_string())
+        normalized = ToolRegistry::coerceArgsToSchema(tool->parameters, rawToolArgs);
+    const auto& outer = normalized.is_object() ? normalized : rawToolArgs;
+    if (wrapper && outer.contains("name") && outer.at("name").is_string() &&
+        outer.contains("arguments") && outer.at("arguments").is_object()) {
+        const auto& requested = outer.at("name").get_ref<const std::string&>();
         // Dispatch prefers an exact tool over another provider's suffix match.
         unwrappedName = tools_.findTool(requested) ? requested : tools_.resolveName(requested);
         if (unwrappedName.empty()) unwrappedName = requested;
         if (const ToolInfo* inner = tools_.findTool(unwrappedName)) {
             unwrapped = true;
-            unwrappedArgs = rawToolArgs["arguments"];
+            unwrappedArgs = outer.at("arguments");
             tool = inner;
         }
     }
@@ -5069,6 +5076,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         warnIfOverCap(step, systemPrompt);
     };
     std::string lastError;
+    // Pause decisions belong to the resolved action, including held-back
+    // tools dispatched through call_tool. A refusal outside a fixed selection
+    // appends no actionable record and must never borrow the previous name.
+    const auto pauseAfterFailure = [this](size_t before, const json& result) -> std::string {
+        if (turnToolCalls_.size() <= before) return {};
+        return toolPauseAnswer(turnToolCalls_.back().name, result);
+    };
     // Show the underlying action in Agent UI and the terminal. Keep the
     // wrapper and its call ID intact for dispatch and the model transcript.
     const auto announceTool = [&](const std::string& name, const json& args) {
@@ -6232,6 +6246,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
                 announceTool(tc.name, toolArgs);
 
+                const auto beforeCall = turnToolCalls_.size();
                 json toolResult = executeTool(tc.name, toolArgs, tc.id, fixedSelection);
 
                 console_->stopProgress();
@@ -6256,7 +6271,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     executionState_ = AgentState::ERROR_RECOVERY;
                     lastToolFailed = true;
                     retireNote();  // it acted: the hand-back has served
-                    pauseAnswer = toolPauseAnswer(tc.name, toolResult);
+                    pauseAnswer = pauseAfterFailure(beforeCall, toolResult);
                     if (!pauseAnswer.empty()) break;
                 } else {
                     toolSucceeded(tc.name, sameCall);
@@ -6583,6 +6598,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
             announceTool(toolName, toolArgs);
 
+            const auto beforeCall = turnToolCalls_.size();
             json toolResult = executeTool(toolName, toolArgs, "", fixedSelection);
 
             console_->stopProgress();
@@ -6609,7 +6625,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 retireNote();  // it acted: the hand-back has served
                 // The text protocol executes just one action per reply. A
                 // pause must also suppress its dropped-call retry reminder.
-                const auto pause = toolPauseAnswer(toolName, toolResult);
+                const auto pause = pauseAfterFailure(beforeCall, toolResult);
                 if (!pause.empty() && !stopRequested()) {
                     if (finishAction(pause, true)) break;
                     continue;

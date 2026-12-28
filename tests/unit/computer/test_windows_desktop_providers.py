@@ -1156,12 +1156,13 @@ def test_calculator_open_reuses_frontmost_visible_frame(monkeypatch):
     controls.focus_window.assert_called_once()
 
 
-def test_open_activates_only_one_verified_packaged_window(monkeypatch):
+@pytest.mark.parametrize("launch_id", ["Package!App", None])
+def test_open_activates_only_one_verified_window(monkeypatch, launch_id):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
     provider = A.AppProvider()
-    entry = A.AppEntry("time", "Clock", "Package!App", "time", None, True, 1)
+    entry = A.AppEntry("time", "Clock", launch_id, "time", None, True, 1)
     monkeypatch.setattr(provider, "_entry", lambda address: entry)
     window = SimpleNamespace(hwnd=10, app="time", focused=False, state="normal")
     windows = [window]

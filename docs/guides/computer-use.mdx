@@ -47,6 +47,40 @@ If you move the pointer or type during the calculation, GAIA pauses. Say or
 type “Resume” when you're ready. GAIA checks the display before continuing.
 If it can't verify the last step, check the app before starting over.
 
+### Choose a record in a Windows app
+
+When several rows have the same button, name the app, the action and the
+record ID. For example, with an orders list open, try either request.
+
+> In the Orders app, who owns ID 024? Do not click anything.
+
+> In the Orders app, click View once for ID 024.
+
+Keep any leading zeros in the ID. Use double quotes around an ID or a button
+label that contains spaces.
+
+> In the Orders window, click "Show details" for ID "024 West". Don't close the order.
+
+If the list offers several actions per row, GAIA checks the named button and
+the record together. A read-only question can be answered from the visible
+fields without opening a row.
+
+If you ask GAIA to leave one record open, it can still read the list while
+finishing a draft or report. Once a details view confirms the requested
+selection by ID, GAIA keeps other row buttons in that window inactive for
+the rest of the request. A new request can select another row.
+
+For aligned lists that expose headings, cells and repeated buttons through
+Windows UI Automation, GAIA can read each visible row and associate its
+buttons with a unique ID. It rechecks the fields and row order before input.
+If the order or values change, GAIA needs a fresh look before clicking.
+If the app received a click but the result is unclear, check the window
+before asking GAIA to try again.
+
+A count covers only the rows GAIA can inspect. Scrolling, hidden pages,
+custom-drawn tables and lists with duplicate IDs can require a different
+approach. For a complete spreadsheet calculation, use the workbook itself.
+
 ### Rank groups in an open Calc workbook
 
 With a workbook open in LibreOffice Calc on Windows, ask for up to five

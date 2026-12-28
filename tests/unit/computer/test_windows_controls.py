@@ -715,7 +715,7 @@ def test_find_reads_no_window_of_an_ungranted_app(monkeypatch):
 
 
 def test_found_controls_mark_their_content():
-    assert c.CONTENT_PROPERTIES == ["value", "window"]
+    assert c.CONTENT_PROPERTIES == ["value", "window", "record"]
     assert ControlProvider.app_bound is True
 
 
@@ -1203,6 +1203,107 @@ def test_navigation_pointer_checks_live_target_and_verifies_selection(
         if result["confirmed"]:
             assert result["now"] == "selected"
     ui.fingerprint.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "clear",
+        "repaint",
+        "preview",
+        "covered",
+        "twice",
+        "moved",
+        "replaced",
+        "disabled",
+        "interrupted",
+        "focus",
+        "input_and_focus",
+        "no_id",
+    ],
+)
+def test_button_hit_rechecks_one_observation_never_a_click(monkeypatch, case):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    button = ident(
+        "Details",
+        runtime_id=() if case == "no_id" else (1, 2),
+        rect=(10, 20, 50, 60),
+    )
+    provider = ControlProvider()
+    win = provider._win = Mock()
+    win.foreground.return_value = 10
+    provider._pointer = Mock()
+    provider.focus_window = Mock(return_value=True)
+    provider._table = Mock()
+    provider._pid_windows = Mock(return_value=set())
+    provider._click_fingerprint = Mock(return_value=())
+    provider._confirm = Mock(return_value={"confirmed": True})
+    ui, target, obstruction = Mock(), Mock(), Mock()
+    provider._com = lambda fn: fn(ui)
+    ui.auto.CompareElements.side_effect = lambda a, b: a is b
+    ui.auto.ControlViewWalker.GetParentElement.return_value = None
+    hits = {
+        "clear": [target, target, target],
+        "preview": [target, obstruction, target, target],
+        "twice": [obstruction, target, obstruction],
+        "covered": [obstruction, obstruction],
+    }
+    ui.auto.ElementFromPoint.side_effect = hits.get(
+        case, [obstruction, target, target, target]
+    )
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if case == "focus":
+            win.foreground.return_value = 11
+
+    def check():
+        if case == "input_and_focus" and win.foreground.return_value == 11:
+            raise c.UserInterrupted("User input")
+        if waits and case == "interrupted":
+            raise c.UserInterrupted("User input")
+
+    if case == "input_and_focus":
+
+        def obstruct(point):
+            win.foreground.return_value = 11
+            return obstruction
+
+        ui.auto.ElementFromPoint.side_effect = obstruct
+
+    def fresh(*args):
+        found = button
+        if waits and case == "moved":
+            found = replace(button, rect=(11, 20, 51, 60))
+        if waits and case == "replaced":
+            found = replace(button, runtime_id=(3, 4))
+        enabled = not waits or case != "disabled"
+        return target, found, {"enabled": enabled, "offscreen": False}
+
+    provider._fresh_or_refuse = fresh
+    monkeypatch.setattr(c.time, "sleep", sleep)
+    monkeypatch.setattr(c, "_wait_for_preview", lambda _: None)
+    monkeypatch.setattr(c, "_click_samples", lambda *args: ())
+
+    def click():
+        return provider._click(10, 1, 1, button, Risk.REVERSIBLE, (123, check))
+
+    if case in ("clear", "repaint", "preview"):
+        assert click()["confirmed"]
+        win.click.assert_called_once_with(30, 40, 10, on_sent=provider._pointer.pulse)
+    else:
+        expected = (
+            c.UserInterrupted
+            if case in ("interrupted", "input_and_focus")
+            else c.UnverifiedTarget
+        )
+        with pytest.raises(expected):
+            click()
+        win.click.assert_not_called()
+    assert waits == ([] if case in ("no_id", "clear", "input_and_focus") else [0.12])
 
 
 def test_optional_mouse_click_for_named_invoke_buttons():
@@ -1829,6 +1930,57 @@ BASE = [
     row(c.TEXT, "clock", "10:41:07"),
     row(c.BUTTON, "num7Button", "Seven"),
 ]
+
+
+@pytest.mark.parametrize("action", ["click", "press"])
+def test_display_evidence_matches_the_original_text_before_formatting(action):
+    label = "Invoice   /   AC-017   ·   awaiting review"
+    before = [row(c.TEXT, "detail", "Select an invoice")]
+    now = {
+        "fingerprint": [row(c.TEXT, "detail", label)],
+        "visible_text": {label},
+    }
+    result = c._judge(action, "", {"baseline": (before, before)}, now)
+    assert result["changed"] == ["Invoice / AC-017 · awaiting review"]
+    # A subsequent display check needs the exact name the provider will see.
+    assert result["visible_text"] == [label]
+
+
+@pytest.mark.parametrize("case", ["offscreen", "truncated", "button", "duplicate"])
+def test_display_evidence_never_matches_on_formatting_or_control_name_alone(case):
+    label = "Account   42"
+    after = [row(c.TEXT, "new", label)]
+    visible = {"Account 42"}
+    before = []
+    if case == "truncated":
+        label = "A" * (c.SHORT_TEXT + 8)
+        after = [row(c.TEXT, "new", label)]
+        visible = {label, c._shorten(label)}
+    elif case in {"button", "duplicate"}:
+        before = [row(c.TEXT, "old", "Account 42")]
+        after = before + [
+            row(c.BUTTON if case == "button" else c.TEXT, "new", "Account 42")
+        ]
+    now = {"fingerprint": after, "visible_text": visible}
+    result = c._judge("click", "", {"baseline": (before, before)}, now)
+    assert result["confirmed"] is True
+    assert "visible_text" not in result
+
+
+@pytest.mark.parametrize("baseline", ["both", "first", "second", "another control"])
+def test_preexisting_label_is_not_new_display_evidence(baseline):
+    label = "Invoice 17"
+    old = [row(c.TEXT, "reading", label)]
+    first = [] if baseline == "second" else old
+    second = [] if baseline == "first" else old
+    aid = "reading" if baseline == "both" else "another"
+    now = {
+        "fingerprint": [row(c.TEXT, aid, label, focus=True)],
+        "visible_text": {label},
+    }
+    result = c._judge("click", "", {"baseline": (first, second)}, now)
+    assert result["confirmed"] is True
+    assert "visible_text" not in result
 
 
 def test_steady_text_change_confirms():
@@ -2665,7 +2817,9 @@ def test_checkbox_heading_stops_at_group_boundary(monkeypatch, case):
     elif case == "next heading":
         lines.append(word("Tools", 62, 94, 24))
     monkeypatch.setattr(visual, "_lines", lambda image: (lines, frame.size))
-    actual = {l.text: l.above for l, _ in visual.checkbox_labels(frame, (100, 20))}
+    actual = {
+        label.text: label.above for label, _ in visual.checkbox_labels(frame, (100, 20))
+    }
     second = {"column": "Layout", "next heading": "Tools"}.get(case, "")
     assert actual == {"Grid": "Layout", "Snap": second}
 
@@ -2710,12 +2864,12 @@ def test_radio_inventory_reads_group_and_dot(size, dark, prefix):
 
     frame, lines = _radio_frame([1], size, dark, prefix)
     rows = list(visual.radio_labels(frame, (50, 120), lines, frame.size))
-    assert [(l.text, box[-1]) for l, box in rows] == [
+    assert [(label.text, box[-1]) for label, box in rows] == [
         ("Fast", 0),
         ("Normal", 1),
         ("Best", 0),
     ]
-    assert all(l.standalone and len(l.radio_group) == 3 for l, _ in rows)
+    assert all(label.standalone and len(label.radio_group) == 3 for label, _ in rows)
 
 
 @pytest.mark.parametrize(
