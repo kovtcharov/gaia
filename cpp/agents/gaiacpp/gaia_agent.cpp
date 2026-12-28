@@ -5909,6 +5909,30 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
             result["unconfirmed_change"] = true;
         }
     }
+    // Scheduled jobs may need files or planning as well as the desktop.
+    // Preserve that tool set and the original system prefix. Only attach
+    // the relevant bundled skill paragraph when we actually encounter rows.
+    if (options_.scheduledDesktop && !scheduledRowHint_ && name == "pc_app" &&
+        args.is_object() && args.value("operation", "") == "controls" &&
+        result.is_object() && !result.contains("error") && !result.contains("observation_error") &&
+        result.contains("results") && result.at("results").is_array() &&
+        options_.skills && skills_ && !skills_->isLoaded("computer-use") && featureAvailable("load_skill") &&
+        desktopGuide_.find("## Unattended desktop work\n") == std::string::npos) {
+        const auto& rows = result.at("results");
+        if (std::any_of(rows.begin(), rows.end(), [](const json& row) {
+                return row.contains("row_text") && row.at("row_text").is_array() && !row.at("row_text").empty();
+            })) {
+            scheduledRowHint_ = true;
+            const auto guide = skills_->bundledInstructions("computer-use", skillFullAccess());
+            constexpr std::string_view heading = "\n### Linked records\n";
+            const auto start = guide.find(heading);
+            if (start != std::string::npos) {
+                const auto first = start + heading.size();
+                const auto line = guide.substr(first, guide.find('\n', first) - first);
+                if (!line.empty()) result["record_hint"] = line;
+            }
+        }
+    }
     // A PC lookup returns the exact targets for the next call. Offer their
     // controls now, without a second discovery round or a larger idle prompt.
     if (!settingsLookup_ && nativeToolSelection() && name == "mcp_gaia-computer_pc_find" && result.is_object() &&
@@ -7534,6 +7558,7 @@ void GaiaAgent::onTurnStart() {
     desktopLookup_ = false;
     settingsLookup_ = false;
     desktopGuide_.clear();
+    scheduledRowHint_ = false;
     selectedTools_.clear();
     // Once a turn: the chat may have changed model, and a folder on a slow share takes time to check.
     std::string folders = describeUserFolders();
