@@ -9889,7 +9889,7 @@ TEST_F(GaiacppSidecar, BrowserWaitForLoginConfirmSummaryNamesUrl) {
 }
 
 TEST_F(GaiacppSidecar, ThePromptDeniesTheBrowserPaneOnlyWhereThereIsNone) {
-    const std::string denied = "open pages in the browser pane";
+    const std::string denied = "open pages in GAIA's own browser";
     const fs::path skill = root_ / "home" / "skills" / "read-the-page";
     fs::create_directories(skill);
     std::ofstream(skill / "SKILL.md")
