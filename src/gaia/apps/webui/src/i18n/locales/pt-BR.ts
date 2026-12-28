@@ -1317,6 +1317,7 @@ const messages: Messages = {
     'activity.objectMove.down.active': 'Movendo o objeto para baixo',
     'activity.objectMove.down.done': 'Objeto movido para baixo',
     'activity.desktopNoChange': 'Já configurado · Nenhum clique necessário',
+    'activity.valueDifference': 'Diferença',
     'activity.comparingCellValues': 'Comparando valores selecionados no Calc',
     'activity.comparedCellValues': 'Valores selecionados comparados no Calc',
     'activity.comparingCellFormulas': 'Comparando fórmulas no Calc',

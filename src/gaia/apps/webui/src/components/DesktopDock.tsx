@@ -9,6 +9,7 @@ import type { AgentStep, Message } from '../types';
 import { desktopOperation, desktopProgress, isDocumentRead } from '../utils/agentActivity.core';
 import { log } from '../utils/logger';
 import { cleanToolCallContent } from '../utils/toolCallContent';
+import { workbookPreview } from '../utils/workbookPreview.core';
 import { DesktopProgress } from './DesktopProgress';
 import { GaiaEyes } from './GaiaEyes';
 import './DesktopDock.css';
@@ -28,6 +29,18 @@ function finishedRead(session: string | undefined, message: Message | undefined,
         if (!last || !last.success || last.active || !isDocumentRead(last) || readKey(session, last) !== key) return '';
     }
     return cleanToolCallContent(message.content).trim();
+}
+
+// Give the distinct part of the two names first claim on the available
+// width. Only the common prefix should shrink on a narrow display.
+function WorkbookName({ name, other }: { name: string; other: string }) {
+    let shared = 0;
+    while (shared < Math.min(name.length, other.length) &&
+        name[shared].toLowerCase() === other[shared].toLowerCase()) shared++;
+    const boundary = name.slice(0, shared).lastIndexOf(' ') + 1;
+    const cut = Math.max(0, boundary, shared - 5);
+    return <>{cut > 0 && <span className="dock-common">{name.slice(0, cut)}</span>}
+        <span className="dock-distinct">{name.slice(cut)}</span></>;
 }
 
 export function DesktopDock({ running, waiting, steps, stop, stopping, previewSession, lastMessage, messageKey }: {
@@ -119,13 +132,23 @@ export function DesktopDock({ running, waiting, steps, stop, stopping, previewSe
     }, [visible]);
 
     if (!visible) return null;
+    const pair = answer && workbookPreview(answer, lastMessage?.agentSteps);
     const dismiss = () => setReading('');
     const expand = () => answer ? dismiss() : setExpanded(true);
     return createPortal(
         <dialog ref={dialog} className="desktop-dock" aria-label="GAIA" onCancel={e => { e.preventDefault(); if (answer) dismiss(); else stop(); }}>
             <header><GaiaEyes phase={answer ? 'check' : 'brain'} /> GAIA</header>
             <section>
-                {answer ? <span className="dock-answer" role="status" dir="auto">{answer}</span>
+                {pair ? <div className="dock-answer dock-comparison" role="status" aria-label={answer}>
+                    <div aria-hidden="true"><span>{t('activity.valueDifference')}</span><bdi>{pair.difference}</bdi></div>
+                    {pair.rows.map((cell, index) => <div key={cell.file} aria-hidden="true"
+                        className={cell === pair.higher ? 'is-higher' : undefined}>
+                        <span className="dock-file" dir="auto" title={cell.file + ' · ' + cell.address}>
+                            <WorkbookName name={cell.name} other={pair.rows[1 - index].name} />
+                        </span>
+                        <bdi dir="ltr">{cell.amount}</bdi>
+                    </div>)}
+                </div> : answer ? <span className="dock-answer" role="status" dir="auto">{answer}</span>
                     : status && <DesktopProgress {...status} open={false} toggle={expand} />}
                 <button type="button" onClick={expand} aria-label={t('mem.conv.openChat')} title={t('mem.conv.openChat')}>
                     <Maximize2 size={16} />

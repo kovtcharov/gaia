@@ -84,6 +84,30 @@
 @media (prefers-reduced-motion: no-preference) {
     .desktop-dock .dock-answer { animation: dock-status-in var(--duration) var(--ease); }
 }
+.desktop-dock .dock-comparison {
+    display: grid;
+    gap: 2px;
+    font-size: 13px;
+    line-height: 1.4;
+    white-space: nowrap;
+    color: var(--text-secondary);
+}
+.desktop-dock .dock-comparison > div {
+    display: flex;
+    min-width: 0;
+    justify-content: space-between;
+    gap: 8px;
+}
+.desktop-dock .dock-comparison > div:first-child {
+    color: var(--text-primary);
+    font-size: 15px;
+    font-weight: var(--fw-title);
+}
+.desktop-dock .dock-comparison .is-higher { color: var(--text-primary); }
+.desktop-dock .dock-comparison span { overflow: hidden; text-overflow: ellipsis; }
+.desktop-dock .dock-comparison .dock-file { display: flex; white-space: pre; }
+.desktop-dock .dock-distinct { flex: none; max-width: 100%; }
+.desktop-dock .dock-comparison bdi { flex: none; }
 .desktop-dock .desktop-read-time {
     position: absolute;
     inset-inline-end: 0;

@@ -1158,6 +1158,7 @@ const messages: Messages = {
     'activity.objectMove.down.active': 'Verschiebe das Objekt nach unten',
     'activity.objectMove.down.done': 'Objekt nach unten verschoben',
     'activity.desktopNoChange': 'Bereits eingestellt · Kein Klick nötig',
+    'activity.valueDifference': 'Differenz',
     'activity.comparingCellValues': 'Vergleiche ausgewählte Werte in Calc',
     'activity.comparedCellValues': 'Ausgewählte Werte in Calc verglichen',
     'activity.comparingCellFormulas': 'Vergleiche Formeln in Calc',

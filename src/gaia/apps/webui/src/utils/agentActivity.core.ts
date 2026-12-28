@@ -71,6 +71,13 @@ function workbookRead(args: Record<string, unknown>): { active: MessageKey; done
     return null;
 }
 
+export function isWorkbookValueRead(step: AgentStep): boolean {
+    if (step.type !== 'tool' || step.tool !== 'pc_app' || step.success !== true || step.active ||
+        step.skipped || step.declined || step.timedOut || step.refused || step.autoDeclined) return false;
+    const args = desktopArgs(step.detail);
+    return args.display_read === 'workbook_values' && workbookRead(args) !== null;
+}
+
 /** Only successful reads can leave an answer in the compact desktop window. */
 export function isDocumentRead(step: AgentStep): boolean {
     if (step.type !== 'tool' || step.tool !== 'pc_app') return false;

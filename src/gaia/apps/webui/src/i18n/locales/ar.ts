@@ -1352,6 +1352,7 @@ const messages: Messages = {
     'activity.objectMove.down.active': 'جارٍ تحريك العنصر لأسفل',
     'activity.objectMove.down.done': 'تم تحريك العنصر لأسفل',
     'activity.desktopNoChange': 'الإعداد صحيح بالفعل · لا حاجة للنقر',
+    'activity.valueDifference': 'الفرق',
     'activity.comparingCellValues': 'مقارنة القيم المحددة في Calc',
     'activity.comparedCellValues': 'تمت مقارنة القيم المحددة في Calc',
     'activity.comparingCellFormulas': 'مقارنة الصيغ في Calc',
