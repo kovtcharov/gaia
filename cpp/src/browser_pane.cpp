@@ -2386,6 +2386,7 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
     std::string remaining = user;
     std::string headingText = user;
     json matches = json::object();
+    json quantified = json::object();
     // Conflicting choices elsewhere in the sentence do not invalidate
     // an independent topic. Never reuse an option mention as a keyword.
     const auto overlapsOption = [&](size_t pos, size_t size) {
@@ -2415,8 +2416,16 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
             headingText.replace(hit.begin, len, len, ' ');
         }
         // A proposed option is distinct from an observed selection.
-        if (review && selected[hit.field] == request.substr(hit.begin, stem))
+        if (review && selected[hit.field] == request.substr(hit.begin, stem)) {
             matches[ref] = value;
+            // “All North orders” still needs North. Only quote the user when
+            // the quantifier immediately precedes one unambiguous live choice.
+            static const std::regex all(R"(\ball(?: +(?:the|of +the))? +$)");
+            const auto lead = request.substr(0, hit.begin);
+            std::smatch phrase;
+            if (std::regex_search(lead, phrase, all))
+                quantified[ref] = user.substr(phrase.position(), hit.end - phrase.position());
+        }
         remaining.replace(hit.begin, len, len, ' ');
     }
     // Draw attention to an explicit research topic without treating an
@@ -2488,6 +2497,11 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
     }
     if (review) {
         if (matches.empty()) return {};
+        if (!quantified.empty())
+            return "Current choices " + matches.dump() + ". The request says " + quantified.dump() +
+                   ". For all rows in a named category, keep it selected. Switching to All adds other categories. "
+                   "Change the scope only if requested. Check whether a category was only background. "
+                   "Check all fields. Use browser_type for missing criteria. Click Apply once only if requested and needed.";
         return "Current choices matching words in the request: " + matches.dump() +
                ". Keep these if they match the user's intent. All within a category still needs that category. "
                "Check the search text, including any opening topic. For missing criteria use browser_type. "
