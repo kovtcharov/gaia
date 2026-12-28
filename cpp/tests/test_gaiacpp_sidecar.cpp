@@ -8481,6 +8481,14 @@ TEST_F(GaiacppBrowserCards, CurrentPageChecksTheEditedDialogBeforeReportingItsRe
     EXPECT_NE(requests[requests.size() - 2].at("messages").dump().find("Check every criterion"), std::string::npos);
     EXPECT_FALSE(views[0].contains("next_step"));
     EXPECT_FALSE(views[1].contains("next_step"));
+    // The last dialog observation is unchanged except for the expired
+    // guidance. Reuse the evidence up to the JSON object's closing brace.
+    const auto prior = requests[requests.size() - 2].at("messages").back().at("content").get<std::string>();
+    const auto stable = views[1].dump();
+    EXPECT_EQ(prior.find(stable.substr(0, stable.size() - 1) + ",\"next_step\":"), 0u);
+    const auto current = requests.back().at("messages").back().at("content").get<std::string>();
+    ASSERT_NE(current.find("\"next_step\":"), std::string::npos);
+    EXPECT_LT(current.find("\"url\":"), current.find("\"next_step\":"));
     EXPECT_NE(views[1].value("snapshot", "").find("value=\"Returns\""), std::string::npos);
     EXPECT_NE(views[2].value("snapshot", "").find("Page status: 0 matches"), std::string::npos);
     EXPECT_EQ(views[2].dump().find("Returns"), std::string::npos);

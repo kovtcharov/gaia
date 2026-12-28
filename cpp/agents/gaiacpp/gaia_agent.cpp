@@ -7628,7 +7628,18 @@ void compactPageText(json& messages, const BrowserPaneSession* pane, const std::
             text.clear();
         }
         if (obsoleteHint) view.erase("next_step");
-        if (repeated || obsoleteHint || !guide.empty()) content = view.dump();
+        if (view.contains("next_step")) {
+            // The guidance expires on the next observation. Keep it after
+            // the page evidence, so retiring it preserves the model's
+            // reusable prefix. Only the model-facing copy changes.
+            auto hint = std::move(view.at("next_step"));
+            view.erase("next_step");
+            nlohmann::ordered_json ordered(view);
+            ordered["next_step"] = std::move(hint);
+            content = ordered.dump();
+        } else if (repeated || obsoleteHint) {
+            content = view.dump();
+        }
     }
 }
 }  // namespace
