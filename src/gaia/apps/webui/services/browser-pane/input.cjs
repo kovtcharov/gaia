@@ -438,6 +438,7 @@ async function elementBox(ctx, frame, selector) {
 
 /** Call right before input that changes the page: from here on, a failure can't mean "not done". */
 function markSent(ctx, did, whole = true) {
+  if (did && ctx.sent && !ctx.sent.did) ctx.onFirstInput?.();
   if (ctx.sent) Object.assign(ctx.sent, { did, whole });
 }
 

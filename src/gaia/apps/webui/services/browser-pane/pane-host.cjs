@@ -1975,15 +1975,23 @@ class PaneHost {
         const baseCtx = input.context(tab.cdp, stop);
         const { sent } = baseCtx;
         tab.dispatching = true;
-        this.noteGesture(tab);
-        tab.agentGestureAt = Date.now();
         let done;
         let trouble = null;
         try {
           const ctx = {
             ...baseCtx,
+            // Page traffic during the preview predates the press. Start watching
+            // at the first input, before even a synchronous mouse-down handler.
+            onFirstInput: () => {
+              if (stop.reason) return;
+              this.noteGesture(tab);
+              tab.agentGestureAt = Date.now();
+              if (press) this.presses.start(tab.cdp, press);
+            },
             pointer: tab.cdp.pointer,
             preview: async (x, y, label) => {
+              // A dialog can finish the action while the target probe is pending.
+              if (stop.reason) return;
               // No agent input is dispatched during a glide. A user gesture wins.
               tab.dispatching = false;
               tab.previewing = true;
@@ -1996,11 +2004,14 @@ class PaneHost {
                 }
                 this.requireAgentInput(tab);
               } finally {
-                tab.previewing = false;
-                tab.dispatching = true;
+                if (!stop.reason) {
+                  tab.previewing = false;
+                  tab.dispatching = true;
+                }
               }
             },
             send: (method, params, sessionId) => {
+              if (stop.reason) return baseCtx.send(method, params, sessionId);
               if (method === "Input.dispatchMouseEvent" && params && params.type === "mousePressed") {
                 this.recordAgentEcho(tab, { type: "mouseDown", x: Math.round(params.x), y: Math.round(params.y) });
               } else if (
@@ -2027,7 +2038,6 @@ class PaneHost {
                 }
               : null,
           };
-          if (press) this.presses.start(tab.cdp, press);
           const acting = input.perform({ ctx, action, frame, selector: target && target.selector });
           done = await this.raceDialog(tab, acting, ACT_TIMEOUT_MS);
           // The page waits on the box, so the rest of this action must never land after it is answered.
@@ -2057,13 +2067,14 @@ class PaneHost {
           console.warn(`[browser-pane] After GAIA's ${action.kind} was sent: ${err.message}`);
           trouble = err;
         } finally {
+          tab.previewing = false;
           tab.dispatching = false;
           if (!done || done.dialog) tab.agentEchoUntil = Date.now() + AGENT_ECHO_MS;
         }
         const reply = this.actedReply(tab, wc, trouble);
         const pressed = this.presses.lines(sessionId, reply.url);
         if (pressed.length) reply.pressed = pressed;
-        if (press && !this.presses.failed(press) && (this.presses.waiting(press) || press.unchanged)) {
+        if (press && this.presses.needsConfirmation(press)) {
           (reply.after ||= []).push(`${this.presses.line([press])} Read the page again before deciding that it failed; don't press it again.`);
         }
         if (!sent.whole) reply.did = sent.did;
