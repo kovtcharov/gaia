@@ -52,22 +52,10 @@ _VIEW_ONLY = frozenset(
         "finder",
     }
 )
-#: Apps where typing is running commands, or reaches another computer.
-_CLICK_ONLY = frozenset(
+# Keep editor windows distinct from shells and remote sessions for
+# structured observations. Their input tier is still click-only.
+_EDITORS = frozenset(
     {
-        "windowsterminal",
-        "wt",
-        "cmd",
-        "powershell",
-        "pwsh",
-        "powershell_ise",
-        "conhost",
-        "openconsole",
-        "bash",
-        "wsl",
-        "mintty",
-        "putty",
-        "wezterm-gui",
         "code",
         "code - insiders",
         "vscodium",
@@ -80,20 +68,42 @@ _CLICK_ONLY = frozenset(
         "rider64",
         "sublime_text",
         "notepad++",
-        "gnome-terminal",
-        "konsole",
-        "iterm2",
-        "terminal",
-        "alacritty",
-        "kitty",
-        "mstsc",
-        "msrdc",
-        "anydesk",
-        "teamviewer",
-        "vmconnect",
-        "vmware",
-        "virtualboxvm",
     }
+)
+
+#: Apps where typing is running commands, or reaches another computer.
+_CLICK_ONLY = (
+    frozenset(
+        {
+            "windowsterminal",
+            "wt",
+            "cmd",
+            "powershell",
+            "pwsh",
+            "powershell_ise",
+            "conhost",
+            "openconsole",
+            "bash",
+            "wsl",
+            "mintty",
+            "putty",
+            "wezterm-gui",
+            "gnome-terminal",
+            "konsole",
+            "iterm2",
+            "terminal",
+            "alacritty",
+            "kitty",
+            "mstsc",
+            "msrdc",
+            "anydesk",
+            "teamviewer",
+            "vmconnect",
+            "vmware",
+            "virtualboxvm",
+        }
+    )
+    | _EDITORS
 )
 #: Apps that change how the PC behaves: changes beyond scrolling need a person.
 _CONFIRM = frozenset(
@@ -182,6 +192,12 @@ def tier_of(app: str) -> str:
     if key in _CONFIRM:
         return TIER_CONFIRM
     return TIER_FULL
+
+
+def visual_table_source(app: str) -> bool:
+    """Whether a separately granted app may expose a structured image table."""
+    tier = tier_of(app)
+    return tier == TIER_FULL or (tier == TIER_CLICK and app_key(app) in _EDITORS)
 
 
 @dataclass(frozen=True)
