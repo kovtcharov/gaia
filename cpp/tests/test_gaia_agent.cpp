@@ -10591,6 +10591,154 @@ TEST(GaiaAgentTest, LiveFiguresNobodyLookedUpGetACaveat) {
                                                     "South, with $4,840.", {}));
 }
 
+TEST(GaiaAgentTest, LivePricesFromAnOpenViewUseTheRequestedSource) {
+    // A local reconciliation that mentions today and asks for prices should
+    // neither spend a turn on a web search nor undermine the verified total.
+    const std::string request =
+        "Prep today's orders from the open editor handoff. Report the IDs, prices and total.";
+    const std::string answer = "Order 5 was $12.";
+    const GaiaAgent::CallSeen doc = {
+        "pc_app", {{"operation", "controls"}, {"app", "app:editor"}, {"query", "visible document"}},
+        R"({"app":"app:editor","document":{"lines":["Order 5. Limit $12."]}})"};
+    for (bool search : {false, true}) {
+        EXPECT_FALSE(GaiaAgent::unlookedLiveNote(request, answer, {doc}, search));
+    }
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote(request, answer, {doc}));
+    const GaiaAgent::CallSeen table = {
+        "pc_app", {{"operation", "controls"}, {"app", "Ledger"}, {"query", "visible table row 3"}},
+        R"({"app":"app:ledger","table":{"rows":[["A3:B3","Order 5","$12"]]}})"};
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote("Report the current cost in the visible grid.", answer, {table}, true));
+
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote(request, answer, {}, true));
+    for (const auto* bad : {
+             "not JSON", "[]", "{}", R"({"app":"app:editor","results":[{"name":"Order 5"}]})",
+             R"({"document":{"lines":["$12"]}})", R"({"app":"app:editor","document":{"lines":[]}})",
+             R"({"app":"app:editor","document":{"lines":[null]}})",
+             R"({"app":"app:editor","document":{"lines":["  "]}})",
+             R"({"app":"app:editor","document":{"lines":["$12"]},"error":"view changed"})"}) {
+        auto broken = doc;
+        broken.output = bad;
+        EXPECT_TRUE(GaiaAgent::unlookedLiveFiguresNote(request, answer, {broken})) << bad;
+    }
+    auto other = doc;
+    other.succeeded = false;
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote(request, answer, {other}, false));
+    other = doc;
+    other.args["operation"] = "find";
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote(request, answer, {other}, false));
+    other = doc;
+    other.args["query"] = "visible table";
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote(request, answer, {other}, true));
+    other = doc;
+    other.args["app"] = nullptr;
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote(request, answer, {other}, false));
+    auto unrelated = doc;
+    unrelated.args["app"] = "app:another-editor";
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote(request, answer, {unrelated}, false));
+    auto empty = table;
+    empty.output = R"({"app":"app:ledger","table":{"rows":[["A3:B3","  ",""]]}})";
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote(request, answer, {empty}, true));
+
+    for (const auto* live : {
+             "What is today's price on the open market?",
+             "What's the current price of bitcoin?",
+             "Check the weather for each city in the open list.",
+             "Report today's prices from the open list and check the latest news.",
+             "Compare today's stock prices in the open handoff with the exchange.",
+             "Check the current prices from the open list online too.",
+             "Read today's prices from the open document and verify them on the web.",
+             "Read the open list, then look up current prices."}) {
+        EXPECT_TRUE(GaiaAgent::unlookedLiveNote(live, answer, {doc}, true)) << live;
+        EXPECT_TRUE(GaiaAgent::unlookedLiveFiguresNote(live, answer, {doc})) << live;
+    }
+}
+
+TEST(GaiaAgentTest, ADesktopSourceCannotRedirectALookupOrConfirmUnrelatedPrices) {
+    const std::string answer = "A unit costs $12.";
+    for (const auto* local : {"Look up today's price in prices.csv. Don't use the web.",
+                              "Look up the current price in the attached spreadsheet.",
+                              "Do not search the web. Report today's prices from prices.csv.",
+                              "Report the latest prices from the open list without going online."}) {
+        EXPECT_FALSE(GaiaAgent::unlookedLiveNote(local, answer, {}, true)) << local;
+        EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote(local, answer, {})) << local;
+    }
+    const GaiaAgent::CallSeen doc = {
+        "pc_app", {{"operation", "controls"}, {"app", "Editor"}, {"query", "Window Dispatch | VISIBLE   Document"}},
+        R"({"app":"app:editor","document":{"lines":["SKU 145, price $12"]}})"};
+    const GaiaAgent::CallSeen table = {
+        "pc_app", {{"operation", "controls"}, {"app", "Calc"}, {"query", "window Stocks | Visible Table key 145"}},
+        R"({"app":"app:scalc","table":{"rows":[["A3:B3","145","12 USD"]]}})"};
+    const std::string grid = "Report today's prices in the open Calc grid.";
+    const std::string list = "Report today's prices from the open inventory.";
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(grid, answer, {table}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote(grid, answer, {table}));
+    auto sheet = table;
+    sheet.output = R"({"app":"app:scalc","table":{"rows":[["A1:B1","SKU","Price"],["A2:B2","145","12"]]}})";
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(grid, answer, {sheet}, true));
+    sheet.output = R"({"app":"app:scalc","table":{"header":["SKU","Cost"],"rows":[["A2:B2","145","12.00"]]}})";
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote(grid, answer, {sheet}));
+    sheet.output = R"({"app":"app:scalc","table":{"header":["SKU","Cost"],"rows":[["A2:B2","145",""]]}})";
+    EXPECT_TRUE(GaiaAgent::unlookedLiveFiguresNote(grid, answer, {sheet}));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(list, answer, {doc}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote(list, answer, {doc}));
+    auto skus = doc;
+    skus.output = R"({"app":"app:editor","document":{"lines":["Agenda", "SKU 145"]}})";
+    for (const auto& c : {doc, skus}) {
+        auto retry = GaiaAgent::unlookedLiveNote(grid, answer, {c}, true);
+        ASSERT_TRUE(retry);
+        EXPECT_EQ(retry->find("web_search"), std::string::npos);
+        auto gap = GaiaAgent::unlookedLiveFiguresNote(grid, answer, {c});
+        ASSERT_TRUE(gap);
+        EXPECT_NE(gap->find("window"), std::string::npos);
+    }
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote(list, answer, {skus}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveFiguresNote(list, answer, {skus}));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(list, "I could not read those prices.", {skus}, true));
+    const auto* shop = "Use the SKUs in the open inventory to find today's prices on Amazon.";
+    auto retry = GaiaAgent::unlookedLiveNote(shop, answer, {skus}, true);
+    ASSERT_TRUE(retry);
+    EXPECT_NE(retry->find("web_search"), std::string::npos);
+    EXPECT_TRUE(GaiaAgent::unlookedLiveFiguresNote(shop, answer, {skus}));
+}
+
+TEST(GaiaAgentTest, DesktopPriceChecksStayWithTheNamedApplicationAndWindow) {
+    const std::string answer = "The price is $12.";
+    for (const auto* request : {"Report today's prices on the attached spreadsheet.",
+                                "Use Google Sheets to get today's prices from the attached spreadsheet."}) {
+        EXPECT_FALSE(GaiaAgent::unlookedLiveNote(request, answer, {}, true));
+        EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote(request, answer, {}));
+    }
+    const GaiaAgent::CallSeen find = {
+        "pc_app", {{"operation", "find"}, {"query", "running"}},
+        R"({"results":[{"name":"LibreOffice Calc","address":"app:scalc"}]})"};
+    const GaiaAgent::CallSeen calc = {
+        "pc_app", {{"operation", "controls"}, {"app", "app:scalc"}, {"query", "visible table"}},
+        R"({"app":"app:scalc","table":{"rows":[["A3:B3","120","$12"]]}})"};
+    const GaiaAgent::CallSeen excel = {
+        "pc_app", {{"operation", "controls"}, {"app", "Excel"}, {"query", "visible table"}},
+        R"({"app":"app:excel","table":{"rows":[["A3:B3","120","$12"]]}})"};
+    const std::string grid = "Report today's prices in the open Calc grid.";
+    auto failed = calc;
+    failed.succeeded = false;
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(grid, answer, {find, calc}, true));
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote(grid, answer, {find, calc}));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote(grid, answer, {find, failed, excel}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveFiguresNote(grid, answer, {find, failed, excel}));
+    const auto* sheet = "Report today's prices from the open Google Sheets spreadsheet.";
+    auto gap = GaiaAgent::unlookedLiveNote(sheet, answer, {find, calc}, true);
+    ASSERT_TRUE(gap);
+    EXPECT_EQ(gap->find("web_search"), std::string::npos);
+    GaiaAgent::CallSeen window = {
+        "pc_app", {{"operation", "controls"}, {"app", "Editor"}, {"query", "window March | visible document"}},
+        R"({"app":"app:editor","document":{"lines":["price $12"]}})"};
+    const std::string april = "Report today's prices from the open April report.";
+    EXPECT_TRUE(GaiaAgent::unlookedLiveFiguresNote(april, answer, {window}));
+    window.args["query"] = "window April | visible document";
+    EXPECT_FALSE(GaiaAgent::unlookedLiveFiguresNote(april, answer, {window}));
+    window.output = R"({"app":"app:editor","document":{"lines":["Total: 14 items"]}})";
+    EXPECT_TRUE(GaiaAgent::unlookedLiveFiguresNote(april, answer, {window}));
+}
+
 TEST(GaiaAgentTest, WithNoWebALiveFigureFromMemoryIsSentBack) {
     auto note = GaiaAgent::unlookedLiveNote("check the weather in seattle", "It is 8 degrees C and cloudy.", {}, false);
     ASSERT_TRUE(note.has_value());
