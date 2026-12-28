@@ -12,6 +12,7 @@ import time
 from contextlib import nullcontext
 from datetime import date
 from typing import TYPE_CHECKING, List, NamedTuple, Optional, Tuple
+from urllib.parse import unquote
 
 from gaia.computer.errors import (
     Cancelled,
@@ -53,6 +54,35 @@ _ACTIONS = {
 _GRID_DIRECTIONS = (
     "Scroll up/down for earlier/later returns; left/right for earlier/later departures."
 )
+
+
+def _control_label(label):
+    """Keep a local document's caption without copying its file URI into the alias."""
+    if not re.search(r"\bfile:/", label, re.IGNORECASE):
+        return label
+    return "".join(
+        _caption_field(part) for part in re.split(r"(\s+[|/·]\s+|\n)", label)
+    )
+
+
+def _caption_field(label):
+    if not re.search(r"\bfile:/", label, re.IGNORECASE):
+        return label
+    # A window can expose a file URI as a menu or toolbar name. Do not pass
+    # its directories, host or parameters through as a model-facing label.
+    uri = re.split(r"\bfile:/", label, flags=re.IGNORECASE)[-1]
+    path = re.split(r"[?#]", uri, maxsplit=1)[0]
+    leaf = unquote(path.replace("\\", "/").rsplit("/", 1)[-1])
+    if (
+        "/" not in path.lstrip("/")
+        or leaf.endswith("…")
+        or not leaf.isprintable()
+        or not leaf.strip()
+        or len(leaf) > 180
+        or any(char in leaf for char in "/\\:?#")
+    ):
+        return "Local file"
+    return "Local file " + leaf.strip()
 
 
 def _control_query(owner, query):
@@ -676,7 +706,10 @@ class AppSession:
         marked = False
         for row in page["results"]:
             raw = row["address"]
-            full_label = " ".join(row.get("name", "").split())
+            name = " ".join(row.get("name", "").split())
+            full_label = _control_label(name)
+            if full_label != name:
+                row["name"] = full_label
             # Chrome appends a provisional amount even while the tab
             # is fetching. Keep it out of the model's name and alias.
             # The worker still targets the original control by address.
@@ -709,7 +742,8 @@ class AppSession:
             from_image = row.get("properties", {}).get("source") == "window image"
             row_text = labels.beside.get(raw) if labels else None
             if row_text:
-                row["row_text"] = list(row_text)
+                # Keep the original row for local identity checks in _Listed.
+                row["row_text"] = [_control_label(s) for s in row_text]
                 amount = _row_sum(row_text)
                 if amount is not None:
                     row["computed_sum"] = amount
@@ -755,8 +789,15 @@ class AppSession:
                 visit,
             )
             row["address"] = ref
+            props = row.get("properties", {})
+            for field in ("window", "value"):
+                # Window titles and field previews may be clipped mid-path.
+                value = props.get(field)
+                if isinstance(value, str) and re.search(
+                    r"\bfile:/", value, re.IGNORECASE
+                ):
+                    props[field] = "Local file"
             if compact:
-                props = row.get("properties", {})
                 if label == full_label:
                     row.pop("name", None)
                 # A form snapshot is bound to one app and window.
@@ -1064,6 +1105,14 @@ class AppSession:
                 ),
             )
             return result
+        # Keep the complete local receipt for _readback first. A file URI
+        # sharing a line with a changed setting must not suppress a conflict.
+        for field in ("changed", "visible_text"):
+            captions = result.get(field)
+            if isinstance(captions, list):
+                result[field] = [
+                    _control_label(s) if isinstance(s, str) else s for s in captions
+                ]
         # Relative dates refer to the visible trip now, even when an older
         # search in the conversation used a different departure.
         if first_read and self.flight and not result.get("calendar"):
@@ -2346,8 +2395,10 @@ class AppSession:
                 if submission and "visible_text" in result and "error" not in result:
                     result["note"] = (
                         "The button was activated once. Compare this new screen with "
-                        "the requested result. If complete, answer now. If the receipt "
-                        "disagrees, report the mismatch. Do not resubmit to verify it."
+                        "the requested result. If the receipt disagrees, report the "
+                        "mismatch. Do not resubmit to verify it. If complete, give only "
+                        "the requested facts from the receipt, one row per record. "
+                        "Omit comparisons and rejected options unless asked."
                     )
             if (
                 owner == "managedchrome"

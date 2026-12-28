@@ -284,6 +284,29 @@ def test_desktop_layout_only_reports_open_app_names_and_displays(monkeypatch):
         session.pc.close()
 
 
+def test_click_receipt_never_returns_a_local_uri(app, monkeypatch):
+    app("open", query="Settings")
+    find = Computer.find
+
+    def listed(pc, *args, **kw):
+        page = find(pc, *args, **kw)
+        page["results"][0]["actions"] = ["click"]
+        return page
+
+    def click(*args, **kw):
+        value = "file:///C:/Private/receipt%20view.pdf"
+        return {"confirmed": True, "changed": [value, "Done"], "visible_text": [value]}
+
+    monkeypatch.setattr(Computer, "find", listed)
+    monkeypatch.setattr(Computer, "needs_person", lambda *a: False)
+    monkeypatch.setattr(Computer, "act", click)
+    ref = app("controls", query="night light")["results"][0]["address"]
+    receipt = app("click", control=ref)
+    assert receipt["changed"] == ["Local file receipt view.pdf", "Done"]
+    assert receipt["visible_text"] == ["Local file receipt view.pdf"]
+    assert "Private" not in str(receipt)
+
+
 @pytest.mark.parametrize("source", ["window image", None])
 def test_image_click_requires_a_target_from_window_pixels(app, monkeypatch, source):
     from unittest.mock import Mock
@@ -557,6 +580,51 @@ def test_open_preserves_active_window_without_launching_again(app, monkeypatch):
     result = app("open", query="settings")
     assert result["reused"] and result["confirmed"]
     assert result["window"] == "window:12"
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize(
+    "caption, display",
+    [
+        (
+            "file:///C:/Private/folder/Team%20note.ods?v=4#A1",
+            "Local file Team note.ods",
+        ),
+        ("View FILE://Server/Team/folder/Revenue.ods", "Local file Revenue.ods"),
+        ("file://Server", "Local file"),
+        ("file:///C:/Private/a%2Fb.ods", "Local file"),
+        ("file:///C:/Private/folder/", "Local file"),
+        ("file:///C:/Private/a%0Ab.ods", "Local file"),
+        ("Customer balance", "Customer balance"),
+    ],
+)
+def test_window_control_alias_excludes_file_uri_but_keeps_target(
+    caption, display, compact
+):
+    from gaia.computer.gate import TIER_FULL
+
+    gate = Gate()
+    gate.set_level(Level.APPS, PersonApproval("test only"), keep=False)
+    session = AppSession(Computer(sim_providers(), gate=gate))
+    data = {
+        "results": [
+            {"name": caption, "address": raw, "actions": ["press"]}
+            for raw in ("control:first", "control:second")
+        ]
+    }
+    try:
+        session._issue_controls(data, "app:edit", "edit", TIER_FULL, compact=compact)
+        first, second = data["results"]
+        assert first["address"] != second["address"]
+        for row, raw in zip(data["results"], ("control:first", "control:second")):
+            assert row["address"].startswith(display + " [")
+            assert session.listed[row["address"]][3] == raw
+            if not compact:
+                assert row["name"] == display
+        assert "file:/" not in str(data).lower()
+        assert "Private" not in str(data) and "Server" not in str(data)
+    finally:
+        session.pc.close()
 
 
 def test_missing_label_never_returns_a_partial_action_target(app):

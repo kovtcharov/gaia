@@ -4104,7 +4104,7 @@ class ControlProvider(Provider):
             # A cached element with no runtime ID could have been recycled.
             fresh = target(ui.walk(hwnd, listing=True), self.win.pid(hwnd), ident)
             if fresh is None:
-                raise NotFound(ident.name, "The tabs changed. Find the tab again.")
+                raise NotFound("tab", "The tabs changed. Find the tab again.")
             return fresh
         if ident.scroll_position is not None:
             from . import scroll
