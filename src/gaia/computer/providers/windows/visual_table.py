@@ -24,6 +24,7 @@ _UNCLEAR = (
 _UNSTABLE = "The table changed during the read. Inspect the current window again."
 _MAX_ROWS = 16
 _MAX_CELLS = 128
+_SIDE_PITCHES = 12
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,7 @@ class Grid:
     centers: list
     pitch: int
     right: int
+    spaced: bool = False
 
 
 def _words(image, scale=1.0):
@@ -178,6 +180,13 @@ def _spell(words, pitch):
     return "".join(parts)
 
 
+def _alignment(a, b, centered):
+    distance = min(abs(a.x - b.x), abs(a.right - b.right))
+    if centered:
+        return min(distance, abs(a.x + a.right - b.x - b.right) / 2)
+    return distance
+
+
 def _check_cuts(line, cuts, grid):
     # A right-aligned number can begin to the left of its column heading.
     # Never split one word into two valid-looking values.
@@ -187,15 +196,36 @@ def _check_cuts(line, cuts, grid):
     tail = [w for w in words if w.x >= cuts[-2]]
     last = grid.headings[-1]
     if len(tail) > 1 or (
-        tail
-        and min(abs(tail[0].x - last.x), abs(tail[0].right - last.right))
-        > grid.pitch * 0.6
+        tail and _alignment(tail[0], last, grid.spaced) > grid.pitch * 0.6
     ):
         raise Refused(_UNCLEAR)
     return [
         _spell([w for w in words if a <= w.x < b], grid.pitch)
         for a, b in zip(cuts, cuts[1:])
     ]
+
+
+def _check_sides(frame, grid, cuts):
+    """A missing outer column can disappear from every OCR line."""
+    pitch = grid.pitch
+    for left, right in (
+        (max(0, cuts[0] - _SIDE_PITCHES * pitch), cuts[0]),
+        (cuts[-1], min(frame.width, cuts[-1] + _SIDE_PITCHES * pitch)),
+    ):
+        if right - left < 3:
+            continue
+        hits = 0
+        for y in grid.centers:
+            top = y - pitch // 2
+            mask = _ink(frame.crop((left, top, right, top + pitch)).convert("L"))
+            # A continuous window border is not a character.
+            for span in re.finditer(b"\\x01+", bytes(mask.getprojection()[0])):
+                bounds = mask.crop((span.start(), 0, span.end(), pitch)).getbbox()
+                if bounds and pitch * 0.3 <= bounds[3] - bounds[1] < pitch:
+                    hits += 1
+                    break
+            if hits >= 2:
+                raise Refused(_UNCLEAR)
 
 
 def _cut(frame, grid, layout):
@@ -209,6 +239,9 @@ def _cut(frame, grid, layout):
     # prefix. Check the pixels at the next expected row before accepting it.
     if bottom + grid.pitch > frame.height:
         raise Refused(_UNCLEAR)
+    if grid.spaced:
+        _check_sides(frame, grid, cuts)
+        anchors = [[(w.x, w.right, (w.x + w.right) / 2)] for w in grid.headings]
     ink_below = 0
     for a, b in zip(cuts, cuts[1:]):
         bounds = _ink(
@@ -241,8 +274,18 @@ def _cut(frame, grid, layout):
             projection = bytes(mask.getprojection()[0])[bounds[0] : bounds[2]]
             if bytes(max(4, grid.pitch // 3)) in projection:
                 raise Refused(_UNCLEAR)
+            if grid.spaced:
+                left, right = a + bounds[0], a + bounds[2]
+                anchors[len(row)].append((left, right, (left + right) / 2))
             row.append(tile.crop((bounds[0], 0, bounds[2], tile.height)))
         cells.append(row)
+    if grid.spaced:
+        # Every visible cell, even one omitted by full-window OCR, must
+        # share a left, center or right anchor with its column heading.
+        tolerance = median(w.height for w in grid.headings) * 0.5
+        for column in anchors:
+            if all(max(axis) - min(axis) > tolerance for axis in zip(*column)):
+                raise Refused(_UNCLEAR)
     return cells, spelling, (cuts[0], top, cuts[-1], bottom)
 
 
@@ -486,6 +529,73 @@ def _divided(frame, box, left, right):
     return False
 
 
+def _spaced_grids(frame, layout):
+    """Recognize widely spaced columns with independent cell verification."""
+    for index, head in enumerate(layout):
+        if not 3 <= len(head) <= 10 or not all(
+            re.fullmatch(r"[A-Za-z][A-Za-z-]{0,19}", w.text) for w in head
+        ):
+            continue
+        h = median(w.height for w in head)
+        gaps = [b.x - a.right for a, b in zip(head, head[1:])]
+        if not 7 <= h <= 54 or min(gaps) < h or max(gaps) > 9 * h:
+            continue
+        centers = [round(median(w.center for w in head))]
+        columns = [[w] for w in head]
+        for row in layout[index + 1 :]:
+            center = round(median(w.center for w in row))
+            if center - centers[-1] > 2.8 * h:
+                break
+            if (
+                not max(2, len(head) // 2) <= len(row) <= len(head)
+                or center - centers[-1] < 1.04 * h
+            ):
+                break
+            # Index each observed word by geometry, never by its order in
+            # incomplete OCR. A real blank still fails the ink test in _cut.
+            matches = [
+                [j for j, a in enumerate(head) if _alignment(a, b, True) <= h * 0.5]
+                for b in row
+            ]
+            if any(len(m) != 1 for m in matches) or any(
+                a >= b for a, b in zip(matches, matches[1:])
+            ):
+                break
+            for (j,), item in zip(matches, row):
+                columns[j].append(item)
+            centers.append(center)
+        n = len(centers) - 1
+        if n < 3:
+            continue
+        if n > _MAX_ROWS or n * len(head) > _MAX_CELLS:
+            raise Refused(_UNCLEAR)
+        pitch = round((centers[-1] - centers[0]) / n)
+        if any(abs(b - a - pitch) > 0.2 * pitch for a, b in zip(centers, centers[1:])):
+            raise Refused(_UNCLEAR)
+        # A short/misaligned final row must not look like the end of a table.
+        if (
+            index + n + 1 < len(layout)
+            and layout[index + n + 1][0].center - centers[-1] <= 1.4 * pitch
+        ):
+            raise Refused(_UNCLEAR)
+        if any(len(column) < 3 for column in columns):
+            raise Refused(_UNCLEAR)
+        box = (0, centers[0] - pitch // 2, frame.width, centers[-1] + pitch // 2)
+        if any(
+            _divided(frame, box, [[w] for w in left], [[w] for w in right])
+            for left, right in zip(columns, columns[1:])
+        ):
+            raise Refused(_UNCLEAR)
+        yield Grid(
+            list(range(index, index + n + 1)),
+            head,
+            centers,
+            pitch,
+            max(w.right for w in columns[-1]),
+            spaced=True,
+        )
+
+
 def _list_excerpt(frame, layout, budget):
     """Read only a continuous run of repeated two-column rows without headers."""
     candidates = [
@@ -598,6 +708,8 @@ def read(frame, check):
     budget()
     grids = list(_grids(layout))
     if not grids:
+        grids = list(_spaced_grids(frame, layout))
+    if not grids:
         return _list_excerpt(frame, layout, budget)
     if len(grids) != 1:
         raise Refused(_UNCLEAR)
@@ -615,6 +727,8 @@ def read(frame, check):
     # Only use the original spelling in that same cell, including its case.
     for row, original in zip(rows, spelling):
         for i, value in enumerate(original):
+            if grid.spaced and value and value.casefold() != row[i].casefold():
+                raise Refused(_UNCLEAR)
             if looks_secret(value):
                 raise Refused(_UNCLEAR)
             if value.casefold() == row[i].casefold():
@@ -628,7 +742,7 @@ def read(frame, check):
     region = (
         bounds[0],
         max(0, bounds[1] - 6 * grid.pitch),
-        min(frame.width, bounds[2] + 12 * grid.pitch),
+        min(frame.width, bounds[2] + _SIDE_PITCHES * grid.pitch),
         min(frame.height, bounds[3] + 4 * grid.pitch),
     )
     labels, incomplete = _captions(layout, grid, region)
@@ -641,7 +755,7 @@ def read(frame, check):
     # Also recheck the narrow margins used to rule out continuations.
     border = round(grid.pitch * 1.15) + 1
     return table, (
-        max(0, region[0] - border),
+        max(0, region[0] - (_SIDE_PITCHES * grid.pitch if grid.spaced else border)),
         region[1],
         min(frame.width, region[2] + border),
         region[3],
