@@ -149,12 +149,13 @@ json turnRecord(const json& telemetry) {
 }
 
 constexpr auto kKeepalive = std::chrono::seconds(10);
-constexpr int kStreamWorkers = 64;
 // Set while this thread's chat holds the working folder for a tool call.
 thread_local bool holdingFolder = false;
 constexpr auto kStoppedTurnWait = std::chrono::seconds(240);  // for a stopped turn to wind down, as on the Python agent
 // Every open turn's stream holds a worker; the rest stay free for approvals and cancels.
 constexpr size_t kMaxOpenTurns = 32;
+constexpr size_t kBaseStreamWorkers = 4;
+constexpr size_t kMaxStreamWorkers = 2 * kMaxOpenTurns;
 constexpr std::chrono::seconds kOrphanExitGrace{10};  // for open turns to stop once the daemon is gone
 constexpr size_t kMaxSessions = 256;      // idle chats beyond this are forgotten, oldest first
 constexpr size_t kMaxEarlyCancels = 256;
@@ -802,8 +803,9 @@ public:
 #endif
         }
         routes();
-        // Each open answer stream holds a worker for the whole turn.
-        server_.new_task_queue = [] { return new httplib::ThreadPool(kStreamWorkers); };
+        // Grow for simultaneous streams and their approvals/cancels. httplib
+        // retires extra workers after the burst instead of keeping 64 per app.
+        server_.new_task_queue = [] { return new httplib::ThreadPool(kBaseStreamWorkers, kMaxStreamWorkers); };
         server_.set_payload_max_length(kMaxBodyBytes);
         // Every request shows its token before its body is read; only the version and health GETs are public.
         server_.set_pre_request_handler([this](const httplib::Request& req, httplib::Response& res) {
