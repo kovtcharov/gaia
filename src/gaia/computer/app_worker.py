@@ -2174,8 +2174,9 @@ class AppSession:
                         )
                         if not managed and owner != "systemsettings":
                             result["note"] += (
-                                "Only for a requested change, locate the chosen button with "
-                                "'visual row <first label> | <last label>'. "
+                                "Only to make a requested change, use controls query "
+                                "'visual row <row name> | <button text>'. "
+                                "Copy the first cell and the button at the end of the SAME row. "
                                 "Check visual_row before clicking. Skip incomplete or ambiguous rows. "
                                 "After a click use the updated aligned_rows when supplied."
                             )

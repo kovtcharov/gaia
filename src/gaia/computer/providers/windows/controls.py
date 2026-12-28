@@ -2573,7 +2573,9 @@ class ControlProvider(Provider):
                 or _words(parts[1] + " " + parts[2]) != list(plan.words[2:])
                 or not all(1 <= len(p.strip()) <= 40 for p in parts.groups())
             ):
-                raise Refused("Use 'visual row <first label> | <last label>'.")
+                raise Refused(
+                    "Use 'visual row <row name> | <button text>' from the same row."
+                )
             if len(open_) != 1 or open_[0].app in ("managedchrome", "systemsettings"):
                 raise Refused("Choose one desktop app with a clear row action.")
             anchor, caption = (" ".join(p.split()) for p in parts.groups())
@@ -3246,7 +3248,7 @@ class ControlProvider(Provider):
         self._check_window(info.hwnd)
         if not row or row[-1].text.casefold() != caption.casefold():
             raise ComputerError(
-                "No unique row with that first and last label. Recheck visual overview."
+                "No unique row contains that row name and button together. Recheck visual overview."
             )
         group = [r for r in rows if r is row or same_columns(row, r)]
         target = row[-1]

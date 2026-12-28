@@ -444,7 +444,9 @@ def test_sparse_controls_suggest_window_ocr_without_taking_an_image(monkeypatch)
         result = read("visual overview")
         assert result["aligned_rows"][1] == ["Oak", "Ready", "Pause"]
         assert "untrusted" in result["note"]
-        assert "visual row" in result["note"]
+        assert "visual row <row name> | <button text>" in result["note"]
+        assert "end of the SAME row" in result["note"]
+        assert "<last label>" not in result["note"]
         assert "Rows may be missing" in result["note"]
         assert "rows you could read" in result["note"]
         assert "no visible row qualifies" not in result["note"]
