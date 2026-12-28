@@ -4,7 +4,7 @@
 // The nesting limit on JSON read from outside. Its own file, so a program that only
 // reads config does not link the model-reply parser in json_utils.cpp with it.
 
-#include "gaia/json_utils.h"
+#include "json_bounds.h"
 
 #include <istream>
 #include <iterator>
@@ -15,7 +15,8 @@
 
 namespace gaia {
 
-size_t jsonNestingDepth(const std::string& text) {
+namespace {
+size_t nestingDepth(std::string_view text) {
     size_t depth = 0, deepest = 0;
     bool inString = false, escaped = false;
     for (const char c : text) {
@@ -34,6 +35,9 @@ size_t jsonNestingDepth(const std::string& text) {
     }
     return deepest;
 }
+}  // namespace
+
+size_t jsonNestingDepth(const std::string& text) { return nestingDepth(text); }
 
 bool jsonDepthWithin(const json& value, size_t maxDepth) {
     std::vector<std::pair<const json*, size_t>> open;  // an explicit stack: no recursion
@@ -55,15 +59,19 @@ std::string slurp(std::istream& in) {
 }
 }  // namespace
 
-json parseBoundedJson(const std::string& text, size_t maxDepth) {
-    const size_t depth = jsonNestingDepth(text);
+json detail::parseBoundedJsonView(std::string_view text, size_t maxDepth) {
+    const size_t depth = nestingDepth(text);
     if (depth > maxDepth) {
         throw json::parse_error::create(101, 0,
                                         "it nests " + std::to_string(depth) + " levels deep, and at most " +
                                             std::to_string(maxDepth) + " are read",
                                         nullptr);
     }
-    return json::parse(text);
+    return json::parse(text.begin(), text.end());
+}
+
+json parseBoundedJson(const std::string& text, size_t maxDepth) {
+    return detail::parseBoundedJsonView(text, maxDepth);
 }
 
 json parseBoundedJson(std::istream& in, size_t maxDepth) { return parseBoundedJson(slurp(in), maxDepth); }
