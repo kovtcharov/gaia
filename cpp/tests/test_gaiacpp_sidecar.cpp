@@ -51,6 +51,10 @@
 #include "support/mock_mcp_tools_server.h"
 #include "support/wait_until.h"
 
+#ifdef _WIN32
+#include <tlhelp32.h>
+#endif
+
 using gaia::json;
 
 namespace {
@@ -3668,6 +3672,35 @@ TEST_F(GaiacppSidecar, ATurnWithoutASessionIsAddressedByItsRunIdWhileItRuns) {
     ASSERT_TRUE(gone);
     EXPECT_EQ(gone->status, 404) << "a one-turn session ends with its turn: " << gone->body;
 }
+
+#if defined(_WIN32) || defined(__linux__)
+TEST_F(GaiacppSidecar, IdleSidecarHasFewerThreadsThanItsOpenTurnLimit) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto pid = child_->pid();
+    unsigned threads = 0;
+#ifdef _WIN32
+    const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    ASSERT_NE(snapshot, INVALID_HANDLE_VALUE);
+    THREADENTRY32 entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL more = Thread32First(snapshot, &entry); more; more = Thread32Next(snapshot, &entry)) {
+        if (entry.th32OwnerProcessID == static_cast<DWORD>(pid)) ++threads;
+    }
+    const auto error = GetLastError();
+    CloseHandle(snapshot);
+    ASSERT_EQ(error, ERROR_NO_MORE_FILES);
+#else
+    const auto tasks = fs::path("/proc") / std::to_string(pid) / "task";
+    for (const auto& task : fs::directory_iterator(tasks)) {
+        if (task.is_directory()) ++threads;
+    }
+#endif
+    // Include all support threads. The test below checks that the same
+    // small initial pool can still serve 32 streams and an approval.
+    EXPECT_GT(threads, 0u);
+    EXPECT_LT(threads, 32u);
+}
+#endif
 
 TEST_F(GaiacppSidecar, TurnsBeyondTheQueueBoundGet503AndApprovalsStillGetThrough) {
     constexpr int kSent = 40;
