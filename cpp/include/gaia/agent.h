@@ -296,6 +296,16 @@ public:
         return conversationHistory_;
     }
 
+    /// Count messages after tool-call repair without copying the transcript.
+    size_t historySize() const {
+        std::lock_guard<std::mutex> lock(configMutex_);
+        return conversationHistory_.size();
+    }
+
+    /// Transfer the transcript to a host that supplies it again on each turn.
+    /// Keeps the chat's tool outputs and compaction state. Between queries only.
+    std::vector<Message> takeHistory();
+
     /// Replace conversation history (for session resume).
     /// Must NOT be called while processQuery() is running (guarded by inFlight_).
     /// Broken native tool-call pairs are repaired on ingestion: a session file
