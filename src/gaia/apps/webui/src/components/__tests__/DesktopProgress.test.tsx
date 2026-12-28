@@ -39,19 +39,33 @@ it('describes table paging and verified tab switches without revealing document 
     const rows = read('visible table', 2);
     const one = read('visible table row 26', 3);
     const keyed = read('visible table key secret-124', 4);
+    const group = read('visible table keys secret-124,secret-351', 3);
+    const image = read('window secret-2 | Visual Table', 1);
     const change = {
         ...reads[1], detail: JSON.stringify({ operation: 'click', app: 'app:scalc', control: 'private [abcdef123456]' }),
         ...toolResultUpdates({ type: 'tool_result', tool: 'pc_app', success: true,
             data: { confirmed: true, action: 'click', now: 'selected' } } as StreamEvent),
     };
     for (const [item, label] of [[tabs, 'Checking tabs'], [rows, 'Reading visible rows'],
-        [one, 'Reading visible rows'], [keyed, 'Looking up a record']] as const) {
+        [one, 'Reading visible rows'], [keyed, 'Looking up a record'],
+        [group, 'Reading visible rows'], [image, 'Reading visible rows']] as const) {
         const live = desktopProgress([{ ...item, active: true }], false);
         expect(live?.label).toBe(label);
         expect(live?.readingSince).toBe(item.timestamp);
     }
     expect(desktopProgress([keyed], true)?.urgent).toBe(true);
     expect(stepsSummary([keyed, one, rows])).toBe('Checked the table');
+    expect(stepsSummary([image, group])).toBe('Checked the table');
+    const scopedTabs = read('window Secret-2|tabs', 0);
+    const different = read('window private-3 | visual table', 2);
+    expect(stepsSummary([scopedTabs, change, image])).toBe('Switched tabs and checked the table');
+    for (const first of [scopedTabs, tabs]) {
+        const summary = stepsSummary([first, change, different]);
+        expect(summary).not.toBe('Switched tabs and checked the table');
+        expect(summary).not.toMatch(/secret|private|abcdef/i);
+    }
+    expect(desktopProgress([image], false)?.label).toBe('Checked the table');
+    expect(stepsSummary([image, { ...group, success: false }])).not.toBe('Checked the table');
     expect(stepsSummary([tabs, change, keyed, rows])).toBe('Switched tabs and checked the table');
     expect(stepsSummary([tabs, change, keyed, rows])).not.toMatch(/secret|private|abcdef/);
     for (const other of [{ ...change, desktopObservation: undefined }, { ...change, success: false },

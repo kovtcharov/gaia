@@ -38,8 +38,10 @@ export function desktopOperation(detail = ''): string {
     return operationKey(desktopArgs(detail));
 }
 
+const WINDOW_PREFIX = /^window ([^|]+)\|\s*/i;
+
 function windowQuery(query: unknown): string {
-    return typeof query === 'string' ? query.trim().replace(/^window [^|]+\|\s*/i, '') : '';
+    return typeof query === 'string' ? query.trim().replace(WINDOW_PREFIX, '') : '';
 }
 
 function primaryScreen(args: Record<string, unknown>): boolean {
@@ -380,12 +382,12 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
 // number or a window title, neither of which belongs in the status line.
 function desktopReadLabels(args: Record<string, unknown>): ToolLabels | undefined {
     if (args.operation !== 'controls') return;
-    const query = windowQuery(args.query);
+    const query = windowQuery(args.query).toLowerCase();
     if (query === 'tabs')
         return { label: ref('activity.checkedTabs'), activeLabel: ref('activity.checkingTabs') };
     if (/^visible table key .+$/.test(query))
         return { label: ref('activity.checkedTable'), activeLabel: ref('activity.lookingUpRecord') };
-    if (/^visible table(?: row [1-9]\d*)?$/.test(query))
+    if (query === 'visual table' || /^visible table(?: row [1-9]\d*| keys .+)?$/.test(query))
         return { label: ref('activity.checkedTable'), activeLabel: ref('activity.readingVisibleRows') };
 }
 
@@ -1238,6 +1240,7 @@ function desktopTaskSummary(rows: ActivityRow[], t: Translate): string | undefin
         return;
     }
     let app: string | undefined;
+    let selectedWindow: string | undefined;
     let tabs = false;
     let table = false;
     let switched = false;
@@ -1248,6 +1251,14 @@ function desktopTaskSummary(rows: ActivityRow[], t: Translate): string | undefin
         if (typeof call.app !== 'string' || !call.app.trim()) return;
         const target = knownApp(call.app) ?? call.app;
         if (app && app !== target) return;
+        // An explicit selection persists across unqualified calls in this turn.
+        // Compare titles here only. Never copy them into the activity label.
+        const scope = typeof call.query === 'string' ? WINDOW_PREFIX.exec(call.query.trim()) : null;
+        if (scope) {
+            const title = scope[1].trim().toLowerCase();
+            if (!title || (app && selectedWindow !== title)) return;
+            selectedWindow = title;
+        }
         app = target;
         const labels = desktopReadLabels(call);
         if (labels) {
