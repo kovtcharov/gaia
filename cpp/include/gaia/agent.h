@@ -446,6 +446,27 @@ public:
     /// max_context_tokens. The catalogue is asked once per model (gaia::hostedContextWindow).
     int hostedContextWindow(const AgentConfig& cfg);
 
+    /// One launcher can share confirmed provider limits across its conversations.
+    /// A cache holds no messages or model decisions. An account or server change
+    /// discards the previous scope. The user cap is applied on every read.
+    class HostedWindowCache {
+        friend class Agent;
+        using Clock = std::chrono::steady_clock;
+        struct Entry {
+            int tokens;
+            Clock::time_point received;
+        };
+        std::mutex mutex_;
+        std::string baseUrl_, key_, header_;
+        std::map<std::string, Entry> windows_;
+        const std::chrono::milliseconds maxAge_;
+
+    public:
+        explicit HostedWindowCache(std::chrono::milliseconds maxAge = std::chrono::minutes(2))
+            : maxAge_(maxAge) {}
+    };
+    int hostedContextWindow(const AgentConfig& cfg, HostedWindowCache& shared);
+
     // ---- Skill sets ----
 
     /// This agent's parsed `skills:` / `skill_sets:` declarations.
@@ -1050,6 +1071,7 @@ private:
     AgentState executionState_ = AgentState::PLANNING;
     int planIterations_ = 0;
 
+    int resolveHostedWindow(const AgentConfig& cfg, HostedWindowCache* shared);
     struct ServerModelInfo {
         bool toolCalling = false;
         bool propsChecked = false;
@@ -1057,7 +1079,10 @@ private:
         std::string cloudProvider;
         int contextWindow = 0;  // catalogContextWindow of the entry, 0 = none listed
     };
-    std::optional<ServerModelInfo> lookupServerModel(const AgentConfig& cfg);
+    // Serializes this agent's catalogue lookups with credential changes.
+    // Other conversations use different clients and never wait on this mutex.
+    std::mutex catalogRequestMutex_;
+    std::optional<ServerModelInfo> lookupServerModel(const AgentConfig& cfg, bool* fetched = nullptr);
 
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;

@@ -1070,6 +1070,150 @@ TEST(AgentHostedContextWindow, TheCatalogueIsAskedOncePerModel) {
     EXPECT_EQ(mock.modelsRequestCount() - before, 3) << "once for each model";
 }
 
+TEST(AgentHostedContextWindow, AProviderProbeCannotRefreshOldMetadataForOtherChats) {
+    NoGaiaConfig noCap;
+    bench::MockLlmServer mock;
+    Agent::HostedWindowCache shared;
+    auto cfg = cfgFor(mock);
+    cfg.modelId = "venice.demo";
+    mock.setModelsList(R"({"data":[{"id":"venice.demo","recipe":"cloud","max_context_window":32768}]})");
+    BudgetAgent first(cfg);
+    first.initForTest();
+    EXPECT_EQ(first.resolveCloudProvider(first.config()), "venice");
+    mock.setModelsList(R"({"data":[{"id":"venice.demo","recipe":"cloud","max_context_window":65536}]})");
+    EXPECT_EQ(first.hostedContextWindow(first.config(), shared), 32768);
+    BudgetAgent next(cfg);
+    next.initForTest();
+    EXPECT_EQ(next.hostedContextWindow(next.config(), shared), 65536);
+    EXPECT_EQ(mock.modelsRequestCount(), 2);
+}
+
+TEST(AgentHostedContextWindow, InFlightCatalogueReplyDoesNotSurviveAnAccountChange) {
+    NoGaiaConfig noCap;
+    bench::MockLlmServer mock;
+    auto cfg = cfgFor(mock);
+    cfg.modelId = "fireworks.demo";
+    cfg.apiKey = "test-old";
+    Agent::HostedWindowCache shared;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    mock.setModelsList(R"({"data":[{"id":"fireworks.demo","recipe":"cloud","max_context_window":32768}]})");
+    mock.setModelsDelayMs(250);
+    auto reading = std::async(std::launch::async, [&] {
+        return agent.hostedContextWindow(agent.config(), shared);
+    });
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!mock.modelsRequestCount() && std::chrono::steady_clock::now() < limit)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ASSERT_EQ(mock.modelsRequestCount(), 1);
+    cfg.apiKey = "test-new";
+    agent.setConfig(cfg);
+    EXPECT_EQ(reading.get(), 32768);
+    mock.setModelsDelayMs(0);
+    mock.setModelsList(R"({"data":[{"id":"fireworks.demo","recipe":"cloud","max_context_window":65536}]})");
+    EXPECT_EQ(agent.hostedContextWindow(agent.config(), shared), 65536);
+    EXPECT_EQ(mock.modelsRequestCount(), 2);
+}
+
+TEST(AgentHostedContextWindow, FreshAgentsShareOnlyConfirmedMatchingWindows) {
+    NoGaiaConfig noCap;
+    bench::MockLlmServer first, other;
+    Agent::HostedWindowCache shared;
+    const auto read = [&](AgentConfig cfg) {
+        BudgetAgent agent(cfg);
+        agent.initForTest();
+        return agent.hostedContextWindow(agent.config(), shared);
+    };
+    auto cfg = cfgFor(first);
+    cfg.modelId = "fireworks.demo";
+    cfg.apiKey = "test-account-a";
+    first.setModelsList(R"({"data":[{"id":"fireworks.demo","recipe":"cloud","max_context_window":32768}]})");
+    EXPECT_EQ(read(cfg), 32768);
+    EXPECT_EQ(read(cfg), 32768);
+    EXPECT_EQ(first.modelsRequestCount(), 1);
+
+    // Replacing the effective key or its header must not reuse a different account's metadata.
+    cfg.apiKey = "test-account-b";
+    first.setModelsList(R"({"data":[{"id":"fireworks.demo","recipe":"cloud","max_context_window":65536}]})");
+    EXPECT_EQ(read(cfg), 65536);
+    cfg.apiKeyHeader = "X-Api-Key";
+    EXPECT_EQ(read(cfg), 65536);
+    EXPECT_EQ(first.modelsRequestCount(), 3);
+    cfg.modelId = "fireworks.small";
+    EXPECT_EQ(read(cfg), 131072);
+    first.setModelsList(R"({"data":[{"id":"fireworks.small","recipe":"cloud","max_context_window":16384}]})");
+    EXPECT_EQ(read(cfg), 16384);
+    EXPECT_EQ(first.modelsRequestCount(), 5);
+    cfg.baseUrl = other.baseUrl();
+    other.setModelsList(R"({"data":[{"id":"fireworks.small","recipe":"cloud","max_context_window":65536}]})");
+    EXPECT_EQ(read(cfg), 65536);
+    EXPECT_EQ(other.modelsRequestCount(), 1);
+}
+
+TEST(AgentHostedContextWindow, BrokenMetadataStaysLocalAndCredentialChangesResetTheAgent) {
+    NoGaiaConfig noCap;
+    bench::MockLlmServer mock;
+    auto cfg = cfgFor(mock);
+    cfg.modelId = "fireworks.demo";
+    Agent::HostedWindowCache shared;
+    mock.setModelsList("unavailable");
+    BudgetAgent first(cfg);
+    first.initForTest();
+    EXPECT_EQ(first.hostedContextWindow(first.config(), shared), 131072);
+    EXPECT_EQ(first.hostedContextWindow(first.config(), shared), 131072);
+    EXPECT_EQ(mock.modelsRequestCount(), 1);
+    mock.setModelsList(R"({"data":[{"id":"fireworks.demo","recipe":"cloud","max_context_window":32768}]})");
+    BudgetAgent next(cfg);
+    next.initForTest();
+    EXPECT_EQ(next.hostedContextWindow(next.config(), shared), 32768);
+    EXPECT_EQ(mock.modelsRequestCount(), 2);
+    // Change credentials on the same instance, so both agent-local caches must refresh.
+    mock.setModelsList(R"({"data":[{"id":"fireworks.demo","recipe":"cloud","max_context_window":65536}]})");
+    cfg.apiKey = "test-change";
+    next.setConfig(cfg);
+    EXPECT_EQ(next.hostedContextWindow(next.config(), shared), 65536);
+    EXPECT_EQ(mock.modelsRequestCount(), 3);
+}
+
+TEST(AgentHostedContextWindow, ExpiryRechecksTheNextConversation) {
+    NoGaiaConfig noCap;
+    bench::MockLlmServer mock;
+    auto cfg = cfgFor(mock);
+    cfg.modelId = "fireworks.demo";
+    Agent::HostedWindowCache expired(std::chrono::milliseconds(0));
+    mock.setModelsList(R"({"data":[{"id":"fireworks.demo","recipe":"cloud","max_context_window":32768}]})");
+    for (int i = 0; i < 2; ++i) {
+        BudgetAgent chat(cfg);
+        chat.initForTest();
+        EXPECT_EQ(chat.hostedContextWindow(chat.config(), expired), 32768);
+        EXPECT_EQ(chat.hostedContextWindow(chat.config()), 32768);
+    }
+    EXPECT_EQ(mock.modelsRequestCount(), 2);
+}
+
+TEST(AgentHostedContextWindow, ConcurrentChatsKeepDistinctWindows) {
+    NoGaiaConfig noCap;
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[
+        {"id":"fireworks.first","recipe":"cloud","max_context_window":32768},
+        {"id":"fireworks.second","recipe":"cloud","max_context_window":65536}]})");
+    Agent::HostedWindowCache shared;
+    const auto get = [&](const std::string& model) {
+        auto cfg = cfgFor(mock);
+        cfg.modelId = model;
+        BudgetAgent chat(cfg);
+        chat.initForTest();
+        return chat.hostedContextWindow(chat.config(), shared);
+    };
+    auto one = std::async(std::launch::async, get, "fireworks.first");
+    auto two = std::async(std::launch::async, get, "fireworks.second");
+    EXPECT_EQ(one.get(), 32768);
+    EXPECT_EQ(two.get(), 65536);
+    EXPECT_EQ(get("fireworks.first"), 32768);
+    EXPECT_EQ(get("fireworks.second"), 65536);
+    EXPECT_EQ(mock.modelsRequestCount(), 2);
+}
+
 TEST(AgentHostedContextWindow, AServerThatCannotSayIsNotAskedEveryStep) {
     NoGaiaConfig noCap;
     bench::MockLlmServer mock;
