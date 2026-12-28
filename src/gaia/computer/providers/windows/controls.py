@@ -1072,9 +1072,19 @@ class CancelToken:
 
     def __init__(self) -> None:
         self._event = threading.Event()
+        self._dispatch_lock = threading.Lock()
+        self.dispatched: Optional[str] = None
 
     def cancel(self) -> None:
-        self._event.set()
+        with self._dispatch_lock:
+            self._event.set()
+
+    def begin_dispatch(self, action: str) -> None:
+        # A deadline either prevents delivery or returns an uncertain receipt.
+        # Never hold the lock during the potentially blocking call itself.
+        with self._dispatch_lock:
+            self.check()
+            self.dispatched = action
 
     @property
     def cancelled(self) -> bool:
@@ -1890,9 +1900,9 @@ class _Uia:
             interface=U.IUIAutomation,
             clsctx=comtypes.CLSCTX_INPROC_SERVER,
         )
-        auto2 = self.auto.QueryInterface(U.IUIAutomation2)
-        auto2.ConnectionTimeout = 2000
-        auto2.TransactionTimeout = 4000
+        self.options = self.auto.QueryInterface(U.IUIAutomation2)
+        self.options.ConnectionTimeout = 2000
+        self.options.TransactionTimeout = 4000
         self.flags = {
             INVOKE: U.UIA_IsInvokePatternAvailablePropertyId,
             TOGGLE: U.UIA_IsTogglePatternAvailablePropertyId,
@@ -2328,9 +2338,14 @@ class ControlProvider(Provider):
 
         try:
             return COM.call(run, timeout)
-        except ComputerError:
-            # A timed-out call may still be running: make it stop at its next step.
+        except ComputerError as exc:
+            # A timed-out call may still be running. Do not turn an in-flight
+            # action into a retryable failure, even when the COM thread is busy.
             token.cancel()
+            if token.dispatched and not isinstance(exc, NotConfirmed):
+                raise NotConfirmed(
+                    "control", token.dispatched, "action", "delivery uncertain"
+                ) from exc
             raise
 
     @staticmethod
@@ -4613,6 +4628,52 @@ class ControlProvider(Provider):
             )
         return el, found, state
 
+    @contextmanager
+    def _direct_pattern(self, ui, hwnd, guard, found, el, kind, action):
+        """Avoid taking keyboard focus for a direct background form action."""
+        pattern = ui.pattern(el, kind)
+        if self._expected_row and action in ("press", "toggle"):
+            self._verify_row(ui, hwnd, found)
+        background = (
+            guard
+            and found.control_type in (BUTTON, CHECKBOX, EDIT)
+            and not _settings_query(found)
+            and self.win.foreground() != hwnd
+        )
+
+        # UIA can wait for focus even on a desktop without an input window.
+        # This client belongs to the COM thread. Restore its policy before
+        # verification, including after cancellation or a provider exception.
+        try:
+            previous = background and ui.options.AutoSetFocus
+            if previous:
+                ui.options.AutoSetFocus = False
+        except ui.COMError as exc:
+            self._uia = None
+            raise ComputerError("Could not prepare the background control.") from exc
+        interrupted = None
+        try:
+            # Pattern resolution can block. The caller may have timed out
+            # or the user may have taken over while the provider was busy.
+            if guard:
+                guard[1]()
+            ui.cancel.begin_dispatch(action)
+            yield pattern
+        except ComputerError as exc:
+            interrupted = exc
+            raise
+        finally:
+            if previous:
+                try:
+                    ui.options.AutoSetFocus = previous
+                except ui.COMError as exc:
+                    self._uia = None
+                    if interrupted is not None:
+                        raise interrupted from exc
+                    raise ComputerError(
+                        "Could not restore UI Automation focus."
+                    ) from exc
+
     def _perform(
         self,
         ui: _Uia,
@@ -4649,16 +4710,22 @@ class ControlProvider(Provider):
                     )
                 found = refreshed
             check()
-        if self._expected_row:
+        if self._expected_row and action not in ("press", "toggle"):
             self._verify_row(ui, hwnd, found)
             if guard:
                 check()
         ui.cancel.check()
         try:
             if action == "press":
-                ui.pattern(el, INVOKE).Invoke()
+                with self._direct_pattern(
+                    ui, hwnd, guard, found, el, INVOKE, action
+                ) as pattern:
+                    pattern.Invoke()
             elif action == "toggle":
-                ui.pattern(el, TOGGLE).Toggle()
+                with self._direct_pattern(
+                    ui, hwnd, guard, found, el, TOGGLE, action
+                ) as pattern:
+                    pattern.Toggle()
             elif action == "select":
                 ui.pattern(el, SELECT).Select()
             elif action == "expand":
@@ -4772,12 +4839,15 @@ class ControlProvider(Provider):
                             el, ui.auto.GetFocusedElement()
                         ):
                             raise Refused("The Settings search box lost focus.")
-                    ui.pattern(el, VALUE).SetValue(text)
+                    with self._direct_pattern(
+                        ui, hwnd, guard, found, el, VALUE, action
+                    ) as pattern:
+                        pattern.SetValue(text)
             elif action == "focus":
                 el.SetFocus()
         except ui.COMError as e:
             # A button that opens a modal dialog can hold Invoke until it closes.
-            if _hresult(e) == _HRESULT_TIMEOUT and action == "press":
+            if _hresult(e) == _HRESULT_TIMEOUT and ui.cancel.dispatched == "press":
                 return "the app is still handling the press"
             raise
         if previewed and action in {

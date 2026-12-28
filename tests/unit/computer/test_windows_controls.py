@@ -269,6 +269,170 @@ def test_slider_invalid_values(text):
         c.slider_value(text, 0, 100)
 
 
+@pytest.mark.parametrize(
+    "action,kind,pattern,method",
+    [
+        ("press", c.BUTTON, c.INVOKE, "Invoke"),
+        ("toggle", c.CHECKBOX, c.TOGGLE, "Toggle"),
+        ("type", c.EDIT, c.VALUE, "SetValue"),
+    ],
+)
+@pytest.mark.parametrize(
+    "front,initial", [(10, True), (30, True), (0, True), (0, False)]
+)
+def test_direct_background_action_leaves_focus_alone(
+    action, kind, pattern, method, front, initial
+):
+    from unittest.mock import Mock
+
+    target = ident("Project", kind, (pattern,))
+    provider, _ = _provider_with(target)
+    provider.win.foreground = lambda: front
+    ui = Mock(COMError=OSError)
+    ui.options.AutoSetFocus = initial
+    observed = []
+    provider._fresh_or_refuse = Mock(return_value=(object(), target, {}))
+    call = getattr(ui.pattern.return_value, method)
+    call.side_effect = lambda *args: observed.append(ui.options.AutoSetFocus)
+    provider._perform(ui, 10, 1, 0, target, action, "new", Risk.REVERSIBLE, (1, Mock()))
+    assert observed == [initial and front == 10]
+    assert ui.options.AutoSetFocus is initial
+    call.assert_called_once_with(*(["new"] if action == "type" else []))
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["press", "toggle", "type", "cancel", "restore", "prepare", "cancel_restore"],
+)
+def test_direct_action_reports_uncertainty_only_after_dispatch(monkeypatch, case):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+    from gaia.computer.errors import UserInterrupted
+    from gaia.computer.gate import PersonApproval
+
+    action, target, method = {
+        "type": ("type", ident("Note", c.EDIT, (c.VALUE,)), "SetValue"),
+        "toggle": ("toggle", ident("Enable", c.CHECKBOX, (c.TOGGLE,)), "Toggle"),
+    }.get(case, ("press", ident("Save"), "Invoke"))
+    provider, _ = _provider_with(target)
+    provider.win.foreground = lambda: 0
+    ui = provider._uia = Mock(COMError=OSError)
+    provider._fresh_or_refuse = Mock(return_value=(object(), target, {}))
+    writes = []
+
+    class Options:
+        @property
+        def AutoSetFocus(self):
+            return writes[-1] if writes else True
+
+        @AutoSetFocus.setter
+        def AutoSetFocus(self, value):
+            writes.append(value)
+            if (case.endswith("restore") and value) or (
+                case == "prepare" and not value
+            ):
+                raise OSError("UIA client unavailable")
+
+    def check():
+        if case.startswith("cancel") and ui.pattern.called:
+            raise UserInterrupted("User took over")
+
+    ui.options = Options()
+    call = getattr(ui.pattern.return_value, method)
+    if case in ("press", "type", "toggle"):
+        err = OSError("App unavailable")
+        if case in ("type", "toggle"):
+            err.hresult = c._HRESULT_TIMEOUT
+        call.side_effect = err
+    monkeypatch.setattr(c.COM, "call", lambda fn, timeout: fn())
+    session = app_worker.AppSession(Mock())
+    session.listed["stale"] = {}
+    session._dispatch = lambda *args, **kw: provider._com(
+        lambda u: provider._perform(
+            u, 10, 1, 0, target, action, "private", Risk.REVERSIBLE, (1, check)
+        )
+    )
+
+    def send():
+        return session.dispatch({"operation": action}, PersonApproval("test"))
+
+    if case == "prepare":
+        with pytest.raises(ComputerError, match="prepare"):
+            send()
+    elif case.startswith("cancel"):
+        with pytest.raises(UserInterrupted):
+            send()
+        assert not session.listed
+    else:
+        result = send()
+        assert result["unconfirmed_change"] and not result["confirmed"]
+        assert "private" not in str(result) and not session.listed
+    assert writes == ([False] if case == "prepare" else [False, True])
+    assert call.call_count == int(case in ("restore", "press", "toggle", "type"))
+    assert (provider._uia is None) == (case.endswith("restore") or case == "prepare")
+
+
+@pytest.mark.parametrize("during", ["lookup", "delivery"])
+def test_direct_action_deadline_is_atomic_with_dispatch(monkeypatch, during):
+    from unittest.mock import Mock
+
+    from gaia.computer.errors import NotConfirmed
+
+    item = ident("Save")
+    provider, _ = _provider_with(item)
+    provider.win.foreground = lambda: 0
+    provider._fresh_or_refuse = Mock(return_value=(object(), item, {}))
+    ui = provider._uia = Mock(COMError=OSError)
+    ui.options.AutoSetFocus = True
+    busy, release = threading.Event(), threading.Event()
+    result = []
+
+    def block():
+        busy.set()
+        assert release.wait(5)
+
+    def lookup(*_):
+        if during == "lookup":
+            block()
+        return pattern
+
+    pattern = Mock()
+    pattern.Invoke.side_effect = block
+    ui.pattern.side_effect = lookup
+
+    def work():
+        try:
+            result.append(job())
+        except ComputerError as exc:
+            result.append(str(exc))
+
+    def timeout(fn, limit):
+        nonlocal job
+        job = fn
+        thread.start()
+        assert busy.wait(5)
+        raise ComputerError("Caller deadline")
+
+    job = None
+    thread = threading.Thread(target=work, daemon=True)
+    monkeypatch.setattr(c.COM, "call", timeout)
+    try:
+        with pytest.raises(ComputerError) as err:
+            provider._com(
+                lambda u: provider._perform(
+                    u, 10, 1, 0, item, "press", "", Risk.REVERSIBLE, (1, Mock())
+                )
+            )
+        assert isinstance(err.value, NotConfirmed) == (during == "delivery")
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive() and len(result) == 1
+    assert pattern.Invoke.call_count == int(during == "delivery")
+    assert ui.options.AutoSetFocus is True
+
+
 def test_slider_live_bounds_and_confirmation():
     from unittest.mock import Mock
 
