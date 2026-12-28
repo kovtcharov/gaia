@@ -89,12 +89,14 @@ describe('ModelStatusPill', () => {
         useModelStore.setState({ active: null });
         render(<ModelStatusPill />);
         const pill = screen.getByRole('button', { name: /model not loaded$/ });
+        expect(pill).not.toHaveClass('has-place');
         expect(pill.querySelector('.sb-location-dot')).not.toHaveClass('is-loaded');
     });
 
     it('shows the place and the model on separate lines and keeps the full name in the tooltip', () => {
         render(<ModelStatusPill />);
         const pill = screen.getByRole('button', { name: /Local · Gemma 4 E4B/ });
+        expect(pill).toHaveClass('has-place');
         expect(pill.querySelector('.sb-location-place')).toHaveTextContent('Local');
         expect(pill.querySelector('.sb-location-name')).toHaveTextContent('Gemma 4 E4B');
         expect(pill.title).toMatch(/^Local · Gemma 4 E4B\./);

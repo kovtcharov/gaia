@@ -266,13 +266,15 @@
     pointer-events: auto;
 }
 
-/* The title gives them room (69px past the row's padding, and an 8px gap; 18px more beside
+/* Use explicit classes here and on the model location. With :has() targeting
+   titles or SVGs, Chrome rechecks every row when the composer text changes.
+   The title gives the actions room (69px past the row's padding, and an 8px gap; 18px more beside
    the private mark), since a Latin title in an Arabic row starts on their side. The 100%
    keeps this cap out of line breaking, so the time stays on its line. */
-.sb-row:is(:hover, :focus-within) .sb-row-main:has(+ .sb-row-actions) .sb-row-title {
+.sb-row:is(:hover, :focus-within) .sb-row-main.has-actions .sb-row-title {
     max-width: min(100%, 100cqi - 77px);
 }
-.sb-row:is(:hover, :focus-within) .sb-row-main:has(+ .sb-row-actions) .sb-row-icon + .sb-row-title {
+.sb-row:is(:hover, :focus-within) .sb-row-main.has-actions .sb-row-icon + .sb-row-title {
     max-width: min(100%, 100cqi - 95px);
 }
 
@@ -796,18 +798,18 @@ html[dir='rtl'] .sb-row-menu-id {
 }
 
 /* With a place to name, it takes the icon and the dot beside it, and the model name the whole line below. */
-.sb-location:has(.sb-location-place) {
+.sb-location.has-place {
     display: grid;
     grid-template-columns: auto auto 1fr;
     gap: 1px 5px;
     align-content: center;
 }
 
-.sb-location:has(.sb-location-place) .sb-location-text { display: contents; }
+.sb-location.has-place .sb-location-text { display: contents; }
 
-.sb-location:has(.sb-location-place) .sb-location-name { grid-area: 2 / 1 / auto / -1; }
+.sb-location.has-place .sb-location-name { grid-area: 2 / 1 / auto / -1; }
 
-.sb-location:has(.sb-location-place) > svg { width: 11px; height: 11px; }
+.sb-location.has-place > svg { width: 11px; height: 11px; }
 
 /* Wraps rather than cuts, so "DeepSeek-V4.1-Flash" reads whole in a narrow sidebar. */
 .sb-location-name {
