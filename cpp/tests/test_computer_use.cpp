@@ -2012,6 +2012,13 @@ TEST(ComputerUseAgentTest, AConstraintOnAnActionDoesNotDisableDesktopInput) {
                                 "Find Settings and open it without clicking.",
                                 "Find and open Settings, then just look at the label.",
                                 "Find Settings and open it. Leave the project untouched.",
+                                "Read the instructions then open Settings. No changes.",
+                                "Find Settings and open it. Leave the file alone.",
+                                "Find Settings. Open in a new window. No changes.",
+                                "Find the report. Open in a new window. No changes.",
+                                "Read the report. Open in Writer. No changes.",
+                                "Read the file and open in Settings. Leave it alone.",
+                                "Check the status and open Settings. Just check, no changes.",
                                 "Find Settings and open it without making changes."}) {
         Rig rig;
         auto options = rig.options(false);
@@ -2183,6 +2190,18 @@ TEST(ComputerUseAgentTest, ExplicitInspectionRejectsPressAndOpenBeforeApproval) 
             {true, "Can you check which tool is selected? Leave the project unchanged."},
             {true, "Can you reconcile these invoice rows in the open workbook? Please don't edit anything."},
             {false, "Which tabs are selected? Read only."},
+            {true, "Using the deployment review open in Visual Studio Code, what fits before the release cutoff? Give the IDs and owners in order, the time we finish verification and the reasons for any EU changes left out. Just check, no changes."},
+            {true, "I'm on the release desk. Read the handoff in the open VS Code editor and tell me who can ship what today, in sequence, with change IDs, owners, and when verification will finish. Flag the EU exceptions and why. Leave the file alone."},
+            {false, "From the report open in the editor, what is flagged? No changes."},
+            {true, "I’m comparing orders. Can you read the order numbers in the open editor? Leave the file alone."},
+            {true, "Read the change IDs from the open workbook. Don't edit either file."},
+            {false, "Which version of the invoice is current? Leave the document alone."},
+            {true, "Find the next issue in Release Board. Just check, no changes."},
+            {true, "I'm looking at the timeline. Tell me which assets are missing. No changes please."},
+            {false, "Review the proposal open in Writer. Leave it alone."},
+            {true, "Which change IDs are listed in the open editor? No changes."},
+            {false, "What change numbers are on the report open in Writer? Just check, no changes."},
+            {true, "Check the release.txt open in my editor. Leave it alone."},
             {true, "What is the current value? Do not make any changes."}}) {
         SCOPED_TRACE(request);
         Rig rig;

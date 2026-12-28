@@ -1424,10 +1424,10 @@ bool inspectDesktopOnly(const std::string& request) {
     // A read-only question can name a project or document rather than a
     // control. Match an explicit limit on the whole task, never "anything else".
     static const std::regex keep(
-        R"(\b(?:leave +(?:it|everything|(?:the|this|my) +(?:edit|project|document|file|app|window|screen|timeline|list|form|spreadsheet|workbook|sheet|worksheet|grid|table|view|queue|draft|desktop)) +(?:untouched|unchanged|as (?:it is|is))|(?:do not|don(?:'|’)?t|never) +(?:(?:change|modify|edit) +anything|make +(?:any +)?changes)|without +(?:changing +anything|making +(?:any +)?changes)|keep +(?:the +)?(?:workbook|document|spreadsheet|sheet|worksheet|grid|table|view) +as +it +is|read[- ]only)(?=[.!? ]*$|[.!?] +))");
+        R"(\b(?:leave +(?:it|everything|(?:the|this|my) +(?:edit|project|document|file|app|window|screen|timeline|list|form|spreadsheet|workbook|sheet|worksheet|grid|table|view|queue|draft|desktop)) +(?:alone|untouched|unchanged|as (?:it is|is))|(?:do not|don(?:'|’)?t|never) +(?:(?:change|modify|edit) +(?:anything|(?:either|the|this) +(?:file|document|sheet))|make +(?:any +)?changes)|without +(?:changing +anything|making +(?:any +)?changes)|keep +(?:the +)?(?:workbook|document|spreadsheet|sheet|worksheet|grid|table|view) +as +it +is|read[- ]only|no +changes(?: +please)?)(?=[.!? ]*$|[.!?] +))");
     static const std::regex see(
-        R"(^(?:(?:in|from|using|on) +[^,?!.]{1,80}, +)?(?:please +)?)"
-        R"((?:can you see|do you see|(?:can you |could you )?(?:check|tell|read|audit|reconcile|summarize|compare|count|identify|list))\b)");
+        R"((?:^|[.!?] +)(?:(?:in|from|using|on) +[^,?!.]{1,80}, +)?(?:please +)?)"
+        R"((?:what|which|where|can you see|do you see|(?:can you |could you )?(?:check|tell|read|review|audit|reconcile|summarize|compare|count|identify|list))\b)");
     const bool preserve = std::regex_search(text, keep);
     if ((!std::regex_search(text, inspection) &&
          !(std::regex_search(text, see) && (preserve || namedWindowImage(text)))) ||
@@ -1440,7 +1440,15 @@ bool inspectDesktopOnly(const std::string& request) {
         R"(\b(?:do not|don(?:'|’)?t|never) +(?:click|press|select|type|change|open|expand|collapse)\b(?: +(?:anything +)?or +(?:click|press|select|type|change|open|expand|collapse)\b)?|\bthe open\b|\bthen +(?:tell +me|(?:the |its |their )?total)\b)");
     static const std::regex action(
         R"(\b(open|launch|start|switch|click|press|select|toggle|expand|collapse|type|enter|change|set|move|drag|scroll|close|save|send|run|calculate|compute|then)\b)");
-    const auto rest = std::regex_replace(preserve ? std::regex_replace(text, keep, " ") : text, negative, " ");
+    auto rest = std::regex_replace(preserve ? std::regex_replace(text, keep, " ") : text, negative, " ");
+    if (preserve) {
+        // In a read-only request, "the report open in..." and "with change IDs"
+        // describe the evidence. Keep actual commands like "open in a new window".
+        static const std::regex description(
+            R"(\b(?:(?:the|this|that|my|your|current) +(?:(?!(?:and|or|then|to) +)[a-z0-9-]+(?:\.[a-z0-9-]+)* +){1,4}|(?:already|currently) +)open +in\b)"
+            R"(|\b(?:the|with|their|its|read|list|include|show|which|what) +change +(?:ids?|numbers?|requests?)\b)");
+        rest = std::regex_replace(rest, description, " ");
+    }
     static const std::regex edit(R"(\b(?:add|remove|replace|rename|delete|create|duplicate|write|insert|update|edit|modify|publish|submit|sort|filter|export|print)\b)");
     return !std::regex_search(rest, action) && !(preserve && std::regex_search(rest, edit));
 }
