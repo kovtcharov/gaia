@@ -11145,9 +11145,10 @@ for (const locale of ['ar', 'en']) {
         await page.addStyleTag({ content: '.notification-center { animation-play-state: paused; }' });
         await bell.click();
         await expect(panel.locator('.notification-item')).toHaveCount(3);
-        // Even reduced motion renders the first, translated frame of notifSlideIn.
-        // Wait for the panel itself, not the scroll timelines on its descendants.
-        await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+        // Measure the paused entrance before finishing it below. Waiting for
+        // "finished" here would block forever on the first frame.
+        const entrance = await panel.evaluate(el => el.getAnimations().map(a => a.playState));
+        expect(entrance).toContain('paused');
         // Anchored to the bell (#7416): it opens beside it, not across the window.
         const b = (await bell.boundingBox())!;
         const p = (await panel.boundingBox())!;
