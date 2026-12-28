@@ -7773,6 +7773,7 @@ void GaiaAgent::compactNativePrompt(json& messages) const {
         turnToolCalls().empty() &&
         (!documentTab(turnRequest()).title.empty() || !regionalIcon(imageRequest()).first.empty() ||
          !inspectionFollowUp_.empty() || standaloneInspection(turnRequest()) ||
+         !workbookComparison(turnRequest()).first.empty() ||
          !clockRequest(turnRequest()).section.empty() || !calculatorExpression(turnRequest()).empty() ||
          standaloneBillSplit(turnRequest()) || !sheetRow(sheetRequest()).app.empty())) {
         // A text reply made before any action can prompt an internal

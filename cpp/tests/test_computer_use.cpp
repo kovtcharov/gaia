@@ -127,6 +127,15 @@ TEST(ComputerUseWorkbookTest, BindsOnlyTwoNamedLiveSelections) {
     const Example examples[] = {
         {"Read the selected cells in Costs West.xlsx and Costs East.xlsx. Which value is higher, and by how much? "
          "Leave the two workbooks unchanged.", "Costs West.xlsx", "Costs East.xlsx", "values"},
+        {"Could you compare the two selected cells in June.ods and July.ods, please?", "June.ods", "July.ods", "values"},
+        {"Between June.ods and July.ods, which cell I've selected is greater?", "June.ods", "July.ods", "values"},
+        {"In June.ods and July.ods, are my active cells equal?", "June.ods", "July.ods", "values"},
+        {"Can you tell which of North.xlsx and South.xlsx has the bigger selected value?",
+         "North.xlsx", "South.xlsx", "values"},
+        {"How much higher is the active number in North.xlsx than the one in South.xlsx?",
+         "North.xlsx", "South.xlsx", "values"},
+        {"Would you please check the formula bars in Please Review.xls and Final.ods?",
+         "Please Review.xls", "Final.ods", "formulas"},
         {"Which selected cell is higher in A.xlsx or B.xlsx?", "A.xlsx", "B.xlsx", "values"},
         {"I have a cell selected in West.ods and one in East.ods. What's the difference between their values?",
          "West.ods", "East.ods", "values"},
@@ -142,6 +151,15 @@ TEST(ComputerUseWorkbookTest, BindsOnlyTwoNamedLiveSelections) {
         EXPECT_EQ(pair.measure, one.measure);
     }
     for (const auto* text : {
+            "Can you compare those same two cells again?",
+            "Between Invoice Values.xlsx and Budget.xlsx, which one is higher?",
+            "For Numbers.ods and Active cell.xls, which one is smaller?",
+            "In Highlighted cell.xlsx and Selected number.xlsx, which one is bigger?",
+            "Could you compare the two active cells in May.xls and June.xls and publish the result?",
+            "Which of East.xlsx and West.xlsx has the bigger selected cell? Then close both.",
+            "In East.xlsx and West.xlsx, are my active cells equal? Open March.xlsx.",
+            "How much higher is the saved value in A.xlsx than the one in B.xlsx?",
+            "Could you check the selected numbers in East.xlsx and then open West.xlsx?",
             "Compare the selected cells in West.xlsx and WEST.xlsx.",
             "Compare the selected cells in East.xlsx and West.xlsx. Send the result.",
             "Read the selected cells in East.xlsx and West.xlsx. Then click Data.",

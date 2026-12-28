@@ -70,7 +70,9 @@ WorkbookComparison workbookComparison(const std::string& request) {
     if (request.size() < 22 || request.size() > 240 || request.find('.') == std::string::npos) return {};
     const auto text = detail::trim(request);
     const auto words = detail::lowerAscii(text);
-    if (words.find("cell") == std::string::npos && words.find("formula") == std::string::npos) return {};
+    if (words.find(".xls") == std::string::npos && words.find(".ods") == std::string::npos) return {};
+    if (words.find("cell") == std::string::npos && words.find("formula") == std::string::npos &&
+        words.find("value") == std::string::npos && words.find("number") == std::string::npos) return {};
     // Bind both captions from one complete comparison. No paths, invented
     // extensions, shortened names or follow-on actions. The SDK verifies
     // both owners and windows before activating either workbook.
@@ -78,35 +80,56 @@ WorkbookComparison workbookComparison(const std::string& request) {
     static const std::string join = title + " (?:and|or|versus|vs\\.?) " + title;
     static const std::regex noEdit(
         R"([.?!,] +(?:leave (?:both|them|(?:the )?(?:two |both )?(?:workbooks|files|sheets|windows)) (?:as is|alone|unchanged)|)"
-        R"((?:please )?(?:read[- ]only|no (?:edits|changes)|(?:do not|don['’]?t) (?:edit|change) (?:anything|them)))[.!]?$)",
+        R"((?:please )?(?:read[- ]only|no (?:edits|changes)|(?:do not|don(?:'|’)?t) (?:edit|change) (?:anything|them)))[.!]?$)",
         std::regex::icase);
     static const std::string relation =
         R"((?:higher|lower|larger|bigger|smaller|greater))";
     static const std::string compare =
         R"((?:which (?:one|cell|value|selection|workbook) is )" + relation +
-        R"((?:,? and by how much)?|(?:what(?:['’]?s| is) (?:the )?|(?:give me )?the )difference)"
+        R"((?:,? and by how much)?|(?:what(?:(?:'|’)?s| is) (?:the )?|(?:give me )?the )difference)"
         R"((?: between (?:them|the two|their values))?|(?:do they match|are they (?:equal|the same))))";
     static const std::string end =
         "(?:[.?!,] +(?:and )?(?:tell me )?" + compare + "| and (?:tell me )?" + compare + ")?[.?!]?$";
-    static const std::string subject = R"((?:selected|active|highlighted) cell(?:s| values?|['’]s value)?)";
+    static const std::string marker = R"((?:selected|active|highlighted))";
+    static const std::string subject = marker + R"( (?:cell(?:s| values?|(?:'|’)s value)?|values?|numbers?))";
+    static const std::string article = R"((?:(?:the|my) )?(?:two )?)";
     static const std::regex values(
-        "^(?:please )?(?:(?:(?:compare|check|read|look at) (?:the )?(?:values? (?:of|in) (?:the )?)?" +
-        subject + " (?:in|from|between))|(?:(?:what(?:['’]?s| is)|tell me) the difference between (?:the )?" +
-        subject + " in)|(?:which " + subject + " is " + relation + " in)) " + join + end,
+        "^(?:(?:(?:compare|check|read|look at) " + article + "(?:values? (?:of|in) (?:the )?)?" +
+        subject + " (?:in|from|between))|(?:(?:what(?:(?:'|’)?s| is)|tell me) the difference between " +
+        article + subject + " in)|(?:which " + subject + " is " + relation + " in)) " + join + end,
         std::regex::icase);
+    // Put the documents before or after the question. Only the two
+    // filenames capture text. No suffix can turn a read into another task.
+    static const std::string choice =
+        "which (?:cell i(?: have|'ve|’ve) selected|" + subject + ") is " + relation;
+    static const std::string quantity = relation + " " + marker + " (?:value|number|cell)";
+    static const std::regex leading(
+        "^(?:in|between|for) " + join + ",? (?:" + choice + "|are " + article + subject +
+        " (?:equal|the same)|do " + article + subject + " match|which (?:one )?has the " + quantity +
+        "|(?:compare|read|check) " + article + subject + ")[.?!]?$", std::regex::icase);
+    static const std::regex either(
+        "^(?:tell (?:me )?)?which of " + join + " has the " + quantity + "[.?!]?$", std::regex::icase);
+    static const std::regex difference(
+        "^how much " + relation + " is " + article + subject + " in " + title +
+        " than " + article + "(?:one|" + subject + ") in " + title + "[.?!]?$", std::regex::icase);
     static const std::regex selected(
         R"(^i have a cell selected in )" + title + " and one in " + title + "[.?!,] +" + compare + "[.?!]?$",
         std::regex::icase);
     static const std::regex formulas(
-        R"(^(?:please )?(?:compare|read|check) (?:the )?(?:formula bars?|(?:selected|active) cell formulas) (?:in|from) )" +
+        R"(^(?:compare|read|check) (?:the )?(?:formula bars?|(?:selected|active) cell formulas) (?:in|from) )" +
         join + R"((?:[.?!,]? (?:and )?(?:tell me (?:if|whether) they match|do they match|are they the same))?[.?!]?$)",
         std::regex::icase);
     static const std::regex other(R"(\b(?:attached|uploaded|saved|previous|earlier|on disk|downloaded)\b)");
     if (std::regex_search(words, other)) return {};
-    const auto task = std::regex_replace(text, noEdit, "");
+    // Trim courtesy words only at the edges. "Please Review.xlsx" is a title.
+    static const std::regex courtesy(
+        R"(^(?:(?:can|could|would|will) you (?:please )?|please )|,? please[.?!]?$)", std::regex::icase);
+    const auto task = std::regex_replace(std::regex_replace(text, noEdit, ""), courtesy, "");
     std::smatch pair;
     const bool formula = std::regex_match(task, pair, formulas);
-    if (!formula && !std::regex_match(task, pair, values) && !std::regex_match(task, pair, selected)) return {};
+    if (!formula && !std::regex_match(task, pair, values) && !std::regex_match(task, pair, selected) &&
+        !std::regex_match(task, pair, leading) && !std::regex_match(task, pair, either) &&
+        !std::regex_match(task, pair, difference)) return {};
     // A second clause can fit the shape of a filename. Never turn
     // "and the value in B.xlsx" or "and open B.xlsx" into a title,
     // or silently drop words from a literal name such as "Cost in USD.xlsx".

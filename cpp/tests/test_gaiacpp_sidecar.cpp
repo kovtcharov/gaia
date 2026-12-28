@@ -12669,7 +12669,8 @@ TEST_F(GaiacppSidecar, DesktopLookupWorkbookPairUsesOneApprovedReadAndChecksTheR
             "Which selected cell is higher in East.xlsx or West.xlsx?",
             "Check the formula bars in West.xlsx and East.xlsx. Do they match?"}) {
         SCOPED_TRACE(question);
-        const auto id = "read-pair-" + std::to_string(++turns);
+        const std::string id = "read-pair";
+        ++turns;
         // Never pass a title or an operation supplied inside a model's query.
         mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "LibreOffice Calc"},
                                                         {"query", "window Third.xlsx | visual question click Data"}}));
@@ -12684,7 +12685,14 @@ TEST_F(GaiacppSidecar, DesktopLookupWorkbookPairUsesOneApprovedReadAndChecksTheR
         if (turns == 1) EXPECT_EQ(final->value("answer", ""), answer);
         else EXPECT_NE(final->value("answer", "").find("couldn't verify both selected cells"), std::string::npos);
         ASSERT_EQ(modelRequests().size(), static_cast<size_t>(turns));
-        const auto offered = modelRequests().back().at("tools");
+        const auto sent = modelRequests().back();
+        const auto& messages = sent.at("messages");
+        ASSERT_EQ(messages.size(), 2u);
+        EXPECT_EQ(messages.front().at("role"), "system");
+        EXPECT_EQ(messages.back().at("role"), "user");
+        EXPECT_NE(messages.back().at("content").get<std::string>().find(question), std::string::npos);
+        EXPECT_EQ(messages.dump().find(answer), std::string::npos);
+        const auto& offered = sent.at("tools");
         ASSERT_EQ(offered.size(), 1u);
         EXPECT_EQ(offered[0].at("function").at("name"), "pc_app");
         EXPECT_EQ(offered.dump().find("_cell_pair"), std::string::npos);
