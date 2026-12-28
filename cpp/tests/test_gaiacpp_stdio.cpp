@@ -5931,7 +5931,10 @@ TEST_F(GaiacppStdio, APrivateSaveStaysPrivateWhenRepeatedThroughCallTool) {
             EXPECT_EQ(call["narration"], "Saving to memory");
             EXPECT_EQ(call["args"]["sensitive"], true);
         } else {
-            EXPECT_EQ(call["args"]["name"], "remember");
+            // Object and JSON-text arguments must produce the same masked envelope.
+            ASSERT_EQ(call.value("tool", ""), "call_tool");
+            ASSERT_EQ(call["args"]["name"], "remember");
+            ASSERT_TRUE(call["args"]["arguments"].is_object());
             EXPECT_EQ(call["args"]["arguments"]["sensitive"], true);
         }
     }
@@ -5972,6 +5975,8 @@ TEST_F(GaiacppStdio, AMemoryUpdateShowsNoTextDirectlyOrThroughCallTool) {
         const auto call = waitFor("tool_call", i), result = waitFor("tool_result", i);
         EXPECT_EQ(call.dump().find(words[i - 1]), std::string::npos) << call.dump();
         EXPECT_EQ(result.dump().find(words[i - 1]), std::string::npos) << result.dump();
+        ASSERT_EQ(call.value("tool", ""), i == 1 ? "update_memory" : "call_tool");
+        if (i != 1) ASSERT_TRUE(call["args"]["arguments"].is_object());
         EXPECT_EQ((i == 1 ? call["args"] : call["args"]["arguments"])["fact"], "[private]") << call.dump();
         EXPECT_EQ(result["data"]["status"], "success") << result.dump();
     }
