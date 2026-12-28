@@ -433,6 +433,45 @@ def test_exposed_toolbar_click_activates_only_verified_toggle(monkeypatch, case)
     ui.auto.ElementFromHandle.assert_not_called()
 
 
+def test_native_overview_excludes_window_commands_but_keeps_in_app_controls(
+    monkeypatch,
+):
+    provider, _ = _provider_with(ident())
+    provider.require_app_prefix = True
+    info = c.WindowInfo(10, app="dispatch", class_name="Native")
+    rows = [
+        (1, ident("System", c.MENUITEM, (), rect=(-600, 62, -580, 84)), {}),
+        (
+            2,
+            ident(
+                "Minimize", automation_id="Minimize-Restore", rect=(-155, 62, -110, 84)
+            ),
+            {},
+        ),
+        (3, ident("Close", automation_id="Close", rect=(-95, 62, -50, 84)), {}),
+        (4, ident("Close", automation_id="Close", rect=(-210, 130, -105, 180)), {}),
+        (5, ident("System", c.MENUITEM, (), rect=(-510, 80, -425, 120)), {}),
+    ]
+    monkeypatch.setattr(provider, "_com", lambda fn: (1, rows))
+    monkeypatch.setattr(provider.win, "client_top", lambda h: 82, raising=False)
+    monkeypatch.setattr(
+        provider.win, "window_frame", lambda h: (-612, 58, 600, 820), raising=False
+    )
+
+    def ids(words):
+        return [r.address for r in provider._find_in(info, words)]
+
+    assert ids([]) == [control_address(10, 1, i) for i in [4, 5]]
+    assert ids(["close"]) == [control_address(10, 1, i) for i in [3, 4]]
+    assert ids(["minimize"]) == [control_address(10, 1, 2)]
+    provider.require_app_prefix = False
+    assert len(ids([])) == 5
+    provider.require_app_prefix = True
+    del rows[3:]
+    # A sparse window still needs to advertise its title-bar-only state.
+    assert len(ids([])) == 3
+
+
 def test_electron_caption_only_uses_unfiltered_rows_and_resets(monkeypatch):
     provider, _ = _provider_with(ident())
     info = c.WindowInfo(10, app="slack", class_name="Chrome_WidgetWin_1")
@@ -4131,6 +4170,29 @@ def test_window_overview_groups_short_labels_without_action_references(monkeypat
     labels.clear()
     with pytest.raises(ComputerError, match="No readable"):
         provider.find("control", "app visual overview")
+
+
+def test_visual_rows_only_use_safe_ocr_text_and_have_no_actions(monkeypatch):
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    entries = [
+        ("Moss", "Ready", "Resume"),
+        ("Code 123456", "Paused", "Start"),
+        ("Oak", "Ready", "Pause"),
+    ]
+    labels = [
+        visual.Label(text, (x, y, x + 35, y + 12), True)
+        for y, values in zip((10, 35, 60), entries)
+        for x, text in zip((16, 89, 165), values)
+    ]
+    monkeypatch.setattr(visual, "overview", lambda *_: labels[::-1])
+    rows = provider.find("control", "app visual overview")
+    assert rows[0].properties["aligned_rows"] == [list(entries[0]), list(entries[2])]
+    assert "aligned_rows" in rows[0].content
+    for row in rows:
+        assert "123456" not in str(row.properties)
+        assert not row.actions and not provider.action_spec(row.address, "click")
 
 
 def test_window_overview_rechecks_owner_after_ocr(monkeypatch):

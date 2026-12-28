@@ -62,6 +62,7 @@ def build(
         for provider in providers:
             if isinstance(provider, ControlProvider):
                 provider.input_guard = guard
+                provider.require_app_prefix = apps_only
     return Computer(
         providers,
         gate=gate,

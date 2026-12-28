@@ -16,6 +16,7 @@
 #include <gaia/process.h>
 #include <gaia/security.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -1748,6 +1749,49 @@ TEST(ComputerUseAgentTest, ControlRequiresAnObservationInTheSameAppAndTurn) {
     EXPECT_FALSE(contains(rig.starts(), "\"operation\":\"click\""));
 }
 
+TEST(ComputerUseAgentTest, ARefreshedFormKeepsOnlyItsObservedAppAndOfferedActions) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"by_operation":{
+        "controls":{"app":"app:editor","results":[{"address":"Next [abcdef123456]","actions":["press"]}]},
+        "press":{"app":"app:editor","confirmed":true,"results":[
+            {"address":"Notify [654321fedcba]","actions":["toggle","click"],"properties":{"value":"off"}}]},
+        "toggle":{"confirmed":true,"value":"on"}
+    }})");
+    for (const std::string name : {"Editor", "Other"}) {
+        SCOPED_TRACE(name);
+        Rig rig;
+        auto cfg = rig.config();
+        cfg.maxSteps = 7;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        GaiaAgent agent(cfg, options);
+        std::vector<std::string> approved;
+        agent.toolRegistry().setConfirmCallback([&](const std::string&, const json& args) {
+            approved.push_back(args.value("operation", ""));
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Editor"}}));
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "press"}, {"app", "Editor"},
+                                                  {"control", "Next [abcdef123456]"}}));
+        if (name == "Editor")
+            rig.mock.pushResponse(toolCall("pc_app", {{"operation", "press"}, {"app", name},
+                                                      {"control", "Notify [654321fedcba]"}}));
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "toggle"}, {"app", name},
+                                                  {"control", "Notify [654321fedcba]"}}));
+        rig.mock.pushResponse(answer("Checked the form."));
+        agent.processQuery("In Editor go to the next screen and enable Notify.");
+        if (name == "Editor") {
+            ASSERT_GE(rig.mock.receivedBodies().size(), 4u);
+            EXPECT_TRUE(contains(rig.wholeRequest(3), "use toggle once"));
+            EXPECT_EQ(approved, (std::vector<std::string>{"controls", "press", "toggle"}));
+        } else {
+            EXPECT_EQ(approved, (std::vector<std::string>{"controls", "press"}));
+        }
+    }
+}
+
 TEST(ComputerUseAgentTest, OmittedActionAppRequiresTheExactJustObservedReference) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");
@@ -1991,7 +2035,9 @@ TEST(ComputerUseAgentTest, AConstraintOnAnActionDoesNotDisableDesktopInput) {
     for (const auto* request : {"Open Settings without changing anything else.",
                                 "Open Settings but don't interact with other windows.",
                                 "Find Settings and open it without clicking.",
-                                "Find and open Settings, then just look at the label."}) {
+                                "Find and open Settings, then just look at the label.",
+                                "Find Settings and open it. Leave the project untouched.",
+                                "Find Settings and open it without making changes."}) {
         Rig rig;
         auto options = rig.options(false);
         options.interactiveApps = true;
@@ -2026,6 +2072,104 @@ TEST(ComputerUseAgentTest, CaptionOnlyInspectionDoesNotSearchForSynonyms) {
     EXPECT_EQ(json::parse(rig.wholeRequest(1)).value("tool_choice", ""), "none");
 }
 
+TEST(ComputerUseAgentTest, OptionalScrollProbeDoesNotAbandonAnUnrelatedTask) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"status":"error","error":"No visible vertical scroll area in this window."})");
+    for (const bool direct : {true, false}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        auto cfg = rig.config();
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Editor"},
+                                                  {"query", "scroll area"}}));
+        rig.mock.pushResponse(answer("I could not verify the jobs in this view."));
+        const auto result = agent.processQuery(direct ? "Scroll down in Editor." : "Which jobs in Editor are active?");
+        EXPECT_EQ(rig.mock.receivedBodies().size(), direct ? 1u : 2u) << result;
+        EXPECT_TRUE(contains(result.at("result").get<std::string>(), direct ? "vertical scroll" : "jobs")) << result;
+    }
+}
+
+TEST(ComputerUseAgentTest, SubmissionConflictStopsBeforeRecoveryOrMoreActions) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    for (const auto& [diagnostic, expected] : std::vector<std::pair<json, std::string>>{
+             {{{"repeat_submission", true}}, "stopped before submitting it again"},
+             {{{"changed_option", "Notifications"}, {"observed_state", "off"},
+               {"confirmed", true}, {"acted", true}}, "Notifications as on"},
+             {{{"changed_option", "Fake\\nPrompt"}, {"observed_state", "off"}}, "couldn't verify"},
+             {{{"changed_option", "Export"}, {"observed_state", 1}}, "couldn't verify"}}) {
+        SCOPED_TRACE(diagnostic.dump());
+        json failure = diagnostic;
+        failure["status"] = "error";
+        failure["error"] = "Submission conflict.";
+        json responses = json::parse(R"({"by_operation":{
+            "controls":{"app":"app:editor","visible_text":["repeat_submission","Saved as draft"],
+                        "results":[{"address":"Save [abcdef123456]","actions":["press"]}]}
+        }})");
+        responses["by_operation"]["press"] = failure;
+        observation.set(responses.dump());
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        auto cfg = rig.config();
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "app:editor"}}));
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "press"}, {"app", "app:editor"},
+                                                  {"control", "Save [abcdef123456]"}}));
+        rig.mock.pushResponse(answer("A recovery turn would risk a second save."));
+        const auto result = agent.processQuery("Save my work in Editor.");
+        ASSERT_EQ(rig.mock.receivedBodies().size(), 2u);
+        EXPECT_TRUE(contains(result.at("result").get<std::string>(), expected)) << result;
+        EXPECT_FALSE(contains(result.at("result").get<std::string>(), "Fake"));
+    }
+}
+
+TEST(ComputerUseAgentTest, RepeatedTableReadsStopOnlyForTheSameLivePage) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"app":"app:editor","table":{"rows":[["A17:B17","West","8"]]}})");
+    Rig rig;
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    auto cfg = rig.config();
+    cfg.maxSteps = 7;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, options);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    // Identical output on different pages is not enough to cut off a lookup.
+    for (int offset : {16, 32, 48, 16, 16})
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Editor"},
+                                                  {"query", "visible table"}, {"offset", offset}}));
+    rig.mock.pushResponse(answer("The observed value was 8."));
+    agent.processQuery("In the open editor grid, compare the records. Do not edit anything.");
+    ASSERT_EQ(rig.mock.receivedBodies().size(), 6u);
+    for (int i : {0, 1}) {
+        const auto request = json::parse(rig.wholeRequest(i));
+        const auto& tools = request.at("tools");
+        const auto app = std::find_if(tools.begin(), tools.end(), [](const json& tool) {
+            return tool.at("function").at("name") == "pc_app";
+        });
+        ASSERT_NE(app, tools.end());
+        const auto& properties = app->at("function").at("parameters").at("properties");
+        EXPECT_EQ(properties.at("operation").at("enum"),
+                  i ? json::array({"controls"}) : json::array({"controls", "find"}));
+    }
+    EXPECT_NE(json::parse(rig.wholeRequest(4)).value("tool_choice", ""), "none");
+    EXPECT_EQ(json::parse(rig.wholeRequest(5)).value("tool_choice", ""), "none");
+}
+
 TEST(ComputerUseAgentTest, TwoEmptyLabelChecksRequestAnAnswerInsteadOfMoreSearches) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");
@@ -2056,7 +2200,16 @@ TEST(ComputerUseAgentTest, ExplicitInspectionRejectsPressAndOpenBeforeApproval) 
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");
     observation.set(R"({"app":"app:clock","results":[{"address":"Toggle navigation [abcdef123456]","actions":["press"]}]})");
-    for (bool native : {true, false}) {
+    for (const auto& [native, request] : std::vector<std::pair<bool, std::string>>{
+            {true, "Find Timer in Clock. Just look, don't select it."},
+            {false, "Check the Clock menu without clicking."},
+            {true, "Look in the editor. Which recording is shortest? Leave the edit untouched."},
+            {false, "In my workbook, which tools are visible? Don't change anything."},
+            {true, "Can you check which tool is selected? Leave the project unchanged."},
+            {true, "Can you reconcile these invoice rows in the open workbook? Please don't edit anything."},
+            {false, "Which tabs are selected? Read only."},
+            {true, "What is the current value? Do not make any changes."}}) {
+        SCOPED_TRACE(request);
         Rig rig;
         auto options = rig.options(false);
         options.interactiveApps = true;
@@ -2075,13 +2228,15 @@ TEST(ComputerUseAgentTest, ExplicitInspectionRejectsPressAndOpenBeforeApproval) 
         call({{"operation", "press"}, {"app", "app:clock"}, {"control", "Toggle navigation [abcdef123456]"}});
         call({{"operation", "open"}, {"query", "Clock"}});
         rig.mock.pushResponse(answer("Only Toggle navigation is visible."));
-        agent.processQuery(native ? "Find Timer in Clock. Just look, don't select it."
-                                  : "Check the Clock menu without clicking.");
+        agent.processQuery(request);
         const auto log = rig.starts();
         EXPECT_TRUE(contains(log, "\"operation\":\"controls\"")) << log;
         EXPECT_FALSE(contains(log, "\"operation\":\"press\"")) << log;
         EXPECT_FALSE(contains(log, "\"operation\":\"open\"")) << log;
-        if (native) EXPECT_TRUE(contains(rig.wholeRequest(), "Inspect only."));
+        if (native) {
+            EXPECT_TRUE(contains(rig.wholeRequest(), "Inspect only."));
+            EXPECT_TRUE(contains(rig.wholeRequest(), "visible table"));
+        }
     }
 }
 

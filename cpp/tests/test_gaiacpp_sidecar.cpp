@@ -3622,6 +3622,71 @@ TEST_F(GaiacppSidecar, ScheduledDesktopKeepsPartialResultsButFailsAtTheStepLimit
     EXPECT_EQ(done->value("answer", ""), "Hello.") << complete.describe();
 }
 
+TEST_F(GaiacppSidecar, ScheduledDesktopInspectionOffersOnlyReadOperations) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},
+                        {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                        {"max_steps", 12}};
+    mock().pushResponse(answerReply("The other sheet is not visible."));
+    Turn turn(port_, queryBody("inspect-table",
+        "Can you check from the visible spreadsheet in Calc if the whole ledger sheet "
+        "has more credits? Use just this view. Don't change anything.", flags));
+    ASSERT_TRUE(turn.waitDone(seconds(20))) << turn.describe();
+    const auto requests = modelRequests();
+    ASSERT_FALSE(requests.empty());
+    const auto& tools = requests.back().at("tools");
+    ASSERT_EQ(tools.size(), 1u);
+    const auto& fn = tools.at(0).at("function");
+    EXPECT_EQ(fn.at("name"), "pc_app");
+    const auto& props = fn.at("parameters").at("properties");
+    EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls", "find"}));
+    EXPECT_FALSE(props.contains("control"));
+}
+
+TEST_F(GaiacppSidecar, ScheduledDesktopKeepsRecordsFocusedOnlyWhenNoOtherWorkIsEnabled) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},
+                  {"memory", "off"}, {"no_web", true},
+                  {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                  {"allowed_tools", {"pc_app", "read_tool_output*", "load_skill*", "search_tools*", "call_tool*"}}};
+    mock().pushResponse(answerReply("I need to see the project first."));
+    Turn focused(port_, queryBody("forms-only",
+        "In Studio, save the two revisions with the lowest costs that meet the client requirements.", flags));
+    ASSERT_TRUE(focused.waitDone(seconds(20))) << focused.describe();
+    auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    const auto& first = requests.front();
+    const auto prompt = first.at("messages").at(0).at("content").get<std::string>();
+    EXPECT_NE(prompt.find("## Unattended desktop work"), std::string::npos);
+    EXPECT_NE(prompt.find("## Safety and honesty"), std::string::npos);
+    EXPECT_NE(prompt.find("row_text"), std::string::npos);
+    EXPECT_EQ(prompt.find("Never say you saved, remembered"), std::string::npos);
+    EXPECT_NE(prompt.find("## Desktop environment"), std::string::npos);
+    EXPECT_NE(prompt.find("Web access is off"), std::string::npos);
+    EXPECT_EQ(prompt.find("Working folder:"), std::string::npos);
+    EXPECT_EQ(prompt.find("bash_execute"), std::string::npos);
+    EXPECT_EQ(prompt.find("The user's folders"), std::string::npos);
+    EXPECT_EQ(prompt.find("## App inventory"), std::string::npos);
+    EXPECT_NE(first.at("tools").dump().find("pc_app"), std::string::npos);
+    for (const auto& schema : first.at("tools")) {
+        const auto name = schema.at("function").at("name").get<std::string>();
+        EXPECT_TRUE(name == "pc_app" || name == "read_tool_output") << name;
+    }
+
+    flags["allowed_tools"].push_back("file_read");
+    mock().pushResponse(answerReply("I would need the source list."));
+    Turn mixed(port_, queryBody("forms-mixed",
+        "Read supplies.csv then prepare drafts in the delivery app for matching entries.", flags));
+    ASSERT_TRUE(mixed.waitDone(seconds(20))) << mixed.describe();
+    const auto last = modelRequests().back();
+    const auto system = last.at("messages").at(0).at("content").get<std::string>();
+    EXPECT_EQ(system.find("## Unattended desktop work"), std::string::npos);
+    EXPECT_NE(last.at("tools").dump().find("file_read"), std::string::npos);
+    EXPECT_EQ(system.find("## Desktop environment"), std::string::npos);
+    EXPECT_NE(system.find("Working folder:"), std::string::npos);
+    EXPECT_NE(last.at("tools").dump().find("pc_app"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, ScheduledDesktopGrantCoversOnlyDesktopAndOnlyOneRun) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"},
                                          {"GAIA_COMPUTER_USE_CLI", (work_ / "no-worker").string()}}));
@@ -10229,6 +10294,11 @@ TEST_F(GaiacppSidecar, DesktopLookupNarrowsNamedAppMouseClicksOnly) {
              {"With the mouse, select the Pencil in Paint.", true},
              {"Using the mouse in Paint, choose a brush and download a file.", false},
              {"Explain how to click with the mouse in Slack.", false},
+             {"In English, explain how to press a button using the mouse.", false},
+             {"In Northwind, tell me how to resume the job using the mouse.", false},
+             {"I'm clearing the queue. In Northwind use the mouse to pause the longest running task.", true},
+             {"In Northwind Studio, resume the oldest task with the mouse and verify it.", true},
+             {"In Northwind, resume the job with the mouse and compare the website.", false},
              {"Use the mouse to select that option.", false},
              {"In Paint, use the mouse to select the brush and save the file.", false},
              {"Hit play in Cutroom. Does it say Playing now?", true},
@@ -10351,6 +10421,7 @@ TEST_F(GaiacppSidecar, DesktopLookupLoadsOnlyTheBundledGuideAndResetsOnMixedWork
     const auto system = first.at("messages").at(0).at("content").get<std::string>();
     EXPECT_NE(system.find("==== SKILL: computer-use ===="), std::string::npos);
     EXPECT_NE(system.find("## Safety and honesty"), std::string::npos);
+    EXPECT_EQ(system.find("## Unattended desktop work"), std::string::npos);
     // A Notepad lookup should never pay for unrelated site instructions.
     EXPECT_EQ(system.find("Google Flights"), std::string::npos);
     EXPECT_EQ(system.find("app:managedchrome"), std::string::npos);
@@ -12134,6 +12205,78 @@ TEST_F(GaiacppSidecar, DesktopLookupResumeStartsWithObservationOnlyAfterAPause) 
                   mode == "resume") << mode;
         EXPECT_EQ(latest.at("tools").dump().find("Inspect the current desktop before resuming") != std::string::npos,
                   mode == "resume") << mode;
+    }
+}
+
+// This projection depends on the embedded guide shipped in gaiacpp.
+// Exercise the executable, including its skill catalog and real tool schemas.
+TEST_F(GaiacppSidecar, DesktopLookupKeepsVisibleRowsSeparateFromFilesAndMixedWork) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    size_t i = 0;
+    for (const auto& [prompt, scoped] : std::vector<std::pair<std::string, bool>>{
+             {"Can you reconcile the credit note in the open editor workbook? Please don't edit anything.", true},
+             {"In the open desktop spreadsheet, please tell me the date at row 45. Leave it unchanged.", true},
+             {"Can you check order 73 in the open grid? Report the rows, then the total. Don't edit anything.", true},
+             {"In the open editor spreadsheet, compare orders K81 and K82. Do not edit anything.", true},
+             {"From the current order grid, count the records for each supplier. Read only.", true},
+             {"Can you check the visible Calc sheet? Give the total. Leave the sheet unchanged.", true},
+             {"Check the visible worksheet. Leave the worksheet untouched.", true},
+             {"Compare the rows in the open grid. Leave the grid unchanged.", true},
+             {"Audit the current table. Keep the table as it is.", true},
+             {"Check the current grid. Leave the grid unchanged. Then export the rows.", false},
+             {"Check the open sheet and change the quantity. Leave the sheet unchanged otherwise.", false},
+             {"From the current order grid, compare the rows and export a PDF. Read only.", false},
+             {"In the open workbook edit cell J2. Do not change anything else.", false},
+             {"What is in the uploaded workbook? Read only.", false},
+             {"Check the open table in the browser. Read only.", false},
+             {"In the open workbook change the date. Do not edit anything else.", false}}) {
+        SCOPED_TRACE(prompt);
+        const auto id = "visible-table-" + std::to_string(++i);
+        mock().pushResponse(answerReply("I could not verify those cells."));
+        Turn lookup(port_, queryBody(id, prompt, {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(lookup.waitDone()) << lookup.describe();
+        const auto requests = modelRequests();
+        ASSERT_FALSE(requests.empty());
+        const auto& request = requests.back();
+        ASSERT_TRUE(request.contains("tools"));
+        const auto& tools = request.at("tools");
+        const auto system = request.at("messages").at(0).at("content").get<std::string>();
+        EXPECT_EQ(system.find("visible table key ID") != std::string::npos, scoped);
+        if (scoped) {
+            ASSERT_EQ(tools.size(), 1u);
+            const auto& params = tools.at(0).at("function").at("parameters");
+            EXPECT_EQ(params.at("required"), json::array({"operation", "app", "query"}));
+            EXPECT_EQ(tools.at(0).at("function").at("name"), "pc_app");
+            EXPECT_EQ(tools.dump().find("\"press\""), std::string::npos);
+        } else {
+            EXPECT_NE(tools.dump().find("search_tools"), std::string::npos);
+        }
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupReadsAnUnfamiliarLiveViewWithoutRoutingMixedTasks) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    size_t i = 0;
+    for (const auto& [prompt, scoped] : std::vector<std::pair<std::string, bool>>{
+             {"Look at the current Northwind queue. Which job takes longest? Don't change anything.", true},
+             {"Check the visible project timeline. Leave it unchanged.", true},
+             {"Look at the current Northwind queue and check the website. Don't change anything.", false},
+             {"What is a project timeline? Read only.", false}}) {
+        SCOPED_TRACE(prompt);
+        const auto id = "desktop-view-" + std::to_string(++i);
+        mock().pushResponse(answerReply("I could not verify those labels."));
+        Turn lookup(port_, queryBody(id, prompt, {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(lookup.waitDone()) << lookup.describe();
+        const auto requests = modelRequests();
+        ASSERT_FALSE(requests.empty());
+        const auto& tools = requests.back().at("tools");
+        if (scoped) {
+            ASSERT_EQ(tools.size(), 1u);
+            EXPECT_EQ(tools.at(0).at("function").at("name"), "pc_app");
+            EXPECT_EQ(tools.dump().find("\"click\""), std::string::npos);
+        } else {
+            EXPECT_NE(tools.dump().find("search_tools"), std::string::npos);
+        }
     }
 }
 

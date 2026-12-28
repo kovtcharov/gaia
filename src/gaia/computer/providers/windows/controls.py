@@ -37,7 +37,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from typing import (
     Any,
@@ -87,7 +87,7 @@ KIND = "control"
 BUTTON, CHECKBOX, COMBOBOX, EDIT, HYPERLINK = 50000, 50002, 50003, 50004, 50005
 LISTITEM, MENUITEM, RADIOBUTTON, SLIDER = 50007, 50011, 50013, 50015
 SPINNER, TABITEM, TEXT, TREEITEM, DOCUMENT = 50016, 50019, 50020, 50024, 50030
-SPLITBUTTON, DATAITEM = 50031, 50029
+SPLITBUTTON, DATAITEM, TABLE = 50031, 50029, 50036
 
 #: Control types worth listing: the ones a person can operate.
 INTERACTIVE_TYPES: FrozenSet[int] = frozenset(
@@ -1121,6 +1121,7 @@ class _Win32:
             (u, "AttachThreadInput", B, [D, D, B]),
             (u, "GetWindowRect", B, [H, ctypes.POINTER(wintypes.RECT)]),
             (u, "GetCursorPos", B, [ctypes.POINTER(wintypes.POINT)]),
+            (u, "ClientToScreen", B, [H, ctypes.POINTER(wintypes.POINT)]),
             (u, "SetCursorPos", B, [INT, INT]),
             (u, "GetSystemMetrics", INT, [INT]),
             (u, "GetAsyncKeyState", ctypes.c_short, [INT]),
@@ -1419,6 +1420,12 @@ class _Win32:
             if key == 0x1B:
                 raise NotConfirmed("control", "dismiss", "Escape", "incomplete input")
             raise ComputerError("Refresh input was incomplete. Do not repeat it.")
+
+    def client_top(self, hwnd: int) -> int:
+        origin = self.wt.POINT()
+        if not self.user32.ClientToScreen(hwnd, self.ctypes.byref(origin)):
+            raise Refused("The app window changed. Read its controls again.")
+        return origin.y
 
     def window_frame(self, hwnd: int) -> tuple[int, int, int, int]:
         rect = self.wt.RECT()
@@ -2022,20 +2029,32 @@ class _Uia:
         )
 
     def walk(
-        self, hwnd: int, *, listing: bool, document=False, include_groups=False
+        self,
+        hwnd: int,
+        *,
+        listing: bool,
+        document=False,
+        include_groups=False,
+        form=False,
     ) -> List[Tuple[Identity, Dict, Any]]:
         self.cancel.check()
         root = (
             self.document_root(hwnd) if document else self.auto.ElementFromHandle(hwnd)
         )
         condition = self.find_cond if listing else self.any_cond
-        if document:
+        if document or form:
             prop = self.U.UIA_ControlTypePropertyId
             if not root:
                 return []
-            condition = self.auto.CreateOrCondition(
-                condition, self.auto.CreatePropertyCondition(prop, TEXT)
-            )
+            text = self.auto.CreatePropertyCondition(prop, TEXT)
+            if form:
+                text = self.auto.CreateAndCondition(
+                    self.auto.ControlViewCondition,
+                    self.auto.CreateOrCondition(
+                        text, self.auto.CreatePropertyCondition(prop, TABLE)
+                    ),
+                )
+            condition = self.auto.CreateOrCondition(condition, text)
             # Chrome exposes pending calendar selections as noninteractive groups.
             # Keep them out of normal control discovery and action resolution.
             if include_groups:
@@ -2051,11 +2070,26 @@ class _Uia:
             self.req,
         )
         out = []
+        if form:
+            from .visible_labels import MAX_ITEMS
+
+            if found.Length > MAX_ITEMS:
+                return []
         for i in range(min(found.Length, MAX_CONTROLS_PER_WINDOW * 3)):
             if i % 50 == 0:
                 self.cancel.check()
             el = found.GetElement(i)
             ident, state = self.read(el)
+            if form and ident.control_type in (TEXT, TABLE):
+                value = el.GetCachedPropertyValue
+                hidden = value(self.U.UIA_IsOffscreenPropertyId)
+                if hidden in (True, 1):
+                    continue
+                if hidden not in (False, 0) or value(
+                    self.U.UIA_IsPasswordPropertyId
+                ) not in (False, 0):
+                    # An uncertain or sensitive caption can describe its neighbor.
+                    return []
             out.append((ident, state, el))
         return out
 
@@ -2142,6 +2176,8 @@ class ControlProvider(Provider):
         self.bags_dialog = False
         self.input_guard = None
         self.expected_visual_label = None
+        self._expected_row = None
+        self.require_app_prefix = False
         self.step_check = None
         self.managed_site = None
         self._calculator_turn = None
@@ -2387,12 +2423,28 @@ class ControlProvider(Provider):
         win = self.win
         self._table.prune(win.is_window)
         owner, _, label = query.partition(" ")
+        if self.require_app_prefix and query.startswith('"'):
+            owner, sep, label = query[1:].partition('"')
+            if not sep or (label and not label.startswith(" ")):
+                raise Refused("Expected a quoted desktop app name.")
+            label = label.lstrip()
         handles = win.top_windows()
         if owner in self.window_targets:
             target = self._target_now(owner)
             if target.hwnd not in handles:
                 raise Refused("The selected window is no longer visible.")
             windows = [target]
+        elif self.require_app_prefix:
+            # Direct worker queries carry a resolved process key. Never let a
+            # missing app or matching document title redirect to the foreground.
+            if not owner:
+                raise Refused("Name a desktop app before reading its controls.")
+            windows = []
+            for hwnd in handles:
+                if self._window_app(hwnd) == owner:
+                    info = self._window_info(hwnd)
+                    if info.app == owner:
+                        windows.append(info)
         else:
             windows = [self._window_info(h) for h in handles]
         self.calendar = None
@@ -2403,7 +2455,7 @@ class ControlProvider(Provider):
         self.title_bar_only = False
         self.flight_search = None
         self.bags_dialog = False
-        if self.managed_site and query.partition(" ")[0] == "managedchrome":
+        if self.managed_site and owner == "managedchrome":
             windows = [
                 w
                 for w in windows
@@ -2415,7 +2467,7 @@ class ControlProvider(Provider):
                 )
         plan = (
             QueryPlan(windows, _words(label), owner)
-            if owner in self.window_targets
+            if self.require_app_prefix or owner in self.window_targets
             else parse_query(query, windows)
         )
         if plan.windows is None:
@@ -3099,11 +3151,18 @@ class ControlProvider(Provider):
         frame, origin, check_owner = self._capture_window(info)
         regions = {}
         seen = set()
+        candidates = []
         for label in visual.overview(frame, origin):
             key = label.text.casefold()
-            if key in seen or looks_secret(label.text) or re.search(r"\d{4}", key):
+            if looks_secret(label.text) or re.search(r"\d{4}", key):
                 continue
             region = self._window_region(label.rect, origin, frame.size)
+            # Preserve repeated statuses in different rows. Deduplicate
+            # only the short regional description.
+            if len(candidates) <= 96:
+                candidates.append(label)
+            if key in seen:
+                continue
             group = regions.setdefault(region, [])
             if len(group) < 5:
                 group.append(label.text)
@@ -3119,6 +3178,10 @@ class ControlProvider(Provider):
             row = self._visual_resource(info, ident)[0]
             row.properties["value"] = labels
             rows.append(row)
+        aligned = visual.aligned_rows(candidates)
+        if aligned:
+            rows[0].properties["aligned_rows"] = aligned
+            rows[0].content.append("aligned_rows")
         return rows
 
     def _visual_match(
@@ -3429,6 +3492,41 @@ class ControlProvider(Provider):
             )
         ]
 
+    def _content_rows(self, hwnd, rows):
+        """Omit native frame commands only in an unfiltered app overview."""
+
+        def caption(item):
+            if item.class_name:
+                return False
+            if item.control_type == MENUITEM:
+                return not item.automation_id and item.name.casefold() in (
+                    "system",
+                    "system menu",
+                )
+            return item.control_type == BUTTON and item.automation_id in (
+                "Minimize-Restore",
+                "Maximize-Restore",
+                "Close",
+            )
+
+        candidates = {n for n, item, _ in rows if caption(item)}
+        if not candidates:
+            return rows
+        x, y, width, height = self.win.window_frame(hwnd)
+        top = self.win.client_top(hwnd)
+        if not y < top < y + height:
+            return rows
+        content = []
+        for row in rows:
+            n, item, _ = row
+            if n in candidates:
+                l, t, r, b = item.rect
+                if x <= l < r <= x + width and y <= t < b and (t + b) // 2 < top:
+                    continue
+            content.append(row)
+        # An otherwise empty window still needs to be discoverable.
+        return content or rows
+
     def _find_in(self, info: WindowInfo, words: Sequence[str]) -> List[Resource]:
         if info.app == "simpress":
             query = " ".join(words)
@@ -3499,6 +3597,13 @@ class ControlProvider(Provider):
                 break
             time.sleep(delay)
             gen, rows = self._com(lambda ui: self._list(ui, info, words))
+        if (
+            self.require_app_prefix
+            and not words
+            and not chromium
+            and info.app != "managedchrome"
+        ):
+            rows = self._content_rows(info.hwnd, rows)
         # Some Electron windows publish only their non-client frame. The
         # button class is stable across locales. Never infer this from a
         # small result count or from the user's filtered labels.
@@ -3796,6 +3901,129 @@ class ControlProvider(Provider):
             if app in self.window_targets and self._target_now(app).hwnd != hwnd:
                 raise Refused("This control is outside the selected window.")
         return hwnd, gen, n, ident
+
+    @contextmanager
+    def match_row(self, app, window, identity, cells, *, preview=None):
+        """Bind one action to the button and cells that informed the choice."""
+        self._expected_row = (app, window, identity, cells, preview)
+        try:
+            yield
+        finally:
+            self._expected_row = None
+
+    def _verify_row(self, ui, hwnd, found):
+        """Re-read after pointer travel. Position alone cannot identify a row."""
+        if self._expected_row is None:
+            return
+        from .visible_labels import arrange, button_key
+
+        app, window, identity, cells, preview = self._expected_row
+        message = "The row changed. Read the controls again before acting."
+        if (
+            hwnd != window[0]
+            or button_key(found) != identity
+            or not self.current_form(app, window)
+        ):
+            raise Refused(message)
+        frame = self.win.window_frame(hwnd)
+        items = ui.walk(hwnd, listing=True, form=True)
+        live = arrange(items, frame, {"target": found})
+        if (
+            live.identities.get("target") != identity
+            or live.beside.get("target") != cells
+            or (preview is not None and live.preview != preview)
+            or self.win.window_frame(hwnd) != frame
+            or not self.current_form(app, window)
+        ):
+            raise Refused(message)
+
+    def current_form(self, app, window):
+        """A new dialog or a second instance requires a fresh inspection."""
+        hwnd, pid, class_name = window
+        return (
+            self._visible(app)
+            and self.win.is_window(hwnd)
+            and self.win.pid(hwnd) == pid
+            and self.win.class_name(hwnd) == class_name
+            and [w for w in self.win.top_windows() if self._window_app(w) == app]
+            == [hwnd]
+        )
+
+    def visible_table(self, app, offset, **selector):
+        """Read only the requested, granted document. Never switch focus."""
+        from .visible_table import read
+
+        def target():
+            if not self._visible(app) or app == "managedchrome":
+                raise Refused("Choose an approved desktop app for the visible table.")
+            handles = self.win.top_windows()
+            if app in self.window_targets:
+                info = self._target_now(app)
+                if info.hwnd not in handles:
+                    raise Refused("The selected window is no longer visible.")
+            else:
+                candidates = [h for h in handles if self._window_app(h) == app]
+                if len(candidates) != 1:
+                    raise Refused("Choose one visible window for the table.")
+                info = self._window_info(candidates[0])
+            if info.app != app or info.class_name.startswith("Chrome_WidgetWin"):
+                raise Refused("Choose a native desktop table.")
+            self._check_window(info.hwnd)
+            return info, self.win.window_frame(info.hwnd)
+
+        check = self.input_guard.begin() if self.input_guard else None
+        info, frame = target()
+        owner = self._window_guard(info)
+        if check:
+            check()
+            if self.win.foreground() == info.hwnd:
+                self._outline.mark(info.hwnd)
+        page = self._com(
+            lambda ui: read(
+                ui, info.hwnd, info.pid, frame, offset, title=info.title, **selector
+            )
+        )
+        if check:
+            check()
+        owner()
+        if target() != (info, frame):
+            raise Refused("The window changed. Read the visible table again.")
+        return page
+
+    def form_labels(self, app, addresses):
+        """Return static text from the one approved, previously listed window."""
+        from .visible_labels import Labels, arrange
+
+        if not addresses or not self._visible(app):
+            return Labels()
+        entries = {key: self._entry(key) for key in addresses}
+        windows = {e[0] for e in entries.values()}
+        if len(windows) != 1:
+            return Labels()
+        hwnd = next(iter(windows))
+        info = self._window_info(hwnd)
+        if (
+            info.app != app
+            or info.class_name.startswith("Chrome_WidgetWin")
+            or any(e[3].visual for e in entries.values())
+            or [w for w in self.win.top_windows() if self._window_app(w) == app]
+            != [hwnd]
+        ):
+            return Labels()
+        self._check_window(hwnd)
+        check = self._window_guard(info)
+        frame = self.win.window_frame(hwnd)
+        listed = {key: entry[3] for key, entry in entries.items()}
+        check()
+        result = self._com(
+            lambda ui: arrange(ui.walk(hwnd, listing=True, form=True), frame, listed)
+        )
+        check()
+        if self._window_info(hwnd) != info or self.win.window_frame(hwnd) != frame:
+            raise Refused("The window changed. Read the controls again.")
+        if result.lines or result.beside or result.inputs:
+            result.window = (hwnd, info.pid, info.class_name)
+        return result
 
     def _translated_visual(self, hwnd, ident, frame):
         if frame != ident.visual_frame and self.win.window_frame(hwnd) != frame:
@@ -4380,6 +4608,10 @@ class ControlProvider(Provider):
                     )
                 found = refreshed
             check()
+        if self._expected_row:
+            self._verify_row(ui, hwnd, found)
+            if guard:
+                check()
         ui.cancel.check()
         try:
             if action == "press":
@@ -4907,7 +5139,8 @@ class ControlProvider(Provider):
                     }
                 return {
                     "confirmed": True,
-                    "detail": "Clicked once. The label disappeared. Verify the requested result separately.",
+                    "detail": "Clicked once. The label disappeared. Use controls with "
+                    "query 'visual overview' to check the new state. Do not click again to verify.",
                 }
         except ComputerError as exc:
             return {
@@ -5168,6 +5401,8 @@ class ControlProvider(Provider):
             el, found, state = self._fresh_or_refuse(
                 ui, hwnd, gen, n, ident, "click", expected
             )
+            if self._expected_row:
+                self._verify_row(ui, hwnd, found)
             if state.get("offscreen") or (
                 activation and state.get("offscreen") is not False
             ):

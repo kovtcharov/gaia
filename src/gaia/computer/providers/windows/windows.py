@@ -411,6 +411,7 @@ def _api() -> Any:
             ("GetWindowDC", wt.HDC, (H,)),
             ("ReleaseDC", I, (H, wt.HDC)),
             ("PrintWindow", B, (H, wt.HDC, U)),
+            ("GetWindowDpiAwarenessContext", ctypes.c_void_p, (H,)),
             ("SetThreadDpiAwarenessContext", ctypes.c_void_p, (ctypes.c_void_p,)),
         ):
             setattr(api, name, proto(u, name, res, *args))
@@ -492,6 +493,33 @@ class _DpiAware:
     def __exit__(self, *exc: Any) -> None:
         if self._old:
             _api().SetThreadDpiAwarenessContext(self._old)
+
+
+def _print_area(api: Any, desk: Any, hwnd: int) -> Tuple[Rect, Tuple[int, int]]:
+    """Measure both the desktop frame and the surface the window will paint.
+
+    PrintWindow asks the owner to draw. A DPI-virtualized app can paint a
+    96-DPI image even though our cursor and window rectangle use screen pixels.
+    Read its native size on this capture thread only. Never scale its origin.
+    """
+    frame = desk.rect(hwnd)
+    left, top, right, bottom = frame
+    if right <= left or bottom <= top:
+        raise ComputerError(f"window:{hwnd} has no visible area to capture.")
+    context = api.GetWindowDpiAwarenessContext(hwnd)
+    if not context:
+        raise ComputerError("Could not determine the window's display scaling.")
+    previous = api.SetThreadDpiAwarenessContext(context)
+    if not previous:
+        raise ComputerError("Could not measure the window in its own coordinates.")
+    try:
+        x, y, end_x, end_y = desk.rect(hwnd)
+    finally:
+        if not api.SetThreadDpiAwarenessContext(previous):
+            raise ComputerError("Could not restore the capture coordinate system.")
+    if end_x <= x or end_y <= y:
+        raise ComputerError("The window has no readable drawing surface.")
+    return frame, (end_x - x, end_y - y)
 
 
 class _Abandoned(Exception):
@@ -1242,10 +1270,7 @@ class WindowProvider(Provider):
                     f"{address} is minimized, so there is nothing to see. Set its state "
                     "to normal first."
                 )
-            left, top, right, bottom = self._desk.rect(hwnd)
-            width, height = right - left, bottom - top
-            if width <= 0 or height <= 0:
-                raise ComputerError(f"{address} has no visible area to capture.")
+            frame, (width, height) = _print_area(api, self._desk, hwnd)
             hdc = api.GetWindowDC(hwnd)
             if not hdc:
                 raise ComputerError(f"Windows gave no drawing surface for {address}.")
@@ -1265,15 +1290,20 @@ class WindowProvider(Provider):
                 bi.biWidth, bi.biHeight = width, -height
                 bi.biPlanes, bi.biBitCount = 1, 32
                 buf = ctypes.create_string_buffer(width * height * 4)
-                if not api.GetDIBits(mem, bmp, 0, height, buf, ctypes.byref(bi), 0):
+                lines = api.GetDIBits(mem, bmp, 0, height, buf, ctypes.byref(bi), 0)
+                if lines != height:
                     raise ComputerError(f"Reading the capture of {address} failed.")
-                return width, height, buf.raw, (left, top)
+                if self._desk.rect(hwnd) != frame:
+                    raise ComputerError(
+                        "The window moved during capture. Read it again."
+                    )
+                return width, height, buf.raw, frame
             finally:
                 api.DeleteObject(bmp)
                 api.DeleteDC(mem)
                 api.ReleaseDC(hwnd, hdc)
 
-        width, height, raw, origin = _bounded(
+        width, height, raw, frame = _bounded(
             grab, RESTORE_PASS_TIMEOUT, "Capturing a window"
         )
         image = Image.frombuffer("RGB", (width, height), raw, "raw", "BGRX", 0, 1)
@@ -1291,7 +1321,11 @@ class WindowProvider(Provider):
                 f"The capture of {address} came back blank: {reason}. Use pc_find with "
                 "kind 'control' to read its controls as text instead."
             )
-        return image, origin
+        left, top, right, bottom = frame
+        physical = (right - left, bottom - top)
+        if image.size != physical:
+            image = image.resize(physical, Image.Resampling.BILINEAR)
+        return image, (left, top)
 
     # -- layout --------------------------------------------------------------
 

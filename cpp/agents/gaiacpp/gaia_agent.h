@@ -844,6 +844,7 @@ private:
     bool featureAvailable(const std::string& name) const;
     /// `name` as the prompt may give it: a tool the model isn't sent has to be found first.
     std::string toolToUse(const std::string& name) const;
+    bool desktopToolsOnly() const;
     std::string capabilityNote() const;
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }

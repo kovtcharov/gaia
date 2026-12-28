@@ -912,6 +912,23 @@ def test_a_level_too_low_names_the_level_and_never_the_app_grant():
     assert "request_app_access" not in str(e.value)
 
 
+def test_exact_search_miss_does_not_enumerate_unrelated_resources(monkeypatch):
+    computer, _ = make()
+    original = computer._search
+    queries = []
+
+    def track(providers, kind, query):
+        queries.append(query)
+        return original(providers, kind, query)
+
+    monkeypatch.setattr(computer, "_search", track)
+    out = computer.find("setting", "unknown words", closest_matches=False)
+    assert queries == ["unknown words"]
+    assert out["results"] == []
+    assert "unknown words" in out["note"]
+    assert "dark mode" not in out["note"]
+
+
 def test_a_miss_lists_the_names_there_are_to_choose_from():
     computer, _ = make()
     out = computer.find("setting", "zzz")
