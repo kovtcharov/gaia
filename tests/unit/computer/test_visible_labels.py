@@ -446,6 +446,9 @@ def test_row_change_and_fresh_page_after_control_action(monkeypatch, after):
                 dispatch("toggle", control=current["address"])
             first_return = dispatch("toggle", control=new["address"])
             assert first_return["confirmed"]
+            for current_view in (response, first_return):
+                assert "linked conditions before editing" in current_view["note"]
+                assert "before leaving" not in current_view["note"]
             repeated = dispatch(
                 "toggle",
                 control=next(
@@ -455,6 +458,7 @@ def test_row_change_and_fresh_page_after_control_action(monkeypatch, after):
                 ),
             )
             assert repeated["confirmed"] and "seen the same" in repeated["note"]
+            assert "missing or changed facts" in repeated["note"]
         else:
             assert "results" not in response and not worker.listed
             if after == "interrupted":

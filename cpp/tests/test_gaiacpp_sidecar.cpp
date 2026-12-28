@@ -3596,6 +3596,77 @@ TEST_F(GaiacppSidecar, ScheduledDesktopLostClickReceiptFailsTheRunWithoutRepeati
     EXPECT_EQ(modelRequests().size(), 2u);
 }
 
+TEST_F(GaiacppSidecar, ScheduledDesktopBudgetPreservesChecksOnLinkedChanges) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:studio","results":[{"name":"Revision"}]})"}
+    }));
+    // A desktop grant still allows other tools. The notice depends on the
+    // work actually under way, even outside the desktop-only tool set.
+    const json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},
+                        {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"}, {"max_steps", 8}};
+    for (const auto* key : {"Master", "Proof", "Export", "Revision"})
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"}, {"query", key}}));
+    mock().pushResponse(answerReply("I could not verify both revisions. I left them alone."));
+    Turn run(port_, queryBody("linked-budget", "In Studio, compare the two revisions and save both if they fit.", flags));
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 5u) << run.describe();
+    const auto messages = requests.back().at("messages");
+    const auto note = messages.back().at("content").get<std::string>();
+    EXPECT_NE(note.find("Step budget: 4 of 8 steps left."), std::string::npos) << note;
+    EXPECT_NE(note.find("requested checks"), std::string::npos) << note;
+    EXPECT_NE(note.find("linked changes"), std::string::npos) << note;
+    EXPECT_EQ(note.find("start it now"), std::string::npos) << note;
+    EXPECT_EQ(note.find("deliverables"), std::string::npos) << note;
+}
+
+TEST_F(GaiacppSidecar, ScheduledDesktopBudgetSurvivesPagedReadsAndMixedChecks) {
+    // Force a real clipped result. Read the middle page just as the
+    // half-way reminder fires, then repeat with a separate file check.
+    const std::string content = std::string(8400, 'a') + "review section" + std::string(8400, 'b');
+    const json page = {{"app", "app:studio"}, {"results", {{{"name", "Revisions"}}}},
+                       {"visible_text", {content}}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", page.dump()}
+    }));
+    const json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true}, {"max_steps", 8},
+                        {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                        {"allowed_paths", json::array({work_.string()})}};
+    for (const std::string mode : {"pages", "mixed", "file"}) {
+        SCOPED_TRACE(mode);
+        const auto before = modelRequests().size();
+        for (int step = 0; step < 4; ++step) {
+            if (mode == "file" || (mode == "mixed" && step == 3)) {
+                const auto path = work_ / ("notes-" + std::to_string(step) + ".txt");
+                std::ofstream(path) << "check number " << step;
+                mock().pushResponse(nativeToolReply("file_read", {{"path", path.string()}}));
+            } else if (step >= 2) {
+                const int offset = step == 2 ? 8300 : 8400;
+                mock().pushResponse(nativeToolReply("read_tool_output", {{"output_id", 1}, {"offset", offset}, {"length", 256}}));
+            } else {
+                mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Studio"},
+                                                               {"query", step == 0 ? "Master" : "Preview"}}));
+            }
+        }
+        mock().pushResponse(answerReply("I left the revisions alone."));
+        Turn run(port_, queryBody("paged-" + mode, "Check the project notes and compare the revisions.", flags));
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_EQ(requests.size(), before + 5) << run.describe();
+        const auto& messages = requests.back().at("messages");
+        ASSERT_GE(messages.size(), 2u);
+        const auto note = messages.back().at("content").get<std::string>();
+        const auto preceding = messages.at(messages.size() - 2).dump();
+        EXPECT_NE(preceding.find(mode == "pages" ? "review section" : "check number 3"), std::string::npos)
+            << preceding.substr(0, 260);
+        EXPECT_NE(note.find("Step budget:"), std::string::npos);
+        EXPECT_EQ(note.find("linked changes") != std::string::npos, mode != "file") << note;
+        EXPECT_EQ(note.find("start it now") != std::string::npos, mode == "file") << note;
+    }
+}
+
 TEST_F(GaiacppSidecar, ScheduledDesktopKeepsPartialResultsButFailsAtTheStepLimit) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"},
                                          {"GAIA_COMPUTER_USE_CLI", (work_ / "no-worker").string()}}));

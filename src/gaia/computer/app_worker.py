@@ -774,15 +774,14 @@ class AppSession:
         )
         result.update(app=address, **page)
         result["note"] = (
-            "Fresh screen. Use only these new addresses. If the choice fits, finish the "
-            "requested edits here before leaving. Revisit a choice only if facts changed. "
-            "When the requested state is visible, report it and stop."
+            "Use these new addresses. Match the current record. Check all linked "
+            "conditions before editing. Once eligible, finish here first if order allows."
         )
 
         if repeated:
             result["note"] = (
-                "You have seen the same visible details before. Avoid repeating the same path. "
-                "Use the fresh addresses here to finish the remaining work or report the verified result."
+                "You have seen the same details. Use the new addresses. Keep verified "
+                "results and check only missing or changed facts before editing."
             )
 
     def _submission_keys(self, owner, page, labels):

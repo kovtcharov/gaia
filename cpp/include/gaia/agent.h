@@ -827,6 +827,9 @@ protected:
     /// Ask for a natural-language answer from a complete observation. Keep the
     /// tool schemas for providers that require them with tool-call history.
     virtual bool readyToSummarize() const { return false; }
+    /// Optional task-specific advice when steps or time run low. Only the
+    /// wording changes. Thresholds and the closing answer stay in the loop.
+    virtual std::string taskBudgetGuidance() const { return {}; }
 
     /// Count `seconds` the running tool spent waiting on a person to answer a prompt.
     void addApprovalWait(double seconds) { toolApprovalWait_ += seconds; }

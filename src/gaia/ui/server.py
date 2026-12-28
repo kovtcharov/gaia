@@ -214,9 +214,9 @@ def lemonade_is_remote() -> bool:
 
 _SCHEDULED_AGENT = "gaia"
 _SCHEDULED_MAX_STEPS = 5
-# Opening, inspecting and clicking can use the ordinary limit before a
-# delayed grid has settled. Keep the same wall-clock timeout on both paths.
-_SCHEDULED_DESKTOP_MAX_STEPS = 12
+# A linked pair of edits can take over 20 steps to inspect, compare,
+# recheck and confirm. Keep the same wall-clock timeout on both paths.
+_SCHEDULED_DESKTOP_MAX_STEPS = 32
 
 
 def _flagship_missing_message(registry) -> str:

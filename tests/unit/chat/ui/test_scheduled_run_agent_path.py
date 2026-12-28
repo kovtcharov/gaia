@@ -146,8 +146,8 @@ def test_scheduled_desktop_is_a_one_shot_grant(monkeypatch, sidecar_flagship, db
     granted, other = proxy.bodies
     assert granted["scheduled_desktop"] is True
     assert granted["can_answer_questions"] is False
-    assert granted["max_steps"] == server._SCHEDULED_DESKTOP_MAX_STEPS
-    assert other["max_steps"] == server._SCHEDULED_MAX_STEPS
+    assert granted["max_steps"] == server._SCHEDULED_DESKTOP_MAX_STEPS == 32
+    assert other["max_steps"] == server._SCHEDULED_MAX_STEPS == 5
     assert not {"session_id", "skip_permissions", "full_access"}.intersection(granted)
     assert "scheduled_desktop" not in other
     proxy.capabilities = lambda: {}

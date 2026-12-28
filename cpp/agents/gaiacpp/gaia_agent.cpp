@@ -6777,6 +6777,21 @@ json GaiaAgent::nativeToolSchemas() const {
     return schemas;
 }
 
+std::string GaiaAgent::taskBudgetGuidance() const {
+    // A scheduled run may interleave file checks with desktop work. Reading
+    // another page of results does not end a desktop task on either surface.
+    const auto& calls = turnToolCalls();
+    for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
+        if (it->name == "pc_app") {
+            return "Keep all requested checks. Before starting linked changes, verify every prerequisite and "
+                   "count one step per navigation, edit, save, confirmation and final answer. If the entire group "
+                   "cannot fit, leave it unchanged. Never repeat an uncertain action. Report unfinished work.";
+        }
+        if (!options_.scheduledDesktop && it->name != "read_tool_output") break;
+    }
+    return {};
+}
+
 bool GaiaAgent::readyToSummarize() const {
     // Missing labels led local models to cycle through synonyms. Two empty
     // first pages for the same app are enough evidence for an inspection.
