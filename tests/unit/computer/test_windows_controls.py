@@ -1205,6 +1205,107 @@ def test_navigation_pointer_checks_live_target_and_verifies_selection(
     ui.fingerprint.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "clear",
+        "repaint",
+        "preview",
+        "covered",
+        "twice",
+        "moved",
+        "replaced",
+        "disabled",
+        "interrupted",
+        "focus",
+        "input_and_focus",
+        "no_id",
+    ],
+)
+def test_button_hit_rechecks_one_observation_never_a_click(monkeypatch, case):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    button = ident(
+        "Details",
+        runtime_id=() if case == "no_id" else (1, 2),
+        rect=(10, 20, 50, 60),
+    )
+    provider = ControlProvider()
+    win = provider._win = Mock()
+    win.foreground.return_value = 10
+    provider._pointer = Mock()
+    provider.focus_window = Mock(return_value=True)
+    provider._table = Mock()
+    provider._pid_windows = Mock(return_value=set())
+    provider._click_fingerprint = Mock(return_value=())
+    provider._confirm = Mock(return_value={"confirmed": True})
+    ui, target, obstruction = Mock(), Mock(), Mock()
+    provider._com = lambda fn: fn(ui)
+    ui.auto.CompareElements.side_effect = lambda a, b: a is b
+    ui.auto.ControlViewWalker.GetParentElement.return_value = None
+    hits = {
+        "clear": [target, target, target],
+        "preview": [target, obstruction, target, target],
+        "twice": [obstruction, target, obstruction],
+        "covered": [obstruction, obstruction],
+    }
+    ui.auto.ElementFromPoint.side_effect = hits.get(
+        case, [obstruction, target, target, target]
+    )
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if case == "focus":
+            win.foreground.return_value = 11
+
+    def check():
+        if case == "input_and_focus" and win.foreground.return_value == 11:
+            raise c.UserInterrupted("User input")
+        if waits and case == "interrupted":
+            raise c.UserInterrupted("User input")
+
+    if case == "input_and_focus":
+
+        def obstruct(point):
+            win.foreground.return_value = 11
+            return obstruction
+
+        ui.auto.ElementFromPoint.side_effect = obstruct
+
+    def fresh(*args):
+        found = button
+        if waits and case == "moved":
+            found = replace(button, rect=(11, 20, 51, 60))
+        if waits and case == "replaced":
+            found = replace(button, runtime_id=(3, 4))
+        enabled = not waits or case != "disabled"
+        return target, found, {"enabled": enabled, "offscreen": False}
+
+    provider._fresh_or_refuse = fresh
+    monkeypatch.setattr(c.time, "sleep", sleep)
+    monkeypatch.setattr(c, "_wait_for_preview", lambda _: None)
+    monkeypatch.setattr(c, "_click_samples", lambda *args: ())
+
+    def click():
+        return provider._click(10, 1, 1, button, Risk.REVERSIBLE, (123, check))
+
+    if case in ("clear", "repaint", "preview"):
+        assert click()["confirmed"]
+        win.click.assert_called_once_with(30, 40, 10, on_sent=provider._pointer.pulse)
+    else:
+        expected = (
+            c.UserInterrupted
+            if case in ("interrupted", "input_and_focus")
+            else c.UnverifiedTarget
+        )
+        with pytest.raises(expected):
+            click()
+        win.click.assert_not_called()
+    assert waits == ([] if case in ("no_id", "clear", "input_and_focus") else [0.12])
+
+
 def test_optional_mouse_click_for_named_invoke_buttons():
     assert ident("Next", focusable=True).actions == ["press", "click", "focus"]
     for button in (

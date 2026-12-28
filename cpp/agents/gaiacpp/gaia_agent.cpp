@@ -9212,6 +9212,14 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             return clock ? "The Clock control was covered or lost focus. Bring Clock to the front and try again."
                          : "Another window covered the target or took focus. I didn't click.";
     }
+    // A failed Windows hit test is not evidence for a different target.
+    // End the batch before a second proposed click can change the selection.
+    if ((result.contains("needs_attention") && result.at("needs_attention") == "unverified_target") ||
+        error == "Something covers that control, so a click would land elsewhere. Close what is on top of it first." ||
+        error == "Could not verify the control under the pointer. Did not click." ||
+        error == "The control moved during the preview. Did not click.")
+        return stoppedAction("I couldn't verify what was under the pointer. I stopped before that click. "
+                             "Bring the target window to the front and try again.");
     if (desktopLookup_ && !options_.scheduledDesktop && !clockNavigationLabel(turnRequest()).empty() &&
         result.value("status", "") != "denied")
         return "I couldn't confirm " + clockNavigationLabel(turnRequest()) +

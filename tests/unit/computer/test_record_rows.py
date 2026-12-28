@@ -907,6 +907,72 @@ def test_visible_headers_and_safe_key_are_required():
         assert not any(b.record for b, _, _ in grid.records())
 
 
+@pytest.mark.parametrize(
+    "case", ["disabled", "replaced", "interrupt", "cancel", "preview"]
+)
+def test_record_disappears_on_a_second_hit_test(monkeypatch, case):
+    grid = Grid()
+    run, pc, provider = session_for(monkeypatch, grid)
+    gen, rows = provider._list(grid, INFO)
+    n, button, _ = rows[0]
+    page = run()
+    selected = next(
+        r["address"]
+        for r in page["results"]
+        if r["address"].startswith(f"View / {button.record.key} [")
+    )
+    grid.auto, grid.U = Mock(), Mock()
+    grid.auto.CompareElements.side_effect = lambda a, b: a is b
+    grid.auto.ControlViewWalker.GetParentElement.return_value = None
+    grid.auto.ElementFromPoint.side_effect = [object(), grid.buttons[0][2]]
+    win = provider._win = Mock()
+    win.foreground.return_value = INFO.hwnd
+    provider._pointer = Mock()
+    provider.focus_window = Mock(return_value=True)
+    provider._pid_windows = Mock(return_value=set())
+    provider._click_fingerprint = Mock(return_value=())
+    waits = []
+    stale = False
+    original_walk = grid.walk
+
+    def walk(*args, **kwargs):
+        nonlocal stale
+        if waits and (case != "preview" or provider._pointer.show.called):
+            stale = True
+            if case == "replaced":
+                grid.change(5, name="058")
+            else:
+                grid.buttons[0][1]["enabled"] = False
+        return original_walk(*args, **kwargs)
+
+    def check():
+        if stale and case == "interrupt":
+            raise c.UserInterrupted("User input")
+        if stale and case == "cancel":
+            raise c.Cancelled()
+
+    grid.walk = walk
+    monkeypatch.setattr(c.time, "sleep", waits.append)
+    monkeypatch.setattr(c, "_wait_for_preview", lambda _: None)
+    monkeypatch.setattr(c, "_click_samples", lambda *args: ())
+    pc.act.side_effect = lambda *a, **kw: provider._click(
+        INFO.hwnd, gen, n, button, c.Risk.REVERSIBLE, (123, check)
+    )
+    if case in ("interrupt", "cancel"):
+        expected = c.UserInterrupted if case == "interrupt" else c.Cancelled
+        with pytest.raises(expected):
+            run("click", control=selected)
+    else:
+        with pytest.raises(c.UnverifiedTarget) as raised:
+            run("click", control=selected)
+        result = app_worker._worker_error(raised.value)
+        assert result["needs_attention"] == "unverified_target"
+        assert result["executed"] is False
+        assert "order changed" in result["error"]
+    assert stale and waits == [0.12]
+    win.click.assert_not_called()
+
+
 def test_bound_control_is_rechecked_when_it_becomes_disabled():
     grid = Grid()
     provider = grid_provider()

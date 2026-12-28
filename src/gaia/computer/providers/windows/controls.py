@@ -60,6 +60,7 @@ from gaia.computer.errors import (
     NotFound,
     NotSupported,
     Refused,
+    UnverifiedTarget,
     UserInterrupted,
 )
 from gaia.computer.gate import TIER_NEVER, app_key, tier_of
@@ -2292,6 +2293,17 @@ def _clear_hover_tip(provider, hwnd, point, aim, check):
             provider.input_guard.check_since(marker)
             return
     raise Refused("The control is still covered or lost focus. Did not click.")
+
+
+class _CoveredTarget(UnverifiedTarget):
+    """A Windows hit test disagreed before any mouse button was pressed."""
+
+    def __init__(self, x, y):
+        super().__init__(
+            "Something covers that control, so a click would land elsewhere. "
+            "Close what is on top of it first."
+        )
+        self.point = x, y
 
 
 def _preview_click(aim, show, check, can_reaim, initial=None, during_preview=None):
@@ -8140,6 +8152,8 @@ class ControlProvider(Provider):
                 and "click" in found.actions
             )
 
+        missed_point = None
+
         def aim(ui: _Uia):
             nonlocal step, aimed, toggle_to
             el, found, state = self._fresh_or_refuse(
@@ -8182,6 +8196,13 @@ class ControlProvider(Provider):
             ):
                 raise Refused("The primary button changed. Did not click.")
             x, y = found.click_point()
+            if missed_point is not None and (
+                not same_item(found)
+                or state.get("enabled") is not True
+                or state.get("offscreen") is not False
+                or (x, y) != missed_point
+            ):
+                raise Refused("The control moved during the preview. Did not click.")
             if found.date_step:
                 step = found.date_step
                 # _locate re-matched the visible pixels, field and exact dates.
@@ -8202,7 +8223,7 @@ class ControlProvider(Provider):
                     found, hwnd, ui if managed else None, win.foreground
                 ):
                     return x, y, state
-                raise ComputerError(
+                raise UnverifiedTarget(
                     "Could not verify the control under the pointer. Did not click."
                 )
             if (
@@ -8225,12 +8246,58 @@ class ControlProvider(Provider):
                 ) and hit.CurrentControlType in INTERACTIVE_TYPES:
                     break
                 hit = walker.GetParentElement(hit)
-            raise ComputerError(
-                "Something covers that control, so a click would land elsewhere. "
-                "Close what is on top of it first."
-            )
+            raise _CoveredTarget(x, y)
 
-        x, y, state = self._com(aim)
+        def verify_after_miss():
+            # Even the final post-preview read can lose a virtualized row.
+            # Retire the selection on any failed check. A takeover during a
+            # failed UIA read still takes precedence over the stale result.
+            try:
+                target = self._com(aim)
+            except (Cancelled, UserInterrupted):
+                raise
+            except ComputerError as exc:
+                guard[1]()
+                raise UnverifiedTarget(str(exc)) from exc
+            guard[1]()
+            if win.foreground() != hwnd:
+                raise UnverifiedTarget("The target window lost focus. Did not click.")
+            return target
+
+        def live_aim():
+            nonlocal missed_point
+            if missed_point is not None:
+                return verify_after_miss()
+            try:
+                return self._com(aim)
+            except _CoveredTarget as miss:
+                # Takeover wins even when the input also moved focus and this
+                # target is ineligible for another observation.
+                if guard:
+                    guard[1]()
+                # UIA can lag a focus change or repaint. Re-read one ordinary
+                # button at its original point. Never retry the input itself.
+                if (
+                    not guard
+                    or navigation
+                    or ident.replay
+                    or ident.control_type != BUTTON
+                    or not ident.runtime_id
+                    or (
+                        self.managed_site
+                        and self.managed_site.owns(hwnd, win.pid(hwnd))
+                    )
+                    or win.foreground() != hwnd
+                ):
+                    raise
+                missed_point = miss.point
+                time.sleep(0.12)
+                guard[1]()
+                if win.foreground() != hwnd:
+                    raise
+                return verify_after_miss()
+
+        x, y, state = live_aim()
         from gaia.computer.providers.windows.managed_site import (
             calendar_axis,
             calendar_effect,
@@ -8368,7 +8435,7 @@ class ControlProvider(Provider):
         if guard:
             marker, check = guard
             x, y = _preview_click(
-                lambda: self._com(aim)[:2],
+                lambda: live_aim()[:2],
                 lambda px, py: self._pointer.show(
                     px, py, marker, label=_pointer_intent("click", ident)
                 ),
@@ -8392,7 +8459,7 @@ class ControlProvider(Provider):
                 # The display may have changed between the snapshot and this
                 # dispatch. Compare it again after the glide and recheck the hit.
                 self._check_before_clear(ident)
-                if self._com(aim)[:2] != (x, y):
+                if live_aim()[:2] != (x, y):
                     raise Refused("Clear moved. No click sent.")
                 check()
         self.step_check = None

@@ -9519,6 +9519,42 @@ TEST_F(GaiacppSidecar, DesktopRecordLookupInsideAppNeverSearchesTheDesktopForCon
     EXPECT_NE(dispatched.find(R"("operation":"controls")"), std::string::npos) << dispatched;
 }
 
+TEST_F(GaiacppSidecar, DesktopObstructedButtonStopsBeforeAnotherRowCanBeSelected) {
+    const auto log = work_ / "obstructed.log";
+    const auto reply = json::parse(R"({"by_target":{
+        "":{"app":"app:orders","results":[
+            {"address":"View / 024 [abcdef123456]","actions":["click"]},
+            {"address":"View / 025 [abcdef123457]","actions":["click"]}]},
+        "View / 024 [abcdef123456]":{"status":"error","executed":false,"needs_attention":"unverified_target",
+            "error":"The record or list order changed. Read the controls again."},
+        "View / 025 [abcdef123457]":{"app":"app:orders","action":"click","clicked_record":"025","confirmed":true}
+    }})");
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"FAKE_GAIA_LOG", log.string()}, {"GAIA_COMPUTER_BACKEND", "sim"},
+        {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN}, {"FAKE_GAIA_DESKTOP_REPLY", reply.dump()}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "covered"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","controls"},{"app","Orders"}}));
+    auto click = [](const char* target) {
+        return nativeToolReply("pc_app", {{"operation","click"},{"app","app:orders"},{"control",target}});
+    };
+    mock().pushResponse(click("View / 024 [abcdef123456]"));
+    mock().pushResponse(click("View / 025 [abcdef123457]"));
+    mock().pushResponse(answerReply("Unexpected retry."));
+    Turn run(port_, queryBody("covered", "In Orders, use View on a shipment and tell me its status.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("covered", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final) << run.describe();
+    EXPECT_NE(final->value("answer", "").find("stopped before that click"), std::string::npos) << run.describe();
+    EXPECT_EQ(modelRequests().size(), 2u);
+    EXPECT_NE(readFile(log).find("View / 024 [abcdef123456]"), std::string::npos);
+    EXPECT_EQ(readFile(log).find("View / 025 [abcdef123457]"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, DesktopRecordReportsOnlyMatchingReceiptsWhenALaterLookupIsInvalid) {
     const auto log = work_ / "confirmed.log";
     const auto reply = json::parse(R"({"by_target":{

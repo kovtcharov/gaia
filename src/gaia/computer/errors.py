@@ -104,6 +104,10 @@ class Refused(ComputerError):
     """GAIA will not do this for anyone."""
 
 
+class UnverifiedTarget(Refused):
+    """The pointer could not verify the intended control before sending input."""
+
+
 class UserInterrupted(Refused):
     """Desktop input returned to the user. Retire previously issued controls."""
 

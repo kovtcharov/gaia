@@ -20,6 +20,7 @@ from gaia.computer.errors import (
     NotConfirmed,
     NotFound,
     Refused,
+    UnverifiedTarget,
     UserInterrupted,
 )
 from gaia.computer.gate import TIER_CLICK, TIER_FULL, TIER_VIEW, Gate, PersonApproval
@@ -674,9 +675,9 @@ class AppSession:
                     else "Desktop change not confirmed. Check the app before continuing."
                 ),
             }
-        except UserInterrupted:
-            # Handles issued before the user took over cannot be replayed
-            # after resume. The app itself stays open for a fresh inspection.
+        except (UnverifiedTarget, UserInterrupted):
+            # Retire handles after a takeover or a failed pointer recheck.
+            # Keep the SDK exception intact for callers such as replay.
             self.listed.clear()
             raise
         except NotFound:
@@ -2931,6 +2932,14 @@ def _pointer_for_worker(pc):
     return None
 
 
+def _worker_error(exc):
+    """Keep the wire receipt specific without changing SDK exception types."""
+    result = {"status": "error", "error": str(exc)}
+    if isinstance(exc, UnverifiedTarget):
+        result.update(needs_attention="unverified_target", executed=False)
+    return result
+
+
 def serve():
     from gaia.computer.factory import build
     from gaia.computer.store import saved_store
@@ -2969,7 +2978,7 @@ def serve():
                 try:
                     result = session.dispatch(message["params"], approval)
                 except (ComputerError, TypeError, ValueError) as exc:
-                    result = {"status": "error", "error": str(exc)}
+                    result = _worker_error(exc)
             # Recoverable lookups can fail while the model still owns the
             # turn. The renderer independently yields on physical input.
             if pointer is not None and result.get("unconfirmed_change"):
