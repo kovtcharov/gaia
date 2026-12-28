@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/secrets.h"
+#include "gaia/utf8.h"
 
 #include "path_utils.h"
 #include "windows_name.h"
@@ -252,9 +253,11 @@ void cardSpans(const std::string& text, std::vector<std::pair<std::size_t, std::
     }
 }
 
+constexpr char kPrivateKeyBegin[] = "-----BEGIN ";
+
 // A PEM private key, from its BEGIN line to its END line (or to the end of the text when cut short).
 void privateKeySpans(const std::string& text, std::vector<std::pair<std::size_t, std::size_t>>& spans) {
-    static const std::string begin = "-----BEGIN ";
+    static const std::string begin = kPrivateKeyBegin;
     static const std::string tail = "PRIVATE KEY-----";
     std::size_t at = 0;
     while ((at = text.find(begin, at)) != std::string::npos) {
@@ -277,9 +280,9 @@ void privateKeySpans(const std::string& text, std::vector<std::pair<std::size_t,
     }
 }
 
-}  // namespace
-
-std::vector<std::pair<std::size_t, std::size_t>> credentialSpans(const std::string& text) {
+// Windows starting at or beyond stop cannot match anything before it. Always
+// give the other windows their original end and lookahead, even across stop.
+std::vector<std::pair<std::size_t, std::size_t>> scanCredentials(const std::string& text, std::size_t stop) {
     std::vector<std::pair<std::size_t, std::size_t>> spans;
     if (text.empty()) return spans;
     cardSpans(text, spans);
@@ -291,7 +294,7 @@ std::vector<std::pair<std::size_t, std::size_t>> credentialSpans(const std::stri
     constexpr std::size_t kWindow = 4096;
     constexpr std::size_t kOverlap = 256;
     const auto at = [&text](std::size_t i) { return text.begin() + static_cast<std::string::difference_type>(i); };
-    for (std::size_t w = 0; w < text.size(); w += kWindow - kOverlap) {
+    for (std::size_t w = 0; w < stop; w += kWindow - kOverlap) {
         const std::size_t wEnd = std::min(text.size(), w + kWindow);
         // Past the first window, `^` and `\b` judge the character before it.
         const auto flags = w > 0 ? std::regex_constants::match_prev_avail : std::regex_constants::match_default;
@@ -325,6 +328,12 @@ std::vector<std::pair<std::size_t, std::size_t>> credentialSpans(const std::stri
         }
     }
     return merged;
+}
+
+}  // namespace
+
+std::vector<std::pair<std::size_t, std::size_t>> credentialSpans(const std::string& text) {
+    return scanCredentials(text, text.size());
 }
 
 bool looksLikeCredential(const std::string& text) { return !credentialSpans(text).empty(); }
@@ -902,6 +911,29 @@ std::string maskPrivateKeys(std::string text) {
 
 std::string redactCredentials(const std::string& text) {
     return maskPrivateKeys(maskTokens(maskSecretQueries(maskUserinfo(text, false), false), false));
+}
+
+std::string maskedTurnPrefix(const std::string& text, std::size_t chars) {
+    if (chars == 0) return {};
+    const auto end = utf8PrefixBytes(text, chars);
+    if (end < text.size()) {
+        // The second pass's URL and token matches stop at whitespace. Check
+        // through the next separator so clipping cannot change the last word.
+        // A private-key header can cross that separator, so keep the full path
+        // for those and for any replacement that could shift the cut.
+        const auto space = text.find_first_of(" \t\r\n", end);
+        // If checking the prefix would already cover most of the input, scan it once below.
+        if (space < text.size() / 2 && text.find(kPrivateKeyBegin) > space) {
+            const auto spans = scanCredentials(text, space + 1);
+            if (spans.empty() || spans.front().first > space) {
+                const auto prefix = text.substr(0, space + 1);
+                if (redactCredentials(prefix) == prefix) return text.substr(0, end);
+            }
+        }
+    }
+    auto masked = redactCredentials(maskCredentials(text));
+    masked.resize(utf8PrefixBytes(masked, chars));
+    return masked;
 }
 
 std::string redactFileText(const std::string& text) {
