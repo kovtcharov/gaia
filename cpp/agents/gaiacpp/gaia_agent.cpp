@@ -1424,12 +1424,36 @@ bool inspectDesktopOnly(const std::string& request) {
     // A read-only question can name a project or document rather than a
     // control. Match an explicit limit on the whole task, never "anything else".
     static const std::regex keep(
-        R"(\b(?:leave +(?:it|everything|(?:the|this|my) +(?:edit|project|document|file|app|window|screen|timeline|list|form|spreadsheet|workbook|sheet|worksheet|grid|table|view|queue|draft|desktop)) +(?:alone|untouched|unchanged|as (?:it is|is))|(?:do not|don(?:'|’)?t|never) +(?:(?:change|modify|edit) +(?:anything|(?:either|the|this) +(?:file|document|sheet))|make +(?:any +)?changes)|without +(?:changing +anything|making +(?:any +)?changes)|keep +(?:the +)?(?:workbook|document|spreadsheet|sheet|worksheet|grid|table|view) +as +it +is|read[- ]only|no +changes(?: +please)?)(?=[.!? ]*$|[.!?] +))");
+        R"(\b(?:leave +(?:it|everything|(?:them +)?both(?: +(?:files|documents|sheets|windows|apps))?|(?:the|this|my) +(?:edit|project|document|file|app|window|screen|timeline|list|form|spreadsheet|workbook|sheet|worksheet|grid|table|view|queue|draft|desktop)) +(?:alone|untouched|unchanged|as (?:it is|they are|is))|(?:do not|don(?:'|’)?t|never) +(?:(?:change|modify|edit) +(?:anything|either(?: +(?:one|file|document|sheet))?|(?:the|this) +(?:file|document|sheet))|make +(?:any +)?changes)|without +(?:changing +anything|making +(?:any +)?changes)|keep +(?:the +)?(?:workbook|document|spreadsheet|sheet|worksheet|grid|table|view) +as +it +is|read[- ]only|no +changes(?: +please)?)(?=[.!? ]*$|[.!?,] +))");
     static const std::regex see(
-        R"((?:^|[.!?] +)(?:(?:in|from|using|on) +[^,?!.]{1,80}, +)?(?:please +)?)"
-        R"((?:what|which|where|can you see|do you see|(?:can you |could you )?(?:check|tell|read|review|audit|reconcile|summarize|compare|count|identify|list))\b)");
-    const bool preserve = std::regex_search(text, keep);
+        R"((?:^|[.!?,] +)(?:(?:in|from|using|on) +[^,?!.]{1,80}, +)?(?:please +)?)"
+        R"((?:what|which|where|who|how (?:many|much)|can you see|do you see|(?:can you |could you )?(?:check|tell|read|review|audit|reconcile|summarize|compare|count|identify|list|give me|show me))\b)");
+    // "If none qualify, leave it alone" is a fallback only when another
+    // clause actually requests work. Do not treat an embedded "if" in a
+    // question or "anything else" as permission to change the desktop.
+    static const std::regex conditional(
+        R"((?:^|[.,;!?] *|\b(?:and|or|then) +)(?:if|unless|otherwise|else)\b[^.!?;]*$)");
+    // A negation can govern a list of actions, including after "and".
+    static const std::regex forbidden(
+        R"(\b(?:do +not|don(?:'|’)?t|never|avoid)\b[^.!?;]*|\bwithout\b[^,.!?;]*)");
+    static const std::regex command(
+        R"((?:^|[.,;!?] *|\b(?:and|then|otherwise|please|(?:can|could|would|will) +you) +))"
+        R"((?:please +)?(?:pause|resume|restart|archive|unarchive|enable|disable|mute|unmute|cancel)\b)"
+        R"((?! +(?:or|and|is|are|buttons?|controls?|icons?)\b))");
+    bool preserve = false;
+    for (std::sregex_iterator it(text.begin(), text.end(), keep), end; it != end; ++it) {
+        if (it->str().rfind("leave ", 0) == 0) {
+            const auto prefix = text.substr(0, static_cast<size_t>(it->position()));
+            if (std::regex_search(prefix, conditional) &&
+                std::regex_search(std::regex_replace(text, forbidden, " "), command))
+                continue;
+        }
+        preserve = true;
+        break;
+    }
+    static const std::regex asksForAnswer(R"(\b(?:tell|show|give) +(?:me|us)\b)");
     if ((!std::regex_search(text, inspection) &&
+         !(preserve && std::regex_search(text, asksForAnswer)) &&
          !(std::regex_search(text, see) && (preserve || namedWindowImage(text)))) ||
         !(preserve || std::regex_search(text, constraint))) return false;
     // Leave mixed instructions to the model. "The open Clock app" describes
@@ -1437,16 +1461,26 @@ bool inspectDesktopOnly(const std::string& request) {
     // A shared negation can cover two verbs ("don't click anything or change ...").
     // Stop at the conjunction so a later positive instruction remains actionable.
     static const std::regex negative(
-        R"(\b(?:do not|don(?:'|’)?t|never) +(?:click|press|select|type|change|open|expand|collapse)\b(?: +(?:anything +)?or +(?:click|press|select|type|change|open|expand|collapse)\b)?|\bthe open\b|\bthen +(?:tell +me|(?:the |its |their )?total)\b)");
+        R"(\b(?:do not|don(?:'|’)?t|never) +(?:click|press|select|type|change|open|expand|collapse)\b(?: +(?:anything +)?or +(?:click|press|select|type|change|open|expand|collapse)\b)?|\b(the|both|already|currently) +open\b|\bthen +(?:tell +me|(?:the |its |their )?total)\b)");
     static const std::regex action(
         R"(\b(open|launch|start|switch|click|press|select|toggle|expand|collapse|type|enter|change|set|move|drag|scroll|close|save|send|run|calculate|compute|then)\b)");
-    auto rest = std::regex_replace(preserve ? std::regex_replace(text, keep, " ") : text, negative, " ");
+    // Keep the determiner when removing "open" as an adjective.
+    auto rest = std::regex_replace(preserve ? std::regex_replace(text, keep, " ") : text, negative, " $1 ");
     if (preserve) {
         // In a read-only request, "the report open in..." and "with change IDs"
         // describe the evidence. Keep actual commands like "open in a new window".
         static const std::regex description(
             R"(\b(?:(?:the|this|that|my|your|current) +(?:(?!(?:and|or|then|to) +)[a-z0-9-]+(?:\.[a-z0-9-]+)* +){1,4}|(?:already|currently) +)open +in\b)"
             R"(|\b(?:the|with|their|its|read|list|include|show|which|what) +change +(?:ids?|numbers?|requests?)\b)");
+        // Nouns in the name of a review do not request an action. Require
+        // a determiner and preserve directives like "and run the export".
+        static const std::regex subject(
+            R"(\b(?:an?|the|this|that|my|our|its|their|your|[a-z0-9-]+(?:'|’)s) +)"
+            R"((?:[a-z0-9-]+ +(?:(?:and|or) +[a-z0-9-]+ +)?(?:buttons?|icons?)\b|)"
+            R"((?:(?!(?:and|or|then|to) +)[a-z0-9-]+ +){0,2}run\b)"
+            R"((?=[.!?,;:]|$| +(?:in|for|on|from|with|by|of)\b)|)"
+            R"((?:duplicate|print|update|export|launch)\b(?= +[a-z])))");
+        rest = std::regex_replace(rest, subject, " ");
         rest = std::regex_replace(rest, description, " ");
     }
     static const std::regex edit(R"(\b(?:add|remove|replace|rename|delete|create|duplicate|write|insert|update|edit|modify|publish|submit|sort|filter|export|print)\b)");

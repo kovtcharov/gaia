@@ -3714,6 +3714,81 @@ TEST_F(GaiacppSidecar, ScheduledDesktopInspectionOffersOnlyReadOperations) {
     EXPECT_FALSE(props.contains("control"));
 }
 
+TEST_F(GaiacppSidecar, ScheduledDesktopDistinguishesReviewLimitsFromConditionalActions) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},
+                        {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                        {"allowed_tools", {"pc_app", "load_skill*", "search_tools*", "call_tool*", "read_tool_output*"}}};
+    int index = 0;
+    for (const auto& [prompt, inspect] : std::vector<std::pair<std::string, bool>>{
+             {"I'm reviewing today's trial run. Can you use the open report and tell me what fits? Don't change anything.", true},
+             {"Can you resolve the duplicate item question in the open memo? Check the list. Don't edit either file.", true},
+             {"Please reconcile the expenses in both open windows. Leave both alone.", true},
+             {"Read the export log. Give me the missing IDs. No changes.", true},
+             {"Look at the open invoice and check the sheet. Leave both files untouched.", true},
+             {"Check the open queue and tell me which items qualify. Leave the queue alone.", true},
+             {"Check if the schedule is correct, leave it alone.", true},
+             {"What do you see? If nothing qualifies, leave it alone. Read only.", true},
+             {"Check the report and tell me what else you see, don't change anything.", true},
+             {"Review the payment run in the open report. Don't edit either file.", true},
+             {"Read the open export log. Don't edit either.", true},
+             {"Tell me which orders are on hold. If there are none leave the queue alone.", true},
+             {"Compare the open drafts. Don't change either one.", true},
+             {"Pause late items, and if none qualify leave the queue alone. Tell me what you found.", false},
+             {"Review the duplicate payment run. Don't change anything.", true},
+             {"Check whether Pause or Resume is available. Otherwise leave it alone.", true},
+             {"What else can I see? Don't pause or resume any jobs. If none qualify leave it alone.", true},
+             {"Review the list. Never pause and resume jobs. Otherwise leave it alone.", true},
+             {"Review whether the Start and Pause buttons are visible. Otherwise leave it alone.", true},
+             {"Click the Start button if the queue is idle. Otherwise leave it alone.", false},
+             {"Without opening another window, pause overdue timers and tell me which ones. "
+              "If none qualify leave it alone.", false},
+             {"Without changing anything, check which jobs can resume. If none qualify, leave it alone.", true},
+             {"Check the queue. Don't pause, resume or cancel jobs. If none qualify leave it alone.", true},
+             {"In the queue, pause slow items. If none qualify leave the queue alone. Tell me what you found.", false},
+             {"Review the queue. Archive late items, otherwise leave it unchanged.", false},
+             {"Check the current list and duplicate one record. Leave the original alone.", false},
+             {"Check the first report and run the export. Do not edit either file.", false},
+             {"Check the source and open the other window. No changes.", false},
+             {"Check the form and save a copy. Leave both files untouched.", false}}) {
+        SCOPED_TRACE(prompt);
+        mock().pushResponse(answerReply("No result."));
+        Turn t(port_, queryBody("scheduled-review-" + std::to_string(++index), prompt, flags));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto request = modelRequests().back();
+        const auto& tools = request.at("tools");
+        auto app = std::find_if(tools.begin(), tools.end(), [](const json& tool) {
+            return tool.at("function").at("name") == "pc_app";
+        });
+        ASSERT_NE(app, tools.end());
+        const auto& props = app->at("function").at("parameters").at("properties");
+        const auto verbs = props.at("operation").value("enum", json::array());
+        EXPECT_EQ(verbs == json::array({"controls", "find"}), inspect);
+        EXPECT_EQ(props.contains("control"), !inspect);
+    }
+}
+
+TEST_F(GaiacppSidecar, ScheduledDesktopRejectsForcedClickDuringExplicitInspection) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_COMPUTER", "disconnect-after-click"},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:clock","results":[{"address":"Timer [abcdef123456]","actions":["click"]}]})"}
+    }));
+    const json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},
+                        {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "app:clock"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:clock"},
+                                                   {"control", "Timer [abcdef123456]"}}));
+    mock().pushResponse(answerReply("The timer is visible. I left it alone."));
+    Turn run(port_, queryBody("inspect-refusal",
+        "Check the Clock window. Don't pause or resume any timers. If none qualify leave it alone.", flags));
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 3u) << run.describe();
+    EXPECT_NE(requests.back().at("messages").dump().find("Inspection only."), std::string::npos) << run.describe();
+    EXPECT_EQ(indexOf(run.events(), "needs_confirmation"), -1);
+}
+
 TEST_F(GaiacppSidecar, ScheduledDesktopReadsTablesWithoutAskingForButtonLookups) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
