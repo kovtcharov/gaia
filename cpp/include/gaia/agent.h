@@ -292,8 +292,15 @@ public:
     /// Get a snapshot of the current conversation history (for session persistence).
     /// Returns a copy to avoid races with processQuery() on another thread.
     std::vector<Message> history() const {
+        return historyFrom(0);
+    }
+
+    /// Copy messages starting at the given index. A past-the-end index
+    /// returns an empty turn, even if the chat shrank during compaction.
+    std::vector<Message> historyFrom(size_t first) const {
         std::lock_guard<std::mutex> lock(configMutex_);
-        return conversationHistory_;
+        if (first >= conversationHistory_.size()) return {};
+        return {conversationHistory_.begin() + first, conversationHistory_.end()};
     }
 
     /// Count messages after tool-call repair without copying the transcript.

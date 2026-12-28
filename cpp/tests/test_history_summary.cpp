@@ -1168,6 +1168,25 @@ TEST(HistoryFolding, AResumedSessionKeepsItsSummary) {
     fs::remove_all(dir, ec);
 }
 
+TEST(HistoryFolding, SavingOnlyTheNewTurnLeavesTheRunningChatIntact) {
+    Rig rig;
+    rig.agent->setHistory({{MessageRole::USER, "Earlier"}, {MessageRole::ASSISTANT, "Noted."}});
+    const size_t before = rig.agent->historySize();
+    rig.turn("Continue.");
+    auto saved = rig.agent->historyFrom(before);
+    ASSERT_EQ(saved.size(), 2u);
+    EXPECT_EQ(saved.front().role, MessageRole::USER);
+    EXPECT_EQ(hs::userWords(saved.front().content), "Continue.");
+    EXPECT_EQ(saved.back().role, MessageRole::ASSISTANT);
+    saved.front().content.clear();
+    const auto all = rig.agent->history();
+    ASSERT_EQ(all.size(), 4u);
+    EXPECT_EQ(all.front().content, "Earlier");
+    EXPECT_EQ(hs::userWords(all[before].content), "Continue.");
+    EXPECT_TRUE(rig.agent->historyFrom(all.size()).empty());
+    EXPECT_TRUE(rig.agent->historyFrom(all.size() + 1).empty());
+}
+
 TEST(HistoryFolding, AHostCannotTakeTheTranscriptMidTurn) {
     Rig rig;
     rig.agent->setHistory({{MessageRole::USER, "Earlier"}, {MessageRole::ASSISTANT, "Noted."}});
