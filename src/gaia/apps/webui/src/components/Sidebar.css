@@ -750,6 +750,20 @@ html[dir='rtl'] .sb-row-menu-id {
     border-top: 1px solid var(--border-light);
 }
 
+/* Beside a wide browser, move the controls below the model before its
+   name would wrap into a column just a few letters wide. */
+.app:has(> .browser-pane) > .sb:not(.is-collapsed) .sb-bottom {
+    flex-wrap: wrap;
+}
+
+.app:has(> .browser-pane) > .sb:not(.is-collapsed) .sb-bottom > .sb-location-wrap {
+    flex-basis: 112px;
+}
+
+.app:has(> .browser-pane) > .sb:not(.is-collapsed) .sb-bottom-actions {
+    margin-inline-start: auto;
+}
+
 /* Collapsed hides the chat list, so nothing else pushes the footer down. */
 .sb.is-collapsed .sb-bottom {
     flex-direction: column;

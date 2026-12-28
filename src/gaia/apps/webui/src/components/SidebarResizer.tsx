@@ -1,7 +1,8 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useCallback, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent } from 'react';
+import { BROWSER_CHAT_MIN_WIDTH, PANE_MIN_WIDTH, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { log } from '../utils/logger';
 import { useT } from '../i18n/useT';
 
@@ -42,16 +43,30 @@ function isRtl(el: Element): boolean {
  * The sidebar's width and the handle on its inner edge: drag to resize, release
  * narrow to collapse, double-click to reset, arrow keys from the keyboard.
  */
+function watchWindow(change: () => void) {
+    window.addEventListener('resize', change);
+    return () => window.removeEventListener('resize', change);
+}
+
+const noWatch = () => () => {};
+const roomWithBrowser = () => clampSidebarWidth(window.innerWidth - BROWSER_CHAT_MIN_WIDTH - PANE_MIN_WIDTH);
+const fullSize = () => SIDEBAR_MAX_WIDTH;
+
 export function useSidebarWidth(onCollapse: () => void) {
     const t = useT();
-    const [width, setWidthState] = useState(readSidebarWidth);
+    const browserOpen = useBrowserPaneStore((s) => s.docked);
+    const limit = useSyncExternalStore(browserOpen ? watchWindow : noWatch, browserOpen ? roomWithBrowser : fullSize, fullSize);
+    // A temporary layout constraint must not replace the user's saved width.
+    const [preferred, setWidthState] = useState(readSidebarWidth);
+    const width = Math.min(preferred, limit);
     const [dragWidth, setDragWidth] = useState<number | null>(null);
 
     const setWidth = useCallback((w: number) => {
-        const next = clampSidebarWidth(w);
+        const next = Math.min(limit, clampSidebarWidth(w));
+        if (next === width && preferred > limit) return;
         setWidthState(next);
         saveSidebarWidth(next);
-    }, []);
+    }, [limit, preferred, width]);
 
     const startDrag = useCallback((e: PointerEvent<HTMLDivElement>) => {
         if (e.button !== 0) return;
@@ -65,7 +80,7 @@ export function useSidebarWidth(onCollapse: () => void) {
         let raw = startWidth;
         const move = (ev: globalThis.PointerEvent) => {
             raw = startWidth + sign * (ev.clientX - startX);
-            setDragWidth(raw < SIDEBAR_COLLAPSE_BELOW ? raw : clampSidebarWidth(raw));
+            setDragWidth(raw < SIDEBAR_COLLAPSE_BELOW ? raw : Math.min(limit, clampSidebarWidth(raw)));
         };
         const up = () => {
             target.removeEventListener('pointermove', move);
@@ -78,7 +93,7 @@ export function useSidebarWidth(onCollapse: () => void) {
         target.addEventListener('pointermove', move);
         target.addEventListener('pointerup', up);
         target.addEventListener('pointercancel', up);
-    }, [onCollapse, setWidth, width]);
+    }, [limit, onCollapse, setWidth, width]);
 
     const onKey = useCallback((e: KeyboardEvent<HTMLDivElement>) => {
         const step = isRtl(e.currentTarget) ? -KEY_STEP : KEY_STEP;
@@ -86,12 +101,12 @@ export function useSidebarWidth(onCollapse: () => void) {
             ArrowLeft: width - step,
             ArrowRight: width + step,
             Home: SIDEBAR_MIN_WIDTH,
-            End: SIDEBAR_MAX_WIDTH,
+            End: limit,
         }[e.key];
         if (next === undefined) return;
         e.preventDefault();
         setWidth(next);
-    }, [setWidth, width]);
+    }, [limit, setWidth, width]);
 
     const handle = (
         <div
@@ -100,7 +115,7 @@ export function useSidebarWidth(onCollapse: () => void) {
             aria-orientation="vertical"
             aria-label={t('sidebar.resize')}
             aria-valuemin={SIDEBAR_MIN_WIDTH}
-            aria-valuemax={SIDEBAR_MAX_WIDTH}
+            aria-valuemax={limit}
             aria-valuenow={Math.round(dragWidth ?? width)}
             tabIndex={0}
             title={t('sidebar.resizeTitle')}
