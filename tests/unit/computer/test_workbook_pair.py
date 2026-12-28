@@ -24,6 +24,11 @@ from gaia.computer.providers.windows import (
     "case",
     [
         "valid",
+        "first in front",
+        "second in front",
+        "second formula in front",
+        "second interrupted",
+        "first replaced",
         "reverse",
         "tie",
         "negative",
@@ -72,6 +77,10 @@ def test_comparison_uses_one_live_grant_and_an_unbroken_input_watch(monkeypatch,
     if case == "reverse":
         requested.reverse()
     active = 0
+    if case == "first in front":
+        active = 51
+    if case.startswith("second ") or case == "first replaced":
+        active = 52
     marker = 0
     watch = []
     activated = []
@@ -93,6 +102,8 @@ def test_comparison_uses_one_live_grant_and_an_unbroken_input_watch(monkeypatch,
         if case == "same handle":
             handle = 51
         if reads and case == "replaced" and handle == 52:
+            handle = 73
+        if reads and case == "first replaced" and handle == 51:
             handle = 73
         if len(reads) == 2 and case == "changed" and handle == 51:
             handle = 82
@@ -120,11 +131,15 @@ def test_comparison_uses_one_live_grant_and_an_unbroken_input_watch(monkeypatch,
         if case == "unreadable":
             raise Refused("No verified selection")
         recapture()
-        if case == "interrupted" or (case == "after second" and len(reads) == 2):
+        if case in ("interrupted", "second interrupted") or (
+            case == "after second" and len(reads) == 2
+        ):
             marker += 1
         if case == "permission":
             gate.deny_app("scalc")
-        accessible = case == "accessible" or (case == "mixed sources" and active == 51)
+        accessible = case == "accessible" or (
+            case in ("mixed sources", "second in front") and active == 51
+        )
         source_label = "Windows accessibility" if accessible else "Windows OCR"
         return ("A5" if active == 51 else "C3"), None, values[active - 51], source_label
 
@@ -133,7 +148,9 @@ def test_comparison_uses_one_live_grant_and_an_unbroken_input_watch(monkeypatch,
         recapture()
         if case == "unsafe formula":
             return "not a formula"
-        return "=D1" if case == "different formula" and active == 52 else "=F2"
+        if case in ("different formula", "second formula in front") and active == 52:
+            return "=D1"
+        return "=F2"
 
     monkeypatch.setattr(sheet_summary, "_cell_facts", facts)
     monkeypatch.setattr(spreadsheet, "selected_formula", formula)
@@ -173,6 +190,9 @@ def test_comparison_uses_one_live_grant_and_an_unbroken_input_watch(monkeypatch,
     )
     expected = {
         "valid": "Audit East.xlsx is higher by 145.",
+        "first in front": "Audit East.xlsx is higher by 145.",
+        "second in front": "Audit East.xlsx is higher by 145.",
+        "second formula in front": "The formulas differ.",
         "mixed sources": "Audit East.xlsx is higher by 145.",
         "accessible": "Audit East.xlsx is higher by 145.",
         "boundary": "Audit East.xlsx is higher by 1999999999999999.99999998.",
@@ -186,7 +206,7 @@ def test_comparison_uses_one_live_grant_and_an_unbroken_input_watch(monkeypatch,
     if case in expected:
         result = worker.dispatch(request, approval)
         assert result["confirmed"]
-        if case == "mixed sources":
+        if case in ("mixed sources", "second in front"):
             assert result["sources"] == ["Windows accessibility", "Windows OCR"]
             assert result["source"] == "Windows accessibility + OCR"
         else:
@@ -196,7 +216,18 @@ def test_comparison_uses_one_live_grant_and_an_unbroken_input_watch(monkeypatch,
         assert result["observation"].startswith(expected[case])
         assert result["workbooks"] == requested
         assert result["comparison"] == request["_compare"]
-        assert reads == activated == ([52, 51] if case == "reverse" else [51, 52])
+        if case == "first in front":
+            assert reads == [51, 52] and activated == [52]
+        elif case in ("second in front", "second formula in front"):
+            assert reads == [52, 51] and activated == [51]
+            detail = (
+                "Audit East.xlsx =F2 · Audit West.xlsx =D1"
+                if "formula" in case
+                else "Audit East.xlsx A5 = 309 · Audit West.xlsx C3 = 164"
+            )
+            assert result["observation"].endswith(detail)
+        else:
+            assert reads == activated == ([52, 51] if case == "reverse" else [51, 52])
         assert watch == [0]
         if case in ("valid", "reverse"):
             assert "Audit East.xlsx A5 = 309" in result["observation"]
@@ -204,7 +235,9 @@ def test_comparison_uses_one_live_grant_and_an_unbroken_input_watch(monkeypatch,
     else:
         with pytest.raises(ComputerError):
             worker.dispatch(request, approval)
-        if case in {"wrong owner", "missing", "same handle", "unsupported"}:
+        if case in {"second interrupted", "first replaced"}:
+            assert reads == [52] and not activated
+        elif case in {"wrong owner", "missing", "same handle", "unsupported"}:
             assert not activated
         elif case not in {"changed", "after second", "unsafe formula"}:
             assert activated == [51]

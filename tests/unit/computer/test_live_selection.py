@@ -454,7 +454,7 @@ def _selected_detail(monkeypatch, *, changed="", accessible=True):
     source = (image, fresh)
     seen = []
 
-    def table(target, selection):
+    def table(target, selection, *, ui):
         assert target == info and selection[1] == origin
         if not accessible:
             return None
@@ -526,8 +526,7 @@ def test_cell_facts_cannot_trust_a_single_ocr_scale(monkeypatch):
         _selected_detail(monkeypatch, changed="value", accessible=False)
 
 
-@pytest.mark.parametrize("accessible", [True, False])
-def test_first_row_cell_does_not_require_a_heading(monkeypatch, accessible):
+def _first_row(monkeypatch, *, accessible=True):
     import sys
 
     # H1 touches the column letter band. There is no intervening heading.
@@ -577,13 +576,65 @@ def test_first_row_cell_does_not_require_a_heading(monkeypatch, accessible):
     monkeypatch.setattr(grid_ocr, "read_cell", read)
     ui = SimpleNamespace(cancel=Mock())
     provider = SimpleNamespace(_com=lambda fn: fn(ui))
-    args = (provider, info, frame, (-400, 56))
+    return (provider, info, frame, (-400, 56)), value, heights
+
+
+@pytest.mark.parametrize("accessible", [True, False])
+def test_first_row_cell_does_not_require_a_heading(monkeypatch, accessible):
+    args, _, heights = _first_row(monkeypatch, accessible=accessible)
+    frame = args[2]
     answer = sheet_summary.selected_cell(*args, frame.copy)
     assert answer[0] == "H1 · Formula =F1+G1 · Value 369"
     assert heights == ([] if accessible else [27, 34])
     # Row summaries still need distinct headers.
     with pytest.raises(ComputerError):
         sheet_summary.selected_row(*args, (("price",), False), frame.copy)
+
+
+@pytest.mark.parametrize(
+    "state, fields, ok",
+    [
+        (0x1320000, ["H1", "H1"], True),
+        (0x1320000, ["G1"], False),
+        (0x1320000, ["H1", "H2"], False),
+        (0x1320000, ["H1:H2"], False),
+        (0x1320000, [None], False),
+        (0x1320000, ["H1", None], False),
+        (0x1320001, [], False),  # unavailable
+        (0x1328000, [], False),  # invisible
+        (0x1330000, [], False),  # offscreen
+        (0x21320000, [], False),  # protected
+        (0x100000, [], False),
+        (0x200000, [], False),
+        (0, [], False),
+        (2, [], True),
+        (4, [], True),
+    ],
+)
+def test_window_focus_can_only_use_a_matching_live_address(
+    monkeypatch, state, fields, ok
+):
+    args, cell, ocr = _first_row(monkeypatch)
+    cell.accState = [state]
+    read = []
+
+    def address(ui, hwnd):
+        assert hwnd == args[1].hwnd
+        name = fields[len(read)]
+        read.append(name)
+        if name is None:
+            raise Refused("Cannot identify a unique spreadsheet address field.")
+        return SimpleNamespace(name=name), object()
+
+    monkeypatch.setattr(spreadsheet, "_address", address)
+    if ok:
+        answer = sheet_summary.selected_cell(*args, args[2].copy)
+        assert answer[0] == "H1 · Formula =F1+G1 · Value 369"
+    else:
+        with pytest.raises(Refused):
+            sheet_summary.selected_cell(*args, args[2].copy)
+    assert read == fields
+    assert not ocr
 
 
 @pytest.mark.parametrize(

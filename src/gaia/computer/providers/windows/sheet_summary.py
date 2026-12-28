@@ -801,7 +801,7 @@ def _field_values(columns, values, *, sentence=False):
     return parts
 
 
-def _visible_table(info, selection):
+def _visible_table(info, selection, *, ui=None):
     """Bind the selection and each visible heading to the same live worksheet."""
     from ctypes import wintypes
 
@@ -821,8 +821,6 @@ def _visible_table(info, selection):
     address = re.fullmatch(r"([A-Z]{1,3})([1-9][0-9]{0,6})", anchor.accName[0] or "")
     if not address:
         raise Refused("Select one spreadsheet cell.")
-    if not (anchor.accState[0] & (0x2 | 0x4)):
-        raise Refused("The selected spreadsheet cell changed.")
 
     def tab(cell):
         # Exclude unavailable, invisible, offscreen and protected cells.
@@ -841,6 +839,18 @@ def _visible_table(info, selection):
         return title
 
     title = tab(anchor)
+    state = anchor.accState[0]
+    if not state & (0x2 | 0x4):  # SELECTED or FOCUSED
+        # Calc can leave focus on the window after activation. Only for a
+        # single-cell read, corroborate the visible selection border and hit
+        # with Calc's own name box. A range, stale box or missing field fails.
+        required = 0x100000 | 0x200000  # FOCUSABLE and SELECTABLE
+        if ui is None or state & required != required:
+            raise Refused("The selected spreadsheet cell changed.")
+        ui.cancel.check()
+        field, _ = sheet._address(ui, info.hwnd)
+        if field.name != address[0]:
+            raise Refused("The selected spreadsheet cell changed.")
 
     def read(cx, cy, row):
         cell = at(cx, cy)
@@ -868,7 +878,7 @@ def _cell_facts(provider, info, frame, origin, recapture, *, include_formula=Tru
 
         def accessible(ui):
             ui.cancel.check()
-            binding = _visible_table(info, (image, origin, bar, bounds))
+            binding = _visible_table(info, (image, origin, bar, bounds), ui=ui)
             if binding is None:
                 return None
             tab, column, row, hit = binding
@@ -934,7 +944,7 @@ def _number(value):
 
 
 def compare_selections(provider, titles, mode):
-    """Read two exact Calc windows in order. A replacement cannot inherit a read."""
+    """Compare two exact Calc windows and report results in request order."""
     if (
         not isinstance(titles, list)
         or len(titles) != 2
@@ -976,9 +986,12 @@ def compare_selections(provider, titles, mode):
         )
         return (address, _number(value)), source
 
+    # A foreground workbook can be verified immediately. Reading it first
+    # saves an activation and repaint without changing the user's labels.
+    second_first = provider.win.foreground() == windows[1].hwnd
     readings = []
     sources = []
-    for window in windows:
+    for window in reversed(windows) if second_first else windows:
         verify()
         provider.window_targets["scalc"] = window
         try:
@@ -990,6 +1003,9 @@ def compare_selections(provider, titles, mode):
         readings.append(result)
         sources.append(source)
     verify()
+    if second_first:
+        readings.reverse()
+        sources.reverse()
 
     if mode == "formulas":
         for text in readings:
