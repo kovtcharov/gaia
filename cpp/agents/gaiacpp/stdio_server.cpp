@@ -337,17 +337,16 @@ void StdioServer::listing(const std::function<void(SessionIndex&)>& update) {
 }
 
 void StdioServer::recordTurn(size_t before) {
-    const std::vector<Message> all = agent_.history();
     const size_t removed = agent_.messagesRemovedLastTurn();
-    std::vector<Message> turn;
-    for (size_t i = (std::min)(before - (std::min)(before, removed), all.size()); i < all.size(); ++i) {
-        Message m = all[i];
-        // Kept as said: the summary of older turns and that moment's folder and clock are rebuilt on reopening.
-        if (turn.empty() && m.role == MessageRole::USER) m.content = history_summary::userWords(m.content);
-        turn.push_back(std::move(m));
+    auto turn = agent_.historyFrom(before - (std::min)(before, removed));
+    if (turn.empty()) {
+        transcript_->discardPending();
+        return;
     }
-    if (turn.empty()) transcript_->discardPending();
-    else transcript_->record(turn);
+    // Keep the question as said. The summary, folder and clock are rebuilt on reopening.
+    auto& first = turn.front();
+    if (first.role == MessageRole::USER) first.content = history_summary::userWords(first.content);
+    transcript_->record(turn);
 }
 
 void StdioServer::hostLeft(const std::string& why) {
@@ -1067,7 +1066,7 @@ void StdioServer::runQuery(const std::string& query, bool events) {
     try {
         if (events) {
             declinedPaths_.clear();
-            const size_t before = agent_.history().size();
+            const size_t before = transcript_ ? agent_.historySize() : 0;
             turn = agent_.processEvents();
             if (turn && transcript_) recordTurn(before);
             if (!turn) terminal = inboxStatus("empty", "No events are waiting, so no turn was started.");
@@ -1097,7 +1096,7 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                     cfg.historyCompaction = !cfg.historyCompaction;
                     agent_.setConfig(cfg);
                 }
-                const size_t before = agent_.history().size();
+                const size_t before = transcript_ ? agent_.historySize() : 0;
                 listing([&query](SessionIndex& index) { index.turnStarted(query); });
                 if (transcript_) {
                     Message question;
