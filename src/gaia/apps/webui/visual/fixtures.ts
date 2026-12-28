@@ -8,6 +8,7 @@
 
 import type { Locator, Page, Route } from '@playwright/test';
 import { harnessParts } from '../src/test/harnessModes';
+import type { ActiveRuns } from '../src/types';
 
 /** Every snapshot sees the same afternoon, so "Today" and relative times hold. */
 export const NOW = new Date('2026-10-16T15:00:00Z');
@@ -408,7 +409,7 @@ const ROUTES: Record<string, unknown> = {
         folders: [{ path: '/home/you/projects/gaia', kind: 'folder', source: 'working_folder', removable: false }],
         removed: [], internet: true, enforced: true,
     },
-    'GET /chat/active': { session_ids: [] },
+    'GET /chat/active': { session_ids: [], queued: [], awaiting_user: {} } satisfies ActiveRuns,
     'GET /providers/local/status': {
         state: 'loaded', active_model: 'Gemma-4-E4B-it-GGUF', active_display_name: 'Gemma 4 E4B', active_remote: false,
         model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B', placement: null, ctx_size: 65536, memory: null, memory_error: null,
