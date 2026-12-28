@@ -540,22 +540,30 @@ json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<
     json done = resuming ? verified : json::array();
     if (!done.is_array() || done.size() >= steps.size())
         return {{"status","error"}, {"error","Invalid navigation checkpoint."}};
+    // Only input sent in this invocation belongs on its receipt. A resumed
+    // route can have verified steps before this turn has touched anything.
+    bool acted = false;
     for (size_t i = done.size(); i < steps.size(); ++i) {
         const auto& step = steps[i];
         // Resolve the interrupted tab again. Only subsequent steps may click.
         auto result = clickNamedTab(step.app, step.tab, dispatch, step.expected,
                                     resuming && i == verified.size());
         if (result.contains("error")) {
+            if (acted) {
+                result.erase("executed");  // only the last click was refused
+                result["acted"] = true;
+            }
             result["verified_steps"] = done;
             return result;
         }
+        acted = acted || !result.value("already_selected", false);
         if (!step.expected.empty() && result.value("visible_label", "") != step.expected)
             return {{"status", "error"}, {"error", "Selected tab but could not verify label."},
-                    {"verified_steps", done}};
+                    {"acted", acted}, {"verified_steps", done}};
         done.push_back({{"app", step.app}, {"tab", step.tab}, {"visible_label", step.expected},
                         {"already_selected", result.value("already_selected", false)}});
     }
-    return {{"confirmed", true}, {"verified_steps", done}};
+    return {{"confirmed", true}, {"acted", acted}, {"verified_steps", done}};
 }
 
 json clickWindowLabel(const std::string& app, const std::string& label,

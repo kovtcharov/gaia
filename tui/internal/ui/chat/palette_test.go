@@ -499,9 +499,10 @@ func containsAll(haystack []string, want ...string) bool {
 // With room to spare, every description shows whole and starts in one column.
 func TestPaletteShowsDescriptionsWholeAndAligned(t *testing.T) {
 	items := filterPaletteCommands("/", nil)
-	box, _, ok := buildPaletteBox("/", items, 0, 160, 40)
+	height := len(paletteBodyLines("/", items, 0, paletteBoxMaxWidth-4))
+	box, _, ok := buildPaletteBox("/", items, 0, 160, height)
 	if !ok {
-		t.Fatal("palette did not render on a 160x40 window")
+		t.Fatalf("palette did not render on a 160x%d window", height)
 	}
 	plain := ansi.Strip(box)
 	col := -1

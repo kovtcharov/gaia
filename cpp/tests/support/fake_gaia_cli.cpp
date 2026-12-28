@@ -80,6 +80,9 @@ int main(int argc, char** argv) {
                 message.at("params").value("operation", "") == "click") return 1;
             const auto op = message.at("params").value("operation", "");
             const auto& args = message.at("params");
+            if ((env("FAKE_GAIA_COMPUTER") == "disconnect-after-launch" && op == "open") ||
+                (env("FAKE_GAIA_COMPUTER") == "disconnect-on-title" && op == "controls" &&
+                 args.value("query", "") == "slide title")) return 1;
             const auto key = op == "controls" ? args.value("query", "") : args.value("control", "");
             const auto reply = page.contains("by_target") ? page.at("by_target").at(key) :
                                page.contains("by_operation") ? page.at("by_operation").at(op) : page;

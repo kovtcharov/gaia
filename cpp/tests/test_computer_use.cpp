@@ -992,7 +992,35 @@ TEST(ComputerUseAgentTest, TabSequenceStopsOnMissingEvidenceAndDoesNotRepeatSele
         EXPECT_EQ(calls, found ? 4 : 2);
         EXPECT_EQ(result.contains("error"), !found);
         EXPECT_EQ(result.at("verified_steps").size(), found ? 2u : 0u);
+        EXPECT_EQ(result.at("acted"), false);
         if (!found) EXPECT_EQ(result.at("error"), "Selected tab but could not verify label.");
+    }
+}
+
+TEST(ComputerUseAgentTest, TabSequenceObstructionRetainsOnlyThisTurnsClicks) {
+    for (const bool selected : {false, true}) {
+        int clicks = 0;
+        auto result = navigateTabs({{"Slack", "Home", ""}, {"Slack", "Files", ""}},
+            [&](const json& step) -> json {
+                if (step.at("operation") == "click") {
+                    ++clicks;
+                    if (step.at("control") == "Files [abcdef123456]")
+                        return {{"status", "error"}, {"error", "Target covered."},
+                                {"executed", false}, {"needs_attention", "unverified_target"}};
+                    return {{"action","click"},{"address",step.at("control")},{"confirmed",true},{"now","selected"}};
+                }
+                if (step.contains("_selected_control"))
+                    return {{"app","app:slack"},{"control",step.at("_selected_control")},{"foreground_selected",true}};
+                const auto name = step.at("query").get<std::string>();
+                const json row = {{"address", name + " [abcdef123456]"}, {"actions", {"click"}}, {"name", name},
+                    {"properties", {{"app","slack"},{"role","tab"},{"enabled",true},{"selected",selected && name == "Home"}}}};
+                return {{"app","app:slack"},{"total",1},{"results",json::array({row})}};
+            });
+        EXPECT_EQ(clicks, selected ? 1 : 2);
+        ASSERT_EQ(result.at("verified_steps").size(), 1u);
+        EXPECT_EQ(result.at("needs_attention"), "unverified_target");
+        EXPECT_EQ(result.value("executed", true), !selected);
+        EXPECT_EQ(result.value("acted", false), !selected);
     }
 }
 

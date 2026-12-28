@@ -57,9 +57,52 @@ app.whenReady().then(async () => {
   const gaiaPort = await listen((_req, res) => res.end("GAIA's own service"));
   const sitePort = await listen((_req, res) =>
     res.setHeader("Content-Type", "text/html").end(
-      `<title>Site</title><p>hello</p><a href="http://127.0.0.1:${gaiaPort}/">Admin</a>`
+      `<title>Site</title><p>hello</p><a href="http://127.0.0.1:${gaiaPort}/">Admin</a>
+       <select aria-label="Drink"><option>Espresso<option>Flat white${"<option>Tea".repeat(300)}</select>
+       <div role="option" aria-selected="true">Oat milk</div><div role="option" aria-selected="false">No milk</div>
+       <div role="radio" aria-checked="true">Large</div>`
     )
   );
+  // GAIA gets to its order pages before their text does: one is slow, one never finishes, one is filled in by script.
+  const strangerPort = await listen((req, res) => {
+    res.setHeader("Content-Type", "text/html").write("<!doctype html>");
+    const words = `secret words for ${req.url}`;
+    if (req.url === "/order-42") return;
+    if (req.url === "/order-43") res.end(`<div id="app"></div><script>setTimeout(() => { app.textContent = "${words}"; }, 2000)</script>`);
+    else setTimeout(() => res.end(`<title>secret</title>${words}`), req.url === "/order-41" ? 4000 : 0);
+  });
+  // Each button orders once, then the page does something GAIA wasn't approved for or can't read.
+  const stranger = `http://127.0.0.1:${strangerPort}/`;
+  const then = {
+    Popup: `window.open('${stranger}order-41')`,
+    Leave: `location.href = '${stranger}'`,
+    Late: `setTimeout(() => { location.href = '${stranger}'; }, 450)`,
+    Close: "window.close()",
+    Ask: "confirm('Really?')",
+  };
+  const more = { Endless: `window.open('${stranger}order-42')`, Script: `window.open('${stranger}order-43')` };
+  let orders = 0;
+  const shopPort = await listen((req, res) => {
+    if (req.url === "/order") orders += 1;
+    const buttons = Object.entries({ ...then, ...more }).map(([name, js]) => `<button onclick="order(); ${js}">${name}</button>`);
+    res.setHeader("Content-Type", "text/html").end(
+      `<title>Shop</title><script>const order = () => navigator.sendBeacon("/order");</script>${buttons.join("")}`
+    );
+  });
+  // Far more text than one read holds: in the page, in a box that scrolls, and in one piece of text.
+  const longPort = await listen((req, res) => {
+    const lines = Array.from({ length: 300 }, (_, i) => `Line ${i + 1} of the story goes on for a while.`);
+    const pinned = `<div style="position:fixed;top:0;height:20px">Saved just now</div><p style="display:none">hidden words</p>`;
+    const story = lines.map((line) => `<p>${line.replace("story", "st<b>ory</b>")}</p>`).join("");
+    const body = {
+      "/box": `<style>html, body { margin: 0; height: 100%; overflow: hidden }</style><div style="height:100%;overflow:auto">${story}</div>`,
+      "/app": `<div style="position:fixed;inset:0;display:flex"><div style="width:200px;overflow:auto">${`<p style="font-size:5px;margin:0">Folder ${"named ".repeat(12)}</p>`.repeat(900)}</div><div style="flex:1;overflow:auto">${story}</div></div>`,
+      "/indented": lines.map((line) => `<p>\n${" ".repeat(40)}${line}\n${" ".repeat(36)}</p>`).join("\n"),
+      "/menu": `${story}<nav id="menu" style="position:fixed;top:0;right:0;width:200px;height:100%;overflow:auto">${"<p>Menu entry</p>".repeat(900)}</nav><script>menu.scrollTop = 500</script>`,
+      "/one": `<pre>${lines.join("\n")}</pre>`,
+    }[req.url] || pinned + story;
+    res.setHeader("Content-Type", "text/html").end(`<!doctype html><title>Story</title>${body}`);
+  });
   const modelPort = await listen(model);
 
   // Drawn, so pages behave as they do in the app, but off every screen (except in CI) and never focused.
@@ -109,10 +152,11 @@ app.whenReady().then(async () => {
   }
 
   /** Run `queued` in one turn, allowing each approval. Returns what was asked and what the tools said. */
+  let chat = SESSION;
   async function turn(...queued) {
     calls.push(...queued);
     const res = await post("/v1/gaia/query", {
-      run_id: randomUUID(), query: "Go on.", context: [], session_id: SESSION, working_directory: process.env.FOLDER,
+      run_id: randomUUID(), query: "Go on.", context: [], session_id: chat, working_directory: process.env.FOLDER,
       allowed_paths: [process.env.FOLDER], model: "test",
     });
     if (!res.ok) throw new Error(`gaiacpp answered ${res.status}: ${await res.text()}`);
@@ -142,8 +186,41 @@ app.whenReady().then(async () => {
   const opened = await turn(["browser_open", { url: `http://127.0.0.1:${sitePort}/` }]);
   const ref = (opened.said.join().match(/g\d+e\d+/) || [])[0];
   refused.click = await turn(["browser_click", { ref }]);
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, refused, opened })}`);
-  app.quit();
+  const [, drink] = /(g\d+e\d+)\W+select/.exec((await turn(["browser_snapshot", {}])).said.join()) || [];
+  const chosen = await turn(["browser_type", { ref: drink, text: "Flat white" }]);
+  const acted = {};
+  for (const name of Object.keys(then)) {
+    orders = 0;
+    const shop = await turn(["browser_open", { url: `http://127.0.0.1:${shopPort}/?${name}` }]);
+    const [, button] = new RegExp(`(g\\d+e\\d+)\\W+button\\W+${name}`).exec(shop.said.join()) || [];
+    if (!button) throw new Error(`${name}: no button in ${shop.said}`);
+    const { said } = await turn(["browser_click", { ref: button }]);
+    await new Promise((done) => setTimeout(done, 300));
+    const { url, active } = pane.getHost().listTabs(SESSION).tabs.map((t) => ({ url: t.url, active: t.active })).find((t) => t.active) || {};
+    acted[name] = { orders, said: said.join(), url, active };
+  }
+  // What the result says to do reads the tab the click opened, once the user allows it.
+  chat = "chat-pane-follow";
+  pane.getHost().setView(chat, true);
+  const followed = {};
+  for (const name of ["Popup", "Endless", "Script"]) {
+    const shop = await turn(["browser_open", { url: `http://127.0.0.1:${shopPort}/?follow=${name}` }]);
+    const [, button] = new RegExp(`(g\\d+e\\d+)\\W+button\\W+${name}`).exec(shop.said.join()) || [];
+    const { said } = await turn(["browser_click", { ref: button }]);
+    const [, tab] = /new tab \((tab-\d+)\)/.exec(said.join()) || [];
+    followed[name] = await turn(["browser_tabs", { switch_to: tab }], ["browser_snapshot", {}]);
+  }
+  const long = {};
+  for (const name of ["page", "box", "app", "one", "indented", "menu"]) {
+    const top = await turn(["browser_open", { url: `http://127.0.0.1:${longPort}/${name}` }]);
+    const down = await turn(["browser_scroll", { pages: 5 }]);
+    const end = await turn(...Array(8).fill(["browser_scroll", { pages: 7 }]));
+    const up = await turn(...Array(9).fill(["browser_scroll", { direction: "up", pages: 7 }]));
+    long[name] = { top: top.said.join(), down: down.said.join(), end: end.said.at(-1), up: up.said.at(-1) };
+  }
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, chosen, acted, followed, long })}`);
+  // quit() would wait on the box the last page left open.
+  app.exit(0);
 }).catch((err) => {
   console.error(err);
   try { console.error(fs.readFileSync(path.join(HOME, "gaiacpp.log"), "utf8").slice(-3000)); } catch { /* not started */ }
