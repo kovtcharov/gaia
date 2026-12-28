@@ -560,7 +560,7 @@ struct HttpClient::Impl {
 
         HttpResponse response;
         response.status  = result->status;
-        response.body    = result->body;
+        response.body    = std::move(result->body);
         response.headers = convertHeaders(result->headers);
 
         const bool redirect = response.status >= 300 && response.status < 400;
@@ -589,7 +589,7 @@ struct HttpClient::Impl {
                         int timeoutSec, int connectTimeoutSec, const HttpReplyLimits& limits = {});
     HttpResponse doPostMultipart(const std::string& path, const std::vector<HttpMultipartPart>& parts,
                                  const HttpHeaders& headers, int timeoutSec, int connectTimeoutSec);
-    HttpResponse doPostStreaming(const std::string& path, const std::string& body, HttpChunkCallback onChunk,
+    HttpResponse doPostStreaming(const std::string& path, std::string body, const HttpChunkCallback& onChunk,
                                  const HttpHeaders& headers, int timeoutSec, int connectTimeoutSec);
 
     /// Runs `request` and returns its response. With a cancel check set it runs on a helper thread
@@ -734,8 +734,17 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
     const auto elapsedSec = [&] {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     };
+    // httplib may copy its Request for retries. A known-length provider
+    // lets those copies share the input until this synchronous Post returns.
+    const auto provide = [&body](std::size_t offset, std::size_t n, httplib::DataSink& sink) {
+        // httplib checks the sink's write status after the provider
+        // returns. Returning false here would label a dropped socket
+        // as a caller cancellation instead of a write error.
+        sink.write(body.data() + offset, n);
+        return true;
+    };
     if (limits.totalTimeoutSec <= 0 && limits.maxBytes == 0) {
-        httplib::Result result = cli.Post(t.path, hdrs, body, contentType);
+        httplib::Result result = cli.Post(t.path, hdrs, body.size(), provide, contentType);
         return finish("POST", t, result, connectSec, readSec, elapsedSec());
     }
 
@@ -748,14 +757,15 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
     bool replyBegan = false;
     bool late = false;
     bool over = false;
-    httplib::Result result = cli.Post(t.path, hdrs, body, contentType, [&](const char* data, std::size_t n) {
+    auto receive = [&](const char* data, std::size_t n) {
         replyBegan = true;
         late = limits.totalTimeoutSec > 0 && std::chrono::steady_clock::now() >= deadline;
         over = !late && limits.maxBytes > 0 && n > limits.maxBytes - received.size();
         if (late || over) return false;
         received.append(data, n);
         return true;
-    });
+    };
+    httplib::Result result = cli.Post(t.path, hdrs, body.size(), provide, contentType, receive);
     // Either timer may notice first, so what arrived decides what is said, not which one did.
     if (limits.totalTimeoutSec > 0 && !result && replyBegan && !over && std::chrono::steady_clock::now() >= deadline) {
         throw HttpError("POST " + t.url + " failed: the reply had started but was not finished " +
@@ -799,8 +809,8 @@ HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
     return finish("POST", t, result, connectSec, readSec);
 }
 
-HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const std::string& body,
-                                       HttpChunkCallback onChunk,
+HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, std::string body,
+                                       const HttpChunkCallback& onChunk,
                                        const HttpHeaders& headers, int timeoutSec,
                                        int connectTimeoutSec) {
     const Target t = resolve(path);
@@ -863,13 +873,17 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
     req.path    = t.path;
     req.headers = hdrs;
     req.set_header("Content-Type", contentType);
-    req.body             = body;
+    req.body             = std::move(body);
     req.response_handler = responseHandler;
     req.content_receiver = contentReceiver;
 
     const auto started = std::chrono::steady_clock::now();
     lastByte = started;
-    httplib::Result result = cli.send(req);
+    // The mutable overload sends this request in place. The Result-returning
+    // overload would first duplicate its entire body.
+    httplib::Response reply;
+    httplib::Error error = httplib::Error::Success;
+    const bool sent = cli.send(req, reply, error);
     const auto ended = std::chrono::steady_clock::now();
     const double elapsed = std::chrono::duration<double>(ended - started).count();
     const double silent = std::chrono::duration<double>(ended - lastByte).count();
@@ -877,18 +891,18 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
     // A callback-requested stop surfaces as Error::Canceled — that is normal
     // completion (e.g. an SSE [DONE] sentinel), not a transport failure.
     const bool canceledByUs =
-        !result && result.error() == httplib::Error::Canceled && stoppedByCb;
+        !sent && error == httplib::Error::Canceled && stoppedByCb;
 
-    if (!result && !canceledByUs) {
-        const char* tail = isTlsError(result.error())
+    if (!sent && !canceledByUs) {
+        const char* tail = isTlsError(error)
                                ? "."
                                : ". Check that the service is running and that the URL is correct.";
         throw HttpError("POST " + t.url + " streaming failed: " +
-                            describeError(result.error(), connectSec, readSec, elapsed, true, silent) +
+                            describeError(error, connectSec, readSec, elapsed, true, silent) +
                             tail,
-                        t.url, 0, "", isCertificateRejection(result.error()), "",
-                        closedEarly(result.error(), readSec, silent)    ? TransportFailure::Dropped
-                        : result.error() == httplib::Error::Read ? TransportFailure::Timeout
+                        t.url, 0, "", isCertificateRejection(error), "",
+                        closedEarly(error, readSec, silent)    ? TransportFailure::Dropped
+                        : error == httplib::Error::Read ? TransportFailure::Timeout
                                                                  : TransportFailure::None);
     }
 
@@ -922,7 +936,7 @@ HttpResponse HttpClient::Impl::cancellable(const std::shared_ptr<Impl>& impl, co
     }
 
     auto state = std::make_shared<CancelState>();
-    std::thread worker([impl, state, request] {
+    std::thread worker([impl, state, request = std::move(request)] {
         tlsCancel = state.get();
         HttpResponse       response;
         std::exception_ptr error;
@@ -981,7 +995,10 @@ HttpResponse HttpClient::get(const std::string& path, const HttpHeaders& headers
 HttpResponse HttpClient::post(const std::string& path, const std::string& body,
                               const HttpHeaders& headers, int timeoutSec,
                               int connectTimeoutSec) {
-    return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
+    // Only the cancellable worker can outlive the caller. It needs an
+    // owned upload, while a synchronous request can use the caller's bytes.
+    if (!impl_->config.cancelCheck) return impl_->doPost(path, body, headers, timeoutSec, connectTimeoutSec);
+    return Impl::cancellable(impl_, "POST", path, [=, body = body](Impl& impl) {
         return impl.doPost(path, body, headers, timeoutSec, connectTimeoutSec);
     });
 }
@@ -989,7 +1006,10 @@ HttpResponse HttpClient::post(const std::string& path, const std::string& body,
 HttpResponse HttpClient::postWithLimits(const std::string& path, const std::string& body,
                                         const HttpReplyLimits& limits, const HttpHeaders& headers,
                                         int timeoutSec, int connectTimeoutSec) {
-    return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
+    if (!impl_->config.cancelCheck) {
+        return impl_->doPost(path, body, headers, timeoutSec, connectTimeoutSec, limits);
+    }
+    return Impl::cancellable(impl_, "POST", path, [=, body = body](Impl& impl) {
         return impl.doPost(path, body, headers, timeoutSec, connectTimeoutSec, limits);
     });
 }
@@ -998,7 +1018,10 @@ HttpResponse HttpClient::postMultipart(const std::string& path,
                                        const std::vector<HttpMultipartPart>& parts,
                                        const HttpHeaders& headers, int timeoutSec,
                                        int connectTimeoutSec) {
-    return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
+    if (!impl_->config.cancelCheck) {
+        return impl_->doPostMultipart(path, parts, headers, timeoutSec, connectTimeoutSec);
+    }
+    return Impl::cancellable(impl_, "POST", path, [=, parts = parts](Impl& impl) {
         return impl.doPostMultipart(path, parts, headers, timeoutSec, connectTimeoutSec);
     });
 }
@@ -1016,9 +1039,10 @@ HttpResponse HttpClient::postStreaming(const std::string& path, const std::strin
                                        HttpChunkCallback onChunk,
                                        const HttpHeaders& headers, int timeoutSec,
                                        int connectTimeoutSec) {
-    return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
-        return impl.doPostStreaming(path, body, onChunk, headers, timeoutSec, connectTimeoutSec);
-    });
+    return Impl::cancellable(impl_, "POST", path,
+        [=, body = body, onChunk = std::move(onChunk)](Impl& impl) mutable {
+            return impl.doPostStreaming(path, std::move(body), onChunk, headers, timeoutSec, connectTimeoutSec);
+        });
 }
 
 } // namespace gaia
