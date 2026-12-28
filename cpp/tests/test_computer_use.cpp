@@ -1315,6 +1315,96 @@ TEST(ComputerUseAgentTest, SettingsSelectionUsesOneFreshVerifiedImageReference) 
     }
 }
 
+TEST(ComputerUseAgentTest, QuantifiedRowsCheckTheCategoryAndTheThresholdOnTheSameRow) {
+    const json rows = {{"A17", "Trial", "55 min", "Running", "Stop"},
+                       {"B41", "Live", "73 min", "Running", "Stop"},
+                       {"A79", "Trial", "50 min", "Running", "Stop"},
+                       {"Z83", "Trial", "63 min", "Stopped", "Start"}};
+    DesktopRowScope check("In the open window, stop any running trials over 50 minutes. "
+                          "If none qualify leave it alone. Tell me what you found and why.");
+    check.observe(rows);
+    const auto view = check.exclusions();
+    ASSERT_EQ(view.at("action"), "stop");
+    EXPECT_EQ(view.at("exclude"), json::array({"B41", "A79"}));
+    EXPECT_TRUE(check.conflict(rows[0]).empty());
+    EXPECT_FALSE(check.conflict(rows[1]).empty());
+    EXPECT_FALSE(check.conflict(rows[2]).empty());
+    EXPECT_TRUE(check.conflict(rows[3]).empty());
+    EXPECT_FALSE(check.conflict({"A17", "Live", "55 min", "Running", "Stop"}).empty());
+    EXPECT_FALSE(check.conflict({"New", "Trial", "62 min", "Running", "Stop"}).empty());
+    check.invalidate();
+    EXPECT_FALSE(check.conflict(rows[0]).empty());
+    // All trials have left. The remaining category must not become eligible.
+    check.observe(json::array({rows[1]}));
+    EXPECT_FALSE(check.conflict(rows[1]).empty());
+    EXPECT_EQ(check.exclusions().at("exclude"), json::array({"B41"}));
+    auto reordered = rows;
+    std::swap(reordered[0], reordered[1]);
+    check.observe(reordered);
+    EXPECT_TRUE(check.conflict(rows[0]).empty());
+    DesktopRowScope inclusive("Stop each running trial at least 50 mins old.");
+    inclusive.observe(reordered);
+    EXPECT_EQ(inclusive.exclusions().at("exclude"), json::array({"B41"}));
+    DesktopRowScope none("Stop every running trial over 100 minutes.");
+    none.observe(rows);
+    EXPECT_EQ(none.exclusions().at("exclude").size(), 3u);
+}
+
+TEST(ComputerUseAgentTest, QuantifiedRowsAreLocalToTheObservedLabelsAndUnits) {
+    const json rows = {{"Lima", "Regular", "9 days", "Review"},
+                       {"Kilo", "Urgent", "12 days", "Review"},
+                       {"Yankee", "Urgent", "9 days", "Review"}};
+    const auto excluded = [&](const std::string& filter) {
+        DesktopRowScope scope("Review all urgent items " + filter + ".");
+        scope.observe(rows);
+        return scope.exclusions().at("exclude");
+    };
+    EXPECT_EQ(excluded("under 12 days"), json::array({"Lima", "Kilo"}));
+    EXPECT_EQ(excluded("at most 12 days"), json::array({"Lima"}));
+    EXPECT_EQ(excluded("more than 9 days"), json::array({"Lima", "Yankee"}));
+    EXPECT_EQ(excluded("less than 10 days"), json::array({"Lima", "Kilo"}));
+    for (const auto& request : {"Review every urgent item over 2.5 days.",
+                                "Do not review any urgent items over 10 days.", "Review Kilo with the mouse.",
+                                "Review every urgent or regular item over 10 days.",
+                                "Review all urgent items over 10 days and file older records.",
+                                "Review all urgent items over 10 days. Also review Lima.",
+                                "Review every urgent item under 7 days. In another window review Lima."}) {
+        EXPECT_FALSE(DesktopRowScope(request).active()) << request;
+    }
+    DesktopRowScope scope("Review every urgent item under 10 days.");
+    auto broken = rows;
+    broken[1][2] = "12 hours";
+    scope.observe(broken);
+    EXPECT_TRUE(scope.exclusions().is_null());
+    broken[1][2] = 23;
+    scope.observe(broken);
+    EXPECT_TRUE(scope.exclusions().is_null());
+    broken[1] = nullptr;
+    scope.observe(broken);
+    EXPECT_TRUE(scope.exclusions().is_null());
+    scope.observe({{"Kilo", "12 days", "3 days", "Review"}});
+    EXPECT_TRUE(scope.exclusions().is_null());
+    scope.observe(json::object());
+    EXPECT_TRUE(scope.exclusions().is_null());
+    DesktopRowScope hours("Review all urgent items under 3 hours.");
+    hours.observe(rows);
+    EXPECT_TRUE(hours.exclusions().is_null());
+    EXPECT_NE(hours.conflict(rows[1]).find("Stop and report"), std::string::npos);
+    EXPECT_EQ(hours.conflict(rows[1]).find("Refresh"), std::string::npos);
+    DesktopRowScope missing("Review all urgent items under 10 days.");
+    missing.observe(json::array({rows[0]}));
+    EXPECT_NE(missing.conflict(rows[0]).find("Stop and report"), std::string::npos);
+    missing.observe(rows);
+    EXPECT_TRUE(missing.conflict(rows[2]).empty());
+    DesktopRowScope linked("Review every urgent record that has more than 10 days remaining.");
+    linked.observe(rows);
+    EXPECT_TRUE(linked.conflict(rows[1]).empty());
+    EXPECT_FALSE(linked.conflict(rows[2]).empty());
+    DesktopRowScope other("Delete every closed item over 1 day.");
+    other.observe(rows);
+    EXPECT_TRUE(other.exclusions().is_null());
+}
+
 TEST(ComputerUseAgentTest, ResolveOnlyUniqueIssuedClickIdsOnTheSameApp) {
     const std::string id = "[489ce810bfc2]", app = "app:clock";
     const json button = {{"address", "Stopwatch " + id}, {"actions", json::array({"click"})}};

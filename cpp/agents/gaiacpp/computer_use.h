@@ -116,4 +116,26 @@ bool listedDesktopControl(const json& page, const std::string& control);
 /// Resolve an ID-first reference against one clickable result on the named app.
 std::string issuedClickReference(const json& page, const std::string& app, const std::string& control);
 
+/// A single quantified command. Rebuilt only from this turn's observations of
+/// one app. A matching row can still need other checks and live verification.
+class DesktopRowScope {
+public:
+    explicit DesktopRowScope(const std::string& request);
+    bool active() const { return !verb_.empty(); }
+    void observe(const json& rows);
+    void invalidate();
+    json exclusions() const;
+    std::string conflict(const json& cells) const;
+
+private:
+    std::string verb_, terms_, compare_, unit_;
+    int bound_ = 0;
+    size_t quantity_ = 0;
+    std::vector<std::string> required_;
+    json rows_;
+    json excluded_;
+    bool hasCandidate_ = false;
+    bool examined_ = false;
+};
+
 }  // namespace gaia

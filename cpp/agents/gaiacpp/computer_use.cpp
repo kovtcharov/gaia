@@ -409,6 +409,143 @@ const char* computerUseNeedsLargerModel() {
            "model brings the tools back.";
 }
 
+// A queue can reorder after every click. Use the literal attributes and
+// threshold in one affirmative request to rule out contradictory rows.
+// Never infer a target or a permission from a partial screen.
+static std::string rowUnit(std::string word) {
+    if (word.size() > 2 && word.back() == 's') word.pop_back();
+    if (word == "minute") return "min";
+    if (word == "hour") return "hr";
+    return word;
+}
+
+DesktopRowScope::DesktopRowScope(const std::string& request) {
+    if (request.size() > 512) return;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex filter(
+        R"(\b([a-z]{2,24}) +(?:any|every|each|all) +((?:[a-z]{2,24} +){1,5}))"
+        R"((over|more than|under|less than|at least|at most) +([0-9]{1,7}) +([a-z]{1,20})\b)");
+    std::smatch match;
+    if (!std::regex_search(text, match, filter)) return;
+    // A second instruction can be a deliberate exception, even if it's
+    // addressed to another app. Leave compound requests to the normal path.
+    static const std::regex compound(
+        R"(\b(?:not|never|except|excluding|without|unless|or|then|but|non|other|also|instead|plus)\b|n't|n’t|;)");
+    static const std::regex join(R"(\band\b)");
+    const auto end = text.find_first_of(".!?", static_cast<size_t>(match.position() + match.length()));
+    if (std::regex_search(text, compound) || std::regex_search(text.substr(0, end), join) ||
+        std::regex_search(match.suffix().str(), filter) ||
+        text.find(match.str(1) + " ", static_cast<size_t>(match.position() + match.length())) != std::string::npos)
+        return;
+    verb_ = match.str(1);
+    // "records that have more than ..." and "items with over ..." use
+    // linking words, not column values.
+    static const std::regex link(R"( (?:that (?:has|have)|with) $)");
+    terms_ = std::regex_replace(" " + match.str(2), link, " ");
+    compare_ = match.str(3);
+    bound_ = std::stoi(match.str(4));
+    unit_ = rowUnit(match.str(5));
+}
+
+void DesktopRowScope::invalidate() {
+    rows_ = nullptr;
+    excluded_ = nullptr;
+    hasCandidate_ = false;
+    examined_ = false;
+}
+
+void DesktopRowScope::observe(const json& rows) {
+    invalidate();
+    if (!active()) return;
+    examined_ = true;
+    if (!rows.is_array() || rows.empty() || rows.size() > 32) return;
+    const auto width = rows.front().size();
+    if (width < 3 || width > 16 || (!required_.empty() && required_.size() != width)) return;
+    // Carry established columns forward even when the last matching row
+    // leaves the queue. Only commit discoveries after checking the entire page.
+    auto required = required_;
+    required.resize(width);
+    auto quantity = quantity_;
+    static const std::regex amount(R"(([0-9]{1,7}) *([a-z]{1,20}))");
+    static const std::regex label(R"([a-z]{2,24})");
+    for (const auto& row : rows) {
+        if (!row.is_array() || row.size() != width) return;
+        for (size_t i = 0; i < width; ++i) {
+            if (!row[i].is_string()) return;
+            const auto& raw = row[i].get_ref<const std::string&>();
+            if (raw.empty() || raw.size() > 96) return;
+            if (!i || i + 1 == width) continue;
+            const auto cell = detail::lowerAscii(raw);
+            std::smatch value;
+            if (std::regex_match(cell, value, amount) && rowUnit(value.str(2)) == unit_) {
+                if (quantity && quantity != i) return;
+                quantity = i;
+            }
+            if (std::regex_match(cell, label) && (terms_.find(" " + cell + " ") != std::string::npos ||
+                                                 terms_.find(" " + cell + "s ") != std::string::npos)) {
+                if (!required[i].empty() && required[i] != cell) return;
+                required[i] = cell;
+            }
+        }
+    }
+    if (!quantity || !required[quantity].empty()) return;
+    // A missing attribute is not a wildcard. Only generic collection
+    // nouns at the end of the phrase may lack a corresponding cell.
+    static const std::set<std::string> nouns{"row", "rows", "item", "items", "entry", "entries", "record", "records"};
+    std::istringstream tokens(terms_);
+    for (std::string word; tokens >> word;) {
+        const bool seen = std::any_of(required.begin(), required.end(), [&](const std::string& value) {
+            return !value.empty() && (word == value || word == value + "s");
+        });
+        if (!seen && !(nouns.count(word) && (tokens >> std::ws).eof())) return;
+    }
+    json excluded = json::array();
+    bool candidate = false;
+    bool observedAction = false;
+    for (const auto& row : rows) {
+        if (detail::lowerAscii(row.back().get_ref<const std::string&>()) != verb_) continue;
+        observedAction = true;
+        std::smatch value;
+        const auto cell = detail::lowerAscii(row[quantity].get_ref<const std::string&>());
+        if (!std::regex_match(cell, value, amount) || rowUnit(value.str(2)) != unit_) return;
+        const int n = std::stoi(value.str(1));
+        bool fits = compare_ == "at least" ? n >= bound_ : compare_ == "at most" ? n <= bound_ :
+                    compare_ == "over" || compare_ == "more than" ? n > bound_ : n < bound_;
+        for (size_t i = 1; i + 1 < width; ++i) {
+            if (!required[i].empty() && detail::lowerAscii(row[i].get_ref<const std::string&>()) != required[i])
+                fits = false;
+        }
+        if (fits) candidate = true;
+        else excluded.push_back(row.front());
+    }
+    if (!observedAction && required_.empty()) return;
+    required_ = std::move(required);
+    quantity_ = quantity;
+    rows_ = rows;
+    excluded_ = std::move(excluded);
+    hasCandidate_ = candidate;
+}
+
+json DesktopRowScope::exclusions() const {
+    if (!rows_.is_array()) return {};
+    return {{"action", verb_}, {"exclude", excluded_},
+            {"note", hasCandidate_ ? "Skip excluded rows. Check every condition on the same row before clicking." :
+                "No matching action among the rows read. Report only those rows now. "
+                "Stop without scrolling or searching again unless asked to check more."}};
+}
+
+std::string DesktopRowScope::conflict(const json& cells) const {
+    if (!active() || !cells.is_array() || cells.size() < 3 || !cells.back().is_string() ||
+        detail::lowerAscii(cells.back().get_ref<const std::string&>()) != verb_) return {};
+    if (examined_ && !rows_.is_array())
+        return "Could not verify every required label and unit in the rows read. No click. Stop and report the gap.";
+    if (!rows_.is_array() || std::find(rows_.begin(), rows_.end(), cells) == rows_.end())
+        return "No current matching row. No click. Refresh visual overview before continuing.";
+    if (std::find(excluded_.begin(), excluded_.end(), cells.front()) != excluded_.end())
+        return "Row conflicts with the user filter. No click. Skip it. Report only the rows read.";
+    return {};
+}
+
 std::string issuedClickReference(const json& page, const std::string& app, const std::string& control) {
     static const std::regex prefix(R"((\[[0-9a-f]{12}\])(?: (.{1,64}))?)");
     std::smatch parts;

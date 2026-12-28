@@ -1420,12 +1420,36 @@ bool inspectDesktopOnly(const std::string& request) {
     // A read-only question can name a project or document rather than a
     // control. Match an explicit limit on the whole task, never "anything else".
     static const std::regex keep(
-        R"(\b(?:leave +(?:it|everything|(?:the|this|my) +(?:edit|project|document|file|app|window|screen|timeline|list|form|spreadsheet|workbook|sheet|worksheet|grid|table|view|queue|draft|desktop)) +(?:alone|untouched|unchanged|as (?:it is|is))|(?:do not|don(?:'|’)?t|never) +(?:(?:change|modify|edit) +(?:anything|(?:either|the|this) +(?:file|document|sheet))|make +(?:any +)?changes)|without +(?:changing +anything|making +(?:any +)?changes)|keep +(?:the +)?(?:workbook|document|spreadsheet|sheet|worksheet|grid|table|view) +as +it +is|read[- ]only|no +changes(?: +please)?)(?=[.!? ]*$|[.!?] +))");
+        R"(\b(?:leave +(?:it|everything|(?:them +)?both(?: +(?:files|documents|sheets|windows|apps))?|(?:the|this|my) +(?:edit|project|document|file|app|window|screen|timeline|list|form|spreadsheet|workbook|sheet|worksheet|grid|table|view|queue|draft|desktop)) +(?:alone|untouched|unchanged|as (?:it is|they are|is))|(?:do not|don(?:'|’)?t|never) +(?:(?:change|modify|edit) +(?:anything|either(?: +(?:one|file|document|sheet))?|(?:the|this) +(?:file|document|sheet))|make +(?:any +)?changes)|without +(?:changing +anything|making +(?:any +)?changes)|keep +(?:the +)?(?:workbook|document|spreadsheet|sheet|worksheet|grid|table|view) +as +it +is|read[- ]only|no +changes(?: +please)?)(?=[.!? ]*$|[.!?,] +))");
     static const std::regex see(
-        R"((?:^|[.!?] +)(?:(?:in|from|using|on) +[^,?!.]{1,80}, +)?(?:please +)?)"
-        R"((?:what|which|where|can you see|do you see|(?:can you |could you )?(?:check|tell|read|review|audit|reconcile|summarize|compare|count|identify|list))\b)");
-    const bool preserve = std::regex_search(text, keep);
+        R"((?:^|[.!?,] +)(?:(?:in|from|using|on) +[^,?!.]{1,80}, +)?(?:please +)?)"
+        R"((?:what|which|where|who|how (?:many|much)|can you see|do you see|(?:can you |could you )?(?:check|tell|read|review|audit|reconcile|summarize|compare|count|identify|list|give me|show me))\b)");
+    // "If none qualify, leave it alone" is a fallback only when another
+    // clause actually requests work. Do not treat an embedded "if" in a
+    // question or "anything else" as permission to change the desktop.
+    static const std::regex conditional(
+        R"((?:^|[.,;!?] *|\b(?:and|or|then) +)(?:if|unless|otherwise|else)\b[^.!?;]*$)");
+    // A negation can govern a list of actions, including after "and".
+    static const std::regex forbidden(
+        R"(\b(?:do +not|don(?:'|’)?t|never|avoid)\b[^.!?;]*|\bwithout\b[^,.!?;]*)");
+    static const std::regex command(
+        R"((?:^|[.,;!?] *|\b(?:and|then|otherwise|please|(?:can|could|would|will) +you) +))"
+        R"((?:please +)?(?:pause|resume|restart|archive|unarchive|enable|disable|mute|unmute|cancel)\b)"
+        R"((?! +(?:or|and|is|are|buttons?|controls?|icons?)\b))");
+    bool preserve = false;
+    for (std::sregex_iterator it(text.begin(), text.end(), keep), end; it != end; ++it) {
+        if (it->str().rfind("leave ", 0) == 0) {
+            const auto prefix = text.substr(0, static_cast<size_t>(it->position()));
+            if (std::regex_search(prefix, conditional) &&
+                std::regex_search(std::regex_replace(text, forbidden, " "), command))
+                continue;
+        }
+        preserve = true;
+        break;
+    }
+    static const std::regex asksForAnswer(R"(\b(?:tell|show|give) +(?:me|us)\b)");
     if ((!std::regex_search(text, inspection) &&
+         !(preserve && std::regex_search(text, asksForAnswer)) &&
          !(std::regex_search(text, see) && (preserve || namedWindowImage(text)))) ||
         !(preserve || std::regex_search(text, constraint))) return false;
     // Leave mixed instructions to the model. "The open Clock app" describes
@@ -1433,20 +1457,51 @@ bool inspectDesktopOnly(const std::string& request) {
     // A shared negation can cover two verbs ("don't click anything or change ...").
     // Stop at the conjunction so a later positive instruction remains actionable.
     static const std::regex negative(
-        R"(\b(?:do not|don(?:'|’)?t|never) +(?:click|press|select|type|change|open|expand|collapse)\b(?: +(?:anything +)?or +(?:click|press|select|type|change|open|expand|collapse)\b)?|\bthe open\b|\bthen +(?:tell +me|(?:the |its |their )?total)\b)");
+        R"(\b(?:do not|don(?:'|’)?t|never) +(?:click|press|select|type|change|open|expand|collapse)\b(?: +(?:anything +)?or +(?:click|press|select|type|change|open|expand|collapse)\b)?|\b(the|both|already|currently) +open\b|\bthen +(?:tell +me|(?:the |its |their )?total)\b)");
     static const std::regex action(
         R"(\b(open|launch|start|switch|click|press|select|toggle|expand|collapse|type|enter|change|set|move|drag|scroll|close|save|send|run|calculate|compute|then)\b)");
-    auto rest = std::regex_replace(preserve ? std::regex_replace(text, keep, " ") : text, negative, " ");
+    // Keep the determiner when removing "open" as an adjective.
+    auto rest = std::regex_replace(preserve ? std::regex_replace(text, keep, " ") : text, negative, " $1 ");
     if (preserve) {
         // In a read-only request, "the report open in..." and "with change IDs"
         // describe the evidence. Keep actual commands like "open in a new window".
         static const std::regex description(
             R"(\b(?:(?:the|this|that|my|your|current) +(?:(?!(?:and|or|then|to) +)[a-z0-9-]+(?:\.[a-z0-9-]+)* +){1,4}|(?:already|currently) +)open +in\b)"
             R"(|\b(?:the|with|their|its|read|list|include|show|which|what) +change +(?:ids?|numbers?|requests?)\b)");
+        // Nouns in the name of a review do not request an action. Require
+        // a determiner and preserve directives like "and run the export".
+        static const std::regex subject(
+            R"(\b(?:an?|the|this|that|my|our|its|their|your|[a-z0-9-]+(?:'|’)s) +)"
+            R"((?:[a-z0-9-]+ +(?:(?:and|or) +[a-z0-9-]+ +)?(?:buttons?|icons?)\b|)"
+            R"((?:(?!(?:and|or|then|to) +)[a-z0-9-]+ +){0,2}run\b)"
+            R"((?=[.!?,;:]|$| +(?:in|for|on|from|with|by|of)\b)|)"
+            R"((?:duplicate|print|update|export|launch)\b(?= +[a-z])))");
+        rest = std::regex_replace(rest, subject, " ");
         rest = std::regex_replace(rest, description, " ");
     }
     static const std::regex edit(R"(\b(?:add|remove|replace|rename|delete|create|duplicate|write|insert|update|edit|modify|publish|submit|sort|filter|export|print)\b)");
     return !std::regex_search(rest, action) && !(preserve && std::regex_search(rest, edit));
+}
+
+// Recompute only for this app and turn. A mutation invalidates the previous
+// picture, even when its receipt omits the next view.
+template <typename Calls>
+DesktopRowScope currentRowScope(const Calls& calls, const std::string& request, const json& app) {
+    DesktopRowScope scope(request);
+    if (!scope.active() || !app.is_string()) return scope;
+    for (const auto& call : calls) {
+        if (call.name != "pc_app" || !call.executed || !call.args.is_object()) continue;
+        const auto page = json::parse(call.output, nullptr, false);
+        if (page.contains("app") ? page.at("app") != app :
+            !call.args.contains("app") || call.args.at("app") != app) continue;
+        if (call.succeeded && !page.contains("error") && !page.contains("observation_error") &&
+            page.contains("aligned_rows"))
+            scope.observe(page.at("aligned_rows"));
+        else if (call.args.contains("operation") && call.args.at("operation") != "controls" &&
+                 call.args.at("operation") != "find")
+            scope.invalidate();
+    }
+    return scope;
 }
 
 bool hasLiveTablePage(const json& page) {
@@ -2883,6 +2938,15 @@ void GaiaAgent::registerTools() {
                         !listedDesktopControl(page, value.substr(split + 1))) continue;
                 }
                 if (listedDesktopControl(page, args.at("control"))) {
+                    // A reference may predate the latest overview. Recheck it
+                    // even if the lookup already carried a provider note.
+                    for (const auto& row : page.at("results")) {
+                        if (!row.contains("address") || row.at("address") != args.at("control") ||
+                            !row.contains("properties") || !row.at("properties").contains("visual_row")) continue;
+                        const auto scope = currentRowScope(turnToolCalls(), turnRequest(), args.at("app"));
+                        const auto reason = scope.conflict(row.at("properties").at("visual_row"));
+                        if (!reason.empty()) throw std::invalid_argument(reason);
+                    }
                     // A checkbox is not an ordinary press. Correct the proposal
                     // before asking for access, without switching verbs for the model.
                     if (op == "press") {
@@ -5897,20 +5961,34 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
                              "once with just the status text. Keep quoted labels exact. An icon cannot verify text.";
         }
     }
+    if (name == "pc_app" && result.contains("aligned_rows") && result.contains("app") &&
+        !result.contains("error") && !result.contains("observation_error")) {
+        auto scope = currentRowScope(turnToolCalls(), turnRequest(), result.at("app"));
+        scope.observe(result.at("aligned_rows"));
+        if (auto check = scope.exclusions(); check.is_object()) result["row_check"] = std::move(check);
+    }
     // Give small models the exact usable reference at the point of discovery.
     // This is evidence, not permission or an automatic action.
     if (name == "pc_app" && args.is_object() && args.value("operation", "") == "controls" &&
         result.contains("results") && result.at("results").is_array() && result.at("results").size() == 1 &&
         !result.contains("error") && !result.contains("note") && result.contains("app")) {
-        const auto& row = result.at("results").front();
+        auto& row = result.at("results").front();
         if (row.contains("properties") && row.at("properties").contains("source") &&
             row.at("properties").at("source") == "window image" && row.contains("address") &&
             row.contains("actions") && row.at("actions") == json::array({"click"})) {
             const auto& props = row.at("properties");
+            if (props.contains("visual_row")) {
+                const auto scope = currentRowScope(turnToolCalls(), turnRequest(), result.at("app"));
+                if (const auto reason = scope.conflict(props.at("visual_row")); !reason.empty()) {
+                    row.erase("address");
+                    row["actions"] = json::array();
+                    result["note"] = reason;
+                }
+            }
             if (props.contains("expanded") && props.at("expanded") == true) {
                 result["note"] = "Menu already open. Clicking it would close it. Read the requested item "
                                  "with controls now. Leave the menu open unless asked to close it.";
-            } else {
+            } else if (row.contains("address")) {
                 result["note"] = "One image target found. No click performed by this lookup.";
                 result["available_action"] = {{"operation", "click"}, {"app", result.at("app")},
                                               {"control", row.at("address")}};
