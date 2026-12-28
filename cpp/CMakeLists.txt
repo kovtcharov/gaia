@@ -945,7 +945,9 @@ if(GAIA_BUILD_TESTS)
     endif()
 
     include(GoogleTest)
-    gtest_discover_tests(tests_mock)
+    # Enumerating the full native suite can exceed CMake's five-second
+    # default on a busy machine. This only applies to --gtest_list_tests.
+    gtest_discover_tests(tests_mock DISCOVERY_TIMEOUT 60)
     if(WIN32)
         set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/windows_shell_tests.cmake")
