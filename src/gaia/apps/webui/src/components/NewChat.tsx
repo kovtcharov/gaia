@@ -4,6 +4,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronRight, FilePlus2, Files, FileText, X } from 'lucide-react';
 import { Popover } from './Popover';
+import { editInterrupted, editingDraft, forgetInterrupted, keepInterrupted, type Interrupted } from '../utils/interruptedDrafts';
 import { AgentRecovery } from './AgentRecovery';
 import { BrowserPaneToggle } from './browser-pane/BrowserPane';
 import { Composer } from './Composer';
@@ -26,7 +27,7 @@ import { useAttachments } from '../hooks/useAttachments';
 import { useWarmUp, type WarmUpProgress } from '../hooks/useWarmUp';
 import * as api from '../services/api';
 import { mayBeStarting } from '../services/statusPoll';
-import { type DraftBrowser, useChatStore } from '../stores/chatStore';
+import { type DraftBrowser, draftChoices, researchOn, restoreDraftChoices, useChatStore } from '../stores/chatStore';
 import { usePickedElementsStore } from '../stores/pickedElementsStore';
 import { displayModelName, useModelNames, useModelStore } from '../stores/modelStore';
 import * as messageQueue from '../utils/messageQueue';
@@ -36,11 +37,11 @@ import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
 import { FlagshipMissing } from '../utils/newTask';
 import { durationMs, prefersReducedMotion } from '../utils/motion';
 import { deviceLabel } from '../utils/modelLabels';
-import type { AgentProblem, StartScreen } from '../types';
+import type { AgentProblem, Document, StartScreen } from '../types';
 import { StartEyes } from './StartEyes';
 import './NewChat.css';
 import { useSavedDraft } from '../hooks/useSavedDraft';
-import { NEW_CHAT_DRAFT_KEY, readDraft, type takeNewChatDraft, writeSavedDraft } from '../utils/savedDraft';
+import { NEW_CHAT_DRAFT_KEY, isTemporaryDraft, type takeNewChatDraft, updateDraftChoices, writeSavedDraft } from '../utils/savedDraft';
 import { ref, type MessageKey } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { visibleName } from './CalendarApproval';
@@ -53,6 +54,7 @@ export interface ChatOrigin extends DraftBrowser {
     readonly followUps: string[];
     departed?: ReturnType<typeof takeNewChatDraft>;
     sessionId?: string;
+    memoryOnly?: boolean;
 }
 
 interface NewChatProps {
@@ -260,6 +262,55 @@ function SetupFailed({ error }: { error: string }) {
     );
 }
 
+/** Only a complete, current list can prove deletion. The composer, chat
+ * and Documents all share this list, including replies still in flight. */
+function useDraftLibrary(check?: Interrupted) {
+    const [attempt, setAttempt] = useState(0);
+    const [result, setResult] = useState<{ item: Interrupted; snapshot?: { documents: Document[]; kept: string[] } }>();
+    const documents = useChatStore((s) => check ? s.documents : null);
+    const loaded = useRef(false);
+    useEffect(() => {
+        setResult(undefined);
+        if (!check && loaded.current) return;
+        let active = true;
+        const before = useChatStore.getState().documents;
+        api.listDocuments()
+            .then(({ documents, total }) => {
+                if (!active) return;
+                if (useChatStore.getState().documents !== before) {
+                    if (check) setAttempt(n => n + 1);
+                    return;
+                }
+                if (!Array.isArray(documents) || (check && documents.length !== total)) {
+                    throw new Error('Incomplete document list');
+                }
+                useChatStore.getState().setDocuments(documents);
+                loaded.current = true;
+                if (check) {
+                    const available = new Set(documents.map(d => d.id));
+                    const kept = check.choices.draftDocumentIds.filter(id => available.has(id));
+                    setResult({ item: check, snapshot: { documents, kept } });
+                }
+            })
+            .catch((err) => {
+                if (!active) return;
+                log.api.warn('Could not verify the document library', err);
+                if (check) setResult({ item: check });
+            });
+        return () => { active = false; };
+    }, [check, attempt]);
+    const snapshot = check && result?.item === check ? result.snapshot : undefined;
+    const stale = !!snapshot && snapshot.documents !== documents;
+    useEffect(() => {
+        if (stale) setAttempt(n => n + 1);
+    }, [stale]);
+    const waiting = !!check && (result?.item !== check || stale);
+    const failed = !!check && !waiting && !snapshot;
+    const kept = !stale ? snapshot?.kept : undefined;
+    const missing = kept && kept.length !== check?.choices.draftDocumentIds.length;
+    return { waiting, failed, kept, missing, retry: () => setAttempt(n => n + 1) };
+}
+
 /** An empty chat: a greeting and the composer over the NPU backdrop. Created on the first message. */
 export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initialText = '', focusRequest = 0, clearAttachmentsRequest = 0, agentMissing = false, agentRefused: heldRefused = false, tourRequest }: NewChatProps) {
     const t = useT();
@@ -273,15 +324,18 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
     const interrupted = useChatStore((s) => s.unsentDrafts[0]);
     const compactLibrary = useWorkStore((s) => s.desk?.mode === 'personal' || s.desk?.mode === 'hidden');
     const hasLibraryFiles = useChatStore((s) => s.draftDocumentIds.length > 0);
-    // An ordinary message can resume in a fresh, empty composer. A private
-    // one is only shown after the user explicitly asks to see it.
-    const [resume] = useState(() => interrupted && !interrupted.privateChat && !interrupted.pane && !interrupted.elements &&
-        !interrupted.files.length && !draftPrivate &&
-        !hasLibraryFiles && !initialText && !readDraft(NEW_CHAT_DRAFT_KEY) ? interrupted : null);
-    const [text, setText] = useSavedDraft(NEW_CHAT_DRAFT_KEY, resume?.text ?? initialText, draftPrivate);
-    useEffect(() => {
-        if (resume) useChatStore.setState((s) => ({ unsentDrafts: s.unsentDrafts.filter((d) => d !== resume) }));
-    }, [resume]);
+    // Always ask before restoring an earlier message and its file or browser context.
+    const [text, setText] = useSavedDraft(NEW_CHAT_DRAFT_KEY, initialText, draftPrivate);
+    useEffect(() => useChatStore.subscribe((now, prev) => {
+        const active = editingDraft();
+        if (!active || now.draftPrivate) return;
+        if (now.draftPermissionMode !== prev.draftPermissionMode ||
+            now.draftPermissionModeChosen !== prev.draftPermissionModeChosen ||
+            now.draftInternet !== prev.draftInternet || now.draftFolder !== prev.draftFolder ||
+            now.draftDocumentIds !== prev.draftDocumentIds || researchOn(now, null) !== researchOn(prev, null)) {
+            updateDraftChoices(draftChoices());
+        }
+    }), []);
     const textNowRef = useRef(text);
     textNowRef.current = text;
     const [error, setError] = useState<string | null>(null);
@@ -351,12 +405,6 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
         return () => window.clearTimeout(timer);
     }, []);
 
-    useEffect(() => {
-        api.listDocuments()
-            .then((data) => useChatStore.getState().setDocuments(data.documents || []))
-            .catch((err) => log.api.warn('Document library unavailable; not offering its documents', err));
-    }, []);
-
     // The assistant may still be starting: keep asking while the reason is on screen.
     useEffect(() => {
         if (!startError) return;
@@ -385,9 +433,13 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
         setSending(true);
         setError(null);
         setAgentRefused(false);
+        const memoryOnly = isTemporaryDraft(NEW_CHAT_DRAFT_KEY);
+        const recovery = editingDraft();
         // Cleared now, so anything typed while the chat is created is a new message.
         setText('');
+        const choices = draftChoices();
         const origin: ChatOrigin = {
+            memoryOnly,
             project: takeDraftProject(),
             get active() { return live.current; },
             followUps: heldRef.current,
@@ -399,15 +451,18 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
             const unsent = [draft, ...heldRef.current.splice(0), origin.departed?.text].filter(Boolean).join('\n\n');
             if (origin.active && !origin.departed) {
                 if (origin.elements) usePickedElementsStore.getState().restore(null, origin.elements);
+                if (recovery && unsent && !memoryOnly) editInterrupted(recovery);
+                if (memoryOnly && unsent) writeSavedDraft(NEW_CHAT_DRAFT_KEY, unsent, true);
                 if (origin.project && !origin.sessionId && unsent) useWorkStore.setState({ draftProject: origin.project });
                 if (unsent) setText((current) => current ? `${unsent}\n\n${current}` : unsent);
             } else {
                 // Never mix text from a departed composer into a replacement draft.
                 const item = {
-                    text: unsent, privateChat: draftPrivate || !!origin.departed?.memoryOnly,
-                    files: attachments.uploadedFiles(), pane: origin.pane, elements: origin.elements,
+                    text: unsent, privateChat: draftPrivate || memoryOnly || !!origin.departed?.memoryOnly,
+                    files: attachments.uploadedFiles(), pane: origin.pane, elements: origin.elements, choices,
                 };
-                useChatStore.setState((s) => ({ unsentDrafts: [...s.unsentDrafts, item] }));
+                const kept = keepInterrupted(item);
+                useChatStore.setState((s) => ({ unsentDrafts: [...s.unsentDrafts, kept] }));
             }
         };
         try {
@@ -526,12 +581,18 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
     const internet = useDraftInternetItem(sending);
     const privacy = useDraftPrivateItem(sending);
     const [reviewing, setReviewing] = useState(false);
+    const library = useDraftLibrary(reviewing && interrupted?.choices.draftDocumentIds.length ? interrupted : undefined);
     const occupied = !!text || hasLocalFiles || hasLibraryFiles;
+    const cannotRestore = occupied || library.waiting || library.failed;
     const finishRecovery = (restore: boolean) => {
-        if (!interrupted || sending || (restore && occupied)) return;
+        if (!interrupted || sending || (restore && cannotRestore)) return;
+        if ((!restore || draftPrivate) && !forgetInterrupted(interrupted)) return setError(t('newChat.unsavedStorage'));
         if (restore) {
+            const choices = library.kept ? { ...interrupted.choices, draftDocumentIds: library.kept } : interrupted.choices;
+            restoreDraftChoices(choices, interrupted.privateChat);
+            if (!draftPrivate) editInterrupted({ ...interrupted, choices });
+            if (library.missing) setError(t('newChat.unsentMissing'));
             if (interrupted.privateChat) {
-                setDraftPrivate(true);
                 writeSavedDraft(NEW_CHAT_DRAFT_KEY, interrupted.text, true);
             }
             if (interrupted.elements) usePickedElementsStore.getState().restore(null, interrupted.elements);
@@ -617,9 +678,17 @@ export function NewChat({ onSend, onWorkChat, onPrefillUsed, onFilesAdded, initi
                                 {interrupted.files.map((f) => <bdi key={f.id}><FileText size={14} aria-hidden="true" />{f.name}</bdi>)}
                             </blockquote>
                             {(interrupted.pane || interrupted.elements) && <p>{t('newChat.unsentBrowser')}</p>}
+                            {!interrupted.saved && <p>{t('newChat.unsentWindow')}</p>}
+                            {interrupted.choices.draftPermissionModeChosen && interrupted.choices.draftPermissionMode === 'full_access' &&
+                                <p>{t('newChat.unsentFull')}</p>}
                             <p>{t(occupied ? 'newChat.unsentOccupied' : 'newChat.unsentHint')}</p>
+                            {library.waiting && <p role="status">{t('newChat.unsentChecking')}</p>}
+                            {library.failed && <p role="alert">{t('newChat.unsentFailed')}{' '}
+                                <button type="button" className="link-btn" onClick={library.retry}>{t('agentNotice.retry')}</button>
+                            </p>}
+                            {library.missing && <p role="status">{t('newChat.unsentMissing')}</p>}
                             <div>
-                                <button type="button" className="link-btn" disabled={occupied} onClick={() => finishRecovery(true)}>{t('newChat.restoreDraft')}</button>
+                                <button type="button" className="link-btn" disabled={cannotRestore} onClick={() => finishRecovery(true)}>{t('newChat.restoreDraft')}</button>
                                 <button type="button" className="link-btn" onClick={() => finishRecovery(false)}>{t('newChat.discardDraft')}</button>
                             </div>
                         </>}
