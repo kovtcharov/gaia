@@ -565,6 +565,7 @@ test.describe('setup with gaiacpp as the agent', () => {
         await shot('desktop-permission');
         await card.getByRole('button', { name: say('prompt.allowOnce'), exact: true }).click();
         await expect(page.getByText('First request complete.').first()).toBeVisible();
+        await expect(page.getByText(say('activity.openedPair', { first: 'Notepad', second: 'Settings' })).first()).toBeVisible();
         await expect(mic).toBeVisible();
         expect(actions()).toEqual(['app:notepad', 'app:settings']);
         await send(1);

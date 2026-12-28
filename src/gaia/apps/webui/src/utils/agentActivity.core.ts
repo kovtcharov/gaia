@@ -376,6 +376,19 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     if (control === 'OK' && (search || previous === 'activity.flightPreview')) return 'activity.flightApply';
 }
 
+// The query indicates the kind of work. It may contain a private record
+// number or a window title, neither of which belongs in the status line.
+function desktopReadLabels(args: Record<string, unknown>): ToolLabels | undefined {
+    if (args.operation !== 'controls') return;
+    const query = windowQuery(args.query);
+    if (query === 'tabs')
+        return { label: ref('activity.checkedTabs'), activeLabel: ref('activity.checkingTabs') };
+    if (/^visible table key .+$/.test(query))
+        return { label: ref('activity.checkedTable'), activeLabel: ref('activity.lookingUpRecord') };
+    if (/^visible table(?: row [1-9]\d*)?$/.test(query))
+        return { label: ref('activity.checkedTable'), activeLabel: ref('activity.readingVisibleRows') };
+}
+
 export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Translate = tEn) {
     const calls = rows.filter(r => r.type === 'tool' && r.tool === 'pc_app');
     const last = calls[calls.length - 1];
@@ -384,6 +397,12 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     const urgent = waiting || paused || last.success === false;
     if (waiting) return { label: t('activity.desktopPermission'), urgent };
     if (urgent) return { label: toolRowText(last, t), urgent };
+    const read = desktopReadLabels(desktopArgs(last.detail));
+    if (read && (last.active || last.success === true) && !last.skipped && !last.refused && !last.declined &&
+        !last.autoDeclined && !last.timedOut && !desktopUnconfirmed(last)) return {
+        label: t(last.active ? read.activeLabel.ref : read.label.ref),
+        urgent, readingSince: last.active ? last.timestamp : undefined,
+    };
     if (last.active && desktopVisualRead(last.detail)) {
         if (primaryScreen(desktopArgs(last.detail)))
             return { label: t('activity.primaryScreen'), urgent, readingSince: last.timestamp };
@@ -540,6 +559,8 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             };
         }
         const op = operationKey(args);
+        const read = desktopReadLabels(args);
+        if (read) return read;
         if (op === '_controls') {
             const app = knownApp(args.app);
             // Chrome and Settings have dedicated task summaries.
@@ -806,7 +827,7 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             const argsForImage = desktopArgs(step.detail);
             if (operationKey(argsForImage) === '_open' && !step.reusedWindow) {
                 const opened = knownApp(argsForImage.query ?? argsForImage.app);
-                if (opened) return t('activity.desktop_open.done') + ' · ' + opened;
+                if (opened) return t('activity.cmdDone.open', { target: opened });
             }
             const imageApp = knownApp(argsForImage.app);
             if (imageApp && argsForImage.operation === 'controls' &&
@@ -1204,6 +1225,48 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
     return flags(a) === flags(b);
 }
 
+/** Summarize verified launches and table reads without hiding a partial outcome. */
+function desktopTaskSummary(rows: ActivityRow[], t: Translate): string | undefined {
+    const work = rows.filter(r => r.type !== 'thinking' && !desktopSetup(r));
+    if (!work.length || work.some(r => r.type !== 'tool' || r.tool !== 'pc_app' || r.success !== true ||
+        r.active || r.skipped || r.refused || r.declined || r.autoDeclined || r.timedOut || desktopUnconfirmed(r))) return;
+    const args = work.map(r => desktopArgs(r.detail));
+    if (work.length === 2 && work.every((r, i) => operationKey(args[i]) === '_open' &&
+        !r.reusedWindow && (r.count ?? 1) === 1)) {
+        const [first, second] = args.map(a => knownApp(a.query ?? a.app));
+        if (first && second && first !== second) return t('activity.openedPair', { first, second });
+        return;
+    }
+    let app: string | undefined;
+    let tabs = false;
+    let table = false;
+    let switched = false;
+    let readAfterSwitch = false;
+    for (let i = 0; i < work.length; i++) {
+        const call = args[i];
+        if (i === 0 && call.operation === 'find' && call.query === 'running') continue;
+        if (typeof call.app !== 'string' || !call.app.trim()) return;
+        const target = knownApp(call.app) ?? call.app;
+        if (app && app !== target) return;
+        app = target;
+        const labels = desktopReadLabels(call);
+        if (labels) {
+            tabs = labels.label.ref === 'activity.checkedTabs';
+            if (!tabs) {
+                table = true;
+                if (switched) readAfterSwitch = true;
+            }
+        } else if (tabs && call.operation === 'click' && work[i].desktopObservation === 'clicked_tab'
+            && (work[i].count ?? 1) === 1) {
+            switched = true;
+            tabs = false;
+        } else return;
+    }
+    if (switched) return readAfterSwitch ? t('activity.switchedAndRead') : undefined;
+    if (table) return t('activity.checkedTable');
+    if (tabs) return t('activity.checkedTabs');
+}
+
 /** Summarize desktop actions and their follow-up reads without exposing window text. */
 function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undefined {
     // Opening Slide and inspecting its commands are part of the same edit.
@@ -1420,6 +1483,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         const failure = desktopTargetFailure(rows[i], t) ?? desktopConnectorFailure(rows[i], t);
         if (failure) return failure;
         if (desktopUnconfirmed(rows[i])) return toolRowText(rows[i], t);
+        if (rows[i].tool === 'pc_app' && rows[i].active) return toolRowText(rows[i], t);
         break;
     }
     if (pausedDesktopRun(rows)) return t('activity.desktopPaused');
@@ -1430,6 +1494,8 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         && (desktopArgs(rows[0].detail).operation === 'compose_slide' || desktopOperation(rows[0].detail) === '_open'
             || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail)))
         return toolRowText(rows[0], t);
+    const desktopTask = desktopTaskSummary(rows, t);
+    if (desktopTask) return desktopTask;
     const desktopAction = desktopActionSummary(rows, t);
     if (desktopAction) return desktopAction;
     // A rejected scroll followed by a fresh read is still one grid check.
@@ -1559,6 +1625,10 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         else if (row.type === 'tool' && row.skipped) label = ref('tool.notSaved');
         else if (row.type === 'tool' && row.declined) label = ref('activity.youDeclined');
         else if (row.type === 'tool' && row.refused) label = ref('activity.gaiaRefused');
+        else if (row.type === 'tool' && row.tool === 'pc_app' && row.active)
+            label = getToolLabels(row.tool, row).activeLabel;
+        else if (row.type === 'tool' && row.tool === 'pc_app' && row.success == null && !row.result)
+            label = ref('tool.unfinished', { label: getToolLabels(row.tool, row).activeLabel });
         else if (row.type === 'tool') {
             const meta = getToolLabels(row.tool, row);
             const skill = skillName(row);
@@ -1592,6 +1662,20 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             kinds.splice(click, 0, read);
             break;
         }
+    }
+    // Extra detail about a successful discovery must never push a later
+    // failure or interruption into the unlabelled remainder.
+    if (kinds.length > SUMMARY_KINDS && rows.some(row => row.tool === 'pc_app')) {
+        const attention = (entry: typeof kinds[number]) => entry.failures > 0 ||
+            ['tool.unfinished', 'tool.notSaved', 'activity.youDeclined', 'activity.gaiaRefused', 'activity.timedOut',
+             'activity.autoDeclined', 'activity.blocked', 'activity.hitError', 'activity.desktopPaused'].includes(entry.label.ref);
+        const visible = kinds.filter(attention).slice(-SUMMARY_KINDS);
+        for (const entry of kinds) {
+            if (visible.length === SUMMARY_KINDS) break;
+            if (!attention(entry)) visible.push(entry);
+        }
+        // Keep the original order of the entries that fit.
+        kinds.sort((a, b) => Number(visible.includes(b)) - Number(visible.includes(a)));
     }
     // Written once per language, so a bracketed locale brackets the whole line, not each piece.
     return t.compose((sayIn) => {
