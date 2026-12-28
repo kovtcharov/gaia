@@ -385,6 +385,25 @@ def test_audit_log_is_written(tmp_path):
     assert lines[0]["at"] > 0
 
 
+def test_live_window_rows_are_excluded_from_action_history(tmp_path, monkeypatch):
+    log = tmp_path / "computer.jsonl"
+    journal = Journal(log)
+    computer, pc = make(journal=journal)
+    rows = [["Mix", "Paused", "Resume"], ["Other private project", "Playing", "Pause"]]
+    provider_result = {"confirmed": True, "detail": "Paused", "aligned_rows": rows}
+    monkeypatch.setattr(pc, "act", lambda *a: provider_result)
+    try:
+        result = computer.act("media:1", "pause")
+        assert result["aligned_rows"] == provider_result["aligned_rows"] == rows
+        (entry,) = journal.entries()
+        assert entry.new == {"confirmed": True, "detail": "Paused"}
+        saved = log.read_text(encoding="utf-8")
+        assert "Other private project" not in saved
+        assert json.loads(saved)["new"] == entry.new
+    finally:
+        computer.close()
+
+
 def test_audit_log_write_failure_is_loud(tmp_path):
     blocker = tmp_path / "not_a_dir"
     blocker.write_text("x", encoding="utf-8")

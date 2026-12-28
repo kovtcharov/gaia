@@ -4420,6 +4420,57 @@ def test_visual_row_click_verifies_same_record_twice(monkeypatch, after):
 
 
 @pytest.mark.parametrize(
+    "variation",
+    ["same", "changed", "missing", "new", "reordered", "other list", "hidden"],
+)
+def test_visual_row_receipt_uses_only_stable_siblings(monkeypatch, variation):
+    from gaia.computer.providers.windows import visual
+
+    provider, jobs, rows, draw, clicks = _drawn_rows(monkeypatch)
+    (target,) = provider.find("control", "app visual row Pine | Hold")
+    after = [jobs[2], ("Pine", "Held", "Run"), jobs[0]]
+    reads = []
+
+    def observe(*a, **kw):
+        if clicks:
+            reads.append(True)
+            current = after[:]
+            if variation == "changed" and len(reads) == 2:
+                current[2] = ("Oak", "Busy", "Hold")
+            if variation == "reordered" and len(reads) == 2:
+                current.reverse()
+            if variation == "hidden":
+                current[2] = ("Oak", "password", "Hold")
+            if variation == "missing":
+                current.pop()
+            if variation == "new":
+                current[2] = ("Elm", "Ready", "Hold")
+            draw(current)
+            if variation == "other list":
+                rows[6:] = [
+                    visual.Label(
+                        v.text,
+                        (v.rect[0] + 20, v.rect[1], v.rect[2] + 20, v.rect[3]),
+                        True,
+                    )
+                    for v in rows[6:]
+                ]
+        return rows
+
+    monkeypatch.setattr(visual, "overview", observe)
+    result = provider.act(target.address, "click", {})
+    assert result["confirmed"] and len(clicks) == 1 and len(reads) == 2
+    if variation == "same":
+        assert result["aligned_rows"] == [list(row) for row in after]
+        assert "visual overview" not in result["detail"]
+        assert "untrusted" in result["detail"]
+    else:
+        assert "aligned_rows" not in result
+        assert "visual overview" in result["detail"]
+        assert "password" not in str(result)
+
+
+@pytest.mark.parametrize(
     "change", ["moved", "renamed", "state", "changed", "duplicate", "partial", "hidden"]
 )
 def test_visual_row_target_refuses_stale_or_uncertain_pixels(monkeypatch, change):

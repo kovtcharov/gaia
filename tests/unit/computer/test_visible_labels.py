@@ -445,6 +445,11 @@ def test_sparse_controls_suggest_window_ocr_without_taking_an_image(monkeypatch)
         assert result["aligned_rows"][1] == ["Oak", "Ready", "Pause"]
         assert "untrusted" in result["note"]
         assert "visual row" in result["note"]
+        assert "Rows may be missing" in result["note"]
+        assert "rows you could read" in result["note"]
+        assert "no visible row qualifies" not in result["note"]
+        assert "updated aligned_rows" in result["note"]
+        assert "Refresh after" not in result["note"]
         assert "visual label" not in result["note"]
         assert "visual table" not in result["note"]
         assert not set(worker.listed) - aliases
