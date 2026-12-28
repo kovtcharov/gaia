@@ -15963,10 +15963,10 @@ TEST(ConnectCardTest, AResultWithACardNamesTheToolThatRan) {
     EXPECT_EQ(ran("list_inbox", gaia::json::object()), "no ran");
     EXPECT_EQ(ran("list_inbox", "text"), "no ran");
 
-    // As in ToolRegistryTest.AnExactNameComesBeforeAUniqueEnding, the
-    // same name in another case still wins over a server's longer name.
+    // A full name still wins in another case. Only a unique ending identifies a server tool.
     add("mcp_notes_list_inbox");
     EXPECT_EQ(ran("list_inbox", card), "list_inbox");
     EXPECT_EQ(ran("List_Inbox", card), "list_inbox");
-    EXPECT_EQ(ran("Notes_List_Inbox", card), "mcp_notes_list_inbox");
+    EXPECT_EQ(ran("notes_list_inbox", card), "mcp_notes_list_inbox");
+    EXPECT_EQ(ran("inbox", card), "");
 }
