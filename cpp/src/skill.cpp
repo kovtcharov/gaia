@@ -5,6 +5,7 @@
 
 #include "gaia/skill.h"
 
+#include "skill_file.h"
 #include "skill_yaml.h"
 #include "text_util.h"
 
@@ -906,7 +907,10 @@ std::string readSkillBytes(std::ifstream& stream, const std::string& path) {
 Skill parseSkillFile(const std::string& path, const std::string& root, bool readOnly,
                      bool checkDirectoryName) {
     const std::string skillFile = resolveSkillFile(path);
+    return detail::parseSkillFileText(detail::readSkillText(skillFile), skillFile, root, readOnly, checkDirectoryName);
+}
 
+std::string detail::readSkillText(const std::string& skillFile) {
     std::error_code ec;
     if (!fs::is_regular_file(fs::u8path(skillFile), ec)) {
         throw SkillValidationError(
@@ -923,7 +927,7 @@ Skill parseSkillFile(const std::string& path, const std::string& root, bool read
             "Could not open " + skillFile +
             ". Check the file's permissions and that the path is readable.");
     }
-    const auto text = readSkillBytes(stream, skillFile);
+    auto text = readSkillBytes(stream, skillFile);
     if (!isValidUtf8(text)) {
         throw SkillValidationError(
             "Could not read " + skillFile +
@@ -931,6 +935,11 @@ Skill parseSkillFile(const std::string& path, const std::string& root, bool read
             "always UTF-8). See " + FORMAT_DOCS_URL);
     }
 
+    return text;
+}
+
+Skill detail::parseSkillFileText(const std::string& text, const std::string& skillFile,
+                                 const std::string& root, bool readOnly, bool checkDirectoryName) {
     Skill skill = parseSkill(text, skillFile);
     skill.path = skillFile;
     skill.root = root;
