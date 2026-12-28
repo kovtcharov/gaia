@@ -7504,9 +7504,12 @@ TEST_F(GaiacppSidecar, CallToolOnAFolderUsingToolTakesTheWorkingFolder) {
     const int result = indexOf(events, "tool_result");
     ASSERT_GE(call, 0);
     ASSERT_GT(result, call);
-    EXPECT_EQ(events[call]["tool"], "check_cli_setup");
-    EXPECT_EQ(events[call]["args"], json({{"binary", "gh"}}));
-    EXPECT_EQ(events[result]["tool"], "check_cli_setup");
+    // The raw sidecar pair retains the wrapper through memory masking.
+    // Agent UI names both rows after the inner tool when relaying the call.
+    EXPECT_EQ(events[call]["tool"], "call_tool");
+    EXPECT_EQ(events[call]["args"],
+              json({{"name", "check_cli_setup"}, {"arguments", {{"binary", "gh"}}}}));
+    EXPECT_EQ(events[result]["tool"], events[call]["tool"]);
 }
 
 TEST_F(GaiacppSidecar, IndexDocumentsUsesLocalEmbeddingsAndRebuildsOnDeviceChange) {

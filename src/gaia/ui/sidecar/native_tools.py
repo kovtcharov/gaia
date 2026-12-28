@@ -10,10 +10,14 @@ translation only: the sidecar's own ``confirm_id`` and ``always_scope`` are
 never touched, so approvals and grants still reach the tool that asked.
 """
 
+import json
+import logging
 import re
 from typing import Any, Dict, Optional, Tuple
 
 from gaia.agents.base.tool_grants import MCP_SCOPE_PREFIX
+
+logger = logging.getLogger(__name__)
 
 _DENIED_BY_USER_RE = re.compile(r"^Tool '[^']+' execution denied by user$")
 
@@ -143,6 +147,13 @@ def unwrap_call_tool(tool: str, args: Any) -> Tuple[str, Any]:
     if tool == "call_tool" and isinstance(args, dict):
         inner, inner_args = args.get("name"), args.get("arguments")
         if isinstance(inner, str) and inner and inner != tool:
+            # The native dispatcher accepts either an object or JSON text.
+            if isinstance(inner_args, str):
+                try:
+                    inner_args = json.loads(inner_args)
+                except (ValueError, RecursionError):
+                    logger.debug("Malformed call_tool arguments omitted from activity")
+                    return inner, {}
             return inner, inner_args if isinstance(inner_args, dict) else {}
     return tool, args
 
