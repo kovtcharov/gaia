@@ -207,6 +207,14 @@ func desktopCall(args json.RawMessage) callInfo {
 				info.Derived = "Read the document window"
 			} else if app != "the app" {
 				info.Derived = "Check the window image in " + app
+				if target == "libreoffice calc" && argValue(args, "query") == "visual question" && len(decodeObject(args)) == 4 {
+					switch argValue(args, "display_read") {
+					case "workbook_values":
+						info.Derived = "Compare selected values in two workbooks"
+					case "workbook_formulas":
+						info.Derived = "Compare formulas in two workbooks"
+					}
+				}
 			}
 		}
 		if app == "Notepad" {

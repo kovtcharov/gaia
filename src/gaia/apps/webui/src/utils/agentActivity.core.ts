@@ -59,11 +59,23 @@ function documentWindowRead(args: Record<string, unknown>): boolean {
         && /^visual question(?:\s|$)/i.test(windowQuery(args.query));
 }
 
+// Only the native display projection supplies these markers. Keep file
+// names, responses and the internal visual query out of the activity row.
+function workbookRead(args: Record<string, unknown>): { active: MessageKey; done: MessageKey } | null {
+    if (args.operation !== 'controls' || args.app !== 'LibreOffice Calc' ||
+        args.query !== 'visual question' || Object.keys(args).length !== 4) return null;
+    if (args.display_read === 'workbook_values')
+        return { active: 'activity.comparingCellValues', done: 'activity.comparedCellValues' };
+    if (args.display_read === 'workbook_formulas')
+        return { active: 'activity.comparingCellFormulas', done: 'activity.comparedCellFormulas' };
+    return null;
+}
+
 /** Only successful reads can leave an answer in the compact desktop window. */
 export function isDocumentRead(step: AgentStep): boolean {
     if (step.type !== 'tool' || step.tool !== 'pc_app') return false;
     const args = desktopArgs(step.detail);
-    return documentWindowRead(args) || selectionMenu(args);
+    return documentWindowRead(args) || selectionMenu(args) || workbookRead(args) !== null;
 }
 
 // A click with a document name and a bare query is one conditional
@@ -551,6 +563,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: toolRowText(last, t), urgent, readingSince: last.timestamp };
     if (last.active && desktopVisualRead(last.detail)) {
         const args = desktopArgs(last.detail);
+        const pair = workbookRead(args);
+        if (pair) return { label: t(pair.active), urgent, readingSince: last.timestamp };
         if (documentWindowRead(args))
             return { label: t('activity.readingDocumentWindow'), urgent, readingSince: last.timestamp };
         if (primaryScreen(args))
@@ -747,6 +761,8 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             label: ref('activity.closedTemplatePicker'), activeLabel: ref('activity.closingTemplatePicker'),
         };
         if (visualLookup(args)) {
+            const pair = workbookRead(args);
+            if (pair) return { label: ref(pair.done), activeLabel: ref(pair.active) };
             if (documentWindowRead(args)) return {
                 label: ref('activity.readDocumentWindow'), activeLabel: ref('activity.readingDocumentWindow'),
             };
@@ -1101,6 +1117,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
                 const opened = knownApp(argsForImage.query ?? argsForImage.app);
                 if (opened) return t('activity.desktopOpenedApps', { apps: opened });
             }
+            const pair = workbookRead(argsForImage);
+            if (pair) return t(pair.done);
             if (documentWindowRead(argsForImage)) return t('activity.readDocumentWindow');
             const imageApp = knownApp(argsForImage.app);
             if (!primaryScreen(argsForImage) && argsForImage.operation === 'controls' &&

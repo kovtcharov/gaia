@@ -492,6 +492,39 @@ func TestPendingGridReadsKeepOneOutcomeWithoutHidingClicks(t *testing.T) {
 	}
 }
 
+func TestDesktopWorkbookActivityUsesOnlyThePairedReadHint(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{"operation":"controls","app":"LibreOffice Calc","query":"visual question","display_read":"workbook_values"}`:                   "Compare selected values in two workbooks",
+		`{"operation":"controls","app":"LibreOffice Calc","query":"visual question","display_read":"workbook_formulas"}`:                 "Compare formulas in two workbooks",
+		`{"operation":"controls","app":"LibreOffice Calc","query":"visual question"}`:                                                    "Check the window image in LibreOffice Calc",
+		`{"operation":"controls","app":"LibreOffice Calc","query":"visual question","display_read":"workbook_values","control":"other"}`: "Check the window image in LibreOffice Calc",
+		`{"operation":"controls","app":"Paint","query":"visual question","display_read":"workbook_values"}`:                              "Check the window image in Paint",
+	} {
+		info := desktopCall(json.RawMessage(raw))
+		if info.Derived != want || info.Category != "desktop-read" {
+			t.Errorf("%s gave %q, %q", raw, info.Derived, info.Category)
+		}
+	}
+}
+
+func TestDesktopEarlierDeclineDoesNotPrintInternalGuidance(t *testing.T) {
+	ok := false
+	for _, acknowledged := range []bool{true, false} {
+		item := ActivityItem{Kind: "tool", Tool: "pc_app", Content: "Compare formulas", Done: true, Success: &ok, Detail: "failed: internal instructions"}
+		m := ChatModel{activity: []ActivityItem{item}}
+		data, err := json.Marshal(map[string]any{"status": "denied", "not_executed": true, "declined_call": "pc_app", "already_declined": acknowledged})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.setToolOutputAt(0, event.CanonicalToolResultEvent{Tool: "pc_app", Data: data})
+		entry := workEntry{kind: "act", text: item.Content, items: m.activity}
+		folded := strings.Join(m.renderAct(entry, true, false, 96), " ")
+		if strings.Contains(folded, "declined by you earlier") != acknowledged || strings.Contains(folded, "internal instructions") == acknowledged || !failedItem(m.activity[0]) {
+			t.Errorf("incorrect handling of earlier decline (%t): %q", acknowledged, folded)
+		}
+	}
+}
+
 func TestUnconfirmedDesktopChangeHasItsOwnOutcome(t *testing.T) {
 	ok := false
 	m := ChatModel{activity: []ActivityItem{{Kind: "tool", Tool: "pc_app", Content: "Click control",
