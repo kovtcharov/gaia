@@ -36,6 +36,23 @@ class RowKey:
     fingerprint: Optional[bytes]
     alternatives: FrozenSet[bytes]
 
+    @classmethod
+    def from_window_rows(cls, selected, rows):
+        """Pair a full OCR record with the other complete records on this screen."""
+
+        def digest(row):
+            return _digest(tuple(cell.text.casefold() for cell in row))
+
+        caption = selected[-1].text.casefold()
+        siblings = frozenset(
+            digest(other)
+            for other in rows
+            if len(other) == len(selected)
+            and other[-1].text.casefold() == caption
+            and other[0].text.casefold() != selected[0].text.casefold()
+        )
+        return cls(_digest(("visual row", caption)), digest(selected), siblings)
+
     def distinct_from(self, later):
         return (
             later is not None
