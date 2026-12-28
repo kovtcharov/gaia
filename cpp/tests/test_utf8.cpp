@@ -47,6 +47,13 @@ const std::string kFace = "\xF0\x9F\x98\x80";   // U+1F600, four bytes
 
 }  // namespace
 
+TEST(Utf8, SourceLiteralsMatchTheBytesInUserDocuments) {
+    // Use explicit bytes on one side so a misconfigured compiler cannot corrupt both.
+    const std::string expected = "\xE9\x87\x91 \xD8\xB1";
+    EXPECT_EQ(u8"金 ر", expected);
+    EXPECT_EQ("金 ر", expected);
+}
+
 TEST(Utf8, BoundaryMovesBackToTheStartOfACharacter) {
     const std::string s = "a" + kEuro + kFace;
     EXPECT_EQ(utf8Boundary(s, 0), 0u);
