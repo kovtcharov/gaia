@@ -940,7 +940,13 @@ class Computer:
             try:
                 result = dict(provider.act(address, action, args) or {})
                 entry.confirmed = bool(result.get("confirmed", False))
-                entry.new = "<typed text>" if typing else result
+                # Visible neighbouring records help plan the next step. They
+                # are observations, not part of the persisted action.
+                entry.new = (
+                    "<typed text>"
+                    if typing
+                    else {k: v for k, v in result.items() if k != "aligned_rows"}
+                )
             finally:
                 self._record_change(entry, _batch)
         if not entry.confirmed:
