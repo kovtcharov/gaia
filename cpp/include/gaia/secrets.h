@@ -38,6 +38,9 @@ GAIA_API bool holdsRequestSecret(const std::string& text, const std::string& req
 /// @p text with URL userinfo, secret query values and provider tokens replaced by "[redacted]".
 GAIA_API std::string redactCredentials(const std::string& text);
 
+/// The first @p chars characters of redactCredentials(maskCredentials(text)), for past-chat search.
+GAIA_API std::string maskedTurnPrefix(const std::string& text, std::size_t chars);
+
 /// redactCredentials() for text read out of a file: a bare login name ("git@"),
 /// a placeholder ("?key={api_key}") and a hyphenated name ("sk-learn-...") stay.
 GAIA_API std::string redactFileText(const std::string& text);

@@ -2433,6 +2433,29 @@ TEST(MemoryStoreTest, AnOldTurnInTheAskedRangeIsFoundUnderManyNewerOnes) {
     fs::remove_all(dir, ec);
 }
 
+TEST(MemoryStoreTest, ALongReplyKeepsFourThousandCharactersForSearch) {
+    MemoryStore m(":memory:");
+    const std::string expected = std::string(3998, 'x') + u8"金🌳";
+    m.storeTurn("chat", "assistant", expected + " more words " + std::string(18000, 'y'));
+    const auto turns = m.searchConversations("", 0, 10);
+    ASSERT_EQ(turns.size(), 1u);
+    EXPECT_EQ(turns.front().content, expected);
+    EXPECT_TRUE(maskedTurnPrefix(expected, 0).empty());
+}
+
+TEST(MemoryStoreTest, APreviewMatchesMaskingTheWholeReplyBeforeCuttingIt) {
+    const std::string tail = " further notes " + std::string(6000, 'z');
+    for (const auto& middle : {" ordinary words continued", " password is\nexample-value",
+                               " https://example.org?token=example-value", " https://user:example@site.test/",
+                               " -----BEGIN PRIVATE KEY-----\nsample\n-----END PRIVATE KEY-----",
+                               " a note to keep\n\nThe PIN is 4821.", " a long word without a separator"}) {
+        SCOPED_TRACE(middle);
+        const std::string text = std::string(3985, 'x') + middle + tail;
+        const auto full = redactCredentials(maskCredentials(text));
+        EXPECT_EQ(maskedTurnPrefix(text, 4000), full.substr(0, 4000));
+    }
+}
+
 TEST(MemoryStoreTest, ASecretInATurnIsMaskedBeforeItIsStored) {
     MemoryStore m(":memory:");
     m.storeTurn("chat-1", "user", "My key is sk-test-1234567890abcdef, keep the trip notes");
