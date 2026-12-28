@@ -9572,7 +9572,7 @@ TEST_F(GaiacppSidecar, DynamicFullTierOffersRequestedToolsOnCompactModel) {
         EXPECT_TRUE(offered.count("index_codebase"));
         // Keep the cached catalog stable. A named tool outside that catalog
         // gets a callable signature on the requesting user turn only.
-        EXPECT_TRUE(offered.count("get_index_status"));
+        EXPECT_FALSE(offered.count("get_index_status"));
         EXPECT_TRUE(offered.count("call_tool"));
         EXPECT_FALSE(offered.count("get_system_info"));
         const auto& last = body.at("messages").back();
@@ -10322,7 +10322,7 @@ TEST_F(GaiacppSidecar, DesktopLookupTemporarilyNarrowsChatToolsAndClearsOnReset)
         } else {
             EXPECT_TRUE(names.count("search_tools"));
             EXPECT_TRUE(names.count("index_codebase"));
-            EXPECT_TRUE(names.count("get_index_status"));
+            EXPECT_FALSE(names.count("get_index_status"));
             EXPECT_TRUE(names.count("call_tool"));
             EXPECT_FALSE(names.count("get_system_info")) << prompts[i];
         }
