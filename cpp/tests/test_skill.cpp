@@ -599,6 +599,24 @@ TEST(SkillMetadata, MetadataOnlyParseDropsTheBody) {
     EXPECT_EQ(skill.toolNames(), std::vector<std::string>{"search_web"});
 }
 
+TEST(SkillMetadata, LargeInstructionsAreReadInFullButNotRetainedDuringDiscovery) {
+    const TempDir tmp("large");
+    const std::string header = "---\r\nname: large\r\ndescription: Large instructions.\r\n---\r\n";
+    const std::string body = std::string(256 * 1024, 'x') + u8" café";
+    const fs::path dir = tmp.writeSkillDir("large", header + body);
+    const auto file = (dir / gaia::SKILL_FILENAME).u8string();
+    EXPECT_EQ(gaia::parseSkillFile(file).body, body);
+    for (const auto& metadata : {gaia::parseSkillMetadata(dir.u8string()), gaia::parseProjectSkillMetadata(file)}) {
+        EXPECT_EQ(metadata.description, "Large instructions.");
+        EXPECT_TRUE(metadata.body.empty());
+        EXPECT_LT(metadata.body.capacity(), body.size());
+    }
+
+    // Invalid text beyond the first read must still be reported during discovery.
+    std::ofstream(dir / gaia::SKILL_FILENAME, std::ios::binary | std::ios::app).put('\xff');
+    EXPECT_THROW(gaia::parseSkillMetadata(file), gaia::SkillValidationError);
+}
+
 TEST(SkillMetadata, ProvenanceIsRecordedButNotPartOfEquality) {
     const TempDir tmp("provenance");
     const fs::path dir = tmp.writeSkillDir("bare-standard", kBare);
