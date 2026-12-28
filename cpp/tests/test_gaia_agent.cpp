@@ -7764,7 +7764,7 @@ TEST(GaiaAgentTest, DisabledFileToolsNeverRedirectAShellReadToAnUnavailableReade
         SCOPED_TRACE(disableGroup);
         bench::MockLlmServer mock;
         auto opts = optionsFor(w);
-        opts.shell = std::make_shared<ShellSession>(w.path.u8string());
+        opts.shell = BashTools::newSession(w.path.u8string());
         opts.fileTools = !disableGroup;
         GaiaAgent agent(cfgFor(mock), opts);
         if (!disableGroup) agent.applyLaunchConfig({"file_read"}, "");
