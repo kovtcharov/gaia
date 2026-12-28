@@ -325,6 +325,11 @@ class AppEntry:
     running: bool = False
     windows: int = 0
 
+    @property
+    def is_open(self) -> bool:
+        """A shared host can expose the app's window under another process name."""
+        return self.running or self.windows > 0
+
 
 def merge(
     index: Sequence[Dict[str, Any]],
@@ -363,7 +368,7 @@ def merge(
             launch_id=None,
             exe=exe,
             category=category_of(exe, exe),
-            running=True,
+            running=exe in running,
             windows=count,
         )
     return out
@@ -381,12 +386,12 @@ def rank_matches(entries: Iterable[AppEntry], query: str) -> List[AppEntry]:
                 e.key,
                 e.exe or "",
                 e.category or "",
-                "running" if e.running else "",
+                "running" if e.is_open else "",
             )
         ).casefold()
         if all(w in hay for w in words):
             hits.append(e)
-    return sorted(hits, key=lambda e: (not e.running, e.name.casefold()))
+    return sorted(hits, key=lambda e: (not e.is_open, e.name.casefold()))
 
 
 # -- the index -----------------------------------------------------------------
@@ -981,7 +986,7 @@ class AppProvider(Provider):
         control = control_of(e.exe, e.key, e.name)
         props: Dict[str, Any] = {
             "name": e.name,
-            "running": e.running,
+            "running": e.is_open,
             "windows": e.windows,
             "control": control,
         }
@@ -991,6 +996,7 @@ class AppProvider(Provider):
         if control != TIER_NEVER:
             if e.launch_id or e.running:
                 actions.append("launch")
+            # Window attribution alone cannot identify a process to terminate.
             if e.running and e.exe:
                 actions += ["quit", "force_quit"]
         # Nothing here is an app's content, so all of it may be shown.
@@ -1020,7 +1026,16 @@ class AppProvider(Provider):
         return None
 
     def action_spec(self, address: str, name: str) -> Optional[ActionSpec]:
-        entry = self._entry(address)
+        return self._action_spec(self._entry(address), name)
+
+    @staticmethod
+    def _action_spec(entry: AppEntry, name: str) -> Optional[ActionSpec]:
+        if name in ("quit", "force_quit") and entry.windows and not entry.running:
+            return ActionSpec(
+                name,
+                Risk.REFUSED,
+                description="This window has no matching app process. Close its window directly.",
+            )
         protected = _protected(entry.exe or entry.key) or (
             control_of(entry.exe, entry.key, entry.name) == TIER_NEVER
         )
@@ -1099,7 +1114,8 @@ class AppProvider(Provider):
     def _act(
         self, entry: AppEntry, address: str, action: str, args: Dict[str, Any]
     ) -> Dict[str, Any]:
-        spec = self.action_spec(address, action)
+        # Use the fresh entry, even when classification saw a running process.
+        spec = self._action_spec(entry, action)
         if spec is not None and spec.risk is Risk.REFUSED:
             raise NotSupported(f"{address}: {spec.description}")
         if action == "launch":
@@ -1353,6 +1369,8 @@ class AppProvider(Provider):
                     "background. force_quit ends it, losing unsaved work.",
                 }
             return {"confirmed": True, "detail": "It was not running."}
+        if entry.exe not in _running_processes():
+            raise NotSupported("The window no longer has a matching app process.")
         blocked = [w for w in windows if not w.controllable]
         if blocked:
             raise NotSupported(
@@ -1367,7 +1385,9 @@ class AppProvider(Provider):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             time.sleep(0.2)
-            if entry.exe not in _running_processes():
+            if entry.exe not in _running_processes() and not any(
+                w.app == entry.exe for w in self._windows()
+            ):
                 log.info("Quit app:%s", entry.key)
                 return {"confirmed": True, "running": False}
         left = sum(1 for w in self._windows() if w.app == entry.exe)
@@ -1395,6 +1415,8 @@ class AppProvider(Provider):
             if p.pid != os.getpid()
         ]
         if not procs:
+            if any(w.app == entry.exe for w in self._windows()):
+                raise NotSupported("The window has no matching process I can close.")
             return {"confirmed": True, "detail": "It was not running."}
         for p in procs:
             try:
@@ -1413,4 +1435,6 @@ class AppProvider(Provider):
                 "confirmed": False,
                 "detail": f"{len(alive)} process(es) of {entry.name} did not end.",
             }
+        if any(w.app == entry.exe for w in self._windows()):
+            return {"confirmed": False, "detail": "An app window is still open."}
         return {"confirmed": True, "ended": len(procs), "running": False}
