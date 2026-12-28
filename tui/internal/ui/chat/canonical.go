@@ -175,15 +175,26 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			m.showStages(e.Args)
 			break
 		}
+		wrapped := e.Tool == "call_tool"
+		if wrapped {
+			var call struct {
+				Name      string          `json:"name"`
+				Arguments json.RawMessage `json:"arguments"`
+			}
+			if json.Unmarshal(e.Args, &call) == nil && call.Name != "" && call.Name != e.Tool {
+				e.Tool, e.Args, e.Narration = call.Name, call.Arguments, ""
+			}
+		}
 		m.activity = append(m.activity, ActivityItem{
-			Kind:     "tool",
-			Tool:     e.Tool,
-			Content:  toolNarration(e.Tool, e.Args, e.Narration),
-			Call:     describeCall(e.Tool, e.Args, e.Narration),
-			Goal:     m.takeGoal(),
-			At:       m.workTime(m.now()),
-			RetryKey: retryKey(e.Tool, e.Args),
-			Sources:  callSources(e.Tool, e.Args),
+			Kind:        "tool",
+			Tool:        e.Tool,
+			viaCallTool: wrapped,
+			Content:     toolNarration(e.Tool, e.Args, e.Narration),
+			Call:        describeCall(e.Tool, e.Args, e.Narration),
+			Goal:        m.takeGoal(),
+			At:          m.workTime(m.now()),
+			RetryKey:    retryKey(e.Tool, e.Args),
+			Sources:     callSources(e.Tool, e.Args),
 		})
 
 	case event.CanonicalToolResultEvent:
@@ -196,9 +207,17 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			// Its call drew no row, so there is none to close; a refusal goes to the model.
 			break
 		}
+		// Results carry no arguments. Match on the name sent by the sidecar,
+		// but use the inner name for narration, cards and /image open.
+		wireTool := e.Tool
+		if wireTool == "call_tool" {
+			if at := m.openToolIndex(wireTool); at >= 0 && m.activity[at].viaCallTool {
+				e.Tool = m.activity[at].Tool
+			}
+		}
 		// Read before the generic failure path: its `error` text is for the model.
 		if d, ok := delegationOf(e.Data); ok {
-			m.setToolOutputAt(m.closeDelegation(e.Tool, d), e)
+			m.setToolOutputAt(m.closeDelegation(wireTool, d), e)
 			break
 		}
 		outcome, toolErr := event.ToolOutcomeOf(e)
@@ -209,10 +228,10 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			// Not the bordered panel: the agent often retries and answers
 			// anyway, and a panel makes a recovered turn read as failed.
 			if outcome == event.ToolOutcomeFailed {
-				m.setToolOutputAt(m.setOpenToolOutcome(e.Tool, false, failureDetail(e, toolErr)), e)
+				m.setToolOutputAt(m.setOpenToolOutcome(wireTool, false, failureDetail(e, toolErr)), e)
 				break
 			}
-			m.markToolDone(e)
+			m.markToolDone(wireTool, e)
 			m.noteCreatedImage(e.Tool, e.Render, e.Data)
 			break
 		}
@@ -222,7 +241,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			// this two-state presentation mapping (S3): Succeeded and Unknown
 			// both still tick green via markToolDone below.
 			// A failed call is the one whose payload a developer most wants.
-			m.setToolOutputAt(m.setOpenToolOutcome(e.Tool, false, failureDetail(e, toolErr)), e)
+			m.setToolOutputAt(m.setOpenToolOutcome(wireTool, false, failureDetail(e, toolErr)), e)
 			m.messages = append(m.messages, Message{
 				Role:    RoleError,
 				Content: sanitizeErrorText(composeToolErrorText(e.Tool, toolErr)),
@@ -230,7 +249,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			break
 		}
 		// The sidecar declared a card, so the card is the result.
-		m.markToolDone(e)
+		m.markToolDone(wireTool, e)
 		m.appendCard(e.Tool, e.Render, e.Data)
 		m.noteCreatedImage(e.Tool, e.Render, e.Data)
 
@@ -675,7 +694,7 @@ func (m ChatModel) confirmAction(runID, action string, approved bool) tea.Cmd {
 // absent that, a delivered result counts as completed. The FULL result belongs
 // to the render card in the transcript — this line only says it came back, how
 // much of it, and how long it took.
-func (m *ChatModel) markToolDone(e event.CanonicalToolResultEvent) {
+func (m *ChatModel) markToolDone(wireTool string, e event.CanonicalToolResultEvent) {
 	var ok bool
 	var detail string
 	if verb := computerVerb(e.Tool); verb != "" {
@@ -683,7 +702,7 @@ func (m *ChatModel) markToolDone(e event.CanonicalToolResultEvent) {
 	} else {
 		ok, detail = toolResultSucceeded(e.Data), toolResultDetail(e)
 	}
-	at := m.setOpenToolOutcome(e.Tool, ok, detail)
+	at := m.setOpenToolOutcome(wireTool, ok, detail)
 	m.planToolFinished(e.Tool, ok)
 	m.setToolOutputAt(at, e)
 }
@@ -740,6 +759,23 @@ func failureDetail(e event.CanonicalToolResultEvent, te event.ToolError) string 
 	return head
 }
 
+func (m *ChatModel) openToolIndex(tool string) int {
+	for i := len(m.activity) - 1; i >= 0; i-- {
+		item := &m.activity[i]
+		if item.Kind != "tool" || item.Done {
+			continue
+		}
+		name := item.Tool
+		if item.viaCallTool {
+			name = "call_tool"
+		}
+		if tool == "" || name == tool || name == "" {
+			return i
+		}
+	}
+	return -1
+}
+
 // setOpenToolOutcome closes out the activity line opened by the matching
 // tool_call with an explicit success value and its outcome line. Shared by
 // markToolDone (which derives success from toolResultSucceeded) and the
@@ -750,19 +786,12 @@ func failureDetail(e event.CanonicalToolResultEvent, te event.ToolError) string 
 // Returns the index of the item it closed, so a caller with more to attach to
 // the SAME line does not have to re-derive which one that was.
 func (m *ChatModel) setOpenToolOutcome(tool string, success bool, detail string) int {
-	for i := len(m.activity) - 1; i >= 0; i-- {
-		item := &m.activity[i]
-		if item.Kind != "tool" || item.Done {
-			continue
-		}
-		// Different tools can complete out of order. Older streams omit the name.
-		if tool != "" && item.Tool != "" && tool != item.Tool {
-			continue
-		}
+	if at := m.openToolIndex(tool); at >= 0 {
+		item := &m.activity[at]
 		item.Done = true
 		item.Success = &success
 		item.Detail = detail
-		return i
+		return at
 	}
 
 	// A result with no matching call still has to be visible.
