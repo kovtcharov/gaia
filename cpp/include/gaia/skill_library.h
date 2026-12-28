@@ -253,6 +253,8 @@ private:
     std::string renderPromptWithStatus(json* status) const;
     std::vector<SkillRoot> roots_;
     std::map<std::string, Skill> skills_;
+    // Only native metadata present in the last scan, never instruction bodies.
+    std::map<std::string, std::string> metadataDigests_;
     std::vector<std::string> failures_;
     std::vector<std::string> shadowed_;
     BodyResolver resolver_;
