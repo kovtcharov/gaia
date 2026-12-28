@@ -28,6 +28,7 @@
 #include "path_utils.h"
 #include "replace_file.h"
 #include "sha256.h"
+#include "skill_file.h"
 #include "text_util.h"
 #include "gaia/secrets.h"
 #include "settings.h"
@@ -673,7 +674,10 @@ void SkillLibrary::setRoots(std::vector<SkillRoot> roots) {
 }
 
 void SkillLibrary::refresh() {
-    skills_.clear();
+    decltype(skills_) previous;
+    decltype(metadataDigests_) previousDigests;
+    skills_.swap(previous);
+    metadataDigests_.swap(previousDigests);
     failures_.clear();
     shadowed_.clear();
     for (const auto& root : roots_) {
@@ -705,18 +709,39 @@ void SkillLibrary::refresh() {
         }
         for (const auto& dir : dirs) {
             try {
-                Skill s = !root.plugin.empty()
-                              ? parseProjectSkillMetadata(dir.u8string(), root.label, /*readOnly=*/true,
-                                                          /*checkDirectoryName=*/false)
-                              : (isClaudeRoot(root.label)
-                                     ? parseProjectSkillMetadata(dir.u8string(), root.label, root.readOnly)
-                                     : parseSkillMetadata(dir.u8string(), root.label, root.readOnly));
-                if (!root.plugin.empty()) s.name = root.plugin + ":" + s.name;
+                Skill s;
+                std::string digest;
+                if (!root.plugin.empty()) {
+                    s = parseProjectSkillMetadata(dir.u8string(), root.label, /*readOnly=*/true,
+                                                  /*checkDirectoryName=*/false);
+                    s.name = root.plugin + ":" + s.name;
+                } else if (isClaudeRoot(root.label)) {
+                    s = parseProjectSkillMetadata(dir.u8string(), root.label, root.readOnly);
+                } else {
+                    // Still read every file: an edit can preserve its size and timestamp.
+                    // Loading instructions and checking trust remain separate operations.
+                    const auto file = (dir / SKILL_FILENAME).u8string();
+                    const auto text = detail::readSkillText(file);
+                    Sha256 hash;
+                    hash.update(text.data(), text.size());
+                    digest = hash.hex();
+                    const auto name = dir.filename().u8string();
+                    auto old = previous.find(name);
+                    const auto prior = previousDigests.find(name);
+                    if (old != previous.end() && prior != previousDigests.end() && prior->second == digest &&
+                        old->second.path == file && old->second.root == root.label && old->second.readOnly == root.readOnly) {
+                        s = std::move(old->second);
+                    } else {
+                        s = detail::parseSkillFileText(text, file, root.label, root.readOnly, /*checkDirectoryName=*/true);
+                        std::string{}.swap(s.body);
+                    }
+                }
                 auto it = skills_.find(s.name);
                 if (it != skills_.end()) {
                     shadowed_.push_back(s.name + " (" + root.label + ") shadowed by " + it->second.root);
                     continue;
                 }
+                if (!digest.empty()) metadataDigests_.emplace(s.name, std::move(digest));
                 skills_.emplace(s.name, std::move(s));
             } catch (const std::exception& e) {
                 failures_.push_back(dir.u8string() + ": " + e.what());
