@@ -284,6 +284,12 @@ endif()
 # ---------------------------------------------------------------------------
 # Library
 # ---------------------------------------------------------------------------
+# GAIA's sources are UTF-8 without a BOM. MSVC would otherwise interpret
+# even u8 literals in the build machine's active code page.
+if(MSVC)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
+endif()
+
 add_library(gaia_core
     src/types.cpp
     src/env_var.cpp
