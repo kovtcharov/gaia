@@ -305,11 +305,45 @@ def _step_count(value: Any) -> bool:
 
 def _computer_outcome(tool: str, data: Any) -> Optional[Tuple[bool, str]]:
     """A delivered gaiacpp connector reply may report an unmet condition."""
+    if tool == "browser_batch":
+        page = tool_result_dict(data)
+        if not page or tool_result_failed(page) or "total_steps" not in page:
+            return None
+        done, total = page.get("completed_steps"), page.get("total_steps")
+        if not _step_count(total) or total < 1 or not _step_count(done):
+            return False, "Browser steps not confirmed"
+        stop = page.get("stopped_at_step")
+        if stop is not None:
+            # Older sidecars included the failed step in completed_steps.
+            # The first unperformed step identifies where the batch stopped.
+            if _step_count(stop) and 1 <= stop <= total and done in (stop - 1, stop):
+                if stop == 1:
+                    return False, "Stopped at the first browser step"
+                return False, f"Stopped after {stop - 1} of {total} browser steps"
+            return False, "Browser steps not confirmed"
+        if done != total or page.get("stopped_reason") or page.get("acted") is False:
+            return False, "Browser steps not confirmed"
+        if "steps" in page:
+            steps = page["steps"]
+            if (
+                not isinstance(steps, list)
+                or len(steps) != total
+                or any(
+                    not isinstance(step, dict) or step.get("status") != "ok"
+                    for step in steps
+                )
+            ):
+                return False, "Browser steps not confirmed"
+        if done == 1:
+            return True, "Completed 1 browser step"
+        return True, f"Completed {done} browser steps"
     if tool in ("browser_click", "browser_type"):
         # A fresh observation can be a successful read with no input sent.
         # Do not count it as a completed edit or click in the transcript.
         page = tool_result_dict(data)
         if page and page.get("acted") is False and not tool_result_failed(page):
+            if page.get("user_interacted") is True:
+                return False, "You took over before the action ran."
             return False, "The page changed before the action ran."
         return None
     prefix = "mcp_gaia-computer_"
