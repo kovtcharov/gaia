@@ -1661,7 +1661,10 @@ TEST(BashToolsTest, EnvInspectNeverRunsProgramsPlantedInTheWorkingFolder) {
     std::error_code ec;
     tfs::remove_all(dir, ec);
     EXPECT_EQ(result.dump().find("PLANTED_PROGRAM_RAN"), std::string::npos) << result.dump();
-    EXPECT_NE(result.value("os", "").find("OS Name"), std::string::npos) << result.dump();
+    const std::string os = result.value("os", "");
+    EXPECT_EQ(os.rfind("OS Name: ", 0), 0u) << os;
+    EXPECT_NE(os.find("\nOS Version: "), std::string::npos) << os;
+    EXPECT_NE(os.find("Windows"), std::string::npos) << os;
 }
 #endif
 
