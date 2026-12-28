@@ -10,9 +10,12 @@
 #error "gaia/http_client.h must not include cpp-httplib (it is a PRIVATE dependency)"
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <future>
+#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
@@ -268,6 +271,24 @@ TEST(HttpClientTest, PostHonoursExplicitContentTypeAndHeaders) {
     EXPECT_EQ(res.header("X-Gaia-Test-Seen"), "post-header");
 }
 
+TEST(HttpClientTest, EmptyAndBinaryUploadsSurviveReplyLimitsAndCancellationChecks) {
+    bench::MockLlmServer server;
+    std::string binary(128 * 1024, 'x');
+    binary[13] = '\0';
+    binary.back() = static_cast<char>(0xff);
+    HttpReplyLimits limits;
+    limits.maxBytes = binary.size();
+    for (bool cancellable : {false, true}) {
+        SCOPED_TRACE(cancellable);
+        HttpClient http(server.baseUrl());
+        if (cancellable) http.setCancelCheck([] { return false; });
+        EXPECT_EQ(http.post("/test/echo", "").status, 200);
+        EXPECT_EQ(http.postWithLimits("/test/echo", "", limits).status, 200);
+        EXPECT_EQ(http.post("/test/echo", binary).body, binary);
+        EXPECT_EQ(http.postWithLimits("/test/echo", binary, limits).body, binary);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Streaming
 // ---------------------------------------------------------------------------
@@ -289,6 +310,55 @@ TEST(HttpClientTest, PostStreamingDeliversChunksInOrder) {
     EXPECT_NE(received.find("data: beta"), std::string::npos);
     EXPECT_NE(received.find("data: [DONE]"), std::string::npos);
     EXPECT_LT(received.find("data: alpha"), received.find("data: beta"));
+}
+
+TEST(HttpClientTest, StreamingRetainsOneOwnerOfTheCallbackPayload) {
+    bench::MockLlmServer server;
+    for (bool cancellable : {false, true}) {
+        SCOPED_TRACE(cancellable);
+        HttpClient http(server.baseUrl());
+        if (cancellable) http.setCancelCheck([] { return false; });
+
+        // The callback and upload travel in the same task. A copied task
+        // duplicates the whole upload until the server finishes replying.
+        auto payload = std::make_shared<std::string>(65536, 'a');
+        std::weak_ptr<std::string> observed = payload;
+        long owners = 0;
+        const auto response = http.postStreaming(
+            "/test/stream", "{}", [owner = std::move(payload), &owners](const char*, std::size_t) {
+                owners = std::max(owners, owner.use_count());
+                return true;
+            });
+        EXPECT_EQ(response.status, 200);
+        EXPECT_EQ(owners, 1);
+        EXPECT_TRUE(observed.expired());
+    }
+}
+
+TEST(HttpClientTest, CancelledStreamDropsItsCallbackAfterTheDelayedReply) {
+    bench::MockLlmServer server;
+    std::promise<void> release;
+    server.holdNextResponse(release.get_future().share());
+    auto called = std::make_shared<std::atomic<bool>>(false);
+    std::weak_ptr<int> observed;
+    {
+        HttpClient http(server.baseUrl());
+        http.setCancelCheck([&] { return server.requestCount() > 0; });
+        auto owner = std::make_shared<int>(0);
+        observed = owner;
+        const std::string body(128 * 1024, 'x');
+        EXPECT_THROW(http.postStreaming("/api/v1/chat/completions", body,
+            [called, owner = std::move(owner)](const char*, std::size_t) {
+                *called = true;
+                return true;
+            }), HttpCancelledError);
+        EXPECT_EQ(server.receivedBodies(), std::vector<std::string>{body});
+    }
+    // The caller and upload can be gone while the worker still waits for
+    // its reply. It must release the callback without ever invoking it.
+    release.set_value();
+    EXPECT_TRUE(testsupport::waitUntil([&] { return observed.expired(); }, "the stream callback to be released"));
+    EXPECT_FALSE(called->load());
 }
 
 TEST(HttpClientTest, PostStreamingCallbackStopIsNormalCompletion) {
