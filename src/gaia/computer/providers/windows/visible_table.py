@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from gaia.computer.errors import Refused
 
-from .controls import looks_secret
+from .controls import _READ_TIMEOUT, looks_secret
 
 MAX_ROWS = 16
 MAX_COLS = 10
@@ -29,6 +29,10 @@ _CHANGED = (
 )
 
 
+_INCOMPLETE = (
+    "Only partial coverage was possible in time. Do not report totals or absence. "
+    "Discard any earlier pages and check fewer IDs."
+)
 _RESTART = (
     "This page no longer matches the original table and query. Restart at the first page "
     "and discard the earlier pages."
@@ -194,8 +198,33 @@ def _cells(pane, y, check, *, read_row):
     return cells
 
 
+def validate_keys(keys):
+    """A single bound, ordered group of literal first-column identifiers."""
+    if (
+        not isinstance(keys, tuple)
+        or not 2 <= len(keys) <= 8
+        or any(
+            not isinstance(k, str) or not re.fullmatch(r"[\w][\w.:\-+]{0,63}", k)
+            for k in keys
+        )
+        or len({k.casefold() for k in keys}) != len(keys)
+    ):
+        raise Refused(
+            "Use visible table keys with 2 to 8 distinct short IDs separated by commas."
+        )
+
+
 def _page(
-    panes, offset, check, *, row=None, key=None, deadline=None, cursor=None, view=()
+    panes,
+    offset,
+    check,
+    *,
+    row=None,
+    key=None,
+    keys=None,
+    deadline=None,
+    cursor=None,
+    view=(),
 ):
     # Reuse the leading cells the hit test already needs to advance to
     # offset. Include the full visible heading and document geometry.
@@ -207,12 +236,15 @@ def _page(
 
     if cursor is not None and offset != cursor.offset:
         raise Refused(_RESTART)
-    add((view, [(p.name, p.rect) for p in panes], row, key))
+    add((view, [(p.name, p.rect) for p in panes], row, key, keys))
+    by_key = key is not None or keys is not None
+    selection = {k.casefold() for k in keys} if keys is not None else None
     first_column = None
     rows = []
     anchors = []
     seen = chars = 0
     more = False
+    partial = False
     columns = None
     last = 0
     scanned = []
@@ -224,6 +256,8 @@ def _page(
     def wanted(cell):
         if row is not None:
             return _index(cell.name)[1] == row
+        if selection is not None:
+            return cell.value.strip().casefold() in selection
         if key is not None:
             return cell.value.strip().casefold() == key.casefold()
         return True
@@ -235,10 +269,28 @@ def _page(
             seen >= offset and wanted(cell)
         )
 
+    def read_full(cell):
+        # Bind totals to the entire returned prefix, including duplicates
+        # whose first-column key would survive a sort or edit.
+        return expand(cell) or (
+            selection is not None and cursor is not None and wanted(cell)
+        )
+
     for pane in panes:
         _, y, _, bottom = pane.rect
         first = True
         while y + 2 < bottom:
+            # A grouped read checks each selected cell a second time. Even
+            # reaching an earlier offset can consume the whole read budget.
+            if (
+                selection is not None
+                and deadline is not None
+                and time.monotonic() >= deadline
+            ):
+                if seen <= offset:
+                    raise Refused(_INCOMPLETE)
+                partial = True
+                break
             # Keep completed rows when COM is slow. Leave room for checking
             # the original pane and anchor before the worker timeout.
             if (
@@ -259,7 +311,7 @@ def _page(
                 and cursor.digest != fingerprint.digest()
             ):
                 raise Refused(_RESTART)
-            cells = _cells(pane, y, check, read_row=expand)
+            cells = _cells(pane, y, check, read_row=read_full)
             if not cells:
                 break
             start = cells[0]
@@ -268,14 +320,18 @@ def _page(
                 first_column = (col, start.rect[::2])
             if first_column != (col, start.rect[::2]):
                 raise Refused(_CHANGED)
-            if key is not None and col != 1:
+            if by_key and col != 1:
                 raise Refused("Bring column A into view before searching for a key.")
             if number <= last or (not first and number != last + 1):
                 raise Refused(_CHANGED)
             last = number
             # A resort can replace just one record while its other cells
             # are being read. Pane anchors alone cannot detect this.
-            if first or expand(start):
+            # For a group, an unrelated row can become a match mid-scan.
+            # Recheck the key column without expanding unrelated rows.
+            if selection is not None:
+                anchors.extend((pane, c) for c in cells)
+            elif first or expand(start):
                 anchors.append((pane, start))
             first = False
             y = start.rect[3]
@@ -304,16 +360,16 @@ def _page(
                         last_blank = number
                 elif number == 1:
                     header = cells
-            add(cells if number == 1 else start)
+            add(cells if number == 1 or selection is not None else start)
             if seen >= offset:
                 scanned.append(start.name)
             seen += 1
             if row == number:
                 done = True
                 break
-        if more or done:
+        if more or done or partial:
             break
-    if not scanned or (not rows and not blanks and key is None and not more):
+    if not scanned or (not rows and not blanks and not by_key and not more):
         raise Refused(
             "No matching complete rows at that visible position. This does not check the rest of the sheet."
         )
@@ -340,8 +396,17 @@ def _page(
         result["blank_ranges"] = [f"{begin}:{end}" for begin, end in blanks]
     if header and rows:
         result["header"] = [c.value for c in header[:width]]
-    if key is not None:
+    if by_key:
         result["checked_first_column"] = scanned
+        if keys is not None:
+            # Count only rows actually returned on this page. Never echo
+            # unrelated query strings, or assume an absent ID has no matches.
+            counts = {}
+            for cells in rows:
+                value = cells[0].value.strip()
+                entry = counts.setdefault(value.casefold(), {"id": value, "rows": 0})
+                entry["rows"] += 1
+            result["selected_rows_on_page"] = list(counts.values())
         result[
             "note"
         ] += " Exact first-column matches in checked cells. Do not infer absence in the rest of the sheet."
@@ -349,17 +414,43 @@ def _page(
         panes[0].name
     ):
         result["label"] = panes[0].name
-    if more and seen < MAX_SCANNED:
-        result["next_offset"] = seen
+    if not by_key and row is None:
         result["note"] += (
-            " Partial page. This range may not cover all visible records. "
-            "For counts or totals continue the same query at next_offset."
+            " For a review of selected records, its grand total includes only"
+            " their subtotals, never unrelated rows."
         )
+    if partial:
+        result["partial"] = True
+        result["note"] += " " + _INCOMPLETE
+    elif more and seen < MAX_SCANNED:
+        result["next_offset"] = seen
+        result["note"] += " Partial page. This range may not cover all visible records."
+        if not by_key and row is None:
+            result["note"] += (
+                " If the request or source document specifies 2-8 first-column IDs,"
+                " switch to 'visible table keys A,B'"
+                " with just those IDs and no offset instead of paging this sample."
+                " Otherwise continue the same query at next_offset if needed."
+            )
+        else:
+            result[
+                "note"
+            ] += " For counts or totals continue the same query at next_offset."
     elif more:
         result["scan_limit"] = MAX_SCANNED
-        result["note"] += " Scan limit reached. There may be further visible rows."
-    elif key is not None:
+        result["note"] += (
+            " Scan limit reached. There may be further visible rows."
+            " Do not report complete totals or counts."
+        )
+    elif by_key:
         result["note"] += " End of this visible key scan. No more pages for this query."
+        if keys is not None:
+            result["note"] += (
+                " Use the selected IDs as the scope for their grand total."
+                " If all requested records are covered, sum their subtotals once"
+                " across verified pages, excluding other records and earlier samples."
+                " Do not resume a sample to complete this selection."
+            )
     elif row is None:
         result[
             "note"
@@ -370,11 +461,27 @@ def _page(
     return result
 
 
-def read(ui, hwnd, pid, frame, offset, *, row=None, key=None, cursor=None, title=""):
+def read(
+    ui,
+    hwnd,
+    pid,
+    frame,
+    offset,
+    *,
+    row=None,
+    key=None,
+    keys=None,
+    cursor=None,
+    title="",
+):
     if type(offset) is not int or not 0 <= offset < MAX_SCANNED:
         raise Refused("Choose an offset within the first 96 visible rows.")
     if offset and (cursor is None or cursor.offset != offset):
         raise Refused(_RESTART)
+    if keys is not None:
+        validate_keys(keys)
+        if row is not None or key is not None:
+            raise Refused("Use one table selector at a time.")
     if row is not None and (
         type(row) is not int or not 1 <= row <= 9999999 or key is not None
     ):
@@ -387,18 +494,29 @@ def read(ui, hwnd, pid, frame, offset, *, row=None, key=None, cursor=None, title
     ):
         raise Refused("Use one short first-column value.")
     try:
-        deadline = time.monotonic() + 5.0
+        start = time.monotonic()
+        deadline = start + (3.75 if keys is not None else 5.0)
+
+        def check():
+            ui.cancel.check()
+            # Leave time for the last pane and owner checks even if cell
+            # access slows down during the verification pass.
+            if keys is not None and time.monotonic() - start >= _READ_TIMEOUT - 1.5:
+                raise Refused(_INCOMPLETE)
+
         panes = _visible_panes(ui, hwnd, pid, frame)
         page = _page(
             panes,
             offset,
-            ui.cancel.check,
+            check,
             row=row,
             key=key,
+            keys=keys,
             deadline=deadline,
             cursor=cursor,
             view=(hwnd, pid, frame, title),
         )
+        check()
         current = _visible_panes(ui, hwnd, pid, frame)
         if [(p.name, p.rect) for p in panes] != [(p.name, p.rect) for p in current]:
             raise Refused(_CHANGED)
