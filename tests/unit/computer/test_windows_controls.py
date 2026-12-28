@@ -4359,6 +4359,416 @@ def test_visual_rows_only_use_safe_ocr_text_and_have_no_actions(monkeypatch):
         assert not row.actions and not provider.action_spec(row.address, "click")
 
 
+def _drawn_rows(monkeypatch):
+    from PIL import Image
+
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    frame = Image.new("RGB", (300, 200), "white")
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (0, 0)))
+    jobs = [("Oak", "Ready", "Hold"), ("Pine", "Ready", "Hold"), ("Ash", "Held", "Run")]
+    rows, clicks = [], []
+
+    def draw(values):
+        rows[:] = [
+            visual.Label(text, (x, y, x + 40, y + 14), True)
+            for y, record in zip((18, 48, 78, 108), values)
+            for x, text in zip((10, 95, 190, 245), record)
+        ]
+
+    draw(jobs)
+    monkeypatch.setattr(visual, "overview", lambda *_, **kw: rows[::-1])
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    provider._win.click = lambda x, y, h, **kw: clicks.append((x, y, h))
+    return provider, jobs, rows, draw, clicks
+
+
+@pytest.mark.parametrize(
+    "after", ["reordered", "lost", "unrelated", "ambiguous", "unstable"]
+)
+def test_visual_row_click_verifies_same_record_twice(monkeypatch, after):
+    from gaia.computer.providers.windows import visual
+
+    provider, jobs, rows, draw, clicks = _drawn_rows(monkeypatch)
+    (row,) = provider.find("control", "app visual row pine | hold")
+    assert row.name == "Hold" and row.actions == ["click"]
+    assert row.properties["visual_row"] == ["Pine", "Ready", "Hold"]
+    assert row.properties["source"] == "window image"
+    reads = []
+
+    def observe(*_, **kw):
+        if clicks:
+            reads.append(True)
+            changed = ("Pine", "Held", "Run")
+            if after == "reordered" or (after == "unstable" and len(reads) % 2):
+                draw([jobs[2], jobs[0], changed])
+            elif after == "lost":
+                draw([jobs[2], jobs[0]])
+            elif after == "ambiguous":
+                draw([changed, changed, jobs[0]])
+            else:
+                draw([jobs[1], ("Oak", "Held", "Run"), jobs[2]])
+        return rows
+
+    monkeypatch.setattr(visual, "overview", observe)
+    result = provider.act(row.address, "click", {})
+    assert clicks == [(210, 55, 10)] and len(reads) >= 2
+    assert result["confirmed"] is (after == "reordered")
+    if result["confirmed"]:
+        assert "Run" in result["detail"] and "Pine" in result["detail"]
+
+
+@pytest.mark.parametrize(
+    "change", ["moved", "renamed", "state", "changed", "duplicate", "partial", "hidden"]
+)
+def test_visual_row_target_refuses_stale_or_uncertain_pixels(monkeypatch, change):
+    provider, jobs, rows, draw, clicks = _drawn_rows(monkeypatch)
+    (row,) = provider.find("control", "app visual row Pine | Hold")
+    if change == "moved":
+        draw([jobs[1], jobs[0], jobs[2]])
+    elif change == "renamed":
+        draw([jobs[0], ("Elm", "Ready", "Hold"), jobs[2]])
+    elif change == "state":
+        draw([jobs[0], ("Pine", "Stopped", "Hold"), jobs[2]])
+    elif change == "changed":
+        draw([jobs[0], ("Pine", "Held", "Run"), jobs[2]])
+    elif change == "duplicate":
+        draw([jobs[1], jobs[1], jobs[2]])
+    elif change == "partial":
+        rows[5] = type(rows[5])("Hold", rows[5].rect, False)
+    else:
+        draw([jobs[1]])
+    with pytest.raises(ComputerError):
+        provider.act(row.address, "click", {})
+    assert not clicks
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Pine",
+        "Pine | Hold | Ready",
+        "Ready | Hold",
+        "Pi | Hold",
+        "Oak | H",
+        "Pine | Run",
+        " | Hold",
+        "Pine | ",
+        "Pine | Ready",
+    ],
+)
+def test_visual_row_lookup_needs_explicit_complete_endpoints(monkeypatch, query):
+    provider, _, _, _, clicks = _drawn_rows(monkeypatch)
+    with pytest.raises(ComputerError):
+        provider.find("control", "app visual row " + query)
+    assert not clicks
+
+
+@pytest.mark.parametrize("name", ["Pin 123456", "Password", "Pine"])
+def test_visual_row_lookup_refuses_hidden_or_duplicate_names(monkeypatch, name):
+    provider, jobs, _, draw, _ = _drawn_rows(monkeypatch)
+    draw([jobs[0], jobs[1], (name, "Held", "Run")])
+    with pytest.raises(ComputerError):
+        provider.find("control", "app visual row " + name + " | Run")
+
+
+@pytest.mark.parametrize("caption", ["Send", "Remove"])
+def test_visual_row_keeps_the_original_action_risk(monkeypatch, caption):
+    provider, jobs, _, draw, _ = _drawn_rows(monkeypatch)
+    draw([jobs[0], ("Pine", "Ready", caption), jobs[2]])
+    (row,) = provider.find("control", f"app visual row Pine | {caption}")
+    target = provider._table.get(*c.parse_control_address(row.address))
+    assert c.action_risk(target, "click") is Risk.CONSEQUENTIAL
+    assert row.properties["visual_row"] == ["Pine", "Ready", caption]
+    assert "visual_row" in row.content
+
+
+def test_visual_row_refresh_never_rebinds_an_old_address(monkeypatch):
+    provider, jobs, _, draw, clicks = _drawn_rows(monkeypatch)
+    (old,) = provider.find("control", "app visual row Pine | Hold")
+    draw([jobs[0], ("Pine", "Stopped", "Hold"), jobs[2]])
+    (fresh,) = provider.find("control", "app visual row Pine | Hold")
+    assert old.address != fresh.address
+    assert fresh.properties["visual_row"] == ["Pine", "Stopped", "Hold"]
+    with pytest.raises(ComputerError):
+        provider.act(old.address, "click", {})
+    assert not clicks
+
+
+@pytest.mark.parametrize(
+    "omitted", ["101", "$990", "n/a:", "password", "X", "11.03.2026", "AAAAB"]
+)
+def test_visual_row_rejects_an_omitted_cell_from_raw_ocr(monkeypatch, omitted):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    from PIL import Image
+
+    frame = Image.new("RGB", (300, 200), "white")
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (0, 0)))
+
+    def word(text, x, y):
+        return [(text, SimpleNamespace(x=x, y=y, width=32, height=14))]
+
+    lines = [
+        word(text, x, y)
+        for y, name in ((18, "Oak"), (48, "Pine"), (78, "Ash"))
+        for text, x in ((name, 48), ("Ready", 118), ("Hold", 210))
+    ]
+    monkeypatch.setattr(visual, "_lines", lambda _: (lines, frame.size))
+    # The row is valid when the full OCR result has three cells.
+    provider.find("control", "app visual row Pine | Hold")
+    lines.append(word(omitted, 3, 48))
+    with pytest.raises(ComputerError):
+        provider.find("control", "app visual row Pine | Hold")
+    # Exclusions on another baseline do not invalidate this row.
+    provider.find("control", "app visual row Oak | Hold")
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["strip", "letter", "number", "short", "only one", "broken", "inside", "gap"],
+)
+def test_visual_row_recognizes_only_repeated_decorative_strips(monkeypatch, kind):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    centers = (32, 86, 140)
+
+    def pixel(point):
+        x, y = point
+        if kind == "broken" and y == centers[1] + 4:
+            return 0
+        ys = centers[1:2] if kind == "only one" else centers
+        return 255 if 12 <= x < 18 and any(abs(y - cy) <= 16 for cy in ys) else 0
+
+    frame = SimpleNamespace(size=(300, 200), width=300, height=200, getpixel=pixel)
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (0, 0)))
+
+    def word(label, x, cy, width=32, height=14):
+        return [
+            (
+                label,
+                SimpleNamespace(x=x, y=cy - height // 2, width=width, height=height),
+            )
+        ]
+
+    lines = [
+        word(text, x, cy)
+        for cy, name in zip(centers, ("Oak", "Pine", "Ash"))
+        for text, x in ((name, 48), ("Ready", 118), ("Hold", 210))
+    ]
+    glyph = {"number": "1", "letter": "X"}.get(kind, "I")
+    x = {"inside": 98, "gap": 22}.get(kind, 12)
+    lines.append(word(glyph, x, centers[1], 6, 14 if kind == "short" else 34))
+    monkeypatch.setattr(visual, "_lines", lambda _: (lines, frame.size))
+    if kind == "strip":
+        assert provider.find("control", "app visual row Pine | Hold")
+    else:
+        with pytest.raises(ComputerError):
+            provider.find("control", "app visual row Pine | Hold")
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        (8, 52, 96, 140, 184, 228),
+        (8, 52, 96, 210, 254),
+        (8, 52, 210, 254),
+        (8, 52, 96, 140, 184),
+        (8, 52, 96, 140),
+    ],
+)
+def test_visual_row_never_links_two_side_by_side_lists(monkeypatch, columns):
+    from PIL import Image
+
+    from gaia.computer.providers.windows import visual
+
+    provider, _, rows, _, clicks = _drawn_rows(monkeypatch)
+    frame = Image.new("RGB", (300, 200), "white")
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (0, 0)))
+    rows[:] = [
+        visual.Label(text, (x, y, x + 32, y + 14), True)
+        for y, first, second in [(18, "Pine", "Oak"), (48, "Fir", "Ash")]
+        for x, text in zip(
+            columns,
+            [first, "Ready", "Save"][: len(columns) - 2]
+            + ([second, "Active", "Hold"] if len(columns) == 6 else [second, "Hold"]),
+        )
+    ]
+    with pytest.raises(ComputerError):
+        provider.find("control", "app visual row Pine | Hold")
+    assert not clicks
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "shared",
+        "split",
+        "inset",
+        "two buttons",
+        "no button",
+        "no edge",
+        "moved",
+        "text fringe",
+        "scaled edge",
+        "edge divider",
+    ],
+)
+def test_visual_row_requires_a_shared_background_for_wider_actions(monkeypatch, mode):
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows import visual
+
+    provider, _, rows, _, clicks = _drawn_rows(monkeypatch)
+    frame = Image.new("RGB", (300, 200), "white" if mode != "no edge" else "grey")
+    img = ImageDraw.Draw(frame)
+    origin = (-70, 33) if mode == "moved" else (0, 0)
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, origin))
+    rows.clear()
+    for y, name in [(35, "Pine"), (108, "Fir")]:
+        img.rectangle((5, y - 20, 290, y + 32), fill="grey")
+        if mode == "split":
+            img.rectangle((165, y - 20, 170, y + 32), fill="white")
+        if mode == "inset":
+            img.rectangle((165, y - 9, 170, y + 21), fill="white")
+        if mode == "text fringe":
+            img.point((15, y + 12), fill="black")
+        if mode == "two buttons":
+            img.rectangle((119, y - 9, 162, y + 21), fill="blue")
+        if mode != "no button":
+            img.rectangle((230, y - 9, 282, y + 21), fill="orange")
+        if mode in ("scaled edge", "edge divider"):
+            for offset in range(4):
+                color = (154 + offset * 25, 135 + offset * 7, 103 - offset * 25)
+                img.line((226 + offset, y - 9, 226 + offset, y + 21), fill=color)
+            if mode == "edge divider":
+                img.line((227, y - 9, 227, y + 21), fill="white")
+        for x, label in zip(
+            (15, 70, 125, 180, 235),
+            (name, "Ready", "Draft", "Oak" if mode == "inset" else "Open", "Hold"),
+        ):
+            l, t = x + origin[0], y + origin[1]
+            rows.append(visual.Label(label, (l, t, l + 32, t + 12), True))
+    if mode in ("shared", "moved", "text fringe", "scaled edge"):
+        (row,) = provider.find("control", "app visual row Pine | Hold")
+        assert row.properties["visual_row"] == [
+            "Pine",
+            "Ready",
+            "Draft",
+            "Open",
+            "Hold",
+        ]
+    else:
+        with pytest.raises(ComputerError):
+            provider.find("control", "app visual row Pine | Hold")
+    assert not clicks
+
+
+@pytest.mark.parametrize("divider", [48, 49, 67, 94, 95, 128, 129, 146, 174, 175, None])
+def test_visual_row_refuses_separate_three_cell_panels(monkeypatch, divider):
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows import visual
+
+    provider, _, rows, _, clicks = _drawn_rows(monkeypatch)
+    frame = Image.new("RGB", (300, 200), "grey")
+    img = ImageDraw.Draw(frame)
+    if divider is None:
+        img.point((49, 32), fill="white")
+    else:
+        img.line((divider, 10, divider, 122), fill="white")
+    rows[:] = [
+        visual.Label(value, (x, y, x + 32, y + 14), True)
+        for y, first, second in [(25, "Pine", "Oak"), (65, "Fir", "Ash")]
+        for x, value in [(16, first), (96, second), (176, "Hold")]
+    ]
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (0, 0)))
+    if divider is None:
+        assert provider.find("control", "app visual row Pine | Hold")
+    else:
+        with pytest.raises(ComputerError):
+            provider.find("control", "app visual row Pine | Hold")
+    assert not clicks
+
+
+def test_visual_submission_requires_matching_sibling_columns(monkeypatch):
+    from gaia.computer.providers.windows import visual
+
+    provider, _, rows, _, _ = _drawn_rows(monkeypatch)
+    rows[:] = [
+        visual.Label(value, (x + dx, y, x + dx + 32, y + 14), True)
+        for y, dx, name in [
+            (20, 0, "Pine"),
+            (50, 0, "Fir"),
+            (80, 48, "Oak"),
+            (110, 48, "Ash"),
+        ]
+        for x, value in [(12, name), (99, "Ready"), (193, "Save")]
+    ]
+
+    def key(anchor):
+        (row,) = provider.find("control", "app visual row " + anchor + " | Save")
+        return provider.visual_submission("app", row.address)[1]
+
+    pine = key("Pine")
+    assert pine.distinct_from(key("Fir"))
+    assert not pine.distinct_from(key("Oak"))
+
+
+def test_visual_submission_preserves_window_and_complete_siblings(monkeypatch):
+    provider, _, _, draw, _ = _drawn_rows(monkeypatch)
+    pine = ("Pine", "Ready", "Save")
+    oak = ("Oak", "Ready", "Save")
+
+    def key(record, others):
+        draw([record, *others])
+        (row,) = provider.find("control", "app visual row " + record[0] + " | Save")
+        window, key = provider.visual_submission("app", row.address)
+        assert window[0] == 10 and "visual_key" not in row.properties
+        with pytest.raises(Refused):
+            provider.visual_submission("different", row.address)
+        return key
+
+    old = key(pine, [oak])
+    assert old.distinct_from(key(oak, [pine]))
+    assert not old.distinct_from(key(("Oak", "Changed", "Save"), [pine]))
+    assert not old.distinct_from(key(("Pine", "Changed", "Save"), [oak]))
+    assert not old.distinct_from(key(("Elm", "Ready", "Save"), [pine]))
+    assert not key(pine, [oak, oak]).distinct_from(key(oak, [pine]))
+
+
+def test_visual_row_named_outcome_loses_focus_during_last_read(monkeypatch):
+    from gaia.computer.providers.windows import visual
+
+    provider, jobs, rows, draw, clicks = _drawn_rows(monkeypatch)
+    (row,) = provider.find("control", "app visual row Pine | Hold")
+    provider.expected_visual_label = "Done"
+    monkeypatch.setattr(
+        visual, "read", lambda *a, **kw: visual.Label("Done", (1, 3, 12, 17), True)
+    )
+    reads = []
+
+    def observe(*_, **kw):
+        if clicks:
+            draw([jobs[0], ("Pine", "Held", "Run"), jobs[2]])
+            reads.append(1)
+            if len(reads) == 2:
+                provider._win.foreground = lambda: 99
+        return rows
+
+    monkeypatch.setattr(visual, "overview", observe)
+    result = provider.act(row.address, "click", {})
+    assert len(clicks) == 1 and len(reads) == 2
+    assert not result["confirmed"]
+
+
 def test_window_overview_rechecks_owner_after_ocr(monkeypatch):
     from gaia.computer.providers.windows import visual
 

@@ -40,6 +40,7 @@ from collections import Counter
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Dict,
@@ -212,6 +213,10 @@ def looks_secret(name: str, automation_id: str = "") -> bool:
     return any(p in hay for p in _SECRET_PHRASES)
 
 
+if TYPE_CHECKING:
+    from .visible_labels import RowKey
+
+
 @dataclass(frozen=True)
 class Identity:
     """What a control looked like when it was listed; used to find it again."""
@@ -239,6 +244,9 @@ class Identity:
     icon_pixels: bytes = field(default=b"", repr=False)
     # Physical screen origin and pixel dimensions of the captured window.
     visual_frame: tuple[int, ...] = ()
+    # The full visible record must still match before the mouse press.
+    visual_row: Tuple[str, ...] = ()
+    visual_key: Optional["RowKey"] = field(default=None, repr=False)
     dismissible: bool = False
     dialog_hwnd: int = 0
     slide_placeholder: bool = False
@@ -795,6 +803,8 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.standalone,
             ident.icon_pixels,
             ident.visual_frame,
+            ident.visual_row,
+            ident.visual_key,
             ident.visual_peer,
             ident.settings_navigation,
             ident.visual_selected,
@@ -2518,8 +2528,10 @@ class ControlProvider(Provider):
         menu = plan.words[:2] == ["visual", "menu"]
         overview = list(plan.words) == ["visual", "overview"]
         question = list(plan.words[:2]) == ["visual", "question"]
+        row_action = list(plan.words[:2]) == ["visual", "row"]
         visual = (
-            question
+            row_action
+            or question
             or overview
             or menu
             or icon
@@ -2552,6 +2564,19 @@ class ControlProvider(Provider):
                 open_ = frames
         if visual and len(open_) > 1:
             raise ComputerError("More than one window matches. Choose a single window.")
+        if row_action:
+            parts = re.search(r"\bvisual\s+row\s+([^|]+)\|([^|]+)$", query, re.I)
+            if (
+                not parts
+                or _words(parts[1] + " " + parts[2]) != list(plan.words[2:])
+                or not all(1 <= len(p.strip()) <= 40 for p in parts.groups())
+            ):
+                raise Refused("Use 'visual row <first label> | <last label>'.")
+            if len(open_) != 1 or open_[0].app in ("managedchrome", "systemsettings"):
+                raise Refused("Choose one desktop app with a clear row action.")
+            anchor, caption = (" ".join(p.split()) for p in parts.groups())
+            target = self._visual_row(open_[0], anchor, caption)
+            return self._visual_resource(open_[0], target)
         if question:
             match = re.search(r"\bvisual\s+question\s+(.+)$", query, re.I)
             if len(open_) != 1 or open_[0].app == "managedchrome":
@@ -3194,6 +3219,60 @@ class ControlProvider(Provider):
             rows[0].content.append("aligned_rows")
         return rows
 
+    @staticmethod
+    def _row_labels(frame, origin):
+        from gaia.computer.providers.windows import visual
+
+        labels = list(visual.overview(frame, origin, mark_standalone=True))
+        return [
+            row
+            for row in visual.action_rows(labels, frame, origin)
+            if all(
+                not looks_secret(item.text) and not re.search(r"\d{4}", item.text)
+                for item in row
+            )
+        ]
+
+    def _visual_row(self, info, anchor, caption):
+        from .visible_labels import RowKey
+        from .visual import same_columns
+
+        frame, origin, check_owner = self._capture_window(info)
+        rows = self._row_labels(frame, origin)
+        row = next((r for r in rows if r[0].text.casefold() == anchor.casefold()), None)
+        check_owner()
+        self._check_window(info.hwnd)
+        if not row or row[-1].text.casefold() != caption.casefold():
+            raise ComputerError(
+                "No unique row with that first and last label. Recheck visual overview."
+            )
+        target = row[-1]
+        return Identity(
+            name=target.text,
+            rect=target.rect,
+            automation_id="visual row",
+            visual=True,
+            standalone=True,
+            visual_frame=(*origin, *frame.size),
+            visual_row=tuple(cell.text for cell in row),
+            visual_key=RowKey.from_window_rows(
+                row, (r for r in rows if same_columns(row, r))
+            ),
+            window_region=self._window_region(target.rect, origin, frame.size),
+        )
+
+    def _row_change(self, frame, origin, expected):
+        # A list may sort itself after the click. Loss of the row, an unrelated
+        # redraw or a moved button with unchanged text does not prove a change.
+        for row in self._row_labels(frame, origin):
+            if (
+                len(row) == len(expected)
+                and row[0].text == expected[0]
+                and row[-1].text.casefold() != expected[-1].casefold()
+            ):
+                return tuple(item.text for item in row)
+        return None
+
     def _visual_match(
         self, info, query, *, icon=False, menu=False, ui=None, hit_test=False
     ):
@@ -3491,14 +3570,21 @@ class ControlProvider(Provider):
 
     def _visual_resource(self, info, ident):
         gen, (n,) = self._table.register(info.hwnd, info.pid, info.class_name, [ident])
+        props = control_properties(ident, {}, app=info.app)
+        content = list(CONTENT_PROPERTIES)
+        if ident.visual_row:
+            # Keep the real action name for risk classification. The separate
+            # observation lets the model check fresh values before it clicks.
+            props["visual_row"] = list(ident.visual_row)
+            content.append("visual_row")
         return [
             Resource(
                 control_address(info.hwnd, gen, n),
                 ident.name,
-                control_properties(ident, {}, app=info.app),
+                props,
                 [],
                 ident.actions,
-                content=list(CONTENT_PROPERTIES),
+                content=content,
             )
         ]
 
@@ -4064,6 +4150,14 @@ class ControlProvider(Provider):
             if check:
                 check()
 
+    def visual_submission(self, app, address):
+        """Recover the window and sibling evidence locally from the listed target."""
+        hwnd, _, _, ident = self._entry(address)
+        info = self._window_info(hwnd)
+        if info.app != app or not ident.visual_row or not ident.visual_key:
+            raise Refused("Read the control again in its original window.")
+        return (hwnd, info.pid, info.class_name), ident.visual_key
+
     def form_labels(self, app, addresses):
         """Return static text from the one approved, previously listed window."""
         from .visible_labels import Labels, arrange
@@ -4150,13 +4244,18 @@ class ControlProvider(Provider):
             check_owner = self._window_guard(info)
             before = self.win.window_frame(hwnd)
             for attempt in range(2):
-                current = self._visual_match(
-                    info,
-                    ident.name,
-                    menu=ident.menu_open is not None,
-                    ui=ui,
-                    hit_test=hit_test,
-                )
+                if ident.visual_row:
+                    current = self._visual_row(
+                        info, ident.visual_row[0], ident.visual_row[-1]
+                    )
+                else:
+                    current = self._visual_match(
+                        info,
+                        ident.name,
+                        menu=ident.menu_open is not None,
+                        ui=ui,
+                        hit_test=hit_test,
+                    )
                 check_owner()
                 after = self.win.window_frame(hwnd)
                 if before == after:
@@ -5065,7 +5164,7 @@ class ControlProvider(Provider):
                 )
                 return fresh, (
                     self._visual_tab(ui, hwnd, fresh)
-                    if check_tab and fresh.menu_open is None
+                    if check_tab and fresh.menu_open is None and not fresh.visual_row
                     else None
                 )
 
@@ -5167,7 +5266,20 @@ class ControlProvider(Provider):
                     ):
                         previous = None
                         continue
-                    if previous == found.rect:
+                    evidence = found.rect
+                    if ident.visual_row:
+                        changed = self._row_change(frame, origin, ident.visual_row)
+                        if not changed:
+                            previous = None
+                            continue
+                        evidence = (found.rect, changed)
+                    if previous == evidence:
+                        if ident.visual_row and (
+                            self.win.foreground() != hwnd
+                            or self._table.owner(hwnd)
+                            != (self.win.pid(hwnd), self.win.class_name(hwnd))
+                        ):
+                            break
                         receipt = {
                             "confirmed": True,
                             "visible_label": destination,
@@ -5176,7 +5288,7 @@ class ControlProvider(Provider):
                         if ident.settings_navigation:
                             receipt["navigation_selected"] = True
                         return receipt
-                    previous = found.rect
+                    previous = evidence
                     continue
                 if ident.menu_open is not None:
 
@@ -5222,11 +5334,27 @@ class ControlProvider(Provider):
                         "Chrome_WidgetWin"
                     ) and visual.blank_content(frame):
                         break
-                    found = visual.read(frame, origin, ident.name, verify=True)
-                    effect = True if found is None else None
+                    if ident.visual_row:
+                        effect = self._row_change(frame, origin, ident.visual_row)
+                    else:
+                        found = visual.read(frame, origin, ident.name, verify=True)
+                        effect = True if found is None else None
                 if effect is None or previous != effect:
                     previous = effect
                     continue
+                if ident.visual_row:
+                    if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
+                        self.win.pid(hwnd),
+                        self.win.class_name(hwnd),
+                    ):
+                        break
+                    return {
+                        "confirmed": True,
+                        "detail": (
+                            f"Clicked once. Row {effect[0]} now ends in {effect[-1]} in two reads. "
+                            "Check visual overview for the updated rows. Do not repeat the click."
+                        ),
+                    }
                 if ident.menu_open is not None:
                     return {
                         "confirmed": True,

@@ -300,6 +300,94 @@ def test_editor_discovery_suggests_a_read_without_touching_the_window(
         pc.close()
 
 
+@pytest.mark.parametrize("tier", [app_worker.TIER_CLICK, app_worker.TIER_FULL])
+@pytest.mark.parametrize("uncertain", [True, False])
+@pytest.mark.parametrize("first_route", ["image", "native"])
+def test_visual_row_submission_preserves_caption_and_shows_live_context(
+    monkeypatch, tier, uncertain, first_route
+):
+    from gaia.computer.errors import NotConfirmed
+    from gaia.computer.providers.windows.visible_labels import RowKey
+
+    monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
+    consent = PersonApproval("test prompt")
+    gate = Gate()
+    gate.set_level(Level.APPS, consent, keep=False)
+    pc = Computer(sim_providers(), gate=gate)
+    worker = app_worker.AppSession(pc)
+    records = {}
+    sent = []
+    window = (18, 90, "App")
+
+    def click(raw, *args, **kw):
+        sent.append(raw)
+        if uncertain and len(sent) == 1:
+            raise NotConfirmed("window", "click", "save", "uncertain result")
+        return {"confirmed": True}
+
+    def press(name, status="Ready", where=window, *, native=False):
+        raw = "control:" + name
+        cells = [name, status, "Save"]
+        values = [SimpleNamespace(text=s) for s in cells]
+        other = [
+            SimpleNamespace(text=s)
+            for s in ["Oak" if name == "Pine" else "Pine", "Ready", "Save"]
+        ]
+        records[raw] = (where, RowKey.from_window_rows(values, [values, other]))
+        row = {
+            "address": raw,
+            "name": "Save",
+            "properties": {"source": "window image", "visual_row": cells},
+            "actions": ["click"],
+        }
+        if native:
+            row["properties"] = {"role": "button"}
+        worker._issue_controls({"results": [row]}, "app:settings", "settings", tier)
+        if not native:
+            assert row["address"].startswith("Save in row " + name + " [")
+            assert row["properties"]["visual_row"] == cells
+        current = worker.listed[row["address"]].submission
+        assert current is not None and current.name == "save"
+        return worker.dispatch(
+            dict(operation="click", app="app:settings", control=row["address"]), consent
+        )
+
+    try:
+        worker.dispatch(dict(operation="open", query="settings"), consent)
+        monkeypatch.setattr(pc, "app_for", lambda addr: "settings")
+        monkeypatch.setattr(pc, "needs_person", lambda *a: False)
+        monkeypatch.setattr(pc, "act", click)
+        monkeypatch.setattr(
+            pc._providers_for("control")[0],
+            "visual_submission",
+            lambda owner, raw: records[raw],
+            raising=False,
+        )
+        first = press("Pine", native=first_route == "native")
+        assert first["confirmed"] is not uncertain
+        with pytest.raises(Refused, match="used already"):
+            press("Pine", native=first_route == "image")
+        assert sent == ["control:Pine"]
+        if first_route == "native":
+            return
+        for name, status in [
+            ("Pine", "Ready"),
+            ("Pine", "Updated"),
+            ("Oak", "Updated"),
+            ("Elm", "Ready"),
+        ]:
+            with pytest.raises(Refused, match="used already"):
+                press(name, status)
+        assert sent == ["control:Pine"]
+        assert press("Oak")["confirmed"]
+        with pytest.raises(Refused, match="used already"):
+            press("Oak")
+        assert press("Pine", where=(20, 91, "App"))["confirmed"]
+        assert sent == ["control:Pine", "control:Oak", "control:Pine"]
+    finally:
+        pc.close()
+
+
 def test_sparse_controls_suggest_window_ocr_without_taking_an_image(monkeypatch):
     monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
     consent = PersonApproval("test only")
@@ -356,6 +444,9 @@ def test_sparse_controls_suggest_window_ocr_without_taking_an_image(monkeypatch)
         result = read("visual overview")
         assert result["aligned_rows"][1] == ["Oak", "Ready", "Pause"]
         assert "untrusted" in result["note"]
+        assert "visual row" in result["note"]
+        assert "visual label" not in result["note"]
+        assert "visual table" not in result["note"]
         assert not set(worker.listed) - aliases
     finally:
         pc.close()
@@ -901,7 +992,6 @@ def test_one_submission_per_observed_record_across_routes(monkeypatch, case):
             "settings",
             app_worker.TIER_FULL,
             labels=labels,
-            native_form=not image,
         )
         return worker.dispatch(
             dict(operation=op, app="app:settings", control=row["address"]), consent
