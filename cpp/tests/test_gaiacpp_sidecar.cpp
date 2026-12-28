@@ -3877,7 +3877,7 @@ TEST_F(GaiacppSidecar, ScheduledDesktopKeepsRecordsFocusedOnlyWhenNoOtherWorkIsE
     EXPECT_EQ(prompt.find("Never say you saved, remembered"), std::string::npos);
     EXPECT_NE(prompt.find("## Desktop environment"), std::string::npos);
     EXPECT_NE(prompt.find("Web access is off"), std::string::npos);
-    EXPECT_EQ(prompt.find("Working directory:"), std::string::npos);
+    EXPECT_EQ(prompt.find("Working folder:"), std::string::npos);
     EXPECT_EQ(prompt.find("bash_execute"), std::string::npos);
     EXPECT_EQ(prompt.find("The user's folders"), std::string::npos);
     EXPECT_EQ(prompt.find("## App inventory"), std::string::npos);
@@ -3897,7 +3897,7 @@ TEST_F(GaiacppSidecar, ScheduledDesktopKeepsRecordsFocusedOnlyWhenNoOtherWorkIsE
     EXPECT_EQ(system.find("## Unattended desktop work"), std::string::npos);
     EXPECT_NE(last.at("tools").dump().find("file_read"), std::string::npos);
     EXPECT_EQ(system.find("## Desktop environment"), std::string::npos);
-    EXPECT_NE(system.find("Working directory:"), std::string::npos);
+    EXPECT_NE(system.find("Working folder:"), std::string::npos);
     EXPECT_NE(last.at("tools").dump().find("pc_app"), std::string::npos);
 }
 
