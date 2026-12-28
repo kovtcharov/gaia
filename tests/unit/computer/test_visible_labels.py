@@ -233,6 +233,73 @@ def test_context_requires_one_live_window_with_a_current_grant(monkeypatch):
         provider.form_labels("editor", ["r"])
 
 
+@pytest.mark.parametrize(
+    ("app", "props", "total", "offset", "platform", "sim", "hint"),
+    [
+        ("code", {}, 1, 0, "win32", False, True),
+        ("editor-shortcut", {}, 1, 0, "win32", False, True),
+        ("terminal-shortcut", {}, 1, 0, "win32", False, False),
+        ("unresolved", {}, 1, 0, "win32", False, False),
+        ("closest", {}, 1, 0, "win32", False, False),
+        ("code", {"windows": 2}, 1, 0, "win32", False, False),
+        ("code", {"running": False}, 1, 0, "win32", False, False),
+        ("code", {"control": "view"}, 1, 0, "win32", False, False),
+        ("code", {"category": "browser"}, 1, 0, "win32", False, False),
+        ("code", {}, 2, 0, "win32", False, False),
+        ("code", {}, 1, 1, "win32", False, False),
+        ("code", {}, 1, 0, "darwin", False, False),
+        ("code", {}, 1, 0, "win32", True, False),
+        ("chrome", {}, 1, 0, "win32", False, False),
+    ],
+)
+def test_editor_discovery_suggests_a_read_without_touching_the_window(
+    monkeypatch, app, props, total, offset, platform, sim, hint
+):
+    monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
+    consent = PersonApproval("test only")
+    gate = Gate()
+    gate.set_level(Level.APPS, consent, keep=False)
+    pc = Computer(sim_providers(), gate=gate)
+    worker = app_worker.AppSession(pc)
+    lookups = []
+    address = "app:" + ("code" if app == "closest" else app)
+    owner = {
+        "editor-shortcut": "code",
+        "terminal-shortcut": "cmd",
+        "unresolved": None,
+        "closest": "code",
+    }.get(app, app)
+    properties = dict(category="editor", running=True, windows=1, control="click")
+    properties.update(props)
+
+    def lookup(kind, query, **kwargs):
+        lookups.append((kind, query))
+        row = {"address": address, "actions": ["launch"], "properties": properties}
+        page = {"total": total, "results": [row]}
+        if app == "closest":
+            page["note"] = "These are the closest."
+        return page
+
+    try:
+        monkeypatch.setattr(
+            pc, "app_for", lambda addr: owner if addr == address else None
+        )
+        monkeypatch.setattr(app_worker, "simulated", lambda: sim)
+        monkeypatch.setattr(app_worker, "sys", SimpleNamespace(platform=platform))
+        monkeypatch.setattr(pc, "find", lookup)
+        page = worker.dispatch(
+            {"operation": "find", "query": app, "offset": offset}, consent
+        )
+        assert lookups == [("app", app)]
+        assert ("visual_hint" in page) is hint
+        if hint:
+            assert "visual table" in page["visual_hint"]
+        assert page["results"][0]["actions"] == ["launch"]
+        assert not worker.listed
+    finally:
+        pc.close()
+
+
 def test_sparse_controls_suggest_window_ocr_without_taking_an_image(monkeypatch):
     monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
     consent = PersonApproval("test only")
