@@ -10467,13 +10467,102 @@ std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& req
            "answer again.";
 }
 
+namespace {
+
+// A successful read of the requested view must contain pricing evidence.
+// Window titles, control inventories and numeric record IDs are insufficient.
+bool readDesktopPrice(const GaiaAgent::CallSeen& call, bool grid, const std::string& source,
+                      const std::vector<GaiaAgent::CallSeen>& calls) {
+    if (!call.succeeded || call.name != "pc_app" || strArg(call.args, "operation") != "controls") return false;
+    const auto requested = detail::lowerAscii(detail::trim(strArg(call.args, "app")));
+    auto query = detail::lowerAscii(detail::trim(strArg(call.args, "query")));
+    if (requested.empty() || query.size() > 512) return false;
+    std::string window;
+    if (query.rfind("window ", 0) == 0) {
+        const auto sep = query.find('|');
+        if (sep == std::string::npos || detail::trim(query.substr(7, sep - 7)).empty()) return false;
+        window = detail::trim(query.substr(7, sep - 7));
+        query = detail::trim(query.substr(sep + 1));
+    }
+    static const std::regex space(R"(\s+)");
+    query = std::regex_replace(query, space, " ");
+    const bool tableQuery = query == "visible table" || query.rfind("visible table ", 0) == 0;
+    if (grid ? !tableQuery : query != "visible document") return false;
+    const auto page = json::parse(call.output, nullptr, false);
+    const auto app = strArg(page, "app");
+    if (app.rfind("app:", 0) != 0 || app.size() == 4 || page.contains("error") ||
+        page.contains("observation_error") || (requested.rfind("app:", 0) == 0 && requested != app)) return false;
+
+    // Require an explicitly named view to match its window, app ID or
+    // display name on the same app's discovery result.
+    if (!source.empty()) {
+        const auto matches = [&](const std::string& name) {
+            return (" " + detail::lowerAscii(name) + " ").find(" " + source + " ") != std::string::npos;
+        };
+        bool named = matches(window) || matches(app.substr(4)) || matches(requested);
+        for (const auto& seen : calls) {
+            if (named || &seen == &call) break;
+            if (!seen.succeeded || seen.name != "pc_app" || strArg(seen.args, "operation") != "find") continue;
+            const auto list = json::parse(seen.output, nullptr, false);
+            if (!list.contains("results") || !list.at("results").is_array() || list.contains("error")) continue;
+            for (const auto& item : list.at("results")) {
+                if (strArg(item, "address") == app && matches(strArg(item, "name"))) named = true;
+            }
+        }
+        if (!named) return false;
+    }
+    const auto hasAmount = [](const json& value) {
+        if (!value.is_string()) return false;
+        const auto& cell = value.get_ref<const std::string&>();
+        static const std::regex amount = detail::longTextRegex(
+            R"((?:\$|\xE2\x82\xAC|\xC2\xA3|\b(?:usd|gbp|eur|price|cost|fee))[\s:=]{0,5}\d)"
+            R"(|\d\s*(?:usd|gbp|eur|dollars?|euros?|pounds?)\b)", std::regex::icase);
+        return std::regex_search(cell, amount);
+    };
+    if (grid) {
+        if (!hasLiveTablePage(page)) return false;
+        // Visible rows start with a range. A separate header does not.
+        // Unformatted numbers count only in an identified monetary column.
+        static const std::regex heading(R"(\b(?:price|cost|amount|fee|usd|eur|gbp)\b)", std::regex::icase);
+        static const std::regex number(R"(\s*[+-]?\d+(?:[.,]\d+)*\s*)");
+        const auto& table = page.at("table");
+        const auto labels = table.find("header");
+        const json* header = labels != table.end() && labels->is_array() ? &*labels : nullptr;
+        size_t start = 0;
+        for (const auto& row : table.at("rows")) {
+            if (!row.is_array() || row.size() < 2) continue;
+            if (!header && row.front().is_string() &&
+                row.front().get_ref<const std::string&>().rfind("A1:", 0) == 0) {
+                header = &row;
+                start = 1;
+                continue;
+            }
+            for (size_t i = 1; i < row.size(); ++i) {
+                if (hasAmount(row[i])) return true;
+                const auto col = start + i - 1;
+                if (header && col < header->size() && (*header)[col].is_string() && row[i].is_string() &&
+                    std::regex_search((*header)[col].get_ref<const std::string&>(), heading) &&
+                    std::regex_match(row[i].get_ref<const std::string&>(), number)) return true;
+            }
+        }
+        return false;
+    }
+    const auto doc = page.find("document");
+    if (doc == page.end() || !doc->is_object()) return false;
+    const auto lines = doc->find("lines");
+    return lines != doc->end() && lines->is_array() && std::any_of(lines->begin(), lines->end(), hasAmount);
+}
+
+}  // namespace
+
 GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const std::vector<CallSeen>& calls) {
     // Pasted material or a named file is the source, not the web.
     if (request.size() > 600 || asksForNoAction(request)) return LiveLookup::NotLive;
     const std::string text = plainPunctuation(request, "-");
     static const std::regex alwaysLive(R"(\b(?:weather|forecast|news|headlines?)\b)", std::regex::icase);
+    static const std::regex price(R"(\b(?:prices?|costs?)\b)", std::regex::icase);
     static const std::regex changing(
-        R"(\b(?:prices?|costs?|worth|trading|exchange\s+rate|rates?|stocks?|shares?|bitcoin|btc|ethereum|crypto\w*)"
+        R"(\b(?:worth|trading|exchange\s+rate|rates?|stocks?|shares?|bitcoin|btc|ethereum|crypto\w*)"
         R"(|dollars?|euros?|yen|pounds?|currenc(?:y|ies)|scores?|standings|won(?!'t)|winner)"
         // Bare "results" would catch build and test results.
         R"(|(?:election|game|match|race|vote|poll|lottery|primary)\s+results?)\b)",
@@ -10482,7 +10571,9 @@ GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const st
         R"(\b(?:right\s+now|now|today|tonight|tomorrow|yesterday|currently|current|latest|most\s+recent|live)"
         R"(|this\s+(?:week|weekend|morning|afternoon|evening))\b)",
         std::regex::icase);
-    if (!std::regex_search(text, alwaysLive) && !(std::regex_search(text, changing) && std::regex_search(text, now))) {
+    const bool headline = std::regex_search(text, alwaysLive);
+    const bool otherLive = headline || std::regex_search(text, changing);
+    if (!headline && (!(otherLive || std::regex_search(text, price)) || !std::regex_search(text, now))) {
         return LiveLookup::NotLive;
     }
     // Writing, building or explaining something about the topic needs no lookup.
@@ -10493,9 +10584,38 @@ GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const st
     static const std::regex localSource(
         R"(\.[A-Za-z][A-Za-z0-9]{1,4}\b|\b(?:files?|folders?|documents?|spreadsheets?|attached|pasted|this\s+(?:page|article|text|email))\b)",
         std::regex::icase);
-    if (std::regex_search(text, notALookup, std::regex_constants::match_continuous) ||
-        std::regex_search(text, localSource)) {
-        return LiveLookup::NotLive;
+    if (std::regex_search(text, notALookup, std::regex_constants::match_continuous)) return LiveLookup::NotLive;
+    // A local lookup is still local. Only an affirmative external request can
+    // override a named file, and a ban on web access must not prompt a search.
+    static const std::regex offline(
+        R"(\b(?:offline|locally\s+only|local\s+only)\b|\b(?:no|never|avoid|without|do\s+not|don't)\b)"
+        R"([^.!?\n]{0,38}\b(?:web|websites?|online|internet|browsing|external|google)\b)", std::regex::icase);
+    if (std::regex_search(text, offline)) return LiveLookup::NotLive;
+    static const std::regex external(
+        R"(\b(?:online|on\s+the\s+(?:web|internet)|web\s+search|external\s+(?:source|lookup)s?)\b)"
+        R"(|\b(?:search|use|check|consult|browse)\s+(?:the\s+)?(?:web|internet|websites?)\b|https?://)",
+        std::regex::icase);
+    if (!std::regex_search(text, external)) {
+        // "Today's prices from the open handoff" asks for a local reconciliation.
+        // Do not treat the open view as evidence for a separate market lookup.
+        static const std::regex desktopSource(
+            R"(\b(?:in|from|on|using|per|according\s+to)\s+(?:(?:the|my|this|our)\s+)?)"
+            R"((?:already\s+)?(?:open|visible|on[- ]?screen|displayed)\s+(?:([\w-]+(?:\s+[\w-]+){0,3}?)\s+)?)"
+            R"((grid|table|sheet|spreadsheet|workbook|worksheet|handoff|list|inventory|document|report|note)\b)",
+            std::regex::icase);
+        static const std::regex otherSource(
+            R"(\b(?:search|live|markets?|exchange|outside|(?:to|then|and)\s+(?:look\s*up|find|fetch))\b)",
+            std::regex::icase);
+        std::smatch source;
+        if (!otherLive && !std::regex_search(text, otherSource) && std::regex_search(text, source, desktopSource)) {
+            static const std::regex table(R"(\b(?:grid|table|sheet|spreadsheet|workbook|worksheet)\b)", std::regex::icase);
+            const bool grid = std::regex_search(source.str(2), table);
+            const auto name = detail::lowerAscii(source.str(1));
+            const bool observed = std::any_of(calls.begin(), calls.end(),
+                                             [&](const CallSeen& c) { return readDesktopPrice(c, grid, name, calls); });
+            return observed ? LiveLookup::NotLive : LiveLookup::DesktopMissing;
+        }
+        if (std::regex_search(text, localSource)) return LiveLookup::NotLive;
     }
 
     static const std::regex fetchCommand(R"(https?://|\b(?:curl|wget|invoke-webrequest|invoke-restmethod)\b)",
@@ -10534,6 +10654,12 @@ std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& reques
                                                        bool canSearch) {
     const LiveLookup lookup = liveLookup(request, calls);
     if (lookup == LiveLookup::NotLive || lookup == LiveLookup::Looked) return std::nullopt;
+    if (lookup == LiveLookup::DesktopMissing) {
+        if (!statesLiveFigure(plainPunctuation(answer, "-"))) return std::nullopt;
+        return "The requested prices are not confirmed by the selected window. Use a read-only check of that "
+               "view if available. Never repeat a change or search online for it. If unavailable, say which "
+               "figures could not be verified.";
+    }
     const bool lookupFailed = lookup == LiveLookup::Failed;
 
     const std::string reply = plainPunctuation(answer, "-");
@@ -10568,6 +10694,8 @@ std::optional<std::string> GaiaAgent::unlookedLiveFiguresNote(const std::string&
     const LiveLookup lookup = liveLookup(request, calls);
     if (lookup == LiveLookup::NotLive || lookup == LiveLookup::Looked) return std::nullopt;
     if (!statesLiveFigure(plainPunctuation(answer, "-"))) return std::nullopt;
+    if (lookup == LiveLookup::DesktopMissing)
+        return std::string("the requested prices could not be verified in the selected window");
     return std::string("the current figures here were not looked up online, so they may be wrong or out of date");
 }
 
