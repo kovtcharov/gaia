@@ -447,7 +447,7 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                              {{"ref", "g1e6"}, {"role", "button"}, {"name", "Upvote"}},  // 4th identical -> trimmed
                              {{"ref", "g1e9"}, {"role", "link"}, {"name", "Checking on the guys I told to buy bitcoin at $125k"}, {"href", "https://example.com/post/buy-btc"}},
                              {{"ref", "g1e7"}, {"role", "button"}, {"name", "Delete account"}},
-                             {{"ref", "g1e8"}, {"role", filters ? "searchbox" : "textbox"}, {"name", "Search"},
+                             {{"ref", "g1e8"}, {"role", filters ? "searchbox" : "textbox"}, {"name", filters ? "Product or tag" : "Search"},
                               {"empty", !populated}, {"strictField", filters.load()}, {"filterOrder", filters ? 1 : 0},
                               {"emptySearch", !populated}, {"filledSearch", populated.load()}, {"value", populated ? "AMD" : ""},
                               {"within", collision ? "Carton" : ""}},
@@ -647,22 +647,18 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     auto enterRes = reg.executeTool("browser_type", {{"ref", "g1e8"}, {"text", "AMD"}, {"press_enter", true}});
     EXPECT_EQ(enterRes.value("status", ""), "ok");
     const auto resultHint = enterRes.value("next_step", "");
-    EXPECT_NE(resultHint.find("including zero"), std::string::npos);
-    EXPECT_NE(resultHint.find("Zero matches is a complete result"), std::string::npos);
-    EXPECT_NE(resultHint.find("change case or clear filters"), std::string::npos);
-    EXPECT_NE(resultHint.find("without another tool call"), std::string::npos);
-    EXPECT_NE(resultHint.find("Leave the results on screen"), std::string::npos);
-    EXPECT_NE(resultHint.find("show its details, open that record"), std::string::npos);
-    EXPECT_NE(resultHint.find("even if the answer is visible in the list"), std::string::npos);
-    EXPECT_NE(resultHint.find("for facts already visible in the list"), std::string::npos);
-    EXPECT_NE(resultHint.find("no other requested work remains"), std::string::npos);
+    EXPECT_NE(resultHint.find("count in Page status"), std::string::npos);
+    EXPECT_NE(resultHint.find("status for errors or incomplete work"), std::string::npos);
+    EXPECT_NE(resultHint.find("order number is irrelevant"), std::string::npos);
+    EXPECT_NE(resultHint.find("column is omitted"), std::string::npos);
+    EXPECT_NE(resultHint.find("do not look for it elsewhere"), std::string::npos);
+    EXPECT_NE(resultHint.find("second count"), std::string::npos);
+    EXPECT_NE(resultHint.find("open one record"), std::string::npos);
+    EXPECT_NE(resultHint.find("use browser_type"), std::string::npos);
+    EXPECT_NE(resultHint.find("do not call any tool unless"), std::string::npos);
+    EXPECT_NE(resultHint.find("another view or action"), std::string::npos);
+    EXPECT_NE(resultHint.find("incorrect or incomplete"), std::string::npos);
     EXPECT_EQ(resultHint.find("unrelated words"), std::string::npos);
-    EXPECT_NE(resultHint.find("stale"), std::string::npos);
-    EXPECT_NE(resultHint.find("Never resubmit"), std::string::npos);
-    EXPECT_NE(resultHint.find("count in the original category"), std::string::npos);
-    EXPECT_NE(resultHint.find("Use browser_type for a requested filter change"), std::string::npos);
-    EXPECT_NE(resultHint.find("If All covers exactly those categories"), std::string::npos);
-    EXPECT_NE(resultHint.find("unless the user asked for a breakdown"), std::string::npos);
     EXPECT_EQ(resultHint.find("browser_batch"), std::string::npos);
     {
         std::lock_guard<std::mutex> lock(reqMu);
@@ -754,6 +750,15 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
                                                "https://example.com/feed");
     EXPECT_EQ(draftFields(repeated), draft);
     EXPECT_EQ(session->filterSteps(draftFields(repeated)), noTopic);
+    const auto keyword = [&](const std::string& request) {
+        return draftFields(session->filterHint(request, "https://example.com/feed")).at("g1e8");
+    };
+    EXPECT_EQ(keyword("I'm checking garden chairs. Show North orders for Garden Chair."), "Garden Chair");
+    EXPECT_EQ(keyword("I'm checking chairs. Show North orders for chairlift."), "chairs");
+    EXPECT_EQ(keyword("I'm checking chairs. Show North orders for armchair."), "chairs");
+    EXPECT_EQ(keyword("I'm checking chairs. Show North orders for Chair Covers."), "");
+    EXPECT_EQ(keyword("I'm checking garden chairs. Show North orders for Garden Chair-Covers."), "");
+    EXPECT_EQ(keyword("I'm checking orders. Show all orders in North."), "");
     const auto heading = session->filterHint("North garden chair orders first. How many?", "https://example.com/feed");
     EXPECT_NE(heading.find(R"("g1e8":"garden chair")"), std::string::npos) << heading;
     EXPECT_NE(heading.find(R"("g1e10":"North")"), std::string::npos);
@@ -797,6 +802,29 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
         EXPECT_EQ(session->filterHint(std::string(preface) + " Show all.", "https://example.com/feed")
                       .find("opening topic"), std::string::npos) << preface;
     }
+    for (const auto* preface : {"I want to investigate", "We're reviewing", "We need to check", "We are looking up"}) {
+        const auto request = std::string(preface) + " parcels. Show matching orders for North.";
+        EXPECT_EQ(draftFields(session->filterHint(request, url)).at("g1e8"), "parcels") << request;
+    }
+    for (const auto* word : {"this", "that", "something", "everything", "it", "those"}) {
+        const auto request = std::string("We need to check ") + word + ". Show all orders in North.";
+        const auto hint = session->filterHint(request, url);
+        EXPECT_EQ(draftFields(hint).at("g1e8"), "") << request;
+        EXPECT_EQ(draftFields(hint).at("g1e10"), "North") << request;
+        EXPECT_EQ(hint.find("opening topic"), std::string::npos) << request;
+    }
+    const auto audience = session->filterHint("Our returns team needs the count of North orders.", url);
+    EXPECT_NE(audience.find("The requester is \"Our returns team\""), std::string::npos);
+    EXPECT_NE(audience.find("the count of North orders."), std::string::npos);
+    EXPECT_EQ(draftFields(audience).at("g1e8"), "");
+    EXPECT_EQ(draftFields(audience).at("g1e10"), "North");
+    const auto subject = session->filterHint("Our design group wants design orders for North.", url);
+    EXPECT_NE(subject.find("design orders for North."), std::string::npos);
+    EXPECT_EQ(draftFields(session->filterHint("The East team needs North orders.", url)).at("g1e10"), "North");
+    EXPECT_EQ(draftFields(session->filterHint("The East team needs East orders.", url)).at("g1e10"), "East");
+    EXPECT_EQ(draftFields(session->filterHint("The East team needs all orders.", url)).at("g1e10"), "");
+    for (const auto* q : {"Find the team office.", "The desk is full.", "We want to check all orders. Show all."})
+        EXPECT_EQ(session->filterHint(q, url).find("The requester is"), std::string::npos);
     auto editsInOrder = session->filterSteps(form);
     ASSERT_TRUE(editsInOrder);
     ASSERT_EQ(editsInOrder->size(), 2u);
@@ -824,7 +852,8 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     const auto reviewUrl = "https://example.com/feed";
     const auto absent = session->filterHint("I'm checking bolts. Find all orders in North.", reviewUrl);
     EXPECT_NE(absent.find(R"(browser_type {"ref":"g1e8","text":"bolts"})"), std::string::npos) << absent;
-    EXPECT_NE(absent.find("unrelated rows"), std::string::npos);
+    EXPECT_NE(absent.find("subject under review"), std::string::npos);
+    EXPECT_NE(absent.find("the whole record type or an existing selection"), std::string::npos);
     EXPECT_EQ(absent.find("matching keyword"), std::string::npos);
     const auto generic = session->filterHint("I'm reviewing orders. Find all orders in North.", reviewUrl);
     EXPECT_NE(generic.find("entire list"), std::string::npos) << generic;
@@ -900,6 +929,24 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_NE(reminder.find("North"), std::string::npos);
     EXPECT_EQ(reminder.find("Downtown"), std::string::npos);
     sharedOption = false;
+    ASSERT_EQ(reg.executeTool("browser_snapshot", {}).value("status", ""), "ok");
+    const auto wholeList = "The parts team needs orders across all products.";
+    const auto allProducts = session->filterHint(wholeList, reviewUrl);
+    EXPECT_NE(allProducts.find("across all products"), std::string::npos);
+    EXPECT_EQ(draftFields(allProducts).at("g1e8"), "");
+    for (const auto* text : {"Show items regardless of tag.", "Show orders across every product?"})
+        EXPECT_NE(session->filterHint(text, reviewUrl).find("empty for the requested scope"), std::string::npos);
+    for (const auto* text : {"Show orders across every department.", "Find 'all products' in East.",
+                             "Look up the tag for every pro.", "I do not want all products."})
+        EXPECT_EQ(session->filterHint(text, reviewUrl).find("empty for the requested scope"), std::string::npos);
+    ASSERT_EQ(reg.executeTool("browser_type", {{"ref", "g1e10"}, {"text", "North"}}).value("status", ""), "ok");
+    const auto restricted = session->filterHint("Count orders in North, all products.", reviewUrl);
+    EXPECT_NE(restricted.find("applies to search field"), std::string::npos) << restricted;
+    EXPECT_NE(restricted.find(R"("g2e10":"North")"), std::string::npos) << restricted;
+    EXPECT_NE(restricted.find("all products"), std::string::npos);
+    EXPECT_EQ(restricted.find("Redirect"), std::string::npos);
+    EXPECT_EQ(session->filterHint("Count orders in East, all products.", reviewUrl).find("Other matching choices"),
+              std::string::npos);
     filters = false;
     ASSERT_EQ(reg.executeTool("browser_snapshot", {}).value("status", ""), "ok");
     EXPECT_FALSE(session->filterSteps(form));

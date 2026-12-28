@@ -1509,6 +1509,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
         });
         std::string hint = filledSearch
             ? "The search already has a value. Check every criterion. Keep a matching keyword or ID as is. "
+              "Check the requested wording. Remove background details if the search would exclude requested rows. "
               "Do not add dropdown values, record names or instructions to it. "
             : "The fields were edited. Check every criterion against the visible values, including the opening topic. ";
         hint += "The count may not refresh until you apply. Keep any category the user asks to count. "
@@ -1547,8 +1548,9 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                                "No click or Enter. Check values before applying. Edit dependent fields individually.";
         } else if (cause == Observation::Activate && merged.value("refreshed", false) &&
                    !merged.value("statusText", "").empty()) {
-            std::string hint = "The displayed count changed after submission. Verify the fields and results. "
-                               "If loading, stale, unrelated or in error, do not claim a result. ";
+            std::string hint =
+                "Your task now is to report the result on the current screen. "
+                "First check the fields and status for errors or incomplete work. ";
             if (std::any_of(fields.begin(), fields.end(), [](const json& el) {
                     return !el.value("within", "").empty();
                 })) {
@@ -1556,19 +1558,15 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel, Observatio
                         "give a visible example and explain the limitation. ";
             }
             out["next_step"] = hint +
-                "A category question followed by a full count across another field asks for ONE "
-                "count in the original category. State the scope with the count. "
-                "Do not broaden to a second total unless explicitly asked. "
-                "Use browser_type for a requested filter change. "
-                "For multiple categories check the dropdown. If All covers exactly those categories, "
-                "use its total once unless the user asked for a breakdown. Explain unclear coverage. "
-                "For a request to open one match or show its details, open that record even if the "
-                "answer is visible in the list. Leave the results on screen for facts already "
-                "visible in the list or to keep the matching list open. "
-                "Never resubmit, change case or clear filters to verify a count. "
-                "Zero matches is a complete result. If the requested view and count are here "
-                "and no other requested work remains, answer now with the count, including zero, "
-                "without another tool call.";
+                "For the total of any group of records, give the count in Page status. "
+                "For example, if the team for order 331 requests the total for all late shipments, "
+                "report how many late shipments there are. Their order number is irrelevant. "
+                "If the page says a requested column is omitted, do not look for it elsewhere. "
+                "Report the limitation. If the user wants a second count after this one, change the "
+                "requested filter and check the new count. If asked to open one record or show its "
+                "details, open it even if the answer is already visible. For one requested filter "
+                "change, use browser_type. Otherwise do not call any tool unless the user specifically "
+                "requested another view or action or the current results are incorrect or incomplete.";
         }
     }
     return out;
@@ -2377,6 +2375,7 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
     std::vector<std::string> refs;
     std::vector<std::vector<std::string>> choices;
     std::vector<std::string> selected;
+    std::string searchLabel;
     bool review = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -2384,6 +2383,7 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
         refs = filterRefsLocked();
         if (refs.empty()) return {};
         review = *filterObservation_ == Observation::FilterEdit;
+        searchLabel = detail::lowerAscii(refMeta_.at(refs.front()).label);
         for (const auto& ref : refs) {
             const auto& meta = refMeta_.at(ref);
             choices.push_back(meta.filterChoices);
@@ -2422,6 +2422,15 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
             break;
         }
     }
+    // Identify who requested a report independently of its subject.
+    // The same word may occur again as an explicit filter. Retain that
+    // mention, including when it names a visible dropdown choice.
+    static const std::regex audience(
+        R"(^((?:the|our|my) (?:[a-z0-9-]{1,22} ){1,3}(?:team|group|department|office|desk)) )"
+        R"((?:wants?|needs?|asks?|asked|would like|requested) +)");
+    std::smatch who;
+    const size_t audienceEnd = plain && std::regex_search(request, who, audience)
+        ? static_cast<size_t>(who.length()) : 0;
     struct Mention {
         size_t field, begin, end;
         bool exact;
@@ -2433,7 +2442,7 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
         for (const auto& raw : choices[i]) {
             const auto label = detail::lowerAscii(raw);
             if (label == "all" || label.rfind("all ", 0) == 0 || !std::regex_match(label, simple)) continue;
-            size_t pos = 0;
+            size_t pos = audienceEnd;
             while ((pos = request.find(label, pos)) != std::string::npos) {
                 auto end = pos + label.size();
                 if (end < request.size() && request[end] == 's') ++end;
@@ -2533,15 +2542,51 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
         }
         remaining.replace(hit.begin, len, len, ' ');
     }
+    // Match the user's own scope phrase to a word in the search label.
+    // Never copy page-supplied text into a hint or execute the suggestion.
+    std::string unrestricted;
+    if (plain && !quoteEnd && !quotedOption) {
+        static const std::regex scope(
+            R"(\b(?:regardless of|across (?:all|every|any)|all|every) ([a-z]{3,26})(?=[.,?!;]|$))");
+        for (std::sregex_iterator it(request.begin(), request.end(), scope), end; it != end; ++it) {
+            auto noun = (*it)[1].str();
+            if (noun.size() > 3 && noun.back() == 's' && noun.substr(noun.size() - 2) != "us" &&
+                noun.substr(noun.size() - 2) != "ss") noun.pop_back();
+            const auto pos = searchLabel.find(noun);
+            if (pos == std::string::npos || (pos && word(searchLabel[pos - 1]))) continue;
+            auto after = pos + noun.size();
+            if (after < searchLabel.size() && searchLabel[after] == 's') ++after;
+            if (after != searchLabel.size() && word(searchLabel[after])) continue;
+            unrestricted = json(user.substr(it->position(), it->length())).dump();
+            break;
+        }
+    }
     // Draw attention to an explicit research topic without treating an
     // introductory sentence about the user's circumstances as a command.
     static const std::regex opening(
-        R"(^i(?:(?:'|’)?m| am) +(?:checking|reviewing|investigating|researching|following up on|looking (?:at|for|into|up)|searching for) +([a-z0-9'-]+(?: [a-z0-9'-]+){0,3})[.!?] +)",
+        R"(^(?:(?:i(?:(?:'|’)?m| am)|we(?:(?:'|’)?re| are)) +)"
+        R"((?:checking|reviewing|investigating|researching|following up on|looking (?:at|for|into|up)|searching for))"
+        R"(|(?:i|we) (?:need|want) to (?:check|review|investigate|research|follow up on|look (?:at|for|into|up)|search for)))"
+        R"( +([a-z0-9'-]+(?: [a-z0-9'-]+){0,3})[.!?] +)",
         std::regex::icase);
-    static const std::regex context(R"(^(a|an|the|our|my|your|their|in|on|out|up|for|with|all|status)\b)",
-                                    std::regex::icase);
+    static const std::regex context(
+        R"(^(?:(?:a|an|the|our|my|your|their|in|on|out|up|for|with|all|status)\b)"
+        R"(|(?:this|that|these|those|it|something|anything|everything|things|stuff)$))",
+        std::regex::icase);
     std::smatch subject;
     std::string prefix;
+    if (!unrestricted.empty()) {
+        // "All" within the search dimension does not erase an independent
+        // choice. Quote only user words, never the actual field contents.
+        if (review && !matches.empty())
+            return "The phrase " + unrestricted + " applies to search field " + refs.front() +
+                   " only. Keep it empty unless separately narrowed. Other matching choices " + matches.dump() +
+                   " still restrict the results. Keep requested choices selected. "
+                   "Check for missing criteria before applying once if requested.";
+        prefix = "The request says " + unrestricted + ". Keep the matching search field empty unless "
+                 "the user separately narrows it. Ignore names used only to identify who needs the report. ";
+        guide[refs.front()] = "empty for the requested scope";
+    }
     // A bare "find" can refer to an option or a search. Leave that
     // choice to the model unless the user specified a search phrase.
     if (plain && quoteEnd && (!quotedOption || detail::lowerAscii(literal[1].str()) != "find")) {
@@ -2556,21 +2601,45 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
     if (prefix.empty() && plain && std::regex_search(remaining, subject, opening) &&
         !overlapsOption(subject.position(1), subject.length(1)) &&
         !std::regex_search(subject[1].str(), context)) {
-        const auto value = subject[1].str();
+        auto value = subject[1].str();
+        // A plural introduction can precede a more precise literal filter.
+        // Only use a whole phrase the user supplied, never synthesize a stem.
+        bool later = false, longer = false;
+        const auto openingText = detail::lowerAscii(value);
+        if (value.size() >= 4 && openingText.back() == 's' &&
+            openingText[openingText.size() - 2] != 's') {
+            const auto stem = openingText.substr(0, openingText.size() - 1);
+            const auto pos = request.find(stem, subject.length());
+            if (pos != std::string::npos && !word(request[pos - 1]) &&
+                (pos + stem.size() == request.size() || !word(request[pos + stem.size()])) &&
+                !overlapsOption(pos, stem.size())) {
+                const auto lead = detail::trimAllSpace(request.substr(0, pos));
+                static const std::regex filter(R"(\b(?:for|matching|containing|called|search|keyword)$)");
+                if (std::regex_search(lead, filter)) {
+                    // A following word can extend the requested phrase.
+                    // Defer that choice instead of drafting a partial term.
+                    const auto end = pos + stem.size();
+                    later = end == request.size() || std::string(".,?!;").find(request[end]) != std::string::npos;
+                    longer = !later;
+                    if (later) value = user.substr(pos, stem.size());
+                }
+            }
+        }
         const auto topic = json(value).dump();
         // A repeated topic may just name the record type, as in
         // "I'm reviewing orders. Find all orders in North." Keep that
         // subject advisory and leave the search value empty.
-        const bool unique = request.find(detail::lowerAscii(value), subject.length()) == std::string::npos;
+        const bool unique = !longer && (later || request.find(openingText, subject.length()) == std::string::npos);
         if (review) {
             if (!unique) return "The search field is empty. Check whether " + topic +
                 " names a specific keyword or the entire list. Add only a missing keyword with browser_type.";
             const json edit = {{"ref", refs.front()}, {"text", value}};
-            return "The search field is empty. The opening topic " + topic +
-                " is missing. If it is background, the record type or already selected, skip it. "
-                "Otherwise the count would include unrelated rows. Before applying use browser_type " + edit.dump() + ".";
+            return std::string("The search field is empty. ") + (later ? "The later wording " : "The opening topic ") + topic +
+                " is missing. A subject under review usually narrows the list. Skip it only for background, "
+                "the whole record type or an existing selection. For a specific subject use browser_type " + edit.dump() + ".";
         }
-        prefix = "Check the opening topic " + topic + ". Use search field " + refs.front() +
+        prefix = std::string(later ? "Check the later wording " : "Check the opening topic ") + topic +
+                 ". Use search field " + refs.front() +
                  " if it narrows the results. Skip background, the record type and dropdown values. ";
         guide[refs.front()] = unique ? "check topic " + value : "search topic";
         if (unique) fields[refs.front()] = value;
@@ -2614,8 +2683,14 @@ std::string BrowserPaneSession::filterHint(const std::string& user, const std::s
     }
     std::string hint = prefix + "Filter map: " + guide.dump() +
         ". For filters on an approved site, use ONE browser_batch with fields. Include every ref. "
-        "Map each user criterion, including the subject. Verify edits before applying. Edit dependent fields individually.";
-    if (plain && remaining != user && prefix.empty()) {
+        "Map each user criterion, including the subject. Use the wording of the filter request. "
+        "A name or code identifying who needs the report is background. Never narrow an unrestricted field. "
+        "Verify edits before applying. Edit dependent fields individually.";
+    if (prefix.empty() && audienceEnd) {
+        hint += " The requester is " + json(user.substr(0, who.length(1))).dump() +
+                ". Do not use a team name alone as a filter. Use the requested criteria in " +
+                json(user.substr(audienceEnd)).dump() + ".";
+    } else if (plain && remaining != user && prefix.empty()) {
         hint += " After direct option matches, the request reads " +
                 json(detail::trimAllSpace(remaining)).dump() +
                 ". Search for a specific topic, not the generic name of these items. "
