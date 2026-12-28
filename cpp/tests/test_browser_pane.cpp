@@ -601,7 +601,9 @@ TEST(BrowserPanePhase1Test, HrefDuplicateCapUnifiedGrantDestructiveGuardScrollAn
     EXPECT_NE(resultHint.find("change case or clear filters"), std::string::npos);
     EXPECT_NE(resultHint.find("without another tool call"), std::string::npos);
     EXPECT_NE(resultHint.find("Leave the results on screen"), std::string::npos);
-    EXPECT_NE(resultHint.find("unless another action was requested"), std::string::npos);
+    EXPECT_NE(resultHint.find("show its details, open that record"), std::string::npos);
+    EXPECT_NE(resultHint.find("even if the answer is visible in the list"), std::string::npos);
+    EXPECT_NE(resultHint.find("for facts already visible in the list"), std::string::npos);
     EXPECT_NE(resultHint.find("no other requested work remains"), std::string::npos);
     EXPECT_EQ(resultHint.find("unrelated words"), std::string::npos);
     EXPECT_NE(resultHint.find("stale"), std::string::npos);
