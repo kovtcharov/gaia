@@ -1,0 +1,9 @@
+gaiacpp -p hi -m user.Qwen4-35B-A3B-Gufo  > 0
+{"min_p": 0.0, "reasoning_effort": "medium", "repeat_penalty": 1.1, "temperature": 0.65, "top_k": 20, "top_p": 0.95}
+gaiacpp -p hi -m user.Qwen4-35B-A3B-Gufo --temperature 0 > 0
+{"min_p": 0.0, "reasoning_effort": "medium", "repeat_penalty": 1.1, "temperature": 0.0, "top_k": 20, "top_p": 0.95}
+gaiacpp -p hi -m user.Qwen4-35B-A3B-Gufo  > 0
+{"min_p": 0.0, "reasoning_effort": "medium", "repeat_penalty": 1.1, "temperature": 0.65, "top_k": 20, "top_p": 0.95}
+gaiacpp -p hi -m user.Qwen4-35B-A3B-Gufo  > 0
+{"temperature": 0.2}
+PASS saved, single override, restart, reset
