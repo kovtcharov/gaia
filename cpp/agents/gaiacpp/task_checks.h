@@ -86,15 +86,22 @@ std::optional<std::string> pythonEditNote(const std::string& request, const std:
 // the user did not specify a boundary or the table cannot be read confidently.
 std::optional<std::string> weekStartMismatch(const std::string& request, const std::string& text);
 
-// A file or folder the user said not to change ("don't change anything in tests/").
+// "Ask before editing test files" applies to test files throughout the project.
+enum class FileGroup { Named, Tests, Config };
+bool matchesFileGroup(FileGroup group, const std::string& relativePath);
+
+// A file, folder or group covered by an instruction about changing files.
 struct OffLimits {
     std::string path;                  // as the user wrote it
-    std::vector<std::string> allowed;  // named as exceptions, or as something to write
+    std::vector<std::string> allowed;  // named exceptions to this rule
+    bool ask = false;                  // ask for this edit instead of refusing it
+    FileGroup group = FileGroup::Named;
 };
 
-// Only a plain instruction that names a path. A condition ("unless", "if possible"), a question,
+// Only a plain instruction that identifies files. A condition ("unless", "if possible"), a question,
 // or text the message quotes or pastes rules out nothing.
-std::vector<OffLimits> offLimitsPaths(const std::string& request);
+// inferCopies lets an interactive client ask when a second output might be an edited copy.
+std::vector<OffLimits> offLimitsPaths(const std::string& request, bool inferCopies = true);
 
 // What a later message lets GAIA change. Mentioning a place is not permission.
 struct Permission {

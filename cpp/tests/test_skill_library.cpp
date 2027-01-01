@@ -159,6 +159,79 @@ Call sheet-check/verify_sheet.
     EXPECT_EQ(error("verify_sheet"), "Tool 'verify_sheet' not found") << "it can't be called here";
 }
 
+TEST(SkillLibraryTest, CallingAnOpenSkillListsActionsWithoutRunningOne) {
+    TempTree t;
+    t.raw("user", "send-email", R"(---
+name: send-email
+description: Prepare mail.
+metadata:
+  gaia:
+    tools:
+      - name: create_draft
+        description: Draft a message.
+      - name: send_now
+        description: Ask to send.
+---
+
+Write a draft unless asked to send.
+)");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    bool online = true;
+    lib.setToolRunnerCheck([&online] { return online; });
+    lib.registerTools(reg);
+    int calls = 0;
+    const auto count = [&](const json&) {
+        ++calls;
+        return json::object();
+    };
+    reg.registerTool("run_skill_tool", "Run a skill tool.", count);
+    reg.registerTool("call_tool", "Call a tool.", count);
+    const auto error = [&](const std::string& name) {
+        return reg.executeTool(name, json::object()).at("error").get<std::string>();
+    };
+    EXPECT_NE(error("send-email").find("load_skill with name=send-email"), std::string::npos);
+    ASSERT_TRUE(reg.executeTool("load_skill", json{{"name", "send-email"}}).contains("instructions"));
+    const auto direct = error("send_email");
+    EXPECT_EQ(direct.find("load_skill"), std::string::npos) << direct;
+    EXPECT_NE(direct.find("run_skill_tool with skill=send-email, tool="), std::string::npos) << direct;
+    EXPECT_NE(direct.find("create_draft"), std::string::npos) << direct;
+    EXPECT_NE(direct.find("send_now"), std::string::npos) << direct;
+
+    ASSERT_TRUE(reg.setListed("run_skill_tool", false));
+    const auto indirect = error("send-email");
+    EXPECT_NE(indirect.find("call_tool with name="), std::string::npos) << indirect;
+    EXPECT_NE(indirect.find("send-email/create_draft"), std::string::npos) << indirect;
+    EXPECT_NE(indirect.find("send-email/send_now"), std::string::npos) << indirect;
+    online = false;
+    EXPECT_EQ(error("send-email").find("send_now"), std::string::npos);
+    online = true;
+    reg.setOffNotice("send_now", "Sending unavailable");
+    const auto draftOnly = error("send-email");
+    EXPECT_EQ(draftOnly.find("send_now"), std::string::npos) << draftOnly;
+    EXPECT_NE(draftOnly.find("send-email/create_draft"), std::string::npos) << draftOnly;
+
+    ASSERT_TRUE(reg.setListed("call_tool", false));
+    EXPECT_EQ(error("send-email").find("create_draft"), std::string::npos);
+    EXPECT_EQ(error("create_draft").find("call_tool"), std::string::npos);
+    ASSERT_TRUE(reg.setListed("call_tool", true));
+    ASSERT_TRUE(reg.setEnabled("call_tool", false));
+    EXPECT_EQ(error("send-email").find("create_draft"), std::string::npos);
+    ASSERT_TRUE(reg.setEnabled("call_tool", true));
+    ASSERT_TRUE(reg.setEnabled("run_skill_tool", false));
+    EXPECT_EQ(error("send-email").find("create_draft"), std::string::npos);
+    ASSERT_TRUE(reg.setEnabled("run_skill_tool", true));
+    ASSERT_TRUE(reg.setListed("run_skill_tool", true));
+    EXPECT_NE(error("send-email").find("create_draft"), std::string::npos);
+    EXPECT_EQ(error("send-email").find("send_now"), std::string::npos);
+    reg.setOffNotice("create_draft", "Drafts unavailable");
+    EXPECT_EQ(error("send-email").find("Available operations"), std::string::npos);
+    reg.setOffNotice("create_draft", "");
+    reg.withholdTools({"run_skill_tool"});
+    EXPECT_EQ(error("send-email").find("create_draft"), std::string::npos);
+    EXPECT_EQ(calls, 0);
+}
+
 TEST(SkillLibraryTest, AToolHintNeedsOneOpenOwnerAndAWorkingRunner) {
     TempTree t;
     for (const std::string name : {"cost-check", "sheet-check"}) {
@@ -973,6 +1046,11 @@ TEST(SkillLibraryTest, ListSkillsLeavesOutAHubTheModelCannotReach) {
     ASSERT_TRUE(reg.setEnabled("search_skill_hub", true));
     lib.setCompact(true);
     EXPECT_FALSE(hasNote(reg)) << "compact model";
+    lib.setAppGuidance(true);
+    const auto appNote = [&] { return reg.executeTool("list_skills", json::object()).value("note", ""); };
+    EXPECT_NE(appNote().find("Settings > Abilities > Skills > Add skills"), std::string::npos);
+    EXPECT_EQ(appNote().find("search_skill_hub"), std::string::npos);
+    lib.setAppGuidance(false);
     lib.setCompact(false);
 
     // Held back, it can only be run through call_tool.
@@ -983,6 +1061,68 @@ TEST(SkillLibraryTest, ListSkillsLeavesOutAHubTheModelCannotReach) {
     ASSERT_TRUE(reg.setListed("call_tool", true));
     ASSERT_TRUE(reg.setEnabled("call_tool", false));
     EXPECT_FALSE(hasNote(reg)) << "call_tool is off";
+}
+
+TEST(SkillLibraryTest, ListSkillsChecksTheCurrentInternetAndAttendanceSettings) {
+    TempTree tree;
+    testsupport::EnvGuard home("GAIA_HOME");
+    home.set(tree.path().u8string());
+    tree.skill("user", "notes", "Take notes.", "Keep them short.");
+    SkillLibrary lib({tree.root("user", "user")});
+    GaiaAgent::Options options;
+    options.skills = false;  // Use the private library below and no Python service.
+    options.webTools = false;
+    options.memoryPath = ":memory:";
+    options.workspaceRoots = {tree.path().u8string()};
+    options.internetOff = std::make_shared<std::atomic<bool>>(false);
+    AgentConfig cfg;
+    cfg.modelId = "Qwen4-35B-A3B-GGUF";
+    cfg.silentMode = true;
+    bool unattended = false;
+    int searches = 0;
+    GaiaAgent agent(cfg, options);
+    agent.setUnattendedCheck([&] { return unattended; });
+    auto& reg = agent.toolRegistry();
+    lib.registerTools(reg);
+    reg.registerTool("search_skill_hub", "Search published skills.", [&](const json&) {
+        ++searches;
+        return json{{"status", "success"}};
+    }, {{"query", ToolParamType::STRING, false, "Words."}}, false, ToolPolicy::ALLOW);
+    const auto note = [&] {
+        const auto listed = reg.executeTool("list_skills", json::object());
+        EXPECT_EQ(listed.value("status", ""), "success") << listed.dump();
+        EXPECT_EQ(listed.at("skills").size(), 1u);
+        return listed.value("note", "");
+    };
+    for (bool direct : {true, false}) {
+        ASSERT_TRUE(reg.setListed("search_skill_hub", direct));
+        const auto expected = direct ? "call search_skill_hub" : "call_tool with name search_skill_hub";
+        EXPECT_NE(note().find(expected), std::string::npos);
+        options.internetOff->store(true);
+        EXPECT_TRUE(note().empty());
+        const auto offline = reg.executeTool("search_skill_hub", json::object());
+        EXPECT_EQ(offline.value("status", ""), "error");
+        EXPECT_FALSE(offline.value("executed", true));
+        EXPECT_NE(offline.value("error", "").find("Turn it on"), std::string::npos);
+        lib.setAppGuidance(true);
+        for (bool compact : {false, true}) {
+            lib.setCompact(compact);
+            EXPECT_NE(note().find("installed skills only"), std::string::npos);
+            EXPECT_NE(note().find("Settings > Abilities > Skills > Add skills"), std::string::npos);
+            EXPECT_EQ(note().find("search_skill_hub"), std::string::npos);
+        }
+        lib.setCompact(false);
+        options.internetOff->store(false);
+        unattended = true;
+        EXPECT_NE(note().find("Add skills"), std::string::npos);
+        EXPECT_EQ(note().find("search_skill_hub"), std::string::npos);
+        lib.setAppGuidance(false);
+        EXPECT_TRUE(note().empty());
+        EXPECT_EQ(reg.executeTool("search_skill_hub", json::object()).value("status", ""), "error");
+        unattended = false;
+        EXPECT_NE(note().find(expected), std::string::npos);
+    }
+    EXPECT_EQ(searches, 0);
 }
 
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {

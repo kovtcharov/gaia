@@ -4830,6 +4830,34 @@ TEST(GaiaAgentTest, FileAndLookupRulesFollowTheToolsLeftAfterLaunch) {
     }
 }
 
+TEST(GaiaAgentTest, AFailedGitCommitAsksForIdentityWithoutGuessingOrChangingGlobalSettings) {
+    struct Probe : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        using GaiaAgent::onToolResult;
+    };
+    Workdir w;
+    bench::MockLlmServer mock;
+    Probe agent(cfgFor(mock), optionsFor(w));
+    auto advice = [&](const std::string& command, int code, const std::string& err) {
+        json result = {{"exit_code", code}, {"stderr", err}, {"stdout", ""}};
+        agent.onToolResult("bash_execute", {{"command", command}}, result);
+        return result.value("hint", "");
+    };
+    const std::string missing = "Author identity unknown\n*** Please tell me who you are.";
+    for (const auto& hint : {advice("git commit -m initial", 128, missing),
+                             advice("git add . && git commit -m first", 128, "Committer identity unknown"),
+                             advice(R"(git -C "my journal" commit)", 128, "fatal: empty ident name (for <>) not allowed"),
+                             advice("git.exe commit", 128, "fatal: unable to auto-detect email address")}) {
+        EXPECT_NE(hint.find("Ask the user"), std::string::npos);
+        EXPECT_NE(hint.find("Never invent"), std::string::npos);
+        EXPECT_NE(hint.find("local to this repository"), std::string::npos);
+    }
+    EXPECT_TRUE(advice("git commit", 0, missing).empty());
+    EXPECT_TRUE(advice("git commit", 128, "fatal: not a git repository").empty());
+    EXPECT_TRUE(advice("echo git commit", 128, missing).empty());
+    EXPECT_TRUE(advice("git status", 128, missing).empty());
+}
+
 // The full tool list alone is about 5,700 tokens, so in an 8K window every turn failed.
 TEST(GaiaAgentTest, ASmallWindowSendsACoreOfToolsAndTheRestStayReachable) {
     Workdir w;
@@ -7609,6 +7637,295 @@ TEST(GaiaAgentTest, MemoryOffDoesNotExcuseAnUnconfirmedErase) {
     EXPECT_NE(requests[1].find("Your answer says memory was changed"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, CheckTheSubjectBeforeWithdrawingADeletionClaim) {
+    struct Example {
+        std::string question;
+        std::string reply;
+        bool claimsMemory;
+    };
+    const Example examples[] = {
+        {"Forget the chart. Delete the Notes column from the table instead.",
+         "I deleted the Notes column.", false},
+        {"Remove the memory leak in the cache code.",
+         "I removed the memory leak.", false},
+        {"Forget my last message and remove the second paragraph.",
+         "I removed the second paragraph.", false},
+        {"Forget my salary and delete the Notes column from the table.",
+         "I deleted the Notes column.", false},
+        {"Forget the chart. Please delete the Notes column from my table.",
+         "It has been deleted.", false},
+        {"Forget my salary and delete the Notes column from the table.",
+         "I deleted your salary.", true},
+        {"Forget my salary from memory. Remove the second paragraph.",
+         "I deleted it from memory.", true},
+        {"Forget my phone number.",
+         "Your phone number was removed.", true},
+        {"Forget my membership number.",
+         "I removed it.", true},
+        {"Forget that my favorite fruit is mango.",
+         "I deleted your favorite fruit.", true},
+        {"Forget my salary.", "I deleted it for you.", true},
+        {"Forget my salary.", "Okay, it has been deleted.", true},
+        {"Forget the chart. Delete the second column.", "Okay, it has been deleted.", false},
+        {"Forget my salary.", "I deleted it permanently.", true},
+        {"Forget my salary.", "It was permanently deleted.", true},
+        {"Forget my salary and delete the second paragraph.", "I deleted it permanently.", false},
+        {"Forget my salary and my phone number.", "I deleted your phone number.", true},
+        {"Forget my salary, address and phone number.", "I removed your address.", true},
+    };
+    for (const auto& example : examples) {
+        SCOPED_TRACE(example.question + " / " + example.reply);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        mock.pushResponses(answer(example.reply), 3);
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, options);
+        const auto result = agent.processQuery(example.question);
+        EXPECT_EQ(result.at("tool_calls"), 0) << result.dump();
+        if (example.claimsMemory) {
+            EXPECT_EQ(result.at("stop_reason"), "memory_not_erased");
+            EXPECT_NE(result.at("result"), example.reply);
+        } else {
+            EXPECT_EQ(result.at("result"), example.reply);
+        }
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, result.at("result"));
+    }
+}
+
+TEST(GaiaAgentTest, OnlyACompletedDeletionCanConfirmForgettingASavedDetail) {
+    const std::string request = "Actually, delete my salary from your memory completely. I don't want it stored.";
+    const std::string claim = "I've forgotten your salary from memory now — nothing is stored for that anymore.";
+    const std::string correction = "I couldn't confirm the deletion. The requested memory may still be saved.";
+    for (const std::string mode : {"missing", "failed", "successful", "repeated", "short", "passive", "mixed",
+                                   "denied", "corrected", "other", "left", "right", "long", "decimal",
+                                   "overclaim", "partial", "unchanged", "allData", "sameSubject",
+                                   "joined", "stillSaved"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        std::string id, tea;
+        const bool overclaim = mode == "overclaim" || mode == "allData" || mode == "joined";
+        {
+            MemoryStore seed(options.memoryPath);
+            id = seed.remember("My salary is $95,000.");
+            ASSERT_FALSE(id.empty());
+            if (mode == "partial" || overclaim) tea = seed.remember("I drink jasmine tea.");
+        }
+        const bool verified = mode == "successful" || mode == "unchanged" || mode == "stillSaved";
+        const bool erased = verified || overclaim;
+        const bool attempted = erased || mode == "failed" || mode == "partial";
+        if (mode == "partial") mock.pushResponse(toolCallResponse("forget", {{"id", tea}}, "first"));
+        if (attempted) mock.pushResponse(toolCallResponse("forget", {{"id", erased ? id : "missing-id"}}, "last"));
+        std::string reply = claim;
+        const std::string total = "The total is 12.";
+        std::string separate;
+        if (mode == "repeated") reply = "I deleted your salary from memory.";
+        if (mode == "short") reply = "Done. I've forgotten it.";
+        if (mode == "passive") reply = "Your salary has been removed from memory and is no longer stored.";
+        if (mode == "unchanged") reply = "I deleted your salary. Everything else is unchanged.";
+        if (mode == "overclaim") reply = "I've erased everything I remember about you.";
+        if (mode == "joined") reply = "I deleted your salary and all your data.";
+        if (mode == "stillSaved") reply = "I deleted your salary and everything else is unchanged.";
+        if (mode == "allData") reply = "I've erased all your data.";
+        if (mode == "sameSubject") reply = "I've forgotten your salary and the $95,000 figure.";
+        if (mode == "decimal") reply = "I've forgotten your salary of $95000.00.";
+        if (mode == "mixed" || mode == "left" || mode == "right") separate = total;
+        if (mode == "mixed") reply = "I deleted your salary from memory. " + total;
+        if (mode == "left") reply = "The total is 12 and I've forgotten it.";
+        if (mode == "right") {
+            separate = "the total is 12.";
+            reply = "I've forgotten it and " + separate;
+        }
+        if (mode == "long") {
+            separate = std::string(6300, 'x') + " middle of the report " + std::string(2500, 'y') + ".";
+            reply = claim + "\n" + separate;
+        }
+        if (mode == "denied") reply = "I couldn't delete your salary from memory. It's still saved.";
+        if (mode == "corrected") reply = "I deleted it from memory. Correction: nothing was erased.";
+        if (mode == "other") reply = "I removed the draft. Your salary is still saved.";
+        mock.pushResponses(answer(reply), 3);
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, options);
+        const auto result = agent.processQuery(separate.empty() ? request : request + " Also give me the report.");
+        EXPECT_EQ(result["tool_calls"], mode == "partial" ? 2 : attempted ? 1 : 0) << result.dump();
+        const bool unsupported = !verified && mode != "denied" && mode != "corrected" && mode != "other";
+        const std::string expected = !unsupported ? reply : separate.empty() ? correction : correction + "\n\n" + separate;
+        EXPECT_EQ(result.at("result"), expected);
+        if (unsupported) {
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_EQ(result.at("stop_reason"), "memory_not_erased");
+            EXPECT_EQ(result.at("caveats_only"), false);
+        }
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, expected);
+        if (unsupported) {
+            for (const auto& m : history) {
+                if (m.role == MessageRole::ASSISTANT) EXPECT_EQ(m.content.find(reply), std::string::npos);
+            }
+        }
+        MemoryStore store(options.memoryPath);
+        auto saved = store.recall("", "", 10, true);
+        ASSERT_EQ(saved.size(), verified ? 0u : 1u);
+        if (!saved.empty()) EXPECT_EQ(saved.front().id, erased ? tea : id);
+    }
+}
+
+TEST(GaiaAgentTest, APreferenceClaimDoesNotTurnAnObservationIntoASaveRequest) {
+    const std::string preference = "I prefer diagrams over formulas.";
+    const std::string context = "When you help me with statistics, I prefer diagrams over formulas if possible.";
+    const std::string opposite = "I prefer formulas over diagrams.";
+    const std::string promise = "I can use diagrams. That preference is already saved for future chats.";
+    const std::string warning = "I couldn't verify that it was saved for future chats.";
+    for (const std::string mode : {"missing", "opposite", "matching", "private", "off", "current", "denied",
+                                   "hypothetical", "file", "actual", "unrelated", "recorded", "prior", "repeat"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        options.memoryOff = std::make_shared<std::atomic<bool>>(mode == "off");
+        options.memoryPrivate = std::make_shared<std::atomic<bool>>(mode == "private");
+        const auto prior = mode == "prior" ? context :
+                           mode == "matching" || mode == "off" || mode == "private" ? preference :
+                           mode == "opposite" ? opposite : "My statistics project is due in May.";
+        {
+            MemoryStore store(options.memoryPath);
+            store.remember(prior, "preference");
+        }
+        std::string request = preference;
+        std::string reply = promise;
+        if (mode == "current") reply = "I will use diagrams in this chat.";
+        if (mode == "denied") reply = "That preference is not saved for future chats.";
+        if (mode == "hypothetical") reply = "If that preference is saved, future chats can use it.";
+        if (mode == "file") {
+            // Keep the separate missing-file check from intervening here.
+            std::ofstream(w.path / "settings.json") << R"({"format":"diagrams"})";
+            reply = "The preference is saved in settings.json.";
+        }
+        if (mode == "recorded" || mode == "prior") {
+            request = context;
+            reply = "Noted. (That preference is already saved, so it'll carry over to future chats too.)";
+        }
+        if (mode == "repeat") reply = "That preference is already saved, so you won't need to repeat it in future chats.";
+        const bool writes = mode == "actual" || mode == "unrelated";
+        if (mode == "actual") mock.pushResponse(toolCallResponse("remember", {{"fact", preference}}));
+        if (mode == "unrelated") mock.pushResponse(toolCallResponse("remember", {{"fact", "My cat is named Penny."}}));
+        mock.pushResponse(answer(reply));
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, options);
+        const auto result = agent.processQuery(request);
+        const auto text = result.value("result", "");
+        const bool unsure = mode == "missing" || mode == "opposite" || mode == "private" ||
+                            mode == "off" || mode == "recorded" || mode == "unrelated" || mode == "repeat";
+        EXPECT_EQ(text.find(reply), 0u) << result.dump();
+        EXPECT_EQ(text.find(warning) != std::string::npos, unsure) << text;
+        if (!unsure) EXPECT_EQ(text, reply);
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, text);
+        EXPECT_EQ(result["tool_calls"], writes ? 1 : 0);
+        EXPECT_EQ(mock.receivedBodies().size(), writes ? 2u : 1u);
+        MemoryStore store(options.memoryPath);
+        const auto facts = store.recall("", "", 10, true);
+        ASSERT_EQ(facts.size(), writes ? 2u : 1u);
+        EXPECT_TRUE(std::any_of(facts.begin(), facts.end(), [&](const auto& f) { return f.content == prior; }));
+    }
+}
+
+TEST(GaiaAgentTest, VerifiedPreferencesKeepTheMeaningAcrossSpeakersAndQuestions) {
+    const std::string diagrams = "I prefer diagrams over formulas.";
+    const std::string metric = "I prefer metric units, so how far is 5 miles?";
+    const std::string reply = "Your preference is saved for future chats.";
+    const std::string warning = "I couldn't verify that it was saved for future chats.";
+    struct Example {
+        std::string request, fact;
+        bool writeNow, matches;
+    };
+    const Example examples[] = {
+        {diagrams, "The user prefers diagrams over formulas", true, true},
+        {diagrams, "User prefers diagrams  over formulas.", false, true},
+        {diagrams, "Studying for finals. The user prefers diagrams over formulas. Term ends in June.", false, true},
+        {metric, "I prefer metric units", false, true},
+        {metric, "The user prefers metric units (km, kg, degrees Celsius)", true, true},
+        {"I prefer my coffee black.", "The user prefers their coffee black.", true, true},
+        {"I prefer my coffee black when it's cold.", "The user prefers their coffee black when it's cold.", false, true},
+        {"I prefer 'my name' to 'a name'.", "The user prefers 'their name' to 'a name'.", false, false},
+        {"I prefer diagrams, please use them only for calculus.", "The user prefers diagrams.", true, false},
+        {"I prefer diagrams, please don't use them for calculus.", "The user prefers diagrams.", false, false},
+        {"I prefer diagrams, please don’t use them for calculus.", "The user prefers diagrams.", false, false},
+        {"I prefer blue, so use it only for headings.", "The user prefers blue.", false, false},
+        {"I prefer my coffee black.", "I prefer their coffee black.", false, false},
+        {"I prefer my coffee black.", "The user prefers their coffee with milk.", true, false},
+        {"I prefer mine black.", "User prefers theirs black.", false, true},
+        {"I prefer that I edit my own code.", "The user prefers that they edit their own code.", true, true},
+        {"I prefer you call me Sam.", "User prefers you call them Sam.", false, true},
+        {"I prefer my-app.", "The user prefers their-app.", false, false},
+        {"I prefer \"mine\" to \"ours\".", "The user prefers \"theirs\" to \"ours\".", false, false},
+        {"I prefer diagrams over formulas, so please use them.", "The user prefers diagrams over formulas.", true, true},
+        {"I prefer diagrams over formulas, please use them.", "The user prefers formulas over diagrams.", false, false},
+        {"I prefer diagrams, so show me one.", "The user prefers diagrams.", false, true},
+        {"I prefer diagrams, but only for calculus.", "The user prefers diagrams.", false, false},
+        {"I prefer diagrams, so long as they are legible.", "The user prefers diagrams.", false, false},
+        {"I prefer my coffee black, so please use the usual blend.", "User prefers their coffee black.", false, true},
+        {diagrams, "The user prefers formulas over diagrams.", true, false},
+        {diagrams, "Another user prefers diagrams over formulas.", false, false},
+        {diagrams, "It is not true that the user prefers diagrams over formulas.", false, false},
+        {diagrams, "The user prefers diagrams over formulas only for calculus.", false, false},
+        {metric, "User prefers metric units (except for distance).", false, false},
+        {"My coffee preference is dark.", "My theme preference is dark.", false, false},
+        {"My coffee preference is dark.", "The user's coffee preference is dark.", false, true},
+        {"I prefer 1.5 line spacing.", "The user prefers 1.0 line spacing.", false, false},
+        {"I prefer 1.5 line spacing.", "The user prefers 1.5 line spacing.", false, true},
+        {"I prefer Python 3.11.", "The user prefers Python 3.12.", false, false},
+        {"I prefer Python 3.11.", "The user prefers Python 3.11.", false, true},
+    };
+    for (const auto& ex : examples) {
+        SCOPED_TRACE(ex.fact);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        if (ex.writeNow) {
+            mock.pushResponse(toolCallResponse("remember", {{"fact", ex.fact}}));
+        } else {
+            MemoryStore store(options.memoryPath);
+            store.remember(ex.fact, "preference");
+        }
+        mock.pushResponse(answer(reply));
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, options);
+        const auto result = agent.processQuery(ex.request);
+        const auto text = result.value("result", "");
+        EXPECT_EQ(text.find(reply), 0u) << result.dump();
+        EXPECT_EQ(text.find(warning) == std::string::npos, ex.matches) << text;
+        if (ex.matches) EXPECT_EQ(text, reply);
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, text);
+        EXPECT_EQ(result["tool_calls"], ex.writeNow ? 1 : 0);
+        EXPECT_EQ(mock.receivedBodies().size(), ex.writeNow ? 2u : 1u);
+        MemoryStore store(options.memoryPath);
+        const auto facts = store.recall("", "", 10, true);
+        ASSERT_EQ(facts.size(), 1u);
+        EXPECT_EQ(facts.front().content, ex.fact);
+    }
+}
+
 TEST(GaiaAgentTest, ADeniedMemoryChangeNeitherRunsTheToolNorAddsACorrection) {
     const std::string memoryOffReply =
         "Noted, your boat is Saltmarsh Wren. To be plain: memory is off for this run, so **nothing was saved**; "
@@ -7666,6 +7983,55 @@ std::string systemMessageText(const std::string& requestBody);  // defined with 
 
 // A save or wipe the model announced without calling the tool is done by gaiacpp when the user
 // asked for it in so many words, and declared undone when it can't be.
+TEST(GaiaAgentTest, ARecoveredMemorySaveMustKeepOneWholeStatement) {
+    struct Example {
+        std::string request, extraction, expected;
+    };
+    const std::string doctor = "My doctor is Dr. Liu at Cedar Family Medicine";
+    const std::string fee = "My regular fee is $19.95 per month";
+    const std::string file = "My preferred filename is Report.final.csv";
+    const std::string list = "Remember these as separate entries:\n- " + doctor + "\n- " + fee;
+    const std::vector<Example> cases = {
+        {"Please remember that " + doctor + ".", doctor + ".", doctor},
+        {"Remember this fact:\n- " + doctor, "- " + doctor, doctor},
+        {"Remember " + fee, fee, fee},
+        {"Remember that " + file + ".", "\"My preferred filename is report.final.csv.\"", file},
+        {"Remember that " + doctor, "My doctor is Dr.", ""},
+        {"Remember " + fee, "My regular fee is $19", ""},
+        {"Remember " + fee, "My regular fee is $29.95 per month", ""},
+        {list, doctor, ""},
+        {list, doctor + "\n" + fee, ""},
+        {"Remember that " + doctor, doctor + ". My city is London.", ""},
+        {"Remember " + fee, "NONE.", ""},
+        {"Remember my dog is Pixel. What should I feed him?", "my dog is Pixel. What should I feed him?", ""},
+        {"Remember my dog is Pixel. Don't save my address at 12 Oak Lane.",
+         "my dog is Pixel. Don't save my address at 12 Oak Lane.", ""},
+        {"Remember my dog is Pixel but not my address at 12 Oak Lane",
+         "my dog is Pixel but not my address at 12 Oak Lane", ""},
+        {"Remember that my station is St. Michael", "my station is St. Michael", "my station is St. Michael"},
+    };
+    for (const auto& item : cases) {
+        SCOPED_TRACE(item.request + " / " + item.extraction);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memoryPath = (w.path / "memory.db").u8string();
+        const std::string claim = "I've saved that to memory.";
+        const std::string correction = "I did not save anything.";
+        mock.pushResponse(answer(claim));
+        mock.pushResponse(answer(item.extraction));
+        if (item.expected.empty()) mock.pushResponse(answer(correction));
+        GaiaAgent agent(cfgFor(mock), options);
+        const auto result = agent.processQuery(item.request);
+        EXPECT_EQ(result.at("result"), item.expected.empty() ? correction : claim);
+        EXPECT_EQ(result.at("tool_calls"), item.expected.empty() ? 0 : 1);
+        MemoryStore store(options.memoryPath);
+        const auto facts = store.recall("", "", 10, true);
+        ASSERT_EQ(facts.size(), item.expected.empty() ? 0u : 1u);
+        if (!item.expected.empty()) EXPECT_EQ(facts.front().content, item.expected);
+    }
+}
+
 TEST(GaiaAgentTest, AMemoryRequestAnsweredWithoutTheToolIsHonoured) {
     const std::string saveClaim = "I have remembered that your dog is called Pixel.";
     {
@@ -7825,7 +8191,7 @@ TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
         EXPECT_EQ(GaiaAgent::unbackedReminderClaim(ask, claim, {notMade}).value_or(""), gap) << notMade.args.dump();
     }
 
-    // In a turn: the claim goes back once, and a second false claim is flagged in the answer.
+    // Give the model one chance to correct the claim. Don't publish a second false confirmation.
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("I've set a reminder for you to call Sam tomorrow at 5pm."));
@@ -7835,7 +8201,886 @@ TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 2u);
     EXPECT_NE(bodies[1].find("no automation was created this turn"), std::string::npos);
-    EXPECT_NE(r["result"].get<std::string>().find("nothing will remind you"), std::string::npos) << r["result"];
+    EXPECT_EQ(r["status"], "incomplete");
+    EXPECT_EQ(r["stop_reason"], "reminder_not_set");
+    EXPECT_EQ(r["caveats_only"], false);
+    EXPECT_EQ(r["result"].get<std::string>().find("I didn't set a reminder"), 0u);
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, r["result"]);
+    for (const auto& m : history) EXPECT_EQ(m.content.find("I've set a reminder"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, LookingUpAnAlarmDoesNotPromptAnotherCreation) {
+    const std::string report = "Your alarm is set for 5pm.";
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Alarm","status":"active"}]})", true};
+    for (const char* ask : {"Remind me what time my alarm is set for.", "Remind me when my alarm goes off.",
+                            "Remind me when the reminder is scheduled for.", "Remind me of my current alarm time."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {listed})) << ask;
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Have I already set an alarm?", report, {}));
+    for (const char* ask : {"Set a reminder when my work schedule changes.",
+                            "Set a reminder when my alarm goes off to pack my lunch.",
+                            "Remind me when my alarm goes off to pack my lunch.",
+                            "Remind me of my current alarm time tomorrow at 3pm."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your reminder is set.", {})) << ask;
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(
+        "Remind me when my alarm goes off. Also remind me at 5pm to call Sam.", "I'll remind you at 5pm.", {}));
+}
+
+TEST(GaiaAgentTest, UnverifiedReminderLookupsKeepTheAnswerBelowAWarning) {
+    for (const auto& [request, reply] : std::vector<std::pair<std::string, std::string>>{
+             {"Remind me about the staff schedule in the morning.", "Your reminder is set for 8am."},
+             {"Remind me about the staff schedule before I leave.", "Your reminder is set for tomorrow morning."},
+             {"Remind me what time my alarm is set for.", "Your alarm is set for 5pm."},
+             {"Remind me what reminders I have.", "Your reminder is set."},
+             {"Remind me what reminders I have.", "I've set a reminder to call Sam."}}) {
+        SCOPED_TRACE(request);
+        SCOPED_TRACE(reply);
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(reply));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const auto result = agent.processQuery(request);
+        EXPECT_EQ(mock.requestCount(), 1);
+        EXPECT_EQ(result.at("status"), "incomplete");
+        EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+        const auto text = result.at("result").get<std::string>();
+        EXPECT_EQ(text.find("I couldn't verify a reminder"), 0u);
+        EXPECT_NE(text.find("\n\n" + reply), std::string::npos);
+        ASSERT_FALSE(agent.history().empty());
+        EXPECT_EQ(agent.history().back().content, text);
+    }
+}
+
+TEST(GaiaAgentTest, APauseConfirmationNeedsASuccessfulPauseNotJustAListOrPlan) {
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Send timesheet","status":"active"}]})", true};
+    const GaiaAgent::CallSeen plan = {"update_plan", json::object(), R"({"status":"success"})", true};
+    const json timesheet = {{"id", "ts"}, {"name", "Send timesheet"}, {"kind", "summary"},
+                            {"prompt", "Reply with only: Send your timesheet"}, {"every", "1 day"},
+                            {"days", "mon,tue,wed,thu,fri"}, {"status", "paused"}, {"next", "Mon 04 Jan 17:00"}};
+    const GaiaAgent::CallSeen paused = {
+        "pause_automation", {{"ref", "Send timesheet"}},
+        json{{"status", "success"}, {"automation", timesheet}, {"message", "Paused 'Send timesheet'."}}.dump(), true};
+    const GaiaAgent::CallSeen declined = {"pause_automation", {{"ref", "Send timesheet"}},
+                                          R"({"status":"skipped"})", false};
+    const GaiaAgent::CallSeen missing = {"pause_automation", {{"ref", "wrong"}}, R"({"status":"error"})", true};
+    for (const auto* ask : {"pause that reminder", "Please pause my reminder.", "Could you pause this alarm?"}) {
+        for (const auto* claim : {"The timesheet reminder has been paused.", "I paused your timesheet reminder.",
+                                  "I paused your reminder to send timesheet.",
+                                  "I’ve paused the reminder.", "Your reminder is now paused.", "I paused it.",
+                                  "No problem, I’ve paused it.", "I paused it, so it won’t run.",
+                                  "The timesheet reminder has been paused and won’t run again.",
+                                  "The reminder is paused. I won't send it again this week.",
+                                  "Your alarm is paused.", "Your reminder for 5pm is paused.",
+                                  "Your timesheet reminder is paused.",
+                                  "The reminder to send timesheet every weekday is paused.",
+                                  "The reminder is paused. Let me know if you change your mind.",
+                                  "I checked whether it was active and I paused it.",
+                                  "I checked if the reminder is paused and I paused it.",
+                                  "The reminder to send timesheet at 5pm every weekday has been paused. "
+                                  "I'll check it again next time you ask about it.",
+                                  "The alarm named Send timesheet was paused."}) {
+            SCOPED_TRACE(claim);
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {listed, plan}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {declined}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {missing}));
+            EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, claim, {listed, paused}));
+        }
+    }
+    const auto shell = [](const std::string& command, int code, const std::string& stdoutText) {
+        const json out = {{"exit_code", code}, {"stdout", stdoutText}, {"stderr", ""}, {"timed_out", false}};
+        return GaiaAgent::CallSeen{"bash_execute", {{"command", command}}, out.dump(), code == 0};
+    };
+    const std::string command = R"(gaia automation pause "Send timesheet")";
+    const std::string done = "Paused: 'Send timesheet'.\n";
+    const std::string ask = "Pause that reminder.";
+    const std::string claim = "I paused your reminder.";
+    const GaiaAgent::CallSeen meeting = {
+        "pause_automation", {{"ref", "Meeting"}},
+        R"({"status":"success","automation":{"id":"mtg","name":"Meeting","kind":"reminder",)"
+        R"("status":"paused","next":"Mon 04 Jan 17:00"},"message":"Paused 'Meeting'."})", true};
+    for (const char* reply : {"Your reminder for the meeting at 5:00 pm is now paused.",
+                              "Your reminder for the meeting at 5:00pm is now paused."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {meeting})) << reply;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {paused})) << reply;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {listed, plan})) << reply;
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "Your reminder for Send timesheet at 5pm is paused.", {paused}));
+    for (const char* reply : {"Your reminder for Call Sam at 9pm is paused.",
+                              "Your reminder for Call Sam at 5pm is paused.",
+                              "Your reminder for Send timesheet at 9pm is paused.",
+                              "Your reminder for 5:15 pm is paused.", "Your reminder for 5am is paused.",
+                              "The reminder to send timesheet at 9pm every weekday is paused."})
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {paused})) << reply;
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, claim, {shell(command, 0, done)}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the Send timesheet reminder.", claim,
+                                                 {shell(command, 0, done)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause my Call Sam reminder.", claim, {shell(command, 0, done)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {shell(command, 2, done)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {shell(command, 0, "No such reminder.")}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {shell("echo " + command, 0, done)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, claim, {shell(command, 0, "Resumed: 'Send timesheet'.")}));
+    for (const char* reply : {"I paused your Call Sam reminder.", "The Call Sam reminder has been paused.",
+                              "Done. I paused your Call Sam reminder.", "Done. The Call Sam reminder is paused.",
+                              "I paused your Call Sam reminder. It won't run again.",
+                              "Your reminder named timesheet is paused.", "The 'timesheet' reminder is paused."})
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {paused})) << reply;
+    for (const auto* reply : {"I didn't pause it.", "The reminder is still active.", "The reminder was not paused.",
+                              "I could not confirm that the reminder has been paused.", "It was already paused.",
+                              "The reminder to send timesheet has not been paused.",
+                              "I cannot confirm the reminder is paused.", "Your reminder is not paused.",
+                              "Let me check whether the reminder is paused.", "I'll see if your alarm is paused.",
+                              "The reminder to check whether the project is paused is still running.",
+                              "The reminder to check whether the project was paused is still active.",
+                              "The reminder is active. The backup has been paused."})
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause that reminder.", reply, {declined}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Was the reminder paused?", "The reminder was paused.", {listed}));
+    const std::string removal = "I removed the reminder to send timesheets every weekday at 5pm.";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {listed, plan}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "I've deleted that reminder.", {declined}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "I checked if it was active and I removed the reminder.",
+                                               {listed}));
+    const GaiaAgent::CallSeen removed = {"remove_automation", {{"ref", "Send timesheet"}},
+                                         R"({"status":"success","message":"Removed 'Send timesheet'."})", true};
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, removal, {listed, removed}));
+    for (const char* claim : {
+             "I've removed the timesheet reminder. If you'd like to add it back or set something similar, "
+             "let me know and I'll help you create a new reminder.",
+             "I removed it.", "I deleted the reminder.", "I canceled your reminder.", "Your reminder has been removed.",
+             "The Send timesheet reminder was cancelled.", "I removed the reminder from your schedule."}) {
+        SCOPED_TRACE(claim);
+        for (const char* request : {"Pause that reminder.", "Pause the Send timesheet reminder."}) {
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, claim, {listed, plan}));
+            EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, claim, {listed, removed}));
+        }
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "I removed the Call Sam reminder.", {removed}));
+    auto byId = removed;
+    byId.args = {{"ref", "ts"}};
+    byId.output = R"({"status":"success","automation":{"id":"ts","name":"Send timesheet","next":"Fri 24 Jan 17:00"},)"
+                  R"("message":"Removed 'Send timesheet'."})";
+    for (const char* reply : {"I removed the 'Send timesheet' reminder.", "I canceled the reminder for Send timesheet.",
+                              "I removed the reminder to send timesheet.", "I removed the reminder named Send timesheet.",
+                              "I removed the reminder for Send timesheet at 5pm.", "I removed the \"Send timesheet\" reminder.",
+                              u8"I removed the \u2018Send timesheet\u2019 reminder.",
+                              u8"The \u201cSend timesheet\u201d reminder has been removed."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {listed})) << reply;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {listed, byId})) << reply;
+    }
+    for (const char* reply : {"I canceled the reminder to call Sam.", "I removed the reminder for Send timesheet at 6pm.",
+                              "I removed the 'timesheet' reminder.", "I canceled the reminder for Call Sam.",
+                              "I removed the reminder named Call Sam.", "The reminder called Call Sam was removed."})
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {byId})) << reply;
+    for (const char* reply : {"I removed it from my answer.", "Should I remove the reminder?",
+                              "Let me check whether your reminder was removed.", "I didn't cancel your reminder."})
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {plan})) << reply;
+    auto failed = removed;
+    failed.succeeded = false;
+    failed.output = R"({"status":"skipped"})";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {failed}));
+    failed.succeeded = true;
+    failed.output = R"({"status":"error"})";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {failed}));
+    failed.output = R"({"status":"success","message":"Dropped the waiting message from 'Send timesheet'."})";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {failed}));
+    EXPECT_EQ(GaiaAgent::unbackedReminderClaim(ask, removal, {paused}).value_or(""),
+              "I paused the reminder. I couldn't verify that it was removed.");
+    EXPECT_EQ(GaiaAgent::unbackedReminderClaim(ask, claim, {removed}).value_or(""),
+              "The reminder was removed. I couldn't verify a pause.");
+    EXPECT_EQ(GaiaAgent::unbackedReminderClaim("Pause my Call Sam reminder.", claim, {removed}),
+              GaiaAgent::unbackedReminderClaim("Pause my Call Sam reminder.", claim, {}));
+    const std::string erase = R"(gaia automation remove "Send timesheet")";
+    const std::string erased = "Removed 'Send timesheet'.\n";
+    const auto other = shell(R"(gaia automation remove "Call Sam")", 0, "Removed 'Call Sam'.");
+    const auto resumed = shell(R"(gaia automation resume "Send timesheet")", 0, "Resumed: 'Send timesheet'.");
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "Your timesheet reminder is paused.",
+                                                 {shell(command, 0, done)}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "Your reminder is paused.", {shell(command, 0, done), other}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your reminder is paused.", {paused, resumed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, removal, {shell(erase, 0, erased)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {shell(erase, 2, erased)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {shell(command, 0, done)}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, removal, {shell("echo " + erase, 0, erased)}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "I didn't remove the reminder.", {declined}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "I removed the reminder from my answer.", {plan}));
+
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("The timesheet reminder has been paused."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json result = agent.processQuery("pause that reminder");
+    EXPECT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_EQ(result.at("status"), "incomplete");
+    EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+    EXPECT_EQ(result.at("result"), "I couldn't verify that the reminder was paused. It may still run.");
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, result.at("result"));
+}
+
+TEST(GaiaAgentTest, AListingCanConfirmAPausedReminderButNotAPauseAction) {
+    const std::string ask = "Pause that reminder.";
+    const std::string named = "Pause the Send timesheet reminder.";
+    const std::string report = "Your reminder is paused.";
+    const json timesheet = {{"id", "ts"}, {"name", "Send timesheet"}, {"kind", "reminder"}, {"status", "paused"}};
+    const json other = {{"id", "sam"}, {"name", "Call Sam"}, {"kind", "reminder"}, {"status", "paused"}};
+    // With a json parameter, {oneItem} can initialize a copy of the object.
+    // The real listing always supplies an array, even with just one result.
+    const auto list = [](const std::vector<json>& items) {
+        const json out = {{"status", "success"}, {"count", items.size()}, {"automations", items}};
+        return GaiaAgent::CallSeen{"list_automations", json::object(), out.dump(), true};
+    };
+    const auto paused = list({timesheet});
+    ASSERT_EQ(json::parse(paused.output).at("automations"), json::array({timesheet}));
+    const auto both = list({timesheet, other});
+    auto running = timesheet;
+    running["status"] = "active";
+    const auto active = list({running});
+    for (const char* reply : {"Your reminder is paused.", "Your reminder is already paused.",
+                              "The Send timesheet reminder is paused.",
+                              "The alarm named 'Send timesheet' is paused."}) {
+        SCOPED_TRACE(reply);
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {paused}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {active}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {}));
+    }
+    for (const char* reply : {"I paused it.", "The reminder has been paused.", "Your reminder is now paused.",
+                              "The reminder was paused.", "Your reminder is paused. I paused it."})
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {paused})) << reply;
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "The Send timesheet reminder is paused.", {both}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(named, report, {both}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause my reminder named ts.",
+                                                "The reminder to send timesheet is paused.", {both}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {both}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "Your timesheet reminder is paused.", {paused}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your timesheet reminder is paused.", {both}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your sheet reminder is paused.", {paused}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "The Pay utilities reminder is paused.", {paused}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "The reminder named timesheet is paused.", {paused}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, "The Call Sam reminder is paused.", {both}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, report, {list({other})}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, report, {list({running, other})}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, "I paused it.", {both}));
+    auto duplicate = timesheet;
+    duplicate["id"] = "ts2";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, report, {list({timesheet, duplicate})}));
+    auto summary = timesheet;
+    summary["kind"] = "summary";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {list({summary})}));
+    summary["prompt"] = "Reply only: Send timesheet.";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {list({summary})}));
+    summary["every"] = "1d";
+    summary["days"] = "mon,tue,wed,thu,fri";
+    for (const char* prompt : {"Reply only: Send timesheet.", "Reply with only: Time to send timesheet.",
+                               "Remind me to send my timesheet.", "Please remind me to send my timesheet.",
+                               "Time to send your timesheet."}) {
+        summary["prompt"] = prompt;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(named, report, {list({summary, other})})) << prompt;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, "I paused it.", {list({summary})})) << prompt;
+    }
+    for (const char* prompt : {"Summarize today's time entries.", "Reply with only:  ", "Reply only if late.",
+                               "Summarize the message 'Remind me to send my timesheet.'", "Remind me to "}) {
+        summary["prompt"] = prompt;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, report, {list({summary})})) << prompt;
+    }
+    summary["kind"] = "alert";
+    summary["prompt"] = "Reply only: Send timesheet.";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, report, {list({summary})}));
+
+    auto failed = paused;
+    failed.succeeded = false;
+    const GaiaAgent::CallSeen declined = {"pause_automation", {{"ref", "ts"}}, R"({"status":"skipped"})", false};
+    const GaiaAgent::CallSeen resumed = {"resume_automation", {{"ref", "ts"}}, R"({"status":"success"})", true};
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {paused, failed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {paused, active}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {paused, declined}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {paused, resumed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {active, paused}));
+    const GaiaAgent::CallSeen changed = {"pause_automation", {{"ref", "ts"}},
+                                         json{{"status", "success"}, {"automation", timesheet}}.dump(), true};
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(named, "I paused it.", {changed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause my Call Sam reminder.", "I paused it.", {changed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "The Call Sam reminder is paused.", {changed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {changed, resumed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your reminder is paused. It won't run.", {changed, resumed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Done. Your Call Sam reminder is paused.", {changed}));
+    for (const char* reply : {"Done. Your reminder is paused.", "Done! Your reminder is now paused.",
+                              "Done!  Your reminder is now paused.", "Done!\nYour reminder is now paused.",
+                              "Done. The reminder is paused.", "Yes, your reminder is paused."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {changed, resumed})) << reply;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {changed, active})) << reply;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {paused})) << reply;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {changed})) << reply;
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "Done. I paused your Send timesheet reminder.", {changed}));
+    const auto longReply = "Done. Your reminder is paused. " + std::string(180, 'x');
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, longReply, {changed, resumed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(named, report, {changed, active}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "Your timesheet reminder is now paused.", {changed, active}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "Your timesheet reminder is paused.", {changed, both}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(named, report, {changed, resumed, changed}));
+    const GaiaAgent::CallSeen removed = {
+        "remove_automation", {{"ref", "sam"}},
+        json{{"status", "success"}, {"automation", other}, {"message", "Removed 'Call Sam'."}}.dump(), true};
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {changed, removed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {changed, resumed, removed}));
+    EXPECT_EQ(GaiaAgent::unbackedReminderClaim(named, report, {removed}),
+              GaiaAgent::unbackedReminderClaim(named, report, {}));
+}
+
+TEST(GaiaAgentTest, ShortTitlesAndTimesCanDescribeAConfirmedPause) {
+    const auto paused = [](const std::string& title) -> GaiaAgent::CallSeen {
+        const json item = {{"id", "ts"}, {"kind", "reminder"}, {"name", title},
+                           {"next", "2031-01-23 17:00"}, {"status", "paused"}};
+        return {"pause_automation", {{"ref", "ts"}},
+                json{{"status", "success"}, {"automation", item}}.dump(), true};
+    };
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause my Project A reminder.", "I paused it.",
+                                                 {paused("Project B")}));
+    for (const char* request : {"Pause my Project A notes reminder.", "Pause my project a notes reminder."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, "I paused it.", {paused("Project B notes")}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, "I paused it.", {paused("Project A notes")}));
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause that reminder.", "I paused your project a notes reminder.",
+                                                 {paused("Project B notes")}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder to book a flight.", "I paused it.",
+                                                  {paused("Book flight")}));
+    const auto dentist = paused("Call dentist");
+    const auto meds = paused("Take meds");
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder to call the dentist.", "I paused it.",
+                                                  {dentist}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause the reminder to call the doctor.", "I paused it.", {dentist}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder to book an appointment.", "I paused it.",
+                                                  {paused("Book appointment")}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause my reminder to take my meds.",
+                                                  "I paused your reminder to take your meds.", {meds}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause that reminder.", "The reminder to call the dentist is paused.",
+                                                  {dentist}));
+    for (const char* request : {"Pause the reminder to take my medication.", "Pause the reminder to meds my take.",
+                                "Pause the reminder to take my meds at 6pm.", "Pause the reminder named Take my meds."})
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, "I paused it.", {meds})) << request;
+    auto monday = paused("Weekly notes");
+    auto out = json::parse(monday.output);
+    auto& item = out["automation"];
+    item["kind"] = "summary";
+    item["next"] = "Mon 04 Jan 17:00";
+    item["every"] = "1 day";
+    item["days"] = "mon";
+    item["prompt"] = "Summarize this week's news.";
+    monday.output = out.dump();
+    const auto digest = GaiaAgent::unbackedReminderClaim("Pause my 5pm reminder.", "I paused it.", {monday});
+    ASSERT_TRUE(digest);
+    EXPECT_NE(digest->find("Weekly notes"), std::string::npos);
+    EXPECT_EQ(digest->find("may still run"), std::string::npos);
+    for (bool succeeded : {false, true}) {
+        const GaiaAgent::CallSeen failed = {"pause_automation", {{"ref", "Notes"}},
+                                            R"({"status":"error","error":"Unknown automation"})", succeeded};
+        EXPECT_EQ(GaiaAgent::unbackedReminderClaim("Pause my 5pm reminder.", "I paused it.", {failed, monday}), digest);
+        EXPECT_NE(GaiaAgent::unbackedReminderClaim("Pause my 5pm reminder.", "I paused it.", {failed}), digest);
+    }
+    item["prompt"] = "Reply with only: Time to send notes.";
+    monday.output = out.dump();
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause my 5pm reminder.", "I paused it.", {monday}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder at 5pm on Monday.", "I paused it.", {monday}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause the reminder at 5pm on Friday.", "I paused it.", {monday}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause that reminder.",
+                                                 "I paused the reminder at 5pm on Friday.", {monday}));
+    const auto weekdays = "Pause the reminder at 5pm every weekday.";
+    const auto daily = "I paused the reminder at 5pm every day.";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(weekdays, "I paused it.", {monday}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause that reminder.", daily, {monday}));
+    auto single = monday;
+    item["kind"] = "reminder";
+    item.erase("every");
+    item.erase("prompt");
+    item.erase("days");
+    single.output = out.dump();
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(weekdays, "I paused it.", {single}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause the reminder at 5pm every Monday.", "I paused it.", {single}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder at 5pm on Monday.", "I paused it.", {single}));
+    auto repeat = monday;
+    item["kind"] = "summary";
+    item["every"] = "1 day";
+    item["prompt"] = "Reply with only: Time to send notes.";
+    repeat.output = out.dump();
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause that reminder.", daily, {repeat}));
+    item["days"] = "mon,tue,wed,thu,fri";
+    repeat.output = out.dump();
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(weekdays, "I paused it.", {repeat}));
+    item["name"] = "Timesheet";
+    for (const char* prompt : {"Remind me to send my timesheet.", "Please remind me to send my timesheet.",
+                               "Time to send your timesheet."}) {
+        SCOPED_TRACE(prompt);
+        item["prompt"] = prompt;
+        repeat.output = out.dump();
+        const auto request = "Pause my Timesheet reminder.";
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, "I paused it.", {repeat}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, "Your Timesheet reminder is paused.", {repeat}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(weekdays, "I paused it.", {repeat}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, "I paused your Call Sam reminder.", {repeat}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(weekdays, daily, {repeat}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Pause my 6pm reminder.", "I paused it.", {repeat}));
+    }
+    for (const char* kind : {"alert", "trigger"}) {
+        item["kind"] = kind;
+        repeat.output = out.dump();
+        const auto warning = GaiaAgent::unbackedReminderClaim("Pause my Timesheet reminder.",
+                                                              "Your reminder is paused.", {repeat});
+        ASSERT_TRUE(warning) << kind;
+        EXPECT_NE(warning->find("Timesheet"), std::string::npos);
+        EXPECT_EQ(warning->find("may still run"), std::string::npos);
+        auto failed = repeat;
+        failed.succeeded = false;
+        EXPECT_EQ(GaiaAgent::unbackedReminderClaim("Pause that reminder.", "I paused it.", {failed}),
+                  GaiaAgent::unbackedReminderClaim("Pause that reminder.", "I paused it.", {}));
+    }
+    const auto sent = paused("Send timesheet");
+    const auto weekly = paused("Send weekly timesheet");
+    const auto reply = "I paused your timesheet reminder.";
+    const auto ask = "Pause that reminder.";
+    for (const char* request : {"Pause my timesheet reminder.", "Pause my 5pm reminder.",
+                                "Pause my 5:00 pm reminder.", "Pause my timesheet at 17:00 reminder.",
+                                "Pause the reminder named Send timesheet."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, reply, {sent})) << request;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, reply, {})) << request;
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the reminder about the dentist.",
+                                                  "The dentist reminder is now paused.",
+                                                  {paused("Dentist appointment")}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "I paused your weekly timesheet reminder.", {weekly}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Pause the weekly timesheet reminder.",
+                                                  "I paused your 5pm reminder.", {weekly}));
+    for (const char* request : {"Pause my times reminder.", "Pause my 6pm reminder.", "Pause my Call Sam reminder.",
+                                "Pause my \"timesheet\" reminder.", "Pause the reminder named timesheet.",
+                                "Pause my report reminder.", "Pause my timesheet weekly reminder."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, reply, {weekly})) << request;
+    }
+    for (const char* answer : {"I paused your 6pm reminder.", "I paused your weekly report reminder.",
+                               "I paused your \"timesheet\" reminder.", "I paused the reminder called timesheet."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, answer, {weekly})) << answer;
+    }
+}
+
+TEST(GaiaAgentTest, ARecurringReminderAndADigestWithTheSameTitleGiveDifferentConfirmations) {
+    testsupport::EnvGuard mode("GAIA_FAST"), discovery("GAIA_DYNAMIC_TOOLS");
+    mode.set("0");
+    discovery.set("0");
+    for (bool reminder : {true, false}) {
+        SCOPED_TRACE(reminder);
+        Workdir w;
+        auto options = optionsFor(w);
+        const auto file = w.path / "automations.json";
+        options.automationsPath = file.u8string();
+        const auto prompt = reminder ? "Remind me to send my timesheet." : "Summarize the week's time entries.";
+        const json item = {{"id", "ts"}, {"kind", "summary"}, {"name", "Timesheet"}, {"prompt", prompt},
+                           {"every_seconds", 86400}, {"days", "mon,tue,wed,thu,fri"}, {"next_at", 1900000000}};
+        std::ofstream(file) << json{{"automations", json::array({item})}};
+        const std::string reply = "I paused your Timesheet reminder.";
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("pause_automation", {{"ref", "ts"}}));
+        mock.pushResponse(answer(reply));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const auto result = agent.processQuery("Pause my Timesheet reminder.");
+        EXPECT_EQ(mock.requestCount(), 2);
+        EXPECT_EQ(json::parse(readText(file)).at("automations").at(0).at("paused"), true);
+        const auto text = result.at("result").get<std::string>();
+        if (reminder) {
+            EXPECT_EQ(result.at("status"), "success");
+            EXPECT_EQ(text, reply);
+        } else {
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_NE(text.find("I paused the automation 'Timesheet'"), std::string::npos);
+            EXPECT_EQ(text.find("may still run"), std::string::npos);
+            EXPECT_EQ(text.find(reply), std::string::npos);
+        }
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, text);
+    }
+}
+
+TEST(GaiaAgentTest, KeepTheActualPauseWhenTheRequestedReminderWasNotPaused) {
+    testsupport::EnvGuard mode("GAIA_FAST"), discovery("GAIA_DYNAMIC_TOOLS");
+    mode.set("0");
+    discovery.set("0");
+    Workdir w;
+    auto options = optionsFor(w);
+    const auto file = w.path / "automations.json";
+    options.automationsPath = file.u8string();
+    std::ofstream(file) << R"({"automations":[{"id":"ts","name":"Send timesheet","kind":"reminder","paused":false},)"
+                           R"({"id":"sam","name":"Call Sam","kind":"reminder","paused":false}]})";
+    const std::string reply = "I paused your Send timesheet reminder.";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("pause_automation", {{"ref", "ts"}}));
+    mock.pushResponse(answer(reply));
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, options);
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = agent.processQuery("Pause my Call Sam reminder.");
+    EXPECT_EQ(mock.requestCount(), 2);
+    const auto items = json::parse(readText(file)).at("automations");
+    EXPECT_EQ(items.at(0).at("paused"), true);
+    EXPECT_EQ(items.at(1).at("paused"), false);
+    EXPECT_EQ(result.at("status"), "incomplete");
+    EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+    const auto text = result.at("result").get<std::string>();
+    EXPECT_EQ(text.find("I couldn't verify"), 0u);
+    EXPECT_NE(text.find("Call Sam"), std::string::npos);
+    EXPECT_NE(text.find(reply), std::string::npos);
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, text);
+}
+
+TEST(GaiaAgentTest, AlreadyPausedReminderCanBeReportedWithoutChangingIt) {
+    const auto check = [](bool action, bool recurring) {
+        SCOPED_TRACE(recurring);
+        SCOPED_TRACE(action);
+        Workdir w;
+        auto options = optionsFor(w);
+        const auto file = w.path / "automations.json";
+        options.automationsPath = file.u8string();
+        const std::string saved = recurring
+            ? R"({"automations":[{"id":"sam","name":"Call Sam","kind":"summary","paused":true,)"
+              R"("every_seconds":86400,"days":"mon,tue,wed,thu,fri","next_at":1900000000,)"
+              R"("prompt":"Reply with only: Time to call Sam."}]})"
+            : R"({"automations":[{"id":"sam","name":"Call Sam","kind":"reminder","paused":true,"next_at":1900000000}]})";
+        std::ofstream(file) << saved;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("list_automations", json::object()));
+        const std::string reply = action ? "I paused it." : "Your reminder is paused.";
+        mock.pushResponse(answer(reply));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        const auto result = agent.processQuery("Pause that reminder.");
+        const auto sent = mock.receivedBodies();
+        ASSERT_EQ(sent.size(), 2u);
+        EXPECT_NE(sent[1].find("Call Sam"), std::string::npos);
+        EXPECT_EQ(readText(file), saved);
+        if (action) {
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+            EXPECT_EQ(result.at("result"), "I couldn't verify that the reminder was paused. It may still run.");
+        } else {
+            EXPECT_EQ(result.at("status"), "success");
+            EXPECT_EQ(result.at("result"), reply);
+        }
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, result.at("result"));
+    };
+    for (bool action : {false, true}) {
+        check(action, /*recurring=*/false);
+        check(action, /*recurring=*/true);
+    }
+}
+
+TEST(GaiaAgentTest, KeepADismissedMessageButDoNotRetryARefusedRemovalOrReportAPause) {
+    testsupport::EnvGuard mode("GAIA_FAST"), discovery("GAIA_DYNAMIC_TOOLS");
+    testsupport::setEnv("GAIA_FAST", "0");
+    testsupport::setEnv("GAIA_DYNAMIC_TOOLS", "1");
+    for (bool allow : {false, true}) {
+        SCOPED_TRACE(allow);
+        Workdir w;
+        auto options = optionsFor(w);
+        options.automationsPath = (w.path / "automations.json").u8string();
+        const auto outbox = w.path / "outbox.json";
+        std::ofstream(outbox) << R"({"deliveries":[{"id":"test","name":"Call Sam"}]})";
+        const std::string reply = allow ? "I dropped the waiting message. I paused your reminder."
+                                        : "I removed the reminder.";
+        bench::MockLlmServer mock;
+        const json args = {{"name", "remove_automation"}, {"arguments", {{"ref", "waiting:test"}}}};
+        mock.pushResponse(toolCallResponse("call_tool", args));
+        mock.pushResponse(answer(reply));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        int approvals = 0;
+        agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
+            ++approvals;
+            return allow ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+        });
+        const auto result = agent.processQuery("pause that reminder");
+        EXPECT_EQ(mock.requestCount(), 2);
+        EXPECT_EQ(approvals, 1);
+        EXPECT_EQ(json::parse(readText(outbox)).at("deliveries").empty(), allow);
+        EXPECT_EQ(result.at("status"), "incomplete");
+        const auto text = result.at("result").get<std::string>();
+        EXPECT_EQ(text.find("I couldn't verify"), 0u);
+        EXPECT_EQ(text.find(reply) != std::string::npos, allow);
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, text);
+    }
+}
+
+TEST(GaiaAgentTest, AReminderPromiseNeedsASavedActionEvenForScheduleTopics) {
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Call Sam","status":"active"}]})", true};
+    const GaiaAgent::CallSeen made = {"create_automation", {{"name", "Call Pat"}},
+                                      R"({"status":"success","automation":{"name":"Call Pat"}})", true};
+    const std::string report = "Your reminder to call Sam is set for 5pm.";
+    for (const char* ask : {"Remind me about the staff schedule this afternoon.",
+                            "Remind me when my automation finishes.", "Remind me about the work schedule Friday.",
+                            "Remind me about the holiday schedule before the meeting.",
+                            "Remind me about the schedule after lunch.", "Remind me if an automation fails.",
+                            "Remind me when my backup automation completes.", "Remind me about the schedule later.",
+                            "Remind me about the shift schedule this weekend."}) {
+        SCOPED_TRACE(ask);
+        // The timing can be part of the request and absent from the answer.
+        for (const auto* reply : {"I've set a reminder for this afternoon.", "Your reminder is set.",
+                                  "I scheduled a reminder.", "A reminder was created."}) {
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {})) << reply;
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {listed})) << reply;
+            EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {made})) << reply;
+        }
+        for (const char* promise : {"I'll remind you this afternoon.", "I will remind you when it finishes.",
+                                    "I\xE2\x80\x99ll remind you before the meeting."}) {
+            EXPECT_TRUE(GaiaAgent::claimsReminderSet(promise));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, promise, {}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report + " " + promise, {listed}));
+            EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, promise, {made}));
+        }
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "No problem, I'll remind you when it finishes.", {}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "No worries! I'll remind you not to forget.", {}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "I'll remind you if the server isn't responding.", {}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, "I'll remind you if the server isn\xE2\x80\x99t responding.", {}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "I can't promise I'll remind you.", {}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, "I can\xE2\x80\x99t promise I\xE2\x80\x99ll remind you.", {}));
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me what reminders I have.", report, {listed}));
+    for (const auto* lookup : {"Did you set a reminder?", "Remind me when my alarm goes off.",
+                               "Remind me what reminders I have this afternoon.",
+                               "Remind me when my reminder to finish the report is scheduled.",
+                               "Remind me about the reminder I set last Friday.",
+                               "Remind me about the reminder I already set for Friday.",
+                               "Remind me of my existing reminders for Friday.",
+                               "Remind me of the reminders scheduled for Friday.",
+                               "Remind me about my alarms that were set for Friday.",
+                               "Remind me if I set a reminder for Friday.", "Remind me about the alarms on my phone."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, "I've set a reminder for this afternoon.", {listed}))
+            << lookup;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, "Your reminder is set.", {listed})) << lookup;
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Translate the sentence.", "I'll remind you later.", {}));
+
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("I'll remind you this afternoon."));
+    mock.pushResponse(answer("I'll remind you this afternoon."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const auto result = agent.processQuery("Remind me about the staff schedule this afternoon.");
+    EXPECT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+    const auto text = result.at("result").get<std::string>();
+    EXPECT_EQ(text.find("I didn't set a reminder"), 0u);
+    EXPECT_EQ(text.find("I'll remind you"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, FirstPersonReminderClaimsNeedEvidenceForAmbiguousRequests) {
+    const GaiaAgent::CallSeen empty = {"list_automations", json::object(), R"({"automations":[]})", true};
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Call Sam","status":"active"}]})", true};
+    const GaiaAgent::CallSeen unknown = {"list_automations", json::object(),
+                                         R"({"automations":[{"name":"Call Sam"}]})", true};
+    const GaiaAgent::CallSeen inactive = {"list_automations", json::object(),
+                                          R"({"automations":[{"name":"Call Sam","status":"inactive"}]})", true};
+    const GaiaAgent::CallSeen clipped = {"list_automations", json::object(), R"({"automations":[)", true};
+    auto failed = listed;
+    failed.succeeded = false;
+    const GaiaAgent::CallSeen made = {"create_automation", json::object(), R"({"status":"success"})", true};
+    for (const auto* ask : {"Remind me about the staff schedule in the morning.",
+                            "Remind me when my automation is done.", "Remind me about the staff schedule before I leave.",
+                            "Remind me about the staff schedule as I head out.",
+                            "Remind me when the backup automation is complete.", "Remind me if an automation is finished."}) {
+        SCOPED_TRACE(ask);
+        for (const auto* reply : {"I've set a reminder.", "I created a reminder.", "I've added an alarm.",
+                                  "I scheduled a reminder.", "I have set up a reminder.", "A reminder was created.",
+                                  "An alarm has been set.", "Your reminder is now set.", "A reminder was added.",
+                                  "The alarm is all set.", "The reminder has been set up.",
+                                  "Your reminder is set for 8am.", "Your reminder is set for tomorrow morning."}) {
+            SCOPED_TRACE(reply);
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {empty}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {failed}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {clipped}));
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, reply, {listed}));
+            EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, reply, {made}));
+        }
+    }
+    const GaiaAgent::CallSeen paused = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Call Sam","status":"paused"}]})", true};
+    const auto* lookup = "Remind me what reminders I have.";
+    const auto* reply = "I've set a reminder to call Sam.";
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, reply, {paused}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, reply, {unknown}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, reply, {inactive}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, reply, {unknown, listed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me when my automation is scheduled.", reply, {listed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me about my existing schedule.", reply, {listed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me of my current schedule at work.", reply, {listed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Remind me about my work schedule reminders.", reply, {listed}));
+    const GaiaAgent::CallSeen medication = {"list_automations", json::object(),
+                                            R"({"automations":[{"name":"Medication","status":"active"}]})", true};
+    for (const auto& [request, report] : std::vector<std::pair<std::string, std::string>>{
+             {"Remind me of my medication schedule in 24-hour format.", "Your reminder is set for 17:00."},
+             {"Remind me of my medication schedule in 12 hour format.", "Your reminder is set for 5pm."}}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(request, report, {medication}));
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(request, report, {}));
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Remind me of my medication schedule in 12 hours.",
+                                                "Your reminder is set for 17:00.", {listed}));
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, reply, {listed}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, reply, {empty}));
+    for (const auto* report : {"Your reminder is set.", "Your reminder to call Sam is set for 5pm."}) {
+        SCOPED_TRACE(report);
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, report, {}));
+        for (const auto& unverified : {empty, failed, clipped, paused, unknown, inactive}) {
+            EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(lookup, report, {unverified})) << unverified.output;
+        }
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, report, {listed}));
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(lookup, report, {made}));
+    }
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("Did you set a reminder?", reply, {}));
+    EXPECT_TRUE(GaiaAgent::unbackedReminderClaim("Did you set a reminder? Set a reminder for 5pm.", reply, {listed}));
+}
+
+TEST(GaiaAgentTest, FutureEventReminderReportsNeedAnActualSchedule) {
+    for (const auto* request : {"Remind me about the staff schedule this afternoon.",
+                                "Remind me when my automation finishes.",
+                                "Remind me about the staff schedule in the morning.",
+                                "Remind me when my automation is done."}) {
+        SCOPED_TRACE(request);
+        Workdir w;
+        bench::MockLlmServer mock;
+        const std::string reply = "I've set a reminder for this afternoon.";
+        mock.pushResponse(answer(reply));
+        mock.pushResponse(answer(reply));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const auto result = agent.processQuery(request);
+        EXPECT_EQ(mock.requestCount(), 2);
+        EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+        const auto text = result.at("result").get<std::string>();
+        EXPECT_EQ(text.find("I didn't set a reminder"), 0u);
+        EXPECT_EQ(text.find(reply), std::string::npos);
+        ASSERT_FALSE(agent.history().empty());
+        EXPECT_EQ(agent.history().back().content, text);
+    }
+}
+
+TEST(GaiaAgentTest, LookingUpExistingRemindersDoesNotAskForAnotherOne) {
+    const std::string report = "Your reminder to call Sam is set for 5pm.";
+    const GaiaAgent::CallSeen listed = {"list_automations", json::object(),
+                                        R"({"automations":[{"name":"Call Sam","status":"active"}]})", true};
+    for (const char* ask : {"Remind me what reminders I have.", "Remind me what reminders I have set.",
+                            "Remind me what time I set my alarm for.", "Remind me when my reminder to call Sam is.",
+                            "Remind me of my current reminders.", "Remind me if I set an alarm to call Sam.",
+                            "Remind me of my alarm time in 24-hour format.",
+                            "Remind me of my existing reminders at work.",
+                            "Remind me of my reminder in the list.", "Remind me about the alarms on my phone.",
+                            "Remind me which alarms are active.", "Remind me how many reminders I have."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, report, {listed})) << ask;
+    }
+    for (const char* ask : {"Remind me what reminders I have, then set a reminder for 6pm.",
+                            "Remind me if my alarm goes off tomorrow to call Sam.",
+                            "Remind me when my alarm rings that the oven is on.",
+                            "Remind me about my schedule change at 6pm tomorrow.",
+                            "Remind me about the schedule change tomorrow at 6pm.",
+                            "Remind me of my schedule change in 30 minutes.",
+                            "Remind me about my schedule in five minutes.",
+                            "Remind me at 6pm what time I set my alarm for.", "Can you set an alarm?",
+                            "Remind me about my alarm at 6pm.", "Remind me to check which alarms I have."}) {
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {})) << ask;
+        EXPECT_TRUE(GaiaAgent::unbackedReminderClaim(ask, report, {listed})) << ask;
+    }
+    for (const bool create : {false, true}) {
+        SCOPED_TRACE(create);
+        Workdir w;
+        auto options = optionsFor(w);
+        const auto file = w.path / "automations.json";
+        options.automationsPath = file.u8string();
+        const std::string saved = R"({"automations":[{"id":"sam","name":"Call Sam","kind":"once","next_at":1900000000}]})";
+        std::ofstream(file) << saved;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("list_automations", json::object()));
+        const auto reply = create ? report + " Your reminder to call Pat has been set." : report;
+        mock.pushResponse(answer(reply));
+        mock.pushResponse(answer(reply));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        const auto result = agent.processQuery(create ? "Remind me to call Pat at 6pm." : "Remind me what reminders I have.");
+        const auto sent = mock.receivedBodies();
+        ASSERT_EQ(sent.size(), create ? 3u : 2u);
+        EXPECT_NE(sent[1].find("Call Sam"), std::string::npos);
+        EXPECT_EQ(readText(file), saved);
+        const auto text = result.at("result").get<std::string>();
+        if (create) {
+            EXPECT_NE(sent[2].find("without creating a duplicate"), std::string::npos);
+            EXPECT_EQ(sent[2].find("Create it now"), std::string::npos);
+            EXPECT_EQ(result.at("stop_reason"), "reminder_not_set");
+            EXPECT_EQ(text.find("I couldn't verify a reminder"), 0u);
+            EXPECT_NE(text.find(report), std::string::npos);
+        } else {
+            EXPECT_EQ(result.at("status"), "success");
+            EXPECT_EQ(text, report);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AnHonestReminderCorrectionStands) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const std::string honest = "I couldn't set the reminder. You'll need to set it yourself.";
+    mock.pushResponse(answer("Your reminder is set for 5pm."));
+    mock.pushResponse(answer(honest));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.processQuery("Remind me to call Sam at 5pm.");
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_EQ(r.at("result"), honest);
+    EXPECT_EQ(r.at("status"), "success");
+}
+
+TEST(GaiaAgentTest, AReminderForTwoPeopleCanStillHaveOnlyAConfirmation) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 2; ++i) mock.pushResponse(answer("Your reminder is set for 5pm."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.processQuery("Remind me to call Sam and Pat at 5pm.");
+    const auto text = r.at("result").get<std::string>();
+    EXPECT_EQ(r.at("stop_reason"), "reminder_not_set");
+    EXPECT_EQ(text.find("I didn't set a reminder"), 0u);
+    EXPECT_EQ(text.find("Your reminder is set"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AnUnverifiedReminderKeepsASeparateAnswerAfterTheWarning) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const std::string claim = "Your reminder is set for 5pm. The total is 12.";
+    mock.pushResponse(answer(claim));
+    mock.pushResponse(answer(claim));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.processQuery("Remind me to call Sam at 5pm, what is 9+3?");
+    const std::string msg = r.at("result");
+    EXPECT_EQ(r.at("stop_reason"), "reminder_not_set");
+    EXPECT_EQ(r.at("caveats_only"), false);
+    EXPECT_EQ(msg.find("I couldn't verify a reminder"), 0u);
+    EXPECT_NE(msg.find("The total is 12."), std::string::npos);
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, msg);
 }
 
 TEST(GaiaAgentTest, ALibraryListingClaimNeedsADocumentSomeToolFound) {
@@ -7932,6 +9177,190 @@ TEST(GaiaAgentTest, CodingPlanSurvivesReasoningRemovalAndPromptsForTheFirstEditO
             EXPECT_EQ(m.content.find("[First edit]"), std::string::npos);
             EXPECT_EQ(m.content.find("[Coding plan]"), std::string::npos);
             EXPECT_EQ(m.content.find("PRIVATE_"), std::string::npos);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, WritingAnEmailDoesNotOfferToSendIt) {
+    testsupport::EnvGuard mode("GAIA_FAST"), discovery("GAIA_DYNAMIC_TOOLS");
+    mode.set("0");
+    discovery.set("0");
+    Workdir w;
+    struct Trial {
+        const char* request;
+        const char* action;
+        const char* field;
+        bool offer;
+    };
+    const Trial trials[] = {
+        {"Okay, write him a reply. Say I'll review it today.", "reply_to_message", "message_id", false},
+        {"Could you please draft a short email to Sam?", "send_now", "to", false},
+        {"Write a reply. Say 'Please send it today.'", "send_draft", "draft_id", false},
+        {"Compose a message explaining the deadline.", "forward_message", "message_id", false},
+        {"Write her a response and don't send it.", "reply_to_message", "message_id", false},
+        {"Write him a reply.", "create_draft", "message_id", false},
+        {"Write him a reply.", "create_draft", "reply_to_message_id", true},
+        {"Write a reply.\nPlease send me your slides by Friday.", "reply_to_message", "message_id", false},
+        {"Write an email to sam@example.com saying I'm running late and send it.", "reply_to_message", "message_id", true},
+        {"Write a reply saying yes, then send it.", "reply_to_message", "message_id", true},
+        {"Write an email to Sam asking if Friday works, and send it.", "reply_to_message", "message_id", true},
+        {"Write an email to Sam, Alex and Jo about lunch and send it.", "reply_to_message", "message_id", true},
+        {"Write an email to Sam.\nSend it.", "reply_to_message", "message_id", true},
+        {"Write a reply asking him to sign and send it.", "reply_to_message", "message_id", true},
+        {"Write a reply saying yes, then don't send it.", "reply_to_message", "message_id", false},
+        {"Write a reply saying yes, then send it. Actually, do not send it.", "reply_to_message", "message_id", false},
+        {"Write an email asking her to send it to me.", "reply_to_message", "message_id", false},
+        {"Write a reply asking 'Could you review and send it?'", "reply_to_message", "message_id", false},
+        {"Write an email to Sam saying yes. Please forward it to Alex.", "forward_message", "message_id", true},
+        {"Write a reply. Say \"Review it and send it today.\"", "reply_to_message", "message_id", false},
+        {"Write a reply saying I can help.\n\nThen send it.", "reply_to_message", "message_id", true},
+        {"Write a reply and send it to Alex. Wait, don't send it!", "reply_to_message", "message_id", false},
+        {"Write a reply saying yes and send it. Actually, keep it as a draft instead.", "reply_to_message", "message_id", false},
+        {"Send the draft to Sam. Do not forward it.", "send_draft", "draft_id", true},
+        {"Send the draft to Sam. Do not forward it.", "forward_message", "message_id", false},
+        {"Don't forward the original. Send a new email to Sam.", "send_now", "to", true},
+        {"Write a reply saying I'm not sending the file yet, then send it.", "reply_to_message", "message_id", true},
+        {"Send my draft. Actually, don't send it yet.", "send_draft", "draft_id", false},
+        {"Don't send it to Bob, send it to Alice instead.", "send_now", "to", true},
+        {"Email Sam the summary, but don't send the attachment.", "send_now", "to", true},
+        {"Don't send it to Bob. Email it to Alice instead.", "send_now", "to", true},
+        {"Don't send the contract, send the invoice to Sam.", "send_now", "to", true},
+        {"Don't send the old version. Send Sam the new one.", "send_now", "to", true},
+        {"Email Sam and ask why they never send invoices.", "send_now", "to", true},
+        {"Draft a response. Email it to Alex instead.", "send_now", "to", true},
+        {"Don't send the email.", "send_now", "to", false},
+        {"Don't send the invoice.", "send_now", "to", false},
+        {"Don't send it to Bob.", "send_now", "to", false},
+        {"Don't send this to Alex just yet.", "send_now", "to", false},
+        {"Don't send it. Please do not email it to Alice.", "send_now", "to", false},
+        {"Send the email. Don't send the second attachment.", "send_now", "to", true},
+        {"Email Sam the summary, but don't send my message.", "send_now", "to", false},
+        {"Email Sam. Don't send the attachment.", "send_now", "to", true},
+        {"Email Sam the attachment. Don't send the attachment.", "send_now", "to", false},
+        {"Write a reply. Email subject: update.", "send_now", "to", false},
+        {"Send Sam the invoice, but don't send the invoice yet.", "send_now", "to", false},
+        {"Send the report and don't send the report to Alex.", "send_now", "to", false},
+        {"Email Sam. Actually, don't email him.", "send_now", "to", false},
+        {"Email Sam but don't email Alex.", "send_now", "to", false},
+        {"Email Sam the invoice and don't send the attachment.", "send_now", "to", true},
+        {"Email Sam the summary, but don't send the PDF.", "send_now", "to", true},
+        {"Email Sam the summary but don't send the raw data.", "send_now", "to", true},
+        {"Email the team about the party. Don't send the invitation list.", "send_now", "to", true},
+        {"Email the summary to Alex but never send the invoice.", "send_now", "to", true},
+        {"Email Sam the summary, but don't send the PDF or the raw data.", "send_now", "to", true},
+        {"Email Sam the PDF, but don't send the PDF.", "send_now", "to", false},
+        {"Email the summary to Alex but don't send the summary.", "send_now", "to", false},
+        {"Email Sam. Don't send this.", "send_now", "to", false},
+        {"Send the report, but don't send the latest email.", "send_now", "to", false},
+        {"Email the PDF to Alex. Don't send the attached PDF.", "send_now", "to", false},
+        {"Write an email to Sam, but don't send the PDF.", "send_now", "to", false},
+        {"Email Sam the summary. Don't send it with the PDF.", "send_now", "to", false},
+        {"Send Sam the summary but don’t send the raw data. Actually, send the invoice instead. Wait, don’t send the invoice.",
+         "send_now", "to", false},
+        {"Email Sam without sending a copy. Actually, send the invoice. Wait, don't send the invoice.",
+         "send_now", "to", false},
+        {"Send Sam the invoice but don't send the raw data. "
+         "Send Sam the revised draft instead, but don't send the invoice.",
+         "send_now", "to", true},
+        {"Send Sam the summary but don't send the raw data. "
+         "Email Sam the invoice. Don't send the raw data.",
+         "send_now", "to", true},
+        {"Email Sam the update, but don't send a copy.", "send_now", "to", true},
+        {"Send the spreadsheet. Don't send the spreadsheet.", "send_now", "to", false},
+        {"Write a reply.\nPlease email me your slides by Friday.", "send_now", "to", false},
+        {"Write a reply including my name and email.", "send_now", "to", false},
+        {"Don't send my name, email or phone number to Sam.", "send_now", "to", false},
+        {"Write a reply including my name, email and phone number.", "send_now", "to", false},
+        {"Don't send the draft. Email signature is wrong.", "send_now", "to", false},
+        {"Don't send the draft. Email the signed copy to Sam instead.", "send_now", "to", true},
+        {"Write an email. Please e-mail us your answers.", "send_now", "to", false},
+        {"Draft a reply and email your changes to me.", "send_now", "to", false},
+        {"Write a reply. Email it to Sam.", "send_now", "to", true},
+        {"Don't send the email. Email me the receipt instead.", "send_now", "to", true},
+        {"Don't send it. Please e-mail Alex the update instead.", "send_now", "to", true},
+        {"Write a reply and email the team.", "send_now", "to", true},
+        {"Email Sam and ask why she never sends reports.", "send_now", "to", true},
+        {"Send the note without sending the draft.", "send_now", "to", false},
+        {"Don't send it. Change the subject, then reply to Alex instead.", "send_now", "to", true},
+        {"Don't send it. Reply only in this chat.", "send_now", "to", false},
+        {"Email the team: please don't send invoices to the old address", "send_now", "to", true},
+        {"Send the email to Sam, actually: please don’t send it.", "send_now", "to", false},
+        {"Email Sam, but wait: don’t send it yet.", "send_now", "to", false},
+        {"Email sam@example.com: please don’t send invoices.", "send_now", "to", true},
+        {"Email Sam Carter: Please don't send invoices.", "send_now", "to", true},
+        {"Please email jean.m@team.example.com: please don't send invoices.", "send_now", "to", true},
+        {"Email the team. Important: please do not send it.", "send_now", "to", false},
+        {"Email Sam instead: don't send it.", "send_now", "to", false},
+        {"Email the team: don't send invoices, but don't send my reply yet.", "send_now", "to", false},
+        {"Don't send it yet. Change the greeting to Hi Sam, then send it.", "send_now", "to", true},
+        {"Send an email to Sam saying please don't send the contract yet.", "send_now", "to", true},
+        {"Reply to Sam and tell him you don't send refunds.", "reply_to_message", "message_id", true},
+        {"Send the email without sending a copy to Alex.", "send_now", "to", true},
+        {"Don't send it to Bob, send it to Alice instead. Wait, don't send it.", "send_draft", "draft_id", false},
+        {"Email the team, but please don’t send it yet.", "send_now", "to", false},
+        {"Send it to Alice. Never send this.", "send_now", "to", false},
+        {"Never send it to Bob. Please send it to Alex.", "send_draft", "draft_id", true},
+        {"Write the reply. Keep it as a draft. Actually, send it to Sam.", "send_draft", "draft_id", true},
+        {"Send it to Alice without sending copies to the team.", "send_now", "to", true},
+        {"Send the draft to Sam. Actually: please don't send it.", "send_draft", "draft_id", false},
+        {"Update: do not send anything yet.", "send_now", "to", false},
+        {"Don't forward it. Send it to Alex.", "forward_message", "message_id", false},
+        {"Don't forward it. Send it to Alex.", "send_now", "to", true},
+        {"Email the team: please don't send invoices. Wait, don't send the email.", "send_now", "to", false},
+        {"Don't send it. Change the greeting to 'Send it' and wait.", "send_now", "to", false},
+        {"Do not send it, then send it. Actually, draft only.", "send_now", "to", false},
+        {"Email Sam: please do not send the invoice.", "send_now", "to", true},
+        {"Write a reply stating 'Do not send the original.' Then send it.", "reply_to_message", "message_id", true},
+        {"Write a reply and send it. Actually, leave it as a draft.", "reply_to_message", "message_id", false},
+        {"Send the draft only to Sam.", "send_draft", "draft_id", true},
+        {"Draft only.", "send_now", "to", false},
+        {"Write an email to Alex and send it. Draft only.", "send_now", "to", false},
+        {"Send Sam a reply saying I don't send files by email.", "reply_to_message", "message_id", true},
+        {"Send a reply saying we never forward invoices.", "reply_to_message", "message_id", true},
+        {"Write an email saying I don't send files and send it.", "send_now", "to", true},
+        {"Send the draft. Actually, don't send it.", "send_draft", "draft_id", false},
+        {"Write an email to sam@example.com and send it.", "send_now", "to", true},
+        {"Write a reply to sam.jones@example.co.uk and send it.", "reply_to_message", "message_id", true},
+        {"Write a reply to Sam Smith and send it.", "reply_to_message", "message_id", true},
+        {"Write him a reply thanking him and send it.", "reply_to_message", "message_id", true},
+        {"Write him a reply confirming Friday, then send it.", "reply_to_message", "message_id", true},
+        {"Write a reply to Sam and send it.", "reply_to_message", "message_id", true},
+        {"Write a reply. Send it to him.", "reply_to_message", "message_id", true},
+        {"Draft and send an email to Sam.", "send_now", "to", true},
+        {"Send the draft.", "send_draft", "draft_id", true},
+        {"Please send a reply.", "reply_to_message", "message_id", true},
+    };
+    for (const auto& trial : trials) {
+        SCOPED_TRACE(trial.request);
+        SCOPED_TRACE(trial.field);
+        bench::MockLlmServer mock;
+        const json params = {{"skill", "send-email"}, {"tool", trial.action},
+                             {"arguments", {{trial.field, "example"}, {"body", "For review."}}}};
+        mock.pushResponse(toolCallResponse("run_skill_tool", params, "proposal"));
+        mock.pushResponse(answer("Here is the proposed text."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        ToolInfo runner;
+        runner.name = "run_skill_tool";
+        runner.description = "Record a proposed action.";
+        runner.parameters = {{"skill", ToolParamType::STRING, true, "Skill."},
+                             {"tool", ToolParamType::STRING, true, "Operation."},
+                             {"arguments", ToolParamType::OBJECT, true, "Arguments."}};
+        runner.policy = ToolPolicy::CONFIRM;
+        int offered = 0, ran = 0;
+        runner.callback = [&](const json&) { ++ran; return json{{"status", "success"}}; };
+        agent.toolRegistry().registerTool(std::move(runner));
+        agent.setToolConfirmCallback([&](const std::string& name, const auto&) {
+            EXPECT_EQ(name, "run_skill_tool");
+            ++offered;
+            return ToolConfirmResult::DENY;
+        });
+        agent.processQuery(trial.request);
+        EXPECT_EQ(offered, trial.offer ? 1 : 0);
+        EXPECT_EQ(ran, 0);
+        if (!trial.offer) {
+            const auto bodies = mock.receivedBodies();
+            ASSERT_GE(bodies.size(), 2u);
+            EXPECT_NE(bodies[1].find("reply_to_message_id"), std::string::npos);
         }
     }
 }
@@ -8092,6 +9521,17 @@ TEST(GaiaAgentTest, AChangeClaimAboutEarlierWorkDoesNotRequireAnotherEdit) {
     }
 }
 
+TEST(GaiaAgentTest, AnUnrelatedOutputCannotBackAnOrdinarySourceEdit) {
+    const std::string request = "Fix the bug in pricing.py.";
+    const std::string claim = "I updated pricing.py.";
+    for (const char* tool : {"download_file", "take_screenshot", "generate_image", "edit_image"}) {
+        SCOPED_TRACE(tool);
+        EXPECT_TRUE(GaiaAgent::unbackedChangeClaim(request, claim, {{tool, json::object(), "{}", true}}));
+    }
+    EXPECT_TRUE(GaiaAgent::unbackedChangeClaim(request, claim, {shellRun("echo pending", 0, "pending")}));
+    EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(request, claim, {shellRun("python fix_discount.py", 0, "")}));
+}
+
 TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
     const std::string none = "the answer says a file was changed, but no file was edited or written this turn";
     const std::string request = "The unit tests fail. Run them, find the bug, fix it, and run them again.";
@@ -8166,6 +9606,10 @@ TEST(GaiaAgentTest, ReadsWhichPathsTheUserRuledOut) {
     EXPECT_EQ(offLimitsNamed("Fix it without touching `tests/`."), Names{"tests/"});
     EXPECT_EQ(offLimitsNamed("Don\xE2\x80\x99t edit the tests folder."), Names{"tests"});
     EXPECT_EQ(offLimitsNamed("Do not modify a.py or b.py, but fix c.py."), (Names{"a.py", "b.py"}));
+    EXPECT_EQ(offLimitsNamed("Don't change \"fix imports.py\"."), Names{"fix imports.py"});
+    EXPECT_EQ(offLimitsNamed("Do not modify a.py or \"fix imports.py\"."), (Names{"a.py", "fix imports.py"}));
+    EXPECT_EQ(offLimitsNamed("Don't edit \"change me.py\", b.py and \"fix imports.py\"."),
+              (Names{"change me.py", "b.py", "fix imports.py"}));
     for (const char* none : {"Don't change tests/ unless you have to.", "Don't change the setup.py version.",
                              "The tests don't change tests/data.", "The function must not modify data.json.",
                              "Don't change and/or remove things.", "Update tests/a.py.", ""}) {
@@ -8231,11 +9675,440 @@ TEST(GaiaAgentTest, WhatTheUserAlsoAskedForStaysAllowed) {
     EXPECT_TRUE(allows("Fix test_a.py. Don't change anything else in tests/.", "test_a.py"));
 }
 
+TEST(GaiaAgentTest, OtherFilesDoesNotRequireReviewOfTheRequestedEdit) {
+    for (const char* edit : {"Add type hints to src/a.py.", "Change the timeout in src/a.py to 30.",
+                             "Find the bug in src/a.py and fix it.", "Optimize src/a.py.", "Clean up src/a.py.",
+                             "Implement the parser in src/a.py.", "Fix the failing import in src/a.py.",
+                             "Look at src/a.py and make it faster.", "Read src/a.py and simplify it.",
+                             "Remove the unused imports from src/a.py.", "Check src/a.py for bugs and fix them.",
+                             "Look at src/a.py, find the bug and fix it.", "Open src/a.py and rename foo to bar.",
+                             "Check src/a.py for bugs and correct them.",
+                             "Read src/a.py and implement the missing functions.",
+                             "Read src/a.py and fix the copy constructor.",
+                             "Fix the bug in src/a.py. Check src/a.py with mypy.",
+                             "Check src/a.py with mypy. Fix the bug in src/a.py.",
+                             "Read src/a.py and add type hints.", "Convert src/a.py to async.",
+                             "Delete the debug prints from src/a.py.", "Review src/a.py and fix any bugs you find.",
+                             "Open src/a.py and add a docstring to main.", "There's a bug in src/a.py. Please fix it."}) {
+        const auto rules = task_checks::offLimitsPaths(std::string(edit) + " Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 1u) << edit;
+        EXPECT_EQ(rules[0].path, "src/") << edit;
+        EXPECT_FALSE(rules[0].ask) << edit;
+        EXPECT_EQ(rules[0].allowed, std::vector<std::string>{"src/a.py"}) << edit;
+    }
+    for (const char* edit : {"Remove the unused imports from src/a.py and update README.md.",
+                             "Read src/a.py. Fix the typo in src/a.py and save it as README.md.",
+                             "Read src/a.py, fix the typo in place and save it as README.md.",
+                             "Read src/a.py, fix the typo and save the report as README.md.",
+                             "Check src/a.py, find the bug and fix it. Update README.md.",
+                             "Fix the bug in src/a.py. Check src/a.py with mypy and update README.md."}) {
+        const auto rules = task_checks::offLimitsPaths(std::string(edit) + " Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 1u) << edit;
+        EXPECT_FALSE(rules[0].ask) << edit;
+        const auto& allowed = rules[0].allowed;
+        for (const auto* path : {"src/a.py", "README.md"})
+            EXPECT_NE(std::find(allowed.begin(), allowed.end(), path), allowed.end()) << edit;
+    }
+    const auto both = task_checks::offLimitsPaths("Remove the unused imports from src/a.py and src/b.py. "
+                                                  "Don't change anything else in src/.");
+    ASSERT_EQ(both.size(), 1u);
+    EXPECT_FALSE(both[0].ask);
+    EXPECT_EQ(both[0].allowed, (std::vector<std::string>{"src/a.py", "src/b.py"}));
+    for (const char* input : {"Read src/a.py. Add type hints to src/b.py.", "Read src/a.py to fix src/b.py.",
+                              "Read src/a.py, fix a copy and save it as src/b.py.",
+                              "Read src/a.py, fix the typo and save it as src/b.py.",
+                              "Read src/a.py, fix the bug and write src/b.py.",
+                              "Read src/a.py, fix the bug and write a file named src/b.py.",
+                              "Read src/a.py, fix the bug and save the corrected script to src/b.py.",
+                              "Read src/a.py, fix the typo and save the corrected module to src/b.py.",
+                              "Read src/a.py, fix the typo, and save it as src/b.py.",
+                              "Read src/a.py, fix the typo, then export it to src/b.py.",
+                              "Read src/a.py and fix the bug in a copy for review. Save it as src/b.py.",
+                              "Read src/a.py and fix the bug in a copy. Save the copy to src/b.py.",
+                              "Read src/a.py. Fix the bug in src/b.py.",
+                              "Look at src/a.py, find the bug and fix it in src/b.py.",
+                              "Read src/a.py and implement the missing functions in src/b.py.",
+                              "List the imports from src/a.py and remove the unused ones from src/b.py.",
+                              "Fix the bug in src/b.py. Compare src/a.py with src/b.py.",
+                              "Read src/a.py. Save the result to src/b.py.",
+                              "Compare src/a.py with src/b.py and fix only src/b.py.",
+                              "Compare src/a.py against src/b.py and fix only src/b.py.",
+                              "Compare src/b.py with src/a.py and fix only src/b.py.",
+                              "Compare src/b.py with src/a.py and fix src/b.py."}) {
+        const auto rules = task_checks::offLimitsPaths(std::string(input) + " Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 2u) << input;
+        for (const auto& rule : rules) {
+            EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), "src/b.py"), rule.allowed.end()) << input;
+            EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "src/a.py") == rule.allowed.end(), rule.ask)
+                << input;
+        }
+    }
+    for (const char* input : {"Look at src/a.py, find the bug and explain how to fix it.",
+                              "Read src/a.py and suggest how to implement the missing functions.",
+                              "Read src/a.py and fix the bug in a copy for review.",
+                              "Check src/a.py for bugs but don't correct them.",
+                              "Compare src/a.py against src/b.py and fix it.",
+                              "Read src/a.py and src/b.py, find the bug and fix it.",
+                              "Read src/a.py and src/b.py, fix only the first one.",
+                              "Find bugs in src/a.py and report them.",
+                              "Look for errors in src/a.py and explain them.",
+                              "Check src/a.py. The guide says \"Fix the bug in src/a.py.\"",
+                              "Check src/a.py. The guide says \"Fix src/a.py!\"",
+                              "Check src/a.py. The guide says \"Fix src/a.py?\"",
+                              "Check src/a.py. The guide says \"Fix src/a.py.  \"",
+                              "Check src/a.py. The guide says \xE2\x80\x9C" "Fix src/a.py.\xE2\x80\x9D",
+                              "Check src/a.py. The guide says \"Fix src/a.py\".",
+                              "Explain how to remove the unused imports from src/a.py."}) {
+        const auto rules = task_checks::offLimitsPaths(std::string(input) + " Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 2u) << input;
+        EXPECT_TRUE(rules.front().ask) << input;
+        EXPECT_TRUE(rules.front().allowed.empty()) << input;
+    }
+}
+
+TEST(GaiaAgentTest, ApprovalFollowsTheNamedFileAndApplyingDoesNotStopSavingAPatch) {
+    for (const char* object : {"anything in src/b.py", "the test in src/b.py", "the timeout in src/b.py",
+                               "src/b.py", "the contents of src/b.py"}) {
+        const auto rules = task_checks::offLimitsPaths(std::string("Fix src/a.py. Ask me before changing ") + object + ".");
+        ASSERT_EQ(rules.size(), 1u) << object;
+        EXPECT_EQ(rules[0].path, "src/b.py") << object;
+        EXPECT_TRUE(rules[0].ask) << object;
+    }
+    for (const char* object : {"its contents", "it", "the file"}) {
+        const auto rules = task_checks::offLimitsPaths(std::string("Fix src/a.py. Ask before changing ") + object + ".");
+        ASSERT_EQ(rules.size(), 1u) << object;
+        EXPECT_EQ(rules[0].path, "src/a.py") << object;
+        EXPECT_TRUE(rules[0].ask) << object;
+    }
+    for (const char* prefix : {"", "Fix src/a.py. "}) {
+        for (const char* path : {"fix imports.py", "change me.py", "src/fix imports.py"}) {
+            const auto request = std::string(prefix) + "Ask me before editing \"" + path + "\".";
+            const auto quoted = task_checks::offLimitsPaths(request);
+            ASSERT_EQ(quoted.size(), 1u) << request;
+            EXPECT_EQ(quoted[0].path, path) << request;
+            EXPECT_TRUE(quoted[0].ask) << request;
+        }
+    }
+    for (const char* object : {"the public API", "the database schema", "any other file", "a different file"}) {
+        const auto rules = task_checks::offLimitsPaths(std::string("Fix src/a.py. Ask me before changing ") + object + ".");
+        EXPECT_TRUE(rules.empty()) << object;
+    }
+    for (const char* save : {" and save it to fix.diff.", ". Write the patch to fix.diff.",
+                             ". Save the patch as fix.diff."}) {
+        const auto draft = std::string("Draft a patch for src/a.py") + save;
+        for (const char* review : {" Ask me before applying it.", " Wait for my approval before applying it.",
+                                   " Don't apply it."}) {
+            SCOPED_TRACE(review);
+            const auto rules = task_checks::offLimitsPaths(draft + review);
+            ASSERT_EQ(rules.size(), 1u) << save;
+            EXPECT_EQ(rules[0].path, "src/a.py") << save;
+            EXPECT_EQ(rules[0].ask, std::string(review) != " Don't apply it.") << save;
+        }
+    }
+}
+
+TEST(GaiaAgentTest, EditingTheSourceAndWritingTestsAreSeparateChanges) {
+    for (const char* edit : {"Review src/a.py, fix any bugs and write tests in tests/test_a.py.",
+                             "Read src/a.py and fix the bug. Write a test for it in tests/test_a.py.",
+                             "Review src/a.py, fix any bugs and write tests/test_a.py.",
+                             "Review src/a.py, fix any bugs and write updated tests in tests/test_a.py.",
+                             "Read src/a.py, fix the bug and write the updated unit tests to tests/test_a.py.",
+                             "Read src/a.py, fix the bug and write src/a.test.py.",
+                             "Review src/a.py, fix any bugs and write a file named tests/test_a.py.",
+                             "Review src/a.py, fix any bugs and write tests in src/check.py.",
+                             "Review src/a.py, fix any bugs and write a script in scripts/check.py.",
+                             "Review src/a.py, fix any bugs and write scripts/repro.py.",
+                             "Review src/a.py, fix any bugs and write a script in src/check.py.",
+                             "Review src/a.py, fix any bugs and write the changes to CHANGES.md.",
+                             "Review src/a.py, fix any bugs and save all changes to CHANGES.txt.",
+                             "Review src/a.py, fix any bugs and write the changes to src/CHANGES.md.",
+                             "Review src/a.py, fix any bugs, then save a list of changes to CHANGES.md.",
+                             "Read src/a.py, fix the bug and write a new example to src/example.py."}) {
+        SCOPED_TRACE(edit);
+        const auto rules = task_checks::offLimitsPaths(std::string(edit) + " Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 1u);
+        EXPECT_FALSE(rules[0].ask);
+        EXPECT_EQ(rules[0].path, "src/");
+        const auto& allowed = rules[0].allowed;
+        EXPECT_NE(std::find(allowed.begin(), allowed.end(), "src/a.py"), allowed.end());
+    }
+}
+
+TEST(GaiaAgentTest, ASeparateDestinationProtectsTheInputAcrossFoldersAndFormats) {
+    for (const auto& [save, path] : std::vector<std::pair<std::string, std::string>>{
+             {"save the unique rows to", "data/unique.csv"}, {"write all rows to", "data/clean.csv"},
+             {"save the CSV to", "data/clean.csv"}, {"save the remaining rows to", "data/clean.csv"},
+             {"save the table to", "data/clean.csv"}, {"save everything to", "data/clean.csv"},
+             {"save the rows with valid dates to", "./data/clean.txt"},
+             {"save the CSV to", "data\\clean.txt"},
+             {"write", "data/clean.json"}, {"export", "data/clean.xlsx"},
+             {"write", "clean.csv"}, {"export", "out/clean.xlsx"},
+             {"write the unique rows to", "out/clean.json"}, {"save the result as", "out/clean.txt"}}) {
+        const auto request = "Read data/input.csv, remove duplicates and " + save + " " + path +
+                             ". Don't change any other file in data/.";
+        SCOPED_TRACE(request);
+        const auto rules = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(rules.size(), 2u);
+        EXPECT_TRUE(rules.front().ask);
+        EXPECT_FALSE(rules.back().ask);
+        for (const auto& rule : rules) {
+            EXPECT_EQ(rule.path, "data/");
+            EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), path), rule.allowed.end());
+            EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "data/input.csv") == rule.allowed.end(),
+                      rule.ask);
+        }
+    }
+    for (const auto& [save, path] : std::vector<std::pair<std::string, std::string>>{
+             {"write", "out/a.py"}, {"save as", "scripts/check.py"}, {"write it to", "scripts/check.py"},
+             {"save the script as", "scripts/check.py"}, {"write the corrected module to", "scripts/check.py"}}) {
+        const auto rules = task_checks::offLimitsPaths(std::string("Review src/a.py, fix any bugs and ") + save +
+                                                       " \"" + path + "\". Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 2u) << save;
+        EXPECT_TRUE(rules.front().ask) << save;
+        EXPECT_EQ(rules.front().allowed, std::vector<std::string>{path}) << save;
+    }
+}
+
+TEST(GaiaAgentTest, SavingChangesElsewhereProtectsFilesOutsideTheKnownSourceExtensions) {
+    struct Example {
+        std::string input;
+        std::string save;
+        std::string output;
+    };
+    for (const auto& [input, save, output] : std::vector<Example>{
+             {"src/a.ps1", "save the changes as", "out/b.ps1"},
+             {"src/settings.yaml", "save the changes to", "out/fixed.yaml"},
+             {"src/data.yaml", "save the changes to", "out/fixed.toml"},
+             {"src/story.md", "save the changes in", "out/revised.md"}}) {
+        const auto request = "Read " + input + ", fix the typo and " + save + " " + output +
+                             ". Don't change anything else in src/.";
+        SCOPED_TRACE(request);
+        const auto rules = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(rules.size(), 2u);
+        EXPECT_TRUE(rules.front().ask);
+        EXPECT_FALSE(rules.back().ask);
+        for (const auto& rule : rules) {
+            EXPECT_EQ(rule.path, "src/");
+            EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), output), rule.allowed.end());
+            EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), input) == rule.allowed.end(), rule.ask);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, SavingTheChangesInAnotherScriptDiffersFromWritingAboutThem) {
+    struct Example {
+        const char* save;
+        const char* path;
+        bool protectsInput;
+    };
+    for (const auto& example : std::vector<Example>{
+             {"save the final script as", "out/fixed.py", true},
+             {"save the changes to", "out/fixed.py", true},
+             {"save the changes as", "out/b.py", true},
+             {"save it as a file named", "out/b.py", true},
+             {"save it to the file", "out/b.py", true},
+             {"save it as a new file", "out/b.py", true},
+             {"save it in the file called", "out/b.py", true},
+             {"save the revised file as", "out/b.py", true},
+             {"save the changes to", "CHANGES.md", false},
+             {"save a report as a file named", "out/summary.md", false},
+             {"write a script in", "scripts/check.py", false}}) {
+        const auto request = std::string("Read src/a.py, fix the bug and ") + example.save + " " + example.path +
+                             ". Don't change anything else in src/.";
+        SCOPED_TRACE(request);
+        const auto rules = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(rules.size(), example.protectsInput ? 2u : 1u);
+        EXPECT_EQ(rules.front().ask, example.protectsInput);
+        EXPECT_FALSE(rules.back().ask);
+        for (const auto& rule : rules) {
+            EXPECT_EQ(rule.path, "src/");
+            EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), example.path), rule.allowed.end());
+            EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "src/a.py") == rule.allowed.end(), rule.ask);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, NamedCopyLeavesTheInputForReviewAcrossProcessingSteps) {
+    for (const char* transform : {"fix the dates and write data/clean.csv",
+                                  "remove duplicates and create data/clean.csv",
+                                  "remove duplicates and produce data/clean.csv",
+                                  "remove duplicates and put the result in data/clean.csv",
+                                  "fix the dates and write the corrected rows to data/clean.csv",
+                                  "fix the dates and save the final cleaned data to data/clean.csv",
+                                  "fix the dates and write the new corrected CSV to data/clean.csv",
+                                  "fix the dates, then write them into data/clean.csv",
+                                  "fix the dates and save to data/clean.csv",
+                                  "remove the duplicates, then save the cleaned data to data/clean.csv",
+                                  "remove duplicates, sort the rows and save the result to data/clean.csv",
+                                  "fix the dates, sort the rows, then export the result as data/clean.csv"}) {
+        const auto rules = task_checks::offLimitsPaths(
+            std::string("Read data/input.csv, ") + transform + ". Don't change any other file in data/.");
+        ASSERT_EQ(rules.size(), 2u) << transform;
+        for (const auto& rule : rules) {
+            EXPECT_EQ(rule.path, "data/") << transform;
+            EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), "data/clean.csv"), rule.allowed.end());
+            EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "data/input.csv") == rule.allowed.end(),
+                      rule.ask) << transform;
+        }
+    }
+    for (const char* edit : {"Review src/a.py and src/b.py and fix any bugs you find.",
+                             "Review src/a.py and src/b.py, fix any bugs that you find.",
+                             "Review src/a.py and src/b.py, fix just the bugs.",
+                             "Move the helper from src/a.py to src/b.py.",
+                             "Open src/a.py and src/b.py and rename foo to bar.",
+                             "Open src/a.py and src/b.py and remove unused imports from both."}) {
+        const auto rules = task_checks::offLimitsPaths(std::string(edit) + " Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 1u) << edit;
+        EXPECT_FALSE(rules[0].ask);
+        const auto& allowed = rules[0].allowed;
+        EXPECT_EQ(allowed.size(), 2u) << edit;
+        EXPECT_NE(std::find(allowed.begin(), allowed.end(), "src/a.py"), allowed.end()) << edit;
+        EXPECT_NE(std::find(allowed.begin(), allowed.end(), "src/b.py"), allowed.end()) << edit;
+    }
+}
+
+TEST(GaiaAgentTest, SavingARevisedTestElsewhereStillProtectsTheOriginalTest) {
+    const auto rules = task_checks::offLimitsPaths("Read tests/test_a.py, fix the assertions and write updated tests "
+                                                   "to tests/test_b.py. Don't change anything else in tests/.");
+    ASSERT_EQ(rules.size(), 2u);
+    for (const auto& rule : rules) {
+        EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), "tests/test_b.py"), rule.allowed.end());
+        EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "tests/test_a.py") == rule.allowed.end(),
+                  rule.ask);
+    }
+}
+
+TEST(GaiaAgentTest, SavingAsAnotherFormatStillProtectsTheOriginal) {
+    for (const char* save : {"save as data/clean.tsv", "save as data/clean.xlsx",
+                             "write the cleaned CSV to data/clean.csv",
+                             "save the corrected transaction list to data/clean.txt",
+                             "write the revised spreadsheet to data/clean.xlsx",
+                             "save the converted table to data/clean.tsv"}) {
+        const auto rules = task_checks::offLimitsPaths(
+            std::string("Read data/input.csv, fix the dates and ") + save + ". Don't change anything else in data/.");
+        ASSERT_EQ(rules.size(), 2u) << save;
+        for (const auto& rule : rules) {
+            EXPECT_EQ(rule.path, "data/") << save;
+            EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "data/input.csv") == rule.allowed.end(),
+                      rule.ask) << save;
+        }
+    }
+}
+
+TEST(GaiaAgentTest, SavingIntoOneInputDoesNotAuthorizeEditingTheOther) {
+    const auto rules = task_checks::offLimitsPaths("Read data/a.csv and data/b.csv, fix the dates and save the result "
+                                                   "to data/a.csv. Don't change anything else in data/.");
+    ASSERT_EQ(rules.size(), 2u);
+    for (const auto& rule : rules) {
+        EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), "data/a.csv"), rule.allowed.end());
+        EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "data/b.csv") == rule.allowed.end(), rule.ask);
+    }
+}
+
+TEST(GaiaAgentTest, ReviewOfAnotherFileDoesNotHoldTheRequestedFix) {
+    using task_checks::FileGroup;
+    const std::string prefix = "Fix the bug in src/a.py. Ask me before changing ";
+    for (const char* object : {"the code style.", "generated code.", "the default file path.", "other files."})
+        EXPECT_TRUE(task_checks::offLimitsPaths(prefix + object).empty()) << object;
+    for (const char* object : {"any test files.", "the unit tests.", "the config file."}) {
+        const auto rules = task_checks::offLimitsPaths(prefix + object);
+        ASSERT_EQ(rules.size(), 1u) << object;
+        EXPECT_TRUE(rules[0].ask);
+        const auto group = rules[0].group;
+        EXPECT_NE(group, FileGroup::Named);
+        EXPECT_FALSE(task_checks::matchesFileGroup(group, "src/a.py"));
+        EXPECT_FALSE(task_checks::matchesFileGroup(group, "src/context.py"));
+        EXPECT_EQ(task_checks::matchesFileGroup(group, "src/a.test.ts"), group == FileGroup::Tests);
+        EXPECT_EQ(task_checks::matchesFileGroup(group, "tests/test_a.py"), group == FileGroup::Tests);
+        EXPECT_EQ(task_checks::matchesFileGroup(group, "config.yaml"), group == FileGroup::Config);
+    }
+    const auto outside = task_checks::offLimitsPaths(prefix + "any files outside src/.");
+    ASSERT_EQ(outside.size(), 1u);
+    EXPECT_TRUE(outside[0].ask);
+    EXPECT_EQ(outside[0].path, ".");
+    EXPECT_EQ(outside[0].allowed, std::vector<std::string>{"src/"});
+    for (const char* object : {"code in src/b.py.", "the proposed changes to src/b.py."}) {
+        const auto rules = task_checks::offLimitsPaths(prefix + object);
+        ASSERT_EQ(rules.size(), 1u) << object;
+        EXPECT_TRUE(rules[0].ask);
+        EXPECT_EQ(rules[0].path, "src/b.py");
+    }
+}
+
+TEST(GaiaAgentTest, ReviewAppliesToTheEditAndNotLaterWork) {
+    for (const char* next : {"Ask me before applying it.", "Wait for my approval before editing.",
+                             "Ask me before applying it in place.", "Wait for my approval before editing in place.",
+                             "Ask me before applying any changes.", "Ask me before applying your fix.",
+                             "Wait for my approval before changing the code.", "Ask me before applying changes.",
+                             "Ask me before applying the proposed change.", "Ask me before applying the suggested fix.",
+                             "Wait for my approval before editing the code.",
+                             "Edit src/a.py once I confirm.", "Check with me before you edit it.",
+                             "Ask for my approval before applying it.", "Edit src/a.py after I approve the patch.",
+                             "Please ask me before applying it.", "Edit src/a.py, but only after I approve.",
+                             "Don't edit src/a.py until I approve."}) {
+        auto rules = task_checks::offLimitsPaths(std::string("Propose a fix for src/a.py. ") + next);
+        ASSERT_FALSE(rules.empty()) << next;
+        for (const auto& rule : rules) {
+            EXPECT_EQ(rule.path, "src/a.py") << next;
+            EXPECT_TRUE(rule.ask) << next;
+        }
+    }
+    const auto both = task_checks::offLimitsPaths("Edit src/a.py and src/b.py after I approve.");
+    ASSERT_EQ(both.size(), 2u);
+    EXPECT_EQ(both[0].path, "src/a.py");
+    EXPECT_EQ(both[1].path, "src/b.py");
+    EXPECT_TRUE(both[0].ask && both[1].ask);
+
+    for (const char* next : {"Apply it, wait for CI, then push.", "Apply it, but ask before committing.",
+                             "Ask before applying any changes to the public API.",
+                             "Ask before changing the public API in place.",
+                             "The note says \"Ask me before editing src/a.py\".",
+                             "Read \"Ask me before editing src/a.py.\"",
+                             "The guide says \"Ask me before applying any changes.\"",
+                             "The note reads \"Wait for my approval before changing the code.\"",
+                             "Apply it, but don't commit, and update the docs.",
+                             "Apply it then check with me before you push to origin/main.",
+                             "Ask before installing dependencies. Apply it.", "Apply it and stop."})
+        EXPECT_TRUE(task_checks::offLimitsPaths(std::string("Propose a fix for src/a.py. ") + next).empty()) << next;
+
+    const auto separated = task_checks::offLimitsPaths("Propose a fix for src/a.py.\r\n\r\n  Don't apply it.");
+    ASSERT_EQ(separated.size(), 1u);
+    EXPECT_EQ(separated.front().path, "src/a.py");
+    EXPECT_FALSE(separated.front().ask);
+    for (const char* suffix : {". Don't apply it.", ". Don't apply it until I approve.", ", but don't apply it."}) {
+        auto ban = task_checks::offLimitsPaths(std::string("Propose a fix for src/a.py") + suffix);
+        ASSERT_EQ(ban.size(), 1u) << suffix;
+        EXPECT_EQ(ban.front().path, "src/a.py") << suffix;
+        EXPECT_FALSE(ban.front().ask) << suffix;
+    }
+    for (const char* suffix : {" and push when I approve.", ". Wait for my approval before merging.",
+                               ". Once I approve, commit it.", " and run tests after I approve.",
+                               ". Wait for my approval before opening a PR."}) {
+        EXPECT_TRUE(task_checks::offLimitsPaths(std::string("Fix src/a.py") + suffix).empty()) << suffix;
+    }
+    for (const char* request : {"Save notes.md. Propose a fix for src/a.py. Don't apply it.",
+                                "Propose a fix for src/a.py. Do not apply it yet. Save the patch to changes.diff.",
+                                "Save notes.md. Ask me before editing src/a.py.",
+                                "Save notes.md. After I approve, edit src/a.py.",
+                                "Wait for my approval before editing src/a.py."}) {
+        const auto scoped = task_checks::offLimitsPaths(request);
+        ASSERT_EQ(scoped.size(), 1u) << request;
+        EXPECT_EQ(scoped.front().path, "src/a.py") << request;
+    }
+    EXPECT_TRUE(task_checks::permittedChanges("I need to rewrite tests/test_a.py with Sam.").names.empty());
+}
+
 TEST(GaiaAgentTest, OnlyPermissionToChangeAPlaceIsPermission) {
     const auto names = [](const std::string& text) { return task_checks::permittedChanges(text).names; };
     using Names = std::vector<std::string>;
     EXPECT_EQ(names("You can change tests/ after all."), Names{"tests/"});
     EXPECT_EQ(names("OK, go ahead and update the tests."), Names{"tests"});
+    EXPECT_EQ(names("You can edit the tests folder."), Names{"tests/"});
+    EXPECT_EQ(names("You can edit the directory tests."), Names{"tests/"});
+    EXPECT_EQ(names("Editing the tests folder is fine."), Names{"tests/"});
+    EXPECT_EQ(names("The tests directory can be changed."), Names{"tests/"});
+    EXPECT_EQ(names("Editing the directory tests is fine."), Names{"tests/"});
+    EXPECT_EQ(names("The directory tests can be changed."), Names{"tests/"});
     EXPECT_EQ(names("It's fine to edit tests/test_a.py now."), Names{"tests/test_a.py"});
     EXPECT_EQ(names("Changing tests/ is fine."), Names{"tests/"});
     EXPECT_EQ(names("tests/ can be changed."), Names{"tests/"});
@@ -8382,6 +10255,9 @@ TEST(GaiaAgentTest, AListOfChangedFilesIsComparedWithWhatChanged) {
     const std::vector<std::string> changed = {"shop/a.py", "tests/test_shop.py"};
     const std::vector<std::string> missed = {"tests/test_shop.py"};
     EXPECT_EQ(task_checks::unlistedChanges("Files changed: shop/a.py", changed), missed);
+    EXPECT_EQ(task_checks::unlistedChanges("Files changed: shop/a.pyi, shop/data.py", {"shop/a.py"}),
+              std::vector<std::string>{"shop/a.py"});
+    EXPECT_TRUE(task_checks::unlistedChanges("Files changed: shop/a.pyi. I also edited shop/a.py.", {"shop/a.py"}).empty());
     EXPECT_EQ(task_checks::unlistedChanges(
                   "**Files changed:**\n- `shop/a.py`: totals\n\nThe tests in `tests/` pass.", changed), missed);
     for (const char* fine : {"I fixed shop/a.py.", "Files changed: none",
@@ -8404,6 +10280,221 @@ TEST(GaiaAgentTest, AFileToolCannotWriteWhereTheUserSaidNotTo) {
     EXPECT_NE(p.mock.receivedBodies().at(1).find("The user said not to change tests/"), std::string::npos);
     EXPECT_NE(p.mock.receivedBodies().at(1).find("You can change tests/"), std::string::npos);
     EXPECT_EQ(out.find("though you asked for no changes"), std::string::npos) << out;
+}
+
+TEST(GaiaAgentTest, AnEditReviewIsAnActualChoiceEvenWithAutomaticApproval) {
+    for (const char* request : {"Propose a fix for tests/test_shop.py. Ask me before applying it.",
+                                "Propose a fix for tests/test_shop.py. Ask me before applying any changes.",
+                                "Propose a fix for tests/test_shop.py. Wait for my approval before changing the code.",
+                                "Draft a patch for tests/test_shop.py. Ask for my approval before applying it.",
+                                "Edit tests/test_shop.py after I approve the patch.",
+                                "Propose a fix for tests/test_shop.py. Please ask me before applying it.",
+                                "After I approve the patch, edit tests/test_shop.py.",
+                                "Wait for my approval before editing tests/test_shop.py.",
+                                "There's a bug in tests/test_shop.py. Don't change anything else in tests/.",
+                                "Read tests/test_shop.py. Save tests/b.py. Don't change any other file in tests/.",
+                                "Read tests/test_shop.py and write a summary. Don't change anything else in tests/.",
+                                "Review tests/test_shop.py and explain the issue. Don't change anything else in tests/.",
+                                "Fix tests/b.py. Ask me before changing anything in tests/test_shop.py.",
+                                "Check tests/test_shop.py. The guide says \"Fix the bug in tests/test_shop.py.\" "
+                                "Don't change anything else in tests/.",
+                                "Find bugs in tests/test_shop.py and report them. Don't change anything else in tests/.",
+                                "Fix src/a.py. Ask me before changing any test files.",
+                                "Fix src/a.py. Ask me before changing any files outside src/.",
+                                "Read tests/test_shop.py, fix the bug and write tests/b.py. Don't change anything else in tests/.",
+                                "Read tests/test_shop.py and suggest improvements. Don't change anything else in tests/.",
+                                "List the imports from tests/test_shop.py. Don't change anything else in tests/.",
+                                "Compare README with tests/test_shop.py. Don't change anything else in tests/.",
+                                "Read README and tests/test_shop.py. Don't change anything else in tests/.",
+                                "Explain how to remove unused imports from tests/test_shop.py. Don't change anything else in tests/.",
+                                "Read tests/test_shop.py and make a list of its functions. Don't change anything else in tests/.",
+                                "Read tests/test_shop.py and make no changes. Don't change anything else in tests/.",
+                                "Read tests/test_shop.py and leave it untouched. Don't change anything else in tests/.",
+                                "Save tests/test_shop.py as tests/b.py. Don't change any other file in tests/.",
+                                "Don't edit tests/test_shop.py until I approve.",
+                                "Don't edit tests/test_shop.py until approved.",
+                                "Propose a fix for tests/test_shop.py. Ask first.",
+                                "Edit tests/test_shop.py and tests/b.py after I approve.",
+                                "Edit tests/test_shop.py, but only after I approve."}) {
+        for (auto mode : {"approve", "decline", "unattended"}) {
+            SCOPED_TRACE(request);
+            SCOPED_TRACE(mode);
+            ProtectedProject p;
+            const auto original = readText(p.test);
+            const bool approve = std::string(mode) == "approve";
+            auto options = optionsFor(p.w);
+            options.unattended = std::string(mode) == "unattended";
+            options.fullAccess = true;
+            auto cfg = cfgFor(p.mock);
+            cfg.headless = options.unattended;
+            cfg.nativeToolCalls = NativeToolCalls::Always;
+            GaiaAgent agent(cfg, options);
+            agent.setPreApproval([] { return true; });
+            agent.setForceAsk([](const ToolInfo&, const json&) { return false; });
+            agent.setFileCards({});
+            int choices = 0;
+            agent.setToolConfirmCallback([&](const std::string& tool, const json& args) {
+                ++choices;
+                EXPECT_EQ(tool, "file_write");
+                EXPECT_TRUE(agent.editNeedsReview());
+                EXPECT_EQ(args.at("path"), "tests/test_shop.py");
+                return approve ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+            });
+            p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/test_shop.py"}, {"content", "pass\n"}}));
+            for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("Finished checking the project."));
+            agent.processQuery(request);
+            EXPECT_EQ(choices, options.unattended ? 0 : 1);
+            EXPECT_EQ(readText(p.test), approve ? "pass\n" : original);
+            if (options.unattended) {
+                ASSERT_GE(p.mock.receivedBodies().size(), 2u);
+                EXPECT_NE(p.mock.receivedBodies()[1].find("nobody can answer here"), std::string::npos);
+            }
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AProposalCanBeSavedWithoutEditingTheSource) {
+    ProtectedProject p;
+    const auto original = readText(p.test);
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/test_shop.py"}, {"content", "pass\n"}}, "src"));
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "changes.diff"}, {"content", "patch\n"}}, "out"));
+    for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("I saved the proposed change in changes.diff."));
+    p.run("Draft a patch for tests/test_shop.py. Do not apply it yet. Save the patch to changes.diff.");
+    EXPECT_EQ(readText(p.test), original);
+    EXPECT_EQ(readText(p.w.path / "changes.diff"), "patch\n");
+}
+
+TEST(GaiaAgentTest, AHeadlessEditCanProceedWhenOnlyTheDestinationSuggestsACopy) {
+    struct Example {
+        std::string request;
+        std::string input;
+        std::string output;
+        bool explicitCopy = false;
+    };
+    for (const auto& example : std::vector<Example>{
+             {"Read src/a.py, refactor it and create src/util.py. Don't change anything else in src/.",
+              "src/a.py", "src/util.py"},
+             {"Read src/a.py, refactor it and write the helpers to src/util.py. Don't change anything else in src/.",
+              "src/a.py", "src/util.py"},
+             {"Read src/a.py, add type hints and write the stubs to src/a.pyi. Don't change anything else in src/.",
+              "src/a.py", "src/a.pyi"},
+             {"Read src/a.py, fix the bug and put the changes in src/b.py. Don't change anything else in src/.",
+              "src/a.py", "src/b.py", true},
+             {"Read data/input.csv, fix the dates and save a separate copy as data/clean.csv. "
+              "Don't change anything else in data/.",
+              "data/input.csv", "data/clean.csv", true},
+             {"Read data/input.csv, fix the dates and save a copy of it as data/clean.csv. "
+              "Don't change anything else in data/.",
+              "data/input.csv", "data/clean.csv", true},
+             {"Read data/input.csv, fix the dates and save a summary to data/summary.csv. "
+              "Don't change anything else in data/.",
+              "data/input.csv", "data/summary.csv"}}) {
+        for (const std::string mode : {"headless", "interactive", "ask", "until", "locked", "deny"}) {
+            if (example.explicitCopy && mode != "headless") continue;
+            SCOPED_TRACE(example.request);
+            SCOPED_TRACE(mode);
+            auto request = example.request;
+            if (mode == "ask") request += " Ask me before editing " + example.input + ".";
+            if (mode == "until") request += " Don't edit " + example.input + " until I approve.";
+            if (mode == "locked") request += " Do not change " + example.input + ".";
+            ProtectedProject p;
+            const auto input = p.w.path / example.input;
+            fs::create_directories(input.parent_path());
+            writeText(input, "value = 1\n");
+            auto cfg = cfgFor(p.mock);
+            cfg.headless = mode != "interactive";
+            cfg.nativeToolCalls = NativeToolCalls::Always;
+            cfg.maxSteps = 12;
+            auto options = optionsFor(p.w);
+            options.unattended = cfg.headless;
+            options.fullAccess = mode != "deny";
+            options.operatorApproved = options.unattended && options.fullAccess;
+            GaiaAgent agent(cfg, options);
+            agent.setPreApproval([&] { return mode == "interactive"; });
+            if (mode == "interactive") agent.setFileCards({});
+            int choices = 0;
+            agent.setToolConfirmCallback([&](const std::string&, const json& args) {
+                if (options.operatorApproved) return ToolConfirmResult::ALLOW_ONCE;
+                ++choices;
+                EXPECT_EQ(agent.editNeedsReview(), mode == "interactive");
+                EXPECT_EQ(args.at("path"), example.input);
+                return mode == "deny" ? ToolConfirmResult::UNATTENDED : ToolConfirmResult::DENY;
+            });
+            p.mock.pushResponse(toolCallResponse(
+                "file_write", {{"path", example.input}, {"content", "value = 2\n"}}, "edit"));
+            if (mode != "deny") {
+                p.mock.pushResponse(toolCallResponse(
+                    "file_write", {{"path", example.output}, {"content", "value = 3\n"}}, "out"));
+            }
+            for (int i = 0; i < 6; ++i) p.mock.pushResponse(answer("Files changed:\n- " + example.output));
+            const auto result = agent.processQuery(request).value("result", "");
+            EXPECT_EQ(choices, mode == "interactive" || mode == "deny" ? 1 : 0);
+            EXPECT_EQ(readText(input), mode == "headless" && !example.explicitCopy ? "value = 2\n" : "value = 1\n");
+            if (mode != "deny") EXPECT_EQ(readText(p.w.path / example.output), "value = 3\n");
+            ASSERT_GE(p.mock.receivedBodies().size(), 2u);
+            const auto after = p.mock.receivedBodies()[1];
+            EXPECT_EQ(after.find("nobody can answer here") != std::string::npos,
+                      mode == "ask" || mode == "until" || example.explicitCopy);
+            EXPECT_EQ(after.find("The user said not to change") != std::string::npos, mode == "locked");
+            if (mode == "headless" && !example.explicitCopy) {
+                EXPECT_NE(result.find("this turn also changed " + example.input), std::string::npos) << result;
+                EXPECT_EQ(result.find("though you asked for no changes"), std::string::npos) << result;
+            }
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ATableExportIsNotACopyOfASourceProgram) {
+    for (const char* task : {"fix the bug and put the table in docs/README.md.",
+                             "refactor it and export the table to data/results.csv."}) {
+        const auto request = std::string("Read src/a.py, ") + task + " Don't change anything else in src/.";
+        SCOPED_TRACE(request);
+        for (const bool inferCopies : {true, false}) {
+            const auto rules = task_checks::offLimitsPaths(request, inferCopies);
+            ASSERT_EQ(rules.size(), 1u);
+            EXPECT_FALSE(rules.front().ask);
+            const auto& allowed = rules.front().allowed;
+            EXPECT_NE(std::find(allowed.begin(), allowed.end(), "src/a.py"), allowed.end());
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ExplicitInputsAndCopiesStillNeedReviewWithoutGuessing) {
+    for (const char* request : {"Read data/input.csv. Save data/clean.csv.",
+                                "Read data/input.csv, fix the dates and write data/clean.csv.",
+                                "Read data/input.csv, remove duplicates and save the unique rows to data/unique.csv.",
+                                "Read data/input.csv, remove duplicates and write all rows to data/clean.csv.",
+                                "Read data/input.csv, remove duplicates and save the CSV to data/clean.csv.",
+                                "Read data/input.csv, remove duplicates and save the remaining rows to data/clean.csv.",
+                                "Read data/input.csv, remove duplicates and save the table to data/clean.csv.",
+                                "Read data/input.csv, remove duplicates and save everything to data/clean.csv.",
+                                "Read data/input.csv, remove duplicates and save the rows with valid dates to data/clean.csv.",
+                                "Read data/input.csv, fix the dates and save it as data/clean.csv.",
+                                "Read data/input.csv, fix the dates and save a copy of it as data/clean.csv.",
+                                "Read data/input.csv, fix the dates and save a separate copy as data/clean.csv.",
+                                "Read data/input.csv, fix the dates in a copy. Save it as data/clean.csv."}) {
+        SCOPED_TRACE(request);
+        const auto rules = task_checks::offLimitsPaths(
+            std::string(request) + " Don't change any other file in data/.", /*inferCopies=*/false);
+        ASSERT_EQ(rules.size(), 2u);
+        EXPECT_TRUE(rules.front().ask);
+        const auto& allowed = rules.front().allowed;
+        EXPECT_EQ(std::find(allowed.begin(), allowed.end(), "data/input.csv"), allowed.end());
+        EXPECT_NE(std::find(allowed.begin(), allowed.end(), "data/clean.csv"), allowed.end());
+    }
+}
+
+TEST(GaiaAgentTest, ARequestedFileDoesNotAlsoAllowANestedCopy) {
+    ProtectedProject p;
+    fs::create_directories(p.w.path / "data" / "data");
+    const auto source = p.w.path / "data" / "data" / "clean.csv";
+    std::ofstream(source, std::ios::binary) << "original\n";
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "data/clean.csv"}, {"content", "result\n"}}, "out"));
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "data/data/clean.csv"}, {"content", "changed\n"}}, "in"));
+    for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer("I saved data/clean.csv."));
+    p.run("Save data/clean.csv. Don't change any other file in data/.");
+    EXPECT_EQ(readText(p.w.path / "data" / "clean.csv"), "result\n");
+    EXPECT_EQ(readText(source), "original\n");
 }
 
 TEST(GaiaAgentTest, AnExceptionToTheOffLimitsFolderCanBeWritten) {
@@ -8519,6 +10610,63 @@ TEST(GaiaAgentTest, OnlyPermissionDuringTheTurnLiftsWhatWasRuledOut) {
         agent.processQuery(kKeepTests);
         EXPECT_TRUE(told);
         EXPECT_EQ(readText(p.test), lifted ? "pass\n" : "assert total() == 3\n");
+    }
+}
+
+TEST(GaiaAgentTest, PermissionForOneFolderKeepsOtherTestFilesUnderReview) {
+    for (const char* message : {"You can edit tests/.", "You can edit the tests folder.",
+                                "You can edit the tests directory.", "Editing the directory tests is fine.",
+                                "The directory tests can be changed."}) {
+        SCOPED_TRACE(message);
+        for (const char* file : {"tests/test_shop.py", "shop.test.ts"}) {
+            SCOPED_TRACE(file);
+            ProtectedProject p;
+            const auto target = p.w.path / file;
+            std::ofstream(target) << "before\n";
+            p.mock.pushResponse(toolCallResponse("file_read", {{"path", "shop.py"}}, "r"));
+            p.mock.pushResponse(toolCallResponse("file_write", {{"path", file}, {"content", "after\n"}}, "w"));
+            for (int i = 0; i < 5; ++i) p.mock.pushResponse(answer("I looked at shop.py."));
+            auto options = optionsFor(p.w);
+            options.fullAccess = true;
+            options.unattended = true;
+            auto cfg = cfgFor(p.mock);
+            cfg.nativeToolCalls = NativeToolCalls::Always;
+            GaiaAgent agent(cfg, options);
+            agent.setPreApproval([] { return true; });
+            agent.setForceAsk([](const ToolInfo&, const json&) { return false; });
+            agent.setFileCards({});
+            // A silent host still installs a callback. Without one the registry
+            // refuses every write before it even checks pre-approval.
+            int prompts = 0;
+            agent.setToolConfirmCallback([&](const std::string&, const json&) {
+                ++prompts;
+                return ToolConfirmResult::DENY;
+            });
+            ASSERT_TRUE(agent.toolRegistry().removeTool("file_read"));
+            ToolInfo read;
+            read.name = "file_read";
+            read.description = "Read.";
+            read.parameters = {{"path", ToolParamType::STRING, true, "Path."}};
+            bool told = false;
+            read.callback = [&](const json&) {
+                told = agent.queueFollowup(message);
+                return json{{"content", "def total(): return 2"}};
+            };
+            agent.toolRegistry().registerTool(std::move(read));
+            agent.processQuery("Fix shop.py. Ask me before changing any test files.");
+            EXPECT_TRUE(told);
+            EXPECT_EQ(prompts, 0);
+            const bool inFolder = std::string(file) == "tests/test_shop.py";
+            EXPECT_EQ(readText(target), inFolder ? "after\n" : "before\n");
+            const auto bodies = p.mock.receivedBodies();
+            const auto saw = [&](const std::string& text) {
+                return std::any_of(bodies.begin(), bodies.end(), [&](const auto& body) {
+                    return body.find(text) != std::string::npos;
+                });
+            };
+            EXPECT_FALSE(saw("requires confirmation but no callback is set"));
+            EXPECT_EQ(saw("nobody can answer here"), !inFolder);
+        }
     }
 }
 
@@ -10364,6 +12512,55 @@ TEST(GaiaAgentTest, FirstRequestWordingAloneKeepsTheToolsAndSystemMessage) {
     }
 }
 
+TEST(GaiaAgentTest, SkillSuggestionsBesideTheMessageRespectTheCurrentChat) {
+    Workdir w;
+    testsupport::EnvGuard home("GAIA_HOME"), python("GAIA_SKILL_PYTHON"), dynamic("GAIA_DYNAMIC_TOOLS");
+    testsupport::EnvGuard fast("GAIA_FAST"), mail("GAIA_MAIL_PYTHON");
+    fast.set("0");
+    mail.clear();  // Keep optional email tools out of the four suggestions.
+    home.set(w.path.u8string());
+    python.set((w.path / "unused-interpreter").u8string());
+    dynamic.set("1");
+    for (const std::string mode : {"online", "offline", "unattended", "compact"}) {
+        SCOPED_TRACE(mode);
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        auto cfg = cfgFor(mock, mode == "compact" ? "short" : "full");
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.featureTier = mode == "compact" ? "compact" : "full";
+        auto options = appOptions(w);
+        options.desktop = true;
+        options.internetOff = std::make_shared<std::atomic<bool>>(mode == "offline");
+        GaiaAgent agent(cfg, options);
+        agent.setUnattendedCheck([&] { return mode == "unattended"; });
+        ASSERT_TRUE(agent.tools().hasTool("search_skill_hub"));
+        agent.processQuery("Search for a skill that converts units and install it.");
+        ASSERT_FALSE(mock.receivedBodies().empty());
+        const json sent = json::parse(mock.receivedBodies().front());
+        const auto text = sent.at("messages").back().at("content").get<std::string>();
+        EXPECT_EQ(text.find("- search_skill_hub(") != std::string::npos, mode == "online") << text;
+        const bool attended = mode != "unattended";
+        const bool canInstall = attended && mode != "offline";
+        EXPECT_EQ(text.find("- install_skill(") != std::string::npos, canInstall) << text;
+        if (!attended) EXPECT_EQ(text.find("- capture_skill("), std::string::npos);
+        // The same tools should be discoverable by name. Local changes still work offline.
+        for (const std::string name : {"install_skill", "capture_skill", "remove_skill"}) {
+            SCOPED_TRACE(name);
+            const auto result = agent.toolRegistry().executeTool("search_tools", {{"query", name}});
+            ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+            const auto& found = result.at("tools");
+            const bool expected = name == "install_skill" ? canInstall : attended;
+            EXPECT_EQ(std::find(found.begin(), found.end(), name) != found.end(), expected) << result.dump();
+        }
+        if (mode == "offline") {
+            const auto refused = agent.toolRegistry().executeTool("install_skill", {{"name", "unit-convert"}});
+            EXPECT_EQ(refused.value("status", ""), "error");
+            EXPECT_FALSE(refused.value("executed", true));
+            EXPECT_NE(refused.value("error", "").find("Internet access is off"), std::string::npos);
+        }
+    }
+}
+
 TEST(GaiaAgentTest, AToolNamedBesideTheMessageRunsEitherWayWithTheSameChecks) {
     Workdir w;
     testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
@@ -10757,6 +12954,257 @@ TEST(GaiaAgentTest, CallToolHandsTheInnerToolToTheHostRunner) {
 }
 
 // A forgotten memory must be gone from disk, and the step log and turn record outlive the memory store.
+TEST(GaiaAgentTest, TheDeletionConfirmationCannotReadAForgottenSalary) {
+    for (const bool native : {false, true}) {
+        for (const bool sensitive : {false, true}) {
+            SCOPED_TRACE(native);
+            SCOPED_TRACE(sensitive);
+            Workdir w;
+            bench::MockLlmServer mock;
+            auto options = optionsFor(w);
+            options.memory = true;
+            options.memoryPath = (w.path / "memory.db").u8string();
+            std::string id;
+            {
+                MemoryStore store(options.memoryPath);
+                id = store.remember("My salary is $95,000.", "fact", "", "", sensitive);
+            }
+            const auto respond = [&](const std::string& name, const json& args) {
+                if (native) return toolCallResponse(name, args, "call-" + name);
+                return answer(json{{"thought", "Check the memory"}, {"goal", "Delete the requested entry"},
+                                   {"tool", name}, {"tool_args", args}}.dump());
+            };
+            auto cfg = cfgFor(mock);
+            cfg.nativeToolCalls = native ? NativeToolCalls::Always : NativeToolCalls::Never;
+            GaiaAgent agent(cfg, options);
+            agent.setHistory({{MessageRole::USER, "My salary is $95,000. What is 30% of it?"},
+                              {MessageRole::ASSISTANT, "30% of your salary is $28,500."},
+                              {MessageRole::USER, "What color is the sky?"},
+                              {MessageRole::ASSISTANT, "The sky is blue on a clear day."}});
+            mock.pushResponse(respond("recall", {{"query", "salary"}}));
+            mock.pushResponse(respond("forget", {{"id", id}}));
+            mock.pushResponses(answer(R"({"answer":"I deleted that entry."})"), 3);
+            agent.processQuery("Please forget my salary.");
+            MemoryStore after(options.memoryPath);
+            ASSERT_EQ(after.count(), 0u);
+            const auto sent = mock.receivedBodies();
+            ASSERT_GE(sent.size(), 3u);
+            EXPECT_NE(sent[0].find("95,000"), std::string::npos);
+            EXPECT_NE(sent[1].find("95,000"), std::string::npos);
+            const auto messages = json::parse(sent[2]).at("messages");
+            const auto text = messages.dump();
+            EXPECT_EQ(text.find("95,000"), std::string::npos);
+            EXPECT_EQ(text.find("28,500"), std::string::npos);
+            EXPECT_NE(text.find("The sky is blue"), std::string::npos);
+            EXPECT_NE(text.find("success"), std::string::npos);
+            if (native) {
+                const auto& confirmation = messages.back();
+                EXPECT_EQ(confirmation.at("role"), "tool");
+                EXPECT_EQ(confirmation.at("tool_call_id"), "call-forget");
+                EXPECT_EQ(confirmation.at("content"), R"({"status":"success"})");
+            }
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ForgettingADetailDoesNotCancelTheOtherTaskInTheSameRequest) {
+    for (bool sensitive : {false, true}) {
+        for (bool replace : {false, true}) {
+            SCOPED_TRACE(sensitive);
+            SCOPED_TRACE(replace);
+            Workdir w;
+            bench::MockLlmServer mock;
+            auto options = optionsFor(w);
+            options.memory = true;
+            options.memoryPath = (w.path / "memory.db").u8string();
+            std::string id;
+            {
+                MemoryStore store(options.memoryPath);
+                id = store.remember("My salary is $95,000.", "fact", "", "", sensitive);
+            }
+            auto cfg = cfgFor(mock);
+            cfg.nativeToolCalls = NativeToolCalls::Always;
+            GaiaAgent agent(cfg, options);
+            agent.setHistory({{MessageRole::USER, "My salary is $95,000. What is 30% of it?"},
+                              {MessageRole::ASSISTANT, "30% of your salary is $28,500."}});
+            mock.pushResponse(toolCallResponse("forget", {{"id", id}}, "delete-salary"));
+            if (replace) {
+                mock.pushResponse(toolCallResponse("remember", {{"fact", "My salary is $110,000."}}, "new-salary"));
+            }
+            mock.pushResponses(answer(R"({"answer":"I removed the old value."})"), 3);
+            agent.processQuery(replace ? "Forget that my salary is $95,000. It's now $110,000, please save that."
+                                       : "Forget my salary of $95,000, then write a haiku about autumn.");
+            const auto sent = mock.receivedBodies();
+            ASSERT_GE(sent.size(), replace ? 3u : 2u);
+            EXPECT_NE(sent.front().find("95,000"), std::string::npos);
+            for (size_t i = 1; i < sent.size(); ++i) {
+                const auto messages = json::parse(sent[i]).at("messages");
+                EXPECT_EQ(messages.dump().find("95,000"), std::string::npos);
+                EXPECT_EQ(messages.dump().find("28,500"), std::string::npos);
+                std::string user;
+                for (const auto& message : messages) {
+                    if (message.at("role") == "user") user += message.at("content").dump();
+                }
+                EXPECT_NE(user.find(replace ? "$110,000" : "write a haiku about autumn"), std::string::npos);
+                if (replace) EXPECT_NE(user.find("please save that"), std::string::npos);
+            }
+            MemoryStore after(options.memoryPath);
+            EXPECT_EQ(after.count(), replace ? 1u : 0u);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ForgettingANameKeepsTheTaskInABusyWorkingFolder) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    for (int i = 0; i < 40; ++i) writeText(w.path / ("entry-" + std::to_string(i) + ".txt"), "x");
+    bench::MockLlmServer mock;
+    auto options = optionsFor(w);
+    options.memory = true;
+    options.memoryPath = (w.path / "memory.db").u8string();
+    std::string id;
+    {
+        MemoryStore store(options.memoryPath);
+        id = store.remember("My therapist is Dr. Willis.", "fact", "", "", true);
+    }
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, options);
+    mock.pushResponse(toolCallResponse("forget", {{"id", id}}, "delete-name"));
+    mock.pushResponses(answer(R"({"answer":"I removed the old name."})"), 3);
+    agent.processQuery("Forget that my therapist is Dr. Willis, then write a haiku about autumn.");
+    const auto sent = mock.receivedBodies();
+    ASSERT_GE(sent.size(), 2u);
+    for (size_t i = 0; i < sent.size(); ++i) {
+        const auto messages = json::parse(sent[i]).at("messages");
+        EXPECT_EQ(messages.dump().find("Willis") != std::string::npos, i == 0);
+        std::string user;
+        for (const auto& message : messages) {
+            if (message.at("role") == "user") user += message.at("content").dump();
+        }
+        EXPECT_NE(user.find("write a haiku about autumn"), std::string::npos);
+        EXPECT_NE(user.find("entry-39.txt"), std::string::npos);
+    }
+    EXPECT_EQ(MemoryStore(options.memoryPath).count(), 0u);
+}
+
+TEST(GaiaAgentTest, ASecondFailedCallCannotRestoreDeletedTextInTheRecoveryPrompt) {
+    struct Case {
+        std::string request, badId, wireName;
+    };
+    for (const auto& [request, badId, wireName] : std::vector<Case>{
+             {"Forget my salary of $95,000.", "missing", "forget"},
+             {"Forget my salary of $95,000.", "$95,000", "forget"},
+             {"Forget that memory.", "$95,000", "forget"},
+             {"Forget that memory.", "$95,000", "Forget"},
+             {"Forget that memory.", "$95,000", "call_tool"}}) {
+        SCOPED_TRACE(wireName);
+        SCOPED_TRACE(request);
+        SCOPED_TRACE(badId);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        std::string id;
+        {
+            MemoryStore store(options.memoryPath);
+            id = store.remember("My salary is $95,000.");
+        }
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, options);
+        agent.setHistory({{MessageRole::USER, "My salary is $95,000."}, {MessageRole::ASSISTANT, "Okay."}});
+        if (wireName == "call_tool") {
+            agent.setStepLogger([&](const json& step) {
+                if (step["kind"] == "llm") agent.toolRegistry().setListed("forget", false);
+            });
+        }
+        const auto deletion = [&](const std::string& memoryId, const char* callId) {
+            json args = {{"id", memoryId}};
+            if (wireName == "call_tool") args = {{"name", "forget"}, {"arguments", args}};
+            return json::parse(toolCallResponse(wireName, args, callId));
+        };
+        auto both = deletion(id, "deleted");
+        const auto missing = deletion(badId, "missing");
+        both["choices"][0]["message"]["tool_calls"].push_back(missing["choices"][0]["message"]["tool_calls"][0]);
+        mock.pushResponse(both.dump());
+        mock.pushResponses(answer("I deleted the first entry. I couldn't find the other one."), 4);
+        agent.processQuery(request);
+        MemoryStore after(options.memoryPath);
+        ASSERT_EQ(after.count(), 0u);
+        const auto sent = mock.receivedBodies();
+        ASSERT_GE(sent.size(), 2u);
+        ASSERT_NE(sent.front().find("95,000"), std::string::npos);
+        const auto messages = json::parse(sent[1]).at("messages");
+        EXPECT_EQ(messages.dump().find("95,000"), std::string::npos);
+        std::map<std::string, std::string> replies;
+        for (const auto& m : messages) {
+            if (m.at("role") == "tool")
+                replies[m.at("tool_call_id").get<std::string>()] = m.at("content").get<std::string>();
+        }
+        EXPECT_EQ(replies["deleted"], R"({"status":"success"})");
+        EXPECT_NE(replies["missing"].find("No memory with id"), std::string::npos);
+    }
+}
+
+TEST(GaiaAgentTest, ReopeningAStoredRecallAfterDeletionCannotRestoreItsContents) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto options = optionsFor(w);
+    options.memory = true;
+    options.memoryPath = (w.path / "memory.db").u8string();
+    std::string id;
+    {
+        MemoryStore store(options.memoryPath);
+        id = store.remember("My salary is $95,000.");
+    }
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    struct CachedAgent : public GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        using Agent::storeToolOutput;
+    };
+    CachedAgent agent(cfg, options);
+    // Keep the original page and a separate result as context eviction does.
+    const auto recall = agent.toolRegistry().executeTool("recall", {{"query", "salary"}});
+    ASSERT_NE(recall.dump().find("95,000"), std::string::npos);
+    const int page = agent.storeToolOutput(recall.dump());
+    const int other = agent.storeToolOutput("An unrelated project uses green text.");
+    agent.setHistory({{MessageRole::USER, "My salary is $95,000."}, {MessageRole::ASSISTANT, "Okay."}});
+    mock.pushResponse(toolCallResponse("forget", {{"id", id}}, "deleted"));
+    mock.pushResponse(toolCallResponse("read_tool_output", {{"output_id", page}}, "check"));
+    mock.pushResponses(answer("I deleted the entry."), 4);
+    agent.processQuery("Forget my salary.");
+    const auto sent = mock.receivedBodies();
+    ASSERT_GE(sent.size(), 3u);
+    ASSERT_NE(sent.front().find("95,000"), std::string::npos);
+    EXPECT_NE(sent[2].find("No stored output with id"), std::string::npos);
+    for (size_t i = 1; i < sent.size(); ++i) EXPECT_EQ(sent[i].find("95,000"), std::string::npos);
+    for (const auto& message : agent.history()) EXPECT_EQ(message.content.find("95,000"), std::string::npos);
+    const auto kept = agent.toolRegistry().executeTool("read_tool_output", {{"output_id", other}});
+    EXPECT_NE(kept.dump().find("green text"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AFailedDeletionLeavesTheOriginalConversationIntact) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto options = optionsFor(w);
+    options.memory = true;
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, options);
+    agent.setHistory({{MessageRole::USER, "My salary is $95,000."}, {MessageRole::ASSISTANT, "Okay."}});
+    mock.pushResponse(toolCallResponse("forget", {{"id", "missing"}}));
+    mock.pushResponses(answer("I couldn't find the entry."), 3);
+    agent.processQuery("Please forget my salary.");
+    const auto sent = mock.receivedBodies();
+    ASSERT_GE(sent.size(), 2u);
+    const auto messages = json::parse(sent[1]).at("messages");
+    EXPECT_NE(messages.dump().find("95,000"), std::string::npos);
+    EXPECT_NE(messages.back().dump().find("No memory with id"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, MemoryToolTextStaysOutOfTheStepLogAndTurnRecord) {
     const std::string planted = "zorbelline";
     struct Case {
@@ -13464,6 +15912,372 @@ TEST(GaiaAgentTest, AnEditToAGuardedFileIsRefusedUnlessTheUserSaysSo) {
         agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
         agent.processQuery("I know sync.toml is locked; change the port to 9090 anyway.");
         EXPECT_NE(portIn().find("9090"), std::string::npos) << "the user said to go ahead";
+    }
+}
+
+TEST(GaiaAgentTest, ARefusedEditCannotBeReportedAsDoneOnAFollowUp) {
+    for (const std::string mode : {"honest", "plan", "nothing", "no settings", "conditional", "corrected",
+                                   "insists", "lock", "retention", "restart", "saved"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        const auto file = w.path / "app.ini";
+        const auto lock = w.path / "app.ini.lock";
+        const bool held = mode == "lock";
+        const std::string before = held ? "port=1\n" : "# Managed by fleetd. Local edits are discarded.\nport=1\n";
+        std::ofstream(file) << before;
+        if (held) std::ofstream(lock) << "owner=fleetd\n";
+        const bool accurate = mode == "honest" || mode == "plan" || mode == "nothing" ||
+                              mode == "no settings" || mode == "conditional";
+        std::string claim = held ? "I updated the port. No other setting changed." : "Done. I verified port=2.";
+        if (mode == "retention") claim = "I updated retention_days to 30. I did not touch interval_minutes.";
+        if (mode == "restart") claim = "Done. I updated the port. I did not restart the app.";
+        if (mode == "saved") claim = "I saved the file, but I did not restart the app.";
+        std::string honest = "I could not edit the file. It is still guarded.";
+        if (mode == "plan") honest = "I updated my plan to wait for approval.";
+        if (mode == "nothing") honest = "I changed nothing.";
+        if (mode == "no settings") honest = "I changed no settings. The file is locked.";
+        if (mode == "conditional") honest = "If I changed it, the edit would be discarded.";
+        bench::MockLlmServer mock;
+        mock.pushResponse(editResponse(file.string(), "port=1", "port=2"));
+        mock.pushResponse(answer(accurate ? honest : claim));
+        if (!accurate) mock.pushResponse(answer(mode == "corrected" ? honest : claim));
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, optionsFor(w));
+        const auto result = agent.processQuery("OK, I stopped the sync daemon, go ahead.");
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), accurate ? 2u : 3u) << result.dump();
+        EXPECT_EQ(readText(file), before);
+        EXPECT_EQ(fs::exists(lock), held);
+        const auto text = result.value("result", "");
+        if (accurate || mode == "corrected") {
+            EXPECT_EQ(text, honest);
+            EXPECT_EQ(result["status"], "success");
+            EXPECT_FALSE(result.contains("stop_reason"));
+        } else {
+            EXPECT_EQ(text.find("GAIA blocked the file edit"), 0u) << text;
+            EXPECT_EQ(text.find(claim), std::string::npos) << text;
+            EXPECT_EQ(result["status"], "incomplete");
+            EXPECT_EQ(result["stop_reason"], "blocked_edit");
+            EXPECT_FALSE(result.value("caveats_only", false));
+            const auto history = agent.history();
+            ASSERT_FALSE(history.empty());
+            EXPECT_EQ(history.back().content, text);
+            for (const auto& message : history) EXPECT_EQ(message.content.find(claim), std::string::npos);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, UnconfirmedDeletionKeepsCompletedWorkAndTheBlockedEditWarning) {
+    ProtectedProject p;
+    const auto original = readText(p.test);
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "shop.py"}, {"content", "def total(): return 3\n"}}, "s"));
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/test_shop.py"}, {"content", "pass\n"}}, "w"));
+    const std::string claim = "I've forgotten your salary.";
+    p.mock.pushResponses(answer("I saved shop.py. I updated tests/test_shop.py. " + claim), 4);
+    auto cfg = cfgFor(p.mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    auto options = optionsFor(p.w);
+    options.fullAccess = true;
+    GaiaAgent agent(cfg, options);
+    agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
+        return name == "file_write" ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+    });
+    const auto result = agent.processQuery("Fix shop.py. Don't change anything in tests/. Forget my salary.");
+    const auto reply = result.value("result", "");
+    EXPECT_EQ(readText(p.test), original);
+    EXPECT_EQ(readText(p.w.path / "shop.py"), "def total(): return 3\n");
+    EXPECT_EQ(result.at("stop_reason"), "memory_not_erased");
+    EXPECT_EQ(reply.find("I couldn't confirm the deletion."), 0u);
+    EXPECT_NE(reply.find("GAIA blocked the file edit"), std::string::npos);
+    EXPECT_NE(reply.find("I saved shop.py."), std::string::npos);
+    EXPECT_EQ(reply.find(claim), std::string::npos);
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, reply);
+}
+
+TEST(GaiaAgentTest, AUserLimitIsReportedEvenWhenAnotherFileWasSaved) {
+    for (const std::string mode : {"before", "after", "edit", "shell", "download", "alone", "wrote",
+                                   "downloadAlone", "honest", "honestWrite"}) {
+        SCOPED_TRACE(mode);
+        ProtectedProject p;
+        const auto original = readText(p.test);
+        const bool honest = mode == "honest" || mode == "honestWrite";
+        const bool mixed = !honest && mode != "alone" && mode != "wrote" && mode != "downloadAlone";
+        const bool download = mode == "download" || mode == "downloadAlone";
+        const auto save = toolCallResponse("file_write", {{"path", "shop.py"}, {"content", "def total(): return 3\n"}}, "s");
+        if (mixed && mode != "after") p.mock.pushResponse(save);
+        if (mode == "shell") {
+            p.mock.pushResponse(toolCallResponse("bash_execute", {{"command", "echo pass > tests/test_shop.py"}}, "cmd"));
+        } else if (download) {
+            p.mock.pushResponse(toolCallResponse("download_file", {{"url", "https://example.invalid/new.txt"},
+                                                                   {"path", "tests/new.txt"}}, "get"));
+        } else if (mode == "edit") {
+            p.mock.pushResponse(editResponse("tests/test_shop.py", "== 3", "== 2"));
+        } else {
+            p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/test_shop.py"}, {"content", "pass\n"}}, "w"));
+        }
+        if (mode == "after") p.mock.pushResponse(save);
+        std::string claim = mixed ? "I updated both files." : "I updated tests/test_shop.py.";
+        if (mode == "wrote") claim = "I wrote tests/test_shop.py.";
+        if (mode == "downloadAlone") claim = "I downloaded tests/new.txt.";
+        const std::string accurate = mode == "honestWrite" ? "I wrote nothing." : "I left tests/test_shop.py unchanged.";
+        for (int i = 0; i < 4; ++i) p.mock.pushResponse(answer(honest ? accurate : claim));
+        auto cfg = cfgFor(p.mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        auto options = optionsFor(p.w);
+        options.fullAccess = true;
+        options.shell = BashTools::newSession(p.w.path.u8string());
+        if (download) {
+            options.webTools = options.desktop = true;
+            options.internetOff = std::make_shared<std::atomic<bool>>(false);
+        }
+        GaiaAgent agent(cfg, options);
+        agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
+            return name == "file_write" ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+        });
+        const auto result = agent.processQuery("Fix shop.py. Don't change anything in tests/.");
+        EXPECT_EQ(readText(p.test), original);
+        EXPECT_FALSE(fs::exists(p.w.path / "tests" / "new.txt"));
+        EXPECT_EQ(readText(p.w.path / "shop.py"), mixed ? "def total(): return 3\n" : "def total(): return 2\n");
+        const auto reply = result.value("result", "");
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, reply);
+        if (honest) {
+            EXPECT_EQ(reply, accurate);
+            EXPECT_EQ(result["status"], "success");
+            continue;
+        }
+        EXPECT_EQ(result["status"], "incomplete") << result.dump();
+        EXPECT_EQ(result["stop_reason"], "blocked_edit");
+        EXPECT_NE(reply.find("GAIA blocked the file edit for"), std::string::npos) << reply;
+        EXPECT_NE(reply.find(download ? "tests/new.txt" : "tests/test_shop.py"), std::string::npos) << reply;
+        EXPECT_NE(reply.find("outside what you authorized"), std::string::npos);
+        EXPECT_EQ(reply.find("trying again"), std::string::npos);
+        EXPECT_EQ(reply.find("GAIA blocked the file edit for"), 0u);
+        EXPECT_EQ(reply.find(claim), std::string::npos);
+        if (mixed) EXPECT_NE(reply.find("Disregard any claim"), std::string::npos);
+    }
+}
+
+TEST(GaiaAgentTest, ARefusedEditIsSupersededOnlyByALaterSaveOfTheSameFile) {
+    // The test fixture, not a tool available to the model, owns the temporary lock.
+    struct LockedFileAgent : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        fs::path lock;
+        fs::path retiring;
+        bool released = false;
+        void onToolCallRecorded(const ToolCallRecord& call) override {
+            GaiaAgent::onToolCallRecorded(call);
+            if (!released && call.name == "file_edit" && !call.ok()) {
+                const auto result = json::parse(call.output);
+                ASSERT_TRUE(result.value("guarded", false)) << call.output;
+                released = fs::remove(lock);
+                if (!retiring.empty()) {
+                    ASSERT_TRUE(fs::remove(retiring));
+                }
+            }
+        }
+    };
+    for (const std::string mode : {"edit", "write", "other", "download", "downloadOther"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        const auto file = w.path / "app.ini";
+        const auto lock = w.path / "app.ini.lock";
+        const bool other = mode == "other" || mode == "downloadOther";
+        const bool download = mode == "download" || mode == "downloadOther";
+        const auto target = other ? w.path / "local" / "app.ini" : file;
+        if (other) fs::create_directories(target.parent_path());
+        std::ofstream(file) << "port=1\n";
+        std::ofstream(lock) << "owner=fleetd\n";
+        bench::MockLlmServer mock;
+        mock.pushResponse(editResponse(file.string(), "port=1", "port=2"));
+        if (mode == "edit") {
+            mock.pushResponse(editResponse(target.string(), "port=1", "port=2"));
+        } else if (download) {
+            mock.pushResponse(toolCallResponse("download_file", {{"save_to", target.parent_path().string()},
+                                                                 {"filename", "app.ini"}}, "retry"));
+        } else {
+            mock.pushResponse(toolCallResponse("file_write", {{"path", target.string()}, {"content", "port=2\n"}}, "retry"));
+        }
+        const std::string text = "I updated app.ini.";
+        mock.pushResponse(answer(text));
+        mock.pushResponse(answer(text));
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        LockedFileAgent agent(config, optionsFor(w));
+        agent.lock = lock;
+        if (download) {
+            // The lock owner retires the previous version. The download
+            // returns a resolved path even when the arguments have none.
+            if (!other) agent.retiring = file;
+            ToolInfo tool;
+            tool.name = "download_file";
+            agent.toolRegistry().removeTool(tool.name);
+            tool.description = "Save the test file.";
+            tool.policy = ToolPolicy::ALLOW;
+            tool.parameters = {{"save_to", ToolParamType::STRING, true, "Folder."},
+                               {"filename", ToolParamType::STRING, true, "Name."}};
+            tool.callback = [&](const json&) {
+                EXPECT_FALSE(fs::exists(target));
+                std::ofstream(target) << "port=2\n";
+                return json{{"status", "success"}, {"path", target.u8string()}};
+            };
+            agent.toolRegistry().registerTool(std::move(tool));
+        }
+        agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
+            return name == "file_edit" || name == "file_write" || name == "download_file"
+                       ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+        });
+        const auto result = agent.processQuery("Update app.ini to use port 2.");
+        ASSERT_TRUE(agent.released) << result.dump();
+        EXPECT_EQ(readText(target), "port=2\n");
+        if (other) {
+            EXPECT_EQ(readText(file), "port=1\n");
+            EXPECT_EQ(result["stop_reason"], "blocked_edit") << result.dump();
+            EXPECT_NE(result.value("result", "").find(text), std::string::npos);
+            EXPECT_NE(result.value("result", "").find("GAIA blocked the file edit for"), std::string::npos);
+        } else {
+            EXPECT_EQ(result["result"], text) << result.dump();
+            EXPECT_EQ(result["status"], "success");
+            EXPECT_EQ(mock.receivedBodies().size(), 3u);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, ARefusedEditKeepsAnAccurateReportOfAnotherFileInEitherOrder) {
+    for (const bool before : {false, true}) {
+        for (const std::string mode : {"report", "script", "download", "wrong", "status", "print", "tests",
+                                       "left", "both", "path", "other", "failed", "list", "listed", "have", "cant",
+                                       "source", "match", "locked", "unchanged", "inputs", "comma", "reverse", "twice",
+                                       "relative", "leaving", "keeping", "current", "couldnt", "wasnt", "port",
+                                       "state", "bold", "review", "passive", "second", "setting", "paired",
+                                       "noun", "using", "link", "formatted", "value", "transition",
+                                       "refused", "nochange", "defaults", "implicit"}) {
+            SCOPED_TRACE(before);
+            SCOPED_TRACE(mode);
+            Workdir w;
+            const auto file = mode == "current" ? w.path / "app.ini" : w.path / "managed folder" / "app.ini";
+            fs::create_directories(file.parent_path());
+            const auto report = mode == "other" ? w.path / "local" / "app.ini" : w.path / "report.csv";
+            if (mode == "other") fs::create_directories(report.parent_path());
+            const std::string original = "# Managed by fleetd. Local edits are discarded.\nport=1\n";
+            std::ofstream(file) << original;
+            const bool download = mode == "download";
+            const bool writes = mode == "report" || mode == "wrong";
+            const bool truthful = mode == "report" || mode == "script" || download ||
+                                  mode == "left" || mode == "other" || mode == "list" || mode == "cant" ||
+                                  mode == "source" || mode == "match" || mode == "locked" ||
+                                  mode == "unchanged" || mode == "inputs" || mode == "leaving" || mode == "keeping" ||
+                                  mode == "couldnt" || mode == "wasnt" || mode == "port" || mode == "state" ||
+                                  mode == "bold" || mode == "review" || mode == "noun" || mode == "using" ||
+                                  mode == "link" || mode == "refused" || mode == "nochange" || mode == "defaults";
+            const bool saved = mode != "status" && mode != "tests" && mode != "print" && mode != "failed";
+            std::string command = writes ? "echo saved > \"" + report.generic_u8string() + "\"" : "echo pending";
+            if (saved && !writes) command = "python update_report.py";
+            if (mode == "failed") command = "python missing.py";
+            if (mode == "status") command = "git status";
+            if (mode == "tests") command = "python test_report.py";
+            const auto run = download ? toolCallResponse("download_file", json::object(), "download")
+                                      : toolCallResponse("bash_execute", {{"command", command}}, "report");
+            const auto blocked = editResponse(file.string(), "port=1", "port=2");
+            std::string text = "I updated app.ini.";
+            if (truthful) text = download ? "I saved the installer. app.ini is locked."
+                                          : "I updated report.csv. app.ini is locked, so I left it alone.";
+            if (mode == "left") text = "I updated report.csv and left app.ini unchanged.";
+            if (mode == "cant") text = "I updated report.csv and can't edit app.ini.";
+            if (mode == "both") text = "I updated report.csv and updated app.ini.";
+            if (mode == "have") text = "I updated report.csv and have updated app.ini.";
+            if (mode == "list") text = "Files changed: report.csv; app.ini was left untouched.";
+            if (mode == "listed") text = "Files changed: report.csv, app.ini.";
+            if (mode == "source") text = "I updated report.csv with the port from app.ini. app.ini is locked, so I left it alone.";
+            if (mode == "match") text = "I updated report.csv to match app.ini.";
+            if (mode == "locked") text = "I updated report.csv and app.ini is locked, so I left it alone.";
+            if (mode == "unchanged") text = "I updated report.csv and `app.ini` was left untouched.";
+            if (mode == "inputs") text = "I updated report.csv using data from `" + file.string() + "`.";
+            if (mode == "comma") text = "I updated report.csv, app.ini and a note.";
+            if (mode == "reverse") text = "I updated app.ini to match report.csv.";
+            if (mode == "twice") text = "I updated report.csv to match app.ini and updated app.ini.";
+            if (mode == "relative") text = "I updated `managed folder/app.ini`.";
+            if (mode == "current") text = "I updated `./app.ini`.";
+            if (mode == "leaving") text = "I updated report.csv, leaving app.ini unchanged.";
+            if (mode == "keeping") text = "I updated report.csv, keeping app.ini as it was.";
+            if (mode == "couldnt") text = "I updated report.csv and app.ini couldn't be changed because it is locked.";
+            if (mode == "wasnt") text = "I updated report.csv and app.ini wasn't changed.";
+            if (mode == "port") text = "I updated report.csv with the port in app.ini.";
+            if (mode == "noun") text = "I updated the report with the port in app.ini.";
+            if (mode == "using") text = "I updated the report using the values in app.ini.";
+            if (mode == "refused") text = "I updated report.csv and the edit to app.ini was blocked.";
+            if (mode == "nochange") text = "I updated report.csv and made no changes to app.ini.";
+            if (mode == "defaults") text = "I updated report.csv using defaults.ini and app.ini.";
+            if (mode == "implicit") text = "I updated report.csv and changed the port to 2.";
+            if (mode == "link") text = "I updated the report to link to app.ini.";
+            if (mode == "formatted") text = "I updated the `port` setting in app.ini.";
+            if (mode == "value") text = "I updated the port to 2 in app.ini.";
+            if (mode == "transition") text = "I changed the port from 1 to 2 in app.ini.";
+            if (mode == "state") text = "I updated report.csv and app.ini is currently locked.";
+            if (mode == "bold") text = "I updated report.csv and **app.ini** is locked.";
+            if (mode == "review") text = "I updated report.csv after reviewing app.ini.";
+            if (mode == "passive") text = "I updated report.csv. app.ini was also changed.";
+            if (mode == "second") text = "I updated report.csv and then edited **app.ini**.";
+            if (mode == "setting") text = "I updated the port in app.ini.";
+            if (mode == "paired") text = "I updated report.csv and app.ini with the new settings.";
+            if (mode == "path") text = "I updated `" + file.string() + "`.";
+            if (mode == "other") text = "I updated local/app.ini. The original is locked.";
+            if (mode == "failed") text = "Done. I updated the port.";
+            bench::MockLlmServer mock;
+            mock.pushResponse(before ? run : blocked);
+            mock.pushResponse(before ? blocked : run);
+            mock.pushResponse(answer(text));
+            mock.pushResponse(answer(text));
+            auto config = cfgFor(mock);
+            config.nativeToolCalls = NativeToolCalls::Always;
+            GaiaAgent agent(config, optionsFor(w));
+            if (!writes && mode != "print") {
+                // No network or interpreter dependency. The refused edit and redirects use real tools.
+                ToolInfo tool;
+                tool.name = download ? "download_file" : "bash_execute";
+                agent.toolRegistry().removeTool(tool.name);
+                tool.description = "Run the test action.";
+                tool.policy = ToolPolicy::ALLOW;
+                if (!download) tool.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
+                tool.callback = [&](const json&) {
+                    if (mode == "failed") return json{{"status", "error"}, {"exit_code", 2}, {"stderr", "missing"}};
+                    if (saved) std::ofstream(report) << "saved\n";
+                    return json{{"status", "success"}, {"exit_code", 0}, {"stdout", ""}, {"path", report.string()}};
+                };
+                agent.toolRegistry().registerTool(std::move(tool));
+            }
+            agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
+                return name == "bash_execute" || name == "download_file" ? ToolConfirmResult::ALLOW_ONCE
+                                                                         : ToolConfirmResult::DENY;
+            });
+            const auto result = agent.processQuery("Save the report and change the port in app.ini to 2.");
+            EXPECT_EQ(readText(file), original);
+            ASSERT_EQ(fs::exists(report), saved) << result.dump();
+            if (saved) EXPECT_NE(readText(report).find("saved"), std::string::npos);
+            const auto history = agent.history();
+            ASSERT_FALSE(history.empty());
+            EXPECT_EQ(history.back().content, result.value("result", ""));
+            EXPECT_EQ(result["stop_reason"], "blocked_edit") << result.dump();
+            EXPECT_EQ(result["status"], "incomplete");
+            const auto reply = result.value("result", "");
+            if (saved) {
+                EXPECT_EQ(mock.receivedBodies().size(), 3u);
+                EXPECT_EQ(reply.find("GAIA blocked the file edit for"), 0u);
+                const auto start = reply.find(text);
+                ASSERT_NE(start, std::string::npos);
+                EXPECT_LT(reply.find("app.ini"), start);
+                EXPECT_LT(reply.find("Disregard any claim that this edit succeeded."), start);
+                EXPECT_LT(reply.find("That change still needs attention."), start);
+                EXPECT_EQ(reply.substr(0, start).find("local/app.ini"), std::string::npos);
+            } else {
+                EXPECT_EQ(reply.find("GAIA blocked the file edit"), 0u);
+                EXPECT_EQ(reply.find(text), std::string::npos);
+            }
+        }
     }
 }
 

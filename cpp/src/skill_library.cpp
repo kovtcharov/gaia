@@ -778,6 +778,14 @@ bool renamedHere(const std::string& tool) {
         "run_python", "execute_python_file", "search_web", "fetch_page", "search_code_index"};
     return kRenamed.count(tool) > 0;
 }
+
+// A held-back operation needs a listed caller. Use the same checks for
+// instructions and for suggestions after a mistaken tool call.
+bool skillRoute(const ToolRegistry* registry, const std::string& name, bool listed) {
+    const auto* tool = registry ? registry->findTool(name) : nullptr;
+    return tool && tool->listed == listed && tool->enabled && tool->policy != ToolPolicy::DENY &&
+           !registry->isWithheld(name);
+}
 }  // namespace
 
 std::vector<ToolParameter> declaredParameters(const SkillTool& tool) {
@@ -824,24 +832,44 @@ std::vector<std::pair<std::string, SkillTool>> SkillLibrary::toolsOfOpenSkills()
 }
 
 std::string SkillLibrary::skillToolHint(const std::string& name) const {
-    {
-        // A small model often calls the skill itself, as if it were a tool.
-        std::string skillName = name;
-        std::replace(skillName.begin(), skillName.end(), '_', '-');
-        std::lock_guard<std::mutex> lock(loadedMutex_);
-        const auto skill = skills_.find(skillName);
-        if (skill != skills_.end() && offered(skill->second) && registry_ && registry_->isEnabled("load_skill")) {
-            return "It is a skill, not a tool: call load_skill with name=" + skillName + ", then follow what it returns.";
-        }
-    }
-    if (toolRunnerCheck_ && !toolRunnerCheck_()) return "";
+    const bool runnerReady = !toolRunnerCheck_ || toolRunnerCheck_();
     const auto open = loadedDirectories();  // the list run_skill_tool checks
-    std::string hint;
     std::lock_guard<std::mutex> lock(loadedMutex_);
+    const bool indirect = skillRoute(registry_, "run_skill_tool", false) && skillRoute(registry_, "call_tool", true);
+    const bool canRun = runnerReady && (indirect || skillRoute(registry_, "run_skill_tool", true));
+    // A model may call the skill itself even after reading its instructions.
+    std::string requested = name;
+    std::replace(requested.begin(), requested.end(), '_', '-');
+    const auto found = skills_.find(requested);
+    if (found != skills_.end() && offered(found->second) && skillRoute(registry_, "load_skill", true)) {
+        const auto& skill = found->second;
+        if (std::find(open.begin(), open.end(), skill.directory()) == open.end()) {
+            return "It is a skill, not a tool: call load_skill with name=" + requested + ", then follow what it returns.";
+        }
+        if (!canRun || !runsToolsOf(skill) || skill.gaia.tools.empty()) {
+            return "This skill is already open. Follow its instructions using the tools available in this chat.";
+        }
+        std::string choices;
+        for (const auto& tool : skill.gaia.tools) {
+            if (!registry_->offReason(tool.name).empty()) continue;
+            if (!choices.empty()) choices += ", ";
+            if (indirect) choices += requested + "/";
+            choices += tool.name;
+        }
+        if (choices.empty()) return "";
+        // Name the choices without selecting or running an operation on the user's behalf.
+        const auto route = indirect ? std::string("call_tool with name=")
+                                    : "run_skill_tool with skill=" + requested + ", tool=";
+        return "This skill is already open. Choose the operation the user asked for and call " + route +
+               "<operation> and its arguments. Available operations: " + choices + ".";
+    }
+    if (!canRun) return "";
+    std::string hint;
     for (const auto& [skillName, skill] : skills_) {
         if (std::find(open.begin(), open.end(), skill.directory()) == open.end() || !runsToolsOf(skill)) continue;
         for (const auto& tool : skill.gaia.tools) {
             if (name != tool.name && name != skillName + "/" + tool.name) continue;
+            if (!registry_->offReason(tool.name).empty()) continue;
             // Several open skills can declare the same bare name. Never pick one by map order.
             if (!hint.empty()) return "";
             std::string parameters;
@@ -850,8 +878,8 @@ std::string SkillLibrary::skillToolHint(const std::string& name) const {
                 parameters += (parameters.empty() ? "" : ", ") + (required ? parameter : "[" + parameter + "]");
             }
             hint = "It belongs to the " + skillName + " skill: ";
-            hint += useCallToolForSkills() ? "call_tool: name=" + skillName + "/" + tool.name
-                                           : "call run_skill_tool with skill=" + skillName + ", tool=" + tool.name;
+            hint += indirect ? "call_tool: name=" + skillName + "/" + tool.name
+                             : "call run_skill_tool with skill=" + skillName + ", tool=" + tool.name;
             hint += ", arguments={" + parameters + "}.";
         }
     }
@@ -923,15 +951,10 @@ std::string SkillLibrary::cannotOffer(const Skill& skill) const {
 
 std::string SkillLibrary::instructionsFor(const Skill& skill, const std::string& body) const {
     std::string notice = toolsNotice(skill);
-    const auto available = [this](const std::string& name, bool listed) {
-        const auto* tool = registry_ ? registry_->findTool(name) : nullptr;
-        return tool && tool->listed == listed && tool->enabled && tool->policy != ToolPolicy::DENY &&
-               !registry_->isWithheld(name);
-    };
-    if (available("call_tool", true) && available("search_tools", true)) {
+    if (skillRoute(registry_, "call_tool", true) && skillRoute(registry_, "search_tools", true)) {
         std::set<std::string> held;
         const auto consider = [&](const std::string& name) {
-            if (available(name, false)) held.insert(name);
+            if (skillRoute(registry_, name, false)) held.insert(name);
         };
         for (const auto& name : skill.gaia.toolsRequired) consider(name);
         for (const auto& tool : skill.gaia.tools) consider(tool.name);
@@ -1589,6 +1612,13 @@ Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) cons
     return s;
 }
 
+std::string SkillLibrary::searchInstruction(const ToolRegistry& registry) {
+    if (!registry.canSuggestTool("search_skill_hub", {{"query", ""}})) return {};
+    return registry.isListed("search_skill_hub")
+               ? "call search_skill_hub"
+               : "use call_tool with name search_skill_hub and arguments {\"query\": \"...\"}";
+}
+
 void SkillLibrary::registerTools(ToolRegistry& registry) {
     registry_ = &registry;
     registry.setSkillTools([this](const std::string& name) {
@@ -1631,24 +1661,14 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                              {"loaded", wasOpened || isLoaded(name)}});
         }
         json out = {{"status", "success"}, {"skills", items}, {"failed", failures_}, {"shadowed", shadowed_}};
-        const auto available = [this](const std::string& name, bool listed) {
-            const auto* tool = registry_->findTool(name);
-            return tool && tool->listed == listed && tool->enabled && tool->policy != ToolPolicy::DENY &&
-                   !registry_->isWithheld(name);
-        };
         std::string note;
-        // The Python agent gives compact models no hub, so never point one at it here either.
-        if (!compact_) {
-            std::string search;
-            if (available("search_skill_hub", true)) {
-                search = "call search_skill_hub";
-            } else if (available("search_skill_hub", false) && available("call_tool", true)) {
-                search = "use call_tool with name search_skill_hub and arguments {\"query\": \"...\"}";
-            }
-            if (!search.empty()) {
-                note = "These are only the installed skills. If the user wants one that isn't here, or asks what else "
-                       "is available, " + search + " before answering. An empty query lists every published skill.";
-            }
+        // The Internet switch and whether someone can answer may change between turns.
+        if (const auto search = compact_ ? std::string{} : searchInstruction(*registry_); !search.empty()) {
+            note = "These are only the installed skills. If the user wants one that isn't here, or asks what else "
+                   "is available, " + search + " before answering. An empty query lists every published skill.";
+        } else if (appGuidance_) {
+            note = "This list covers installed skills only. If the user wants another one, point them to "
+                   "Settings > Abilities > Skills > Add skills in the GAIA desktop app.";
         }
         // The instructions are a tool result, which a cleared or trimmed history no longer holds.
         if (anyOpened) {

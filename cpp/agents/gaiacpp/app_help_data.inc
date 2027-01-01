@@ -2199,7 +2199,11 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Keep a file or folder unchanged",
-     "Name the file or folder in your message, such as *\"Don't change anything in tests/\"* or *\"Don't change anything in tests/ except conftest.py\"*. GAIA refuses to write there for that request. *\"Leave tests/ alone\"* works too. A file you ask it to write by path still gets written: *\"Save the result to data/clean.csv. Don't change data/\"* saves that one file. If a script it runs changes one of those files anyway, the answer names the file. To lift it while GAIA is working, say so, such as *\"You can change tests/ after all\"*; only mentioning the folder keeps it. A rule with a condition, such as *\"unless you have to\"*, leaves the choice to GAIA. Name the path: GAIA doesn't enforce *\"don't change the tests\"* without one. *\"Don't delete anything in src/\"* doesn't block anything either, because GAIA may still need to edit those files; say *\"don't change\"* to keep them as they are. The rule covers one request, so repeat it in your next message if you still want it.",
+     "Name the file or folder in your message, such as *\"Don't change anything in tests/\"* or *\"Don't change anything in tests/ except conftest.py\"*. GAIA refuses to write there for that request. *\"Leave tests/ alone\"* works too. You can still ask GAIA to save one file in that folder.\n"
+         "\n"
+         "For example, try *\"Read data/input.csv. Save data/clean.csv. Don't change any other file in data/.\"* GAIA can write `clean.csv`. If GAIA tries to change `input.csv`, you get a chance to approve or decline the edit. You can also say *\"Propose a fix for src/a.py. Ask me before applying it.\"* GAIA waits for approval even with automatic editing enabled. When nobody can answer, the file stays unchanged.\n"
+         "\n"
+         "If a script it runs changes one of those files anyway, the answer names the file. To lift it while GAIA is working, say so, such as *\"You can change tests/ after all\"*; only mentioning the folder keeps it. A rule with a condition, such as *\"unless you have to\"*, leaves the choice to GAIA. Name the path: GAIA doesn't enforce *\"don't change the tests\"* without one. *\"Don't delete anything in src/\"* doesn't block anything either, because GAIA may still need to edit those files; say *\"don't change\"* to keep them as they are. The rule covers one request, so repeat it in your next message if you still want it.",
      "",
      ""},
     {"agent_ui",
@@ -3286,7 +3290,9 @@ constexpr SectionEntry kSections[] = {
      "Connect and extend \342\200\272 Skills \342\200\272 Where skills come from, plugins and changes to open chats",
      "You don't turn a skill on. GAIA loads one when it fits, and the chat shows a highlighted line when it does. Skills cover summarizing, coding, working with files and more.\n"
          "\n"
-         "**Settings \342\206\222 Abilities \342\206\222 Skills** lists what GAIA can load, grouped by where each came from: built into GAIA, your `~/.gaia/skills` folder, the `.claude/skills` folder of the project GAIA is working in (chat uses those only once you trust the folder), or your other Claude Code skill folders and enabled Claude Code plugins. Type `/` anywhere in a message to run any of them; a plugin's skill is `/<plugin>:<skill>`, as in Claude Code. **Remove** deletes a skill you added to `~/.gaia/skills`. A skill added or removed reaches chats already open with their next message.\n"
+         "**Settings \342\206\222 Abilities \342\206\222 Skills** lists what GAIA can load, grouped by where each came from: built into GAIA, your `~/.gaia/skills` folder, the `.claude/skills` folder of the project GAIA is working in (chat uses those only once you trust the folder), or your other Claude Code skill folders and enabled Claude Code plugins. Type `/` anywhere in a message to run any of them; a plugin's skill is `/<plugin>:<skill>`, as in Claude Code. **Remove** deletes a skill you added to `~/.gaia/skills`. Open chats pick up changes made in Settings with your next message.\n"
+         "\n"
+         "When you ask GAIA to install or save a skill in a chat, it can use that skill in the same message. If GAIA already includes a skill with that name, it opens the built-in copy. Removing your copy leaves the built-in skill available.\n"
          "\n"
          "GAIA checks which tools a skill needs before loading it. If image generation is unavailable, for example, GAIA explains why it cannot load the image-gen skill. See What each model can do.\n"
          "\n"
