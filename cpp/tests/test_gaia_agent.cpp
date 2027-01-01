@@ -9512,6 +9512,9 @@ TEST(GaiaAgentTest, OtherFilesDoesNotRequireReviewOfTheRequestedEdit) {
     for (const char* input : {"Read src/a.py. Add type hints to src/b.py.", "Read src/a.py to fix src/b.py.",
                               "Read src/a.py, fix a copy and save it as src/b.py.",
                               "Read src/a.py, fix the typo and save it as src/b.py.",
+                              "Read src/a.py, fix the bug and write src/b.py.",
+                              "Read src/a.py, fix the bug and save the corrected script to src/b.py.",
+                              "Read src/a.py, fix the typo and save the corrected module to src/b.py.",
                               "Read src/a.py, fix the typo, and save it as src/b.py.",
                               "Read src/a.py, fix the typo, then export it to src/b.py.",
                               "Read src/a.py and fix the bug in a copy for review. Save it as src/b.py.",
@@ -9598,8 +9601,32 @@ TEST(GaiaAgentTest, ApprovalFollowsTheNamedFileAndApplyingDoesNotStopSavingAPatc
     }
 }
 
+TEST(GaiaAgentTest, EditingTheSourceAndWritingTestsAreSeparateChanges) {
+    for (const char* edit : {"Review src/a.py, fix any bugs and write tests in tests/test_a.py.",
+                             "Read src/a.py and fix the bug. Write a test for it in tests/test_a.py.",
+                             "Review src/a.py, fix any bugs and write tests/test_a.py.",
+                             "Review src/a.py, fix any bugs and write updated tests in tests/test_a.py.",
+                             "Read src/a.py, fix the bug and write the updated unit tests to tests/test_a.py.",
+                             "Read src/a.py, fix the bug and write src/a.test.py.",
+                             "Review src/a.py, fix any bugs, then save a list of changes to CHANGES.md.",
+                             "Read src/a.py, fix the bug and write a new example to src/example.py."}) {
+        SCOPED_TRACE(edit);
+        const auto rules = task_checks::offLimitsPaths(std::string(edit) + " Don't change anything else in src/.");
+        ASSERT_EQ(rules.size(), 1u);
+        EXPECT_FALSE(rules[0].ask);
+        EXPECT_EQ(rules[0].path, "src/");
+        const auto& allowed = rules[0].allowed;
+        EXPECT_NE(std::find(allowed.begin(), allowed.end(), "src/a.py"), allowed.end());
+    }
+}
+
 TEST(GaiaAgentTest, NamedCopyLeavesTheInputForReviewAcrossProcessingSteps) {
     for (const char* transform : {"fix the dates and write data/clean.csv",
+                                  "fix the dates and write the corrected rows to data/clean.csv",
+                                  "fix the dates and save the final cleaned data to data/clean.csv",
+                                  "fix the dates and write the new corrected CSV to data/clean.csv",
+                                  "fix the dates, then write them into data/clean.csv",
+                                  "fix the dates and save to data/clean.csv",
                                   "remove the duplicates, then save the cleaned data to data/clean.csv",
                                   "remove duplicates, sort the rows and save the result to data/clean.csv",
                                   "fix the dates, sort the rows, then export the result as data/clean.csv"}) {
@@ -9614,12 +9641,42 @@ TEST(GaiaAgentTest, NamedCopyLeavesTheInputForReviewAcrossProcessingSteps) {
         }
     }
     for (const char* edit : {"Review src/a.py and src/b.py and fix any bugs you find.",
+                             "Review src/a.py and src/b.py, fix any bugs that you find.",
+                             "Review src/a.py and src/b.py, fix just the bugs.",
+                             "Move the helper from src/a.py to src/b.py.",
                              "Open src/a.py and src/b.py and rename foo to bar.",
                              "Open src/a.py and src/b.py and remove unused imports from both."}) {
         const auto rules = task_checks::offLimitsPaths(std::string(edit) + " Don't change anything else in src/.");
         ASSERT_EQ(rules.size(), 1u) << edit;
         EXPECT_FALSE(rules[0].ask);
-        EXPECT_EQ(rules[0].allowed, (std::vector<std::string>{"src/a.py", "src/b.py"}));
+        const auto& allowed = rules[0].allowed;
+        EXPECT_EQ(allowed.size(), 2u) << edit;
+        EXPECT_NE(std::find(allowed.begin(), allowed.end(), "src/a.py"), allowed.end()) << edit;
+        EXPECT_NE(std::find(allowed.begin(), allowed.end(), "src/b.py"), allowed.end()) << edit;
+    }
+}
+
+TEST(GaiaAgentTest, SavingARevisedTestElsewhereStillProtectsTheOriginalTest) {
+    const auto rules = task_checks::offLimitsPaths("Read tests/test_a.py, fix the assertions and write updated tests "
+                                                   "to tests/test_b.py. Don't change anything else in tests/.");
+    ASSERT_EQ(rules.size(), 2u);
+    for (const auto& rule : rules) {
+        EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), "tests/test_b.py"), rule.allowed.end());
+        EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "tests/test_a.py") == rule.allowed.end(), rule.ask);
+    }
+}
+
+TEST(GaiaAgentTest, SavingAsAnotherFormatStillProtectsTheOriginal) {
+    for (const char* save : {"save as data/clean.tsv", "save as data/clean.xlsx", "write the cleaned CSV to data/clean.csv",
+                             "save the corrected transaction list to data/clean.txt"}) {
+        const auto rules = task_checks::offLimitsPaths(
+            std::string("Read data/input.csv, fix the dates and ") + save + ". Don't change anything else in data/.");
+        ASSERT_EQ(rules.size(), 2u) << save;
+        for (const auto& rule : rules) {
+            EXPECT_EQ(rule.path, "data/") << save;
+            EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "data/input.csv") == rule.allowed.end(),
+                      rule.ask) << save;
+        }
     }
 }
 
