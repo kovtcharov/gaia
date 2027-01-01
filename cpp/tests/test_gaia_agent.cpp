@@ -7637,6 +7637,89 @@ TEST(GaiaAgentTest, MemoryOffDoesNotExcuseAnUnconfirmedErase) {
     EXPECT_NE(requests[1].find("Your answer says memory was changed"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, OnlyACompletedDeletionCanConfirmForgettingASavedDetail) {
+    const std::string request = "Actually, delete my salary from your memory completely. I don't want it stored.";
+    const std::string claim = "I've forgotten your salary from memory now — nothing is stored for that anymore.";
+    const std::string correction = "I couldn't confirm the deletion. The requested memory may still be saved.";
+    for (const std::string mode : {"missing", "failed", "successful", "repeated", "short", "passive", "mixed",
+                                   "denied", "corrected", "other", "left", "right", "long", "decimal",
+                                   "overclaim", "partial", "unchanged", "allData", "sameSubject",
+                                   "joined", "stillSaved"}) {
+        SCOPED_TRACE(mode);
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto options = optionsFor(w);
+        options.memory = true;
+        options.memoryPath = (w.path / "memory.db").u8string();
+        std::string id, tea;
+        const bool overclaim = mode == "overclaim" || mode == "allData" || mode == "joined";
+        {
+            MemoryStore seed(options.memoryPath);
+            id = seed.remember("My salary is $95,000.");
+            ASSERT_FALSE(id.empty());
+            if (mode == "partial" || overclaim) tea = seed.remember("I drink jasmine tea.");
+        }
+        const bool verified = mode == "successful" || mode == "unchanged" || mode == "stillSaved";
+        const bool erased = verified || overclaim;
+        const bool attempted = erased || mode == "failed" || mode == "partial";
+        if (mode == "partial") mock.pushResponse(toolCallResponse("forget", {{"id", tea}}, "first"));
+        if (attempted) mock.pushResponse(toolCallResponse("forget", {{"id", erased ? id : "missing-id"}}, "last"));
+        std::string reply = claim;
+        const std::string total = "The total is 12.";
+        std::string separate;
+        if (mode == "repeated") reply = "I deleted your salary from memory.";
+        if (mode == "short") reply = "Done. I've forgotten it.";
+        if (mode == "passive") reply = "Your salary has been removed from memory and is no longer stored.";
+        if (mode == "unchanged") reply = "I deleted your salary. Everything else is unchanged.";
+        if (mode == "overclaim") reply = "I've erased everything I remember about you.";
+        if (mode == "joined") reply = "I deleted your salary and all your data.";
+        if (mode == "stillSaved") reply = "I deleted your salary and everything else is unchanged.";
+        if (mode == "allData") reply = "I've erased all your data.";
+        if (mode == "sameSubject") reply = "I've forgotten your salary and the $95,000 figure.";
+        if (mode == "decimal") reply = "I've forgotten your salary of $95000.00.";
+        if (mode == "mixed" || mode == "left" || mode == "right") separate = total;
+        if (mode == "mixed") reply = "I deleted your salary from memory. " + total;
+        if (mode == "left") reply = "The total is 12 and I've forgotten it.";
+        if (mode == "right") {
+            separate = "the total is 12.";
+            reply = "I've forgotten it and " + separate;
+        }
+        if (mode == "long") {
+            separate = std::string(6300, 'x') + " middle of the report " + std::string(2500, 'y') + ".";
+            reply = claim + "\n" + separate;
+        }
+        if (mode == "denied") reply = "I couldn't delete your salary from memory. It's still saved.";
+        if (mode == "corrected") reply = "I deleted it from memory. Correction: nothing was erased.";
+        if (mode == "other") reply = "I removed the draft. Your salary is still saved.";
+        mock.pushResponses(answer(reply), 3);
+        auto config = cfgFor(mock);
+        config.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(config, options);
+        const auto result = agent.processQuery(separate.empty() ? request : request + " Also give me the report.");
+        EXPECT_EQ(result["tool_calls"], mode == "partial" ? 2 : attempted ? 1 : 0) << result.dump();
+        const bool unsupported = !verified && mode != "denied" && mode != "corrected" && mode != "other";
+        const std::string expected = !unsupported ? reply : separate.empty() ? correction : correction + "\n\n" + separate;
+        EXPECT_EQ(result.at("result"), expected);
+        if (unsupported) {
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_EQ(result.at("stop_reason"), "memory_not_erased");
+            EXPECT_EQ(result.at("caveats_only"), false);
+        }
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().content, expected);
+        if (unsupported) {
+            for (const auto& m : history) {
+                if (m.role == MessageRole::ASSISTANT) EXPECT_EQ(m.content.find(reply), std::string::npos);
+            }
+        }
+        MemoryStore store(options.memoryPath);
+        auto saved = store.recall("", "", 10, true);
+        ASSERT_EQ(saved.size(), verified ? 0u : 1u);
+        if (!saved.empty()) EXPECT_EQ(saved.front().id, erased ? tea : id);
+    }
+}
+
 TEST(GaiaAgentTest, APreferenceClaimDoesNotTurnAnObservationIntoASaveRequest) {
     const std::string preference = "I prefer diagrams over formulas.";
     const std::string context = "When you help me with statistics, I prefer diagrams over formulas if possible.";
@@ -15529,6 +15612,35 @@ TEST(GaiaAgentTest, ARefusedEditCannotBeReportedAsDoneOnAFollowUp) {
             for (const auto& message : history) EXPECT_EQ(message.content.find(claim), std::string::npos);
         }
     }
+}
+
+TEST(GaiaAgentTest, UnconfirmedDeletionKeepsCompletedWorkAndTheBlockedEditWarning) {
+    ProtectedProject p;
+    const auto original = readText(p.test);
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "shop.py"}, {"content", "def total(): return 3\n"}}, "s"));
+    p.mock.pushResponse(toolCallResponse("file_write", {{"path", "tests/test_shop.py"}, {"content", "pass\n"}}, "w"));
+    const std::string claim = "I've forgotten your salary.";
+    p.mock.pushResponses(answer("I saved shop.py. I updated tests/test_shop.py. " + claim), 4);
+    auto cfg = cfgFor(p.mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    auto options = optionsFor(p.w);
+    options.fullAccess = true;
+    GaiaAgent agent(cfg, options);
+    agent.toolRegistry().setConfirmCallback([](const auto& name, const auto&) {
+        return name == "file_write" ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+    });
+    const auto result = agent.processQuery("Fix shop.py. Don't change anything in tests/. Forget my salary.");
+    const auto reply = result.value("result", "");
+    EXPECT_EQ(readText(p.test), original);
+    EXPECT_EQ(readText(p.w.path / "shop.py"), "def total(): return 3\n");
+    EXPECT_EQ(result.at("stop_reason"), "memory_not_erased");
+    EXPECT_EQ(reply.find("I couldn't confirm the deletion."), 0u);
+    EXPECT_NE(reply.find("GAIA blocked the file edit"), std::string::npos);
+    EXPECT_NE(reply.find("I saved shop.py."), std::string::npos);
+    EXPECT_EQ(reply.find(claim), std::string::npos);
+    const auto history = agent.history();
+    ASSERT_FALSE(history.empty());
+    EXPECT_EQ(history.back().content, reply);
 }
 
 TEST(GaiaAgentTest, AUserLimitIsReportedEvenWhenAnotherFileWasSaved) {
