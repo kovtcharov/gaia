@@ -6903,7 +6903,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             return notes;
         }
         if (cfg.streaming && !cfg.structuredEvents) console_->printWarning(notes);
-        if (unconfirmed && unconfirmed->kind == ClaimGap::Kind::PartialReminder) return notes + "\n\n" + answer;
+        if (unconfirmed && (unconfirmed->kind == ClaimGap::Kind::PartialReminder ||
+                            unconfirmed->kind == ClaimGap::Kind::PartialEdit)) return notes + "\n\n" + answer;
         answer += "\n\n" + notes;
         if (unconfirmed && unconfirmed->keepInHistory && messages.size() > turnStart) {
             auto& last = messages.back();

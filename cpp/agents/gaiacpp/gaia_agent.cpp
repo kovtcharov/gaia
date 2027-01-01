@@ -974,18 +974,41 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         R"((?:[\w.%+'-]+@[\w.-]+|[\w'-]+(?:\s+(?!(?:wait|actually|but|instead|however)\b)[\w'-]+)?)\s*:\s*))"
         R"((?:(?:please|kindly)\s+)?)?)"
         R"(\b(?:do\s+not|don'?t|never|without(?!\s+sending\s+(?:a\s+)?cop(?:y|ies)\b))\s+)"
-        R"((?:actually\s+)?(?:(send)|forward)(?:ing)?\b)",
+        R"((?:actually\s+)?(?:(send|e-?mail)|forward)(?:ing)?\b)",
         std::regex::icase);
     static const std::regex draftOnly = detail::longTextRegex(
         R"(\b(?:draft\s+only(?=\s*(?:[.,;!?]|$))|(?:keep|leave|save)\s+(?:it|this|that|the\s+(?:reply|message|e-?mail))\s+)"
         R"(as\s+(?:a\s+)?draft)\b)", std::regex::icase);
     // Only a later, explicit instruction can supersede a withdrawal.
     // Keep the normal approval prompt for that instruction.
+    // A restriction on an attachment or copy does not withdraw a separate delivery request.
+    // A standalone prohibition still wins even if it names a specific item ("don't send the invoice").
+    static const std::regex deliver = detail::longTextRegex(
+        R"(^(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:e-?mail|send|reply|forward)\b)", std::regex::icase);
+    static const std::regex thirdParty(R"(\b(?:they|he|she|who)\s+$)", std::regex::icase);
+    static const std::regex auxiliary = detail::longTextRegex(
+        R"(^\s+(?:(?:the|an?|any|my|your|our)\s+)?(?:(?:first|second|file|other)\s+)?)"
+        R"((?:attachments?|cop(?:y|ies)|spreadsheets?)\b)", std::regex::icase);
+    static const std::regex mentioned(R"(\b(?:attachments?|cop(?:y|ies)|spreadsheets?)\b)", std::regex::icase);
+    static const std::regex without(R"(^without\b)", std::regex::icase);
+    static const std::regex excludedItem = detail::longTextRegex(
+        R"(^\s+(?:the|an?)\s+(?!(?:e-?mail|message|reply|response|draft)\b)[\w-]+\b)", std::regex::icase);
+    const bool sending = std::regex_search(words, deliver);
     size_t stopped = 0;
     for (std::sregex_iterator it(words.begin(), words.end(), draftOnly), end; it != end; ++it)
         stopped = static_cast<size_t>(it->position() + it->length());
     for (std::sregex_iterator it(words.begin(), words.end(), stop), end; it != end; ++it) {
         if ((*it)[1].matched) continue;
+        if (sending) {
+            if (std::regex_search(words.cbegin(), (*it)[0].first, thirdParty)) continue;
+            // Do not treat "send the attachment ... don't send the attachment" as an exception.
+            if (std::regex_search((*it)[0].second, words.cend(), auxiliary)) {
+                if (!std::regex_search(words.cbegin(), (*it)[0].first, mentioned)) continue;
+            } else if (std::regex_search(it->str(), without) &&
+                       std::regex_search((*it)[0].second, words.cend(), excludedItem)) {
+                continue;
+            }
+        }
         if (action == "forward_message" || (*it)[2].matched)
             stopped = std::max(stopped, static_cast<size_t>(it->position() + it->length()));
     }
@@ -996,11 +1019,18 @@ std::optional<json> emailDraftRefusal(const json& args, const std::string& reque
         R"((?:(?!(?:and|then|send|forward|or)\b)[\w'-]+\s+){0,5}(?:reply|response|e-?mail|message)\b)",
         std::regex::icase);
     static const std::regex send = detail::longTextRegex(
-        R"((?:[,.;!?\r\n]\s*|\b(?:and|then|also)\s+)(?:please\s+)?(?:(send)|forward)\b)"
-        R"((?:\s+(?:it|this|that|to|now|a\s+copy|the\s+(?:reply|response|e-?mail|draft|message))\b|[.!]?$))",
-        std::regex::icase);
-    if (!stopped && !std::regex_search(words, writing)) return std::nullopt;
+        R"((?:[,.;!?\r\n]\s*|\b(?:and|then|also)\s+)(?:please\s+)?)"
+        R"((?:(send(?!\s+(?:me|us|your)\b)|(e-?mail)(?=\s+[\w'-]))"
+        R"((?!\s+(?:subject|address|signature|body|or|and|nor)\b)|reply\s+to)|forward)\b)"
+        R"((?![^.,;!?]{0,64}\blater\b))"
+        R"((?:\s+(?!(?:is|was|only|in|from)\b)[\w'-]+|[.!]?$))", std::regex::icase);
+    static const std::regex recipientText(R"(^\s+(?:me|us|your)\b)", std::regex::icase);
+    const bool composing = std::regex_search(words, writing);
+    if (!stopped && !composing) return std::nullopt;
     for (std::sregex_iterator it(words.cbegin() + stopped, words.cend(), send), end; it != end; ++it) {
+        // "Write a reply. Please email me your slides." can be the body of the reply.
+        if (composing && (*it)[2].matched &&
+            std::regex_search((*it)[2].second, words.cend(), recipientText)) continue;
         if ((*it)[1].matched == (action != "forward_message")) return std::nullopt;
     }
     return json{{"status", "error"}, {"executed", false},
@@ -13729,6 +13759,18 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         out += "\n- " + why + ".";
     }
     auto finish = [&](ClaimGap gap) {
+        // A bare "both files changed" contains no independent result worth replaying.
+        // Report observed changes instead. Preserve detailed reports after the warning.
+        if (gap.kind == ClaimGap::Kind::PartialEdit && answer.size() <= 160) {
+            static const std::regex blanket(
+                R"(^\s*(?:(?:I|we)(?:'ve|\s+have)?\s+)?(?:saved|wrote|changed|updated|edited|modified)\s+)"
+                R"((?:both|all)(?:\s+the)?\s+files[.!]?\s*$)", std::regex::icase);
+            if (std::regex_match(answer, blanket)) {
+                gap.kind = ClaimGap::Kind::BlockedEdit;
+                const auto changed = turnChangedFiles(false);
+                if (!changed.empty()) gap.text += "\n\nGAIA observed changes to " + nameSome(changed) + ".";
+            }
+        }
         if (!deletion) return gap;
         std::string notice = "I couldn't confirm the deletion. The requested memory may still be saved.";
         if (!gap.text.empty()) notice += "\n\n" + gap.text;
