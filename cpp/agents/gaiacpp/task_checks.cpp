@@ -1622,11 +1622,12 @@ std::vector<Output> outputsNamed(const std::string& text, const std::vector<std:
 bool savesEditedCopy(const std::string& what, const std::string& target, const std::vector<std::string>& inputs) {
     static const std::regex product = detail::longTextRegex(
         R"((it|them|this|that|(?:(?:a|an|the|these|those|my|your|its)\s+)?(?:(?:new|final)\s+)?(?:)"
-        R"((?:clean|cleaned|corrected|edited|fixed|filtered|modified|processed|sorted|updated)\s+)"
+        R"((?:clean|cleaned|converted|corrected|edited|fixed|filtered|modified|processed|revised|sorted|updated)\s+)"
         R"((?:[\w-]+\s+){0,2}[\w-]+|)"
         R"((?:results?|outputs?|cop(?:y|ies)|versions?|data|rows?|scripts?|code|files?|contents?|changes?))))"
         R"(\s+(?:to|into|as|in|at|under|named|called)\s+)", std::regex::icase);
-    static const std::regex tests(R"(\b(?:tests?|specs?)(?:\s+(?:cases?|modules?|suites?|files?))?$)", std::regex::icase);
+    static const std::regex tests(
+        R"(\b(?:tests?|specs?)(?:\s+(?:cases?|modules?|suites?|files?))?$)", std::regex::icase);
     static const std::regex bare(std::string(R"((?:(to|as|into)\s+)?)") + kPathToken, std::regex::icase);
     const auto editsTests = [&] {
         return std::any_of(inputs.begin(), inputs.end(), [](const auto& input) {
@@ -1639,7 +1640,8 @@ bool savesEditedCopy(const std::string& what, const std::string& target, const s
         // if the original being revised is itself a test.
         return !std::regex_search(m[1].str(), tests) || editsTests();
     }
-    if (!matchesAtStart(what, m, bare) || pathNamed(m[2].matched ? m[2].str() : m[3].str(), false) != target) return false;
+    if (!matchesAtStart(what, m, bare)) return false;
+    if (pathNamed(m[2].matched ? m[2].str() : m[3].str(), false) != target) return false;
     // "Save as clean.tsv" redirects the result even if the input was a CSV.
     if (m[1].matched) return true;
     if (matchesFileGroup(FileGroup::Tests, target) && !editsTests()) return false;

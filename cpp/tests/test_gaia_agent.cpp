@@ -9662,13 +9662,17 @@ TEST(GaiaAgentTest, SavingARevisedTestElsewhereStillProtectsTheOriginalTest) {
     ASSERT_EQ(rules.size(), 2u);
     for (const auto& rule : rules) {
         EXPECT_NE(std::find(rule.allowed.begin(), rule.allowed.end(), "tests/test_b.py"), rule.allowed.end());
-        EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "tests/test_a.py") == rule.allowed.end(), rule.ask);
+        EXPECT_EQ(std::find(rule.allowed.begin(), rule.allowed.end(), "tests/test_a.py") == rule.allowed.end(),
+                  rule.ask);
     }
 }
 
 TEST(GaiaAgentTest, SavingAsAnotherFormatStillProtectsTheOriginal) {
-    for (const char* save : {"save as data/clean.tsv", "save as data/clean.xlsx", "write the cleaned CSV to data/clean.csv",
-                             "save the corrected transaction list to data/clean.txt"}) {
+    for (const char* save : {"save as data/clean.tsv", "save as data/clean.xlsx",
+                             "write the cleaned CSV to data/clean.csv",
+                             "save the corrected transaction list to data/clean.txt",
+                             "write the revised spreadsheet to data/clean.xlsx",
+                             "save the converted table to data/clean.tsv"}) {
         const auto rules = task_checks::offLimitsPaths(
             std::string("Read data/input.csv, fix the dates and ") + save + ". Don't change anything else in data/.");
         ASSERT_EQ(rules.size(), 2u) << save;
