@@ -10198,6 +10198,13 @@ TEST(GaiaAgentTest, PermissionForOneFolderKeepsOtherTestFilesUnderReview) {
             agent.setPreApproval([] { return true; });
             agent.setForceAsk([](const ToolInfo&, const json&) { return false; });
             agent.setFileCards({});
+            // A silent host still installs a callback. Without one the registry
+            // refuses every write before it even checks pre-approval.
+            int prompts = 0;
+            agent.setToolConfirmCallback([&](const std::string&, const json&) {
+                ++prompts;
+                return ToolConfirmResult::DENY;
+            });
             ASSERT_TRUE(agent.toolRegistry().removeTool("file_read"));
             ToolInfo read;
             read.name = "file_read";
@@ -10211,7 +10218,17 @@ TEST(GaiaAgentTest, PermissionForOneFolderKeepsOtherTestFilesUnderReview) {
             agent.toolRegistry().registerTool(std::move(read));
             agent.processQuery("Fix shop.py. Ask me before changing any test files.");
             EXPECT_TRUE(told);
-            EXPECT_EQ(readText(target), std::string(file) == "tests/test_shop.py" ? "after\n" : "before\n");
+            EXPECT_EQ(prompts, 0);
+            const bool inFolder = std::string(file) == "tests/test_shop.py";
+            EXPECT_EQ(readText(target), inFolder ? "after\n" : "before\n");
+            const auto bodies = p.mock.receivedBodies();
+            const auto saw = [&](const std::string& text) {
+                return std::any_of(bodies.begin(), bodies.end(), [&](const auto& body) {
+                    return body.find(text) != std::string::npos;
+                });
+            };
+            EXPECT_FALSE(saw("requires confirmation but no callback is set"));
+            EXPECT_EQ(saw("nobody can answer here"), !inFolder);
         }
     }
 }
