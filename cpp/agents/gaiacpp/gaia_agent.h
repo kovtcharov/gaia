@@ -183,6 +183,8 @@ public:
         std::string changes;   // the wider "always", changes to files in the folder, when `grant` is new files only
     };
     const FileCard& fileCard() const { return fileCard_; }
+    /// The user requested a decision on this edit even when automatic editing is on.
+    bool editNeedsReview() const { return reviewEdit_; }
     /// The user chose the card's wider "always"; call it on the turn's thread before returning ALWAYS_ALLOW.
     void coverChanges() {
         if (!fileCard_.changes.empty()) fileCard_.grant = fileCard_.changes;
@@ -309,6 +311,8 @@ public:
     DocumentIndex* documents() { return docs_.get(); }
     /// Refresh before filtering prior tool results for removed documents.
     void prepareWatchedDocuments(std::vector<Message>* active = nullptr);
+    /// The app retains the displayed chat. Filter only the copy it sends back for this request.
+    void setReplayedHistory(std::vector<Message> history, const std::vector<std::string>& askedAt);
     /// The UI can restore a transcript on every turn. Revoke cached pages too.
     void prepareAttachedDocuments(std::vector<Message>& history, const std::set<std::string>& detached,
                                   const std::set<std::string>& lost, const std::set<std::string>& refreshed,
@@ -456,6 +460,8 @@ protected:
     void onMcpServersReady() override;
     void onMcpServersFailed(const std::map<std::string, std::string>& failed) override;
     void onToolCallRecorded(const ToolCallRecord& call) override;
+    void filterTurnHistory(std::vector<Message>& messages, const ToolCallRecord* completed,
+                           std::optional<size_t> currentRequest) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
     std::string turnContext() const override;
     void onHistoryTrimmed(std::vector<Message>& messages, size_t turnStart) const override;
@@ -882,9 +888,10 @@ private:
     /// `from`): those are compared as written and never looked up.
     std::function<bool(const std::string&)> outsideShares(const std::string& from) const;
     /// The place the user ruled out that holds `path`, as they wrote it, or "".
-    std::string offLimitsPlace(const std::string& path) const;
+    std::string offLimitsPlace(const std::string& path, bool ask = false) const;
     /// Why a file tool or shell command may not run: it writes where the user said not to.
-    std::string offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder);
+    std::string offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder,
+                                 std::string& singleTarget);
     /// Files that differ from before the turn, relative to the working folder where they can be.
     std::vector<std::string> turnChangedFiles(bool offLimitsOnly) const;
     std::vector<std::string> namedTaskFiles() const;
@@ -914,6 +921,8 @@ private:
     struct OffLimitsPlace {
         std::string named;                 // as the user wrote it
         std::string root;                  // full path, or the tail to match when `anywhere`
+        bool ask = false;
+        task_checks::FileGroup group = task_checks::FileGroup::Named;
         bool anywhere = false;             // nothing is at that path, so any folder of that name counts
         std::vector<std::string> allowed;  // places inside it that may change, in the form of `root`
         void allow(const std::string& path, const std::string& here,
@@ -1000,6 +1009,9 @@ private:
     std::unique_ptr<MemoryStore> memory_;
     std::string memorySessionId_ = "gaiacpp";
     std::optional<std::int64_t> turnEraseCount_;
+    std::int64_t turnForgetId_ = 0;
+    bool turnForgotMemory_ = false;
+    MemoryStore::TurnProviders turnProviders_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
     mutable std::mutex workingFolderMu_;
@@ -1045,6 +1057,7 @@ private:
         bool gaiasOnly = false;  // the answer is about a new file, or one GAIA made and nobody changed since
         bool reads = false;
     };
+    bool reviewEdit_ = false;                         // reset for each call, alongside outsideFile_
     std::optional<OutsideFile> outsideFile_;         // the running call's file outside the folders
     std::set<std::string> changeable_;               // files "changes to files in" was answered on
     std::map<std::string, std::string> madeFiles_;   // files GAIA created in this chat -> hash as it left them

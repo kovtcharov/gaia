@@ -1453,7 +1453,9 @@ private:
         const CardCall shownCall = cardCall(tool, args);
         const std::string shownTool = visible(shownCall.tool, Shown::Name);
         const bool standalone = s.agent && s.agent->standaloneBrowserTool(tool);
-        const bool personal = (s.agent && s.agent->browserNeedsPerson(tool, args)) || needsPersonToApprove(tool, args);
+        const bool review = s.agent && s.agent->editNeedsReview();
+        const bool personal = review || (s.agent && s.agent->browserNeedsPerson(tool, args)) ||
+                              needsPersonToApprove(tool, args);
         // A scripted decline (#8851) is answered by the host relay, so neither
         // full access nor this run's skip-permissions may answer it here.
         const bool scripted = s.scriptedMatch(args);
@@ -1468,7 +1470,7 @@ private:
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
-        if (tool == "file_write" || tool == "file_edit" || tool == "run_skill_tool") {
+        if (!review && (tool == "file_write" || tool == "file_edit" || tool == "run_skill_tool")) {
             std::lock_guard<std::mutex> lock(s.workspaceMu);
             if (!s.workspaceFolders.empty() && acceptsEdit(tool, args, s.workspaceFolders)) {
                 run->push({{"type", "status"}, {"level", "warning"},
@@ -1503,7 +1505,8 @@ private:
         const bool pathAccess = tool == kPathAccessPrompt;
         // "Always" only where the grant is narrower than the tool: a write's grant covers the one folder it lands in.
         const ToolInfo* info = s.agent ? s.agent->tools().findTool(tool) : nullptr;
-        const std::string key = pathAccess                              ? readGrant
+        const std::string key = review                                  ? ""
+                                : pathAccess                            ? readGrant
                                 : !card.grant.empty() || card.outside ? card.grant
                                                                       : alwaysOffer(info, args, riskNote);
         const std::string autoSummary =
@@ -2174,7 +2177,7 @@ private:
                                          {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
                                          {"document_status", true}, {"unlisted_documents", true},
                                          {"browser_pane_file", true}, {"scripted_declines", true},
-                                         {"turns_complete", true}, {"end_session", true}}; }
+                                         {"turns_complete", true}, {"replay_dates", true}, {"end_session", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -2585,11 +2588,26 @@ private:
 
         // The UI sends the conversation every turn.
         std::vector<Message> history;
+        std::vector<std::string> replayDates;
         try {
             if (hasTurns) {
                 for (const auto& turn : body["turns"]) {
                     if (!turn.is_array()) throw std::invalid_argument("each turn must be a list of messages");
-                    for (const auto& m : turn) history.push_back(messageFromJson(m));
+                    // The UI dates a whole exchange from its original request.
+                    // Keep the clock out of model messages and transcript exports.
+                    std::string started;
+                    for (const auto& m : turn) {
+                        history.push_back(messageFromJson(m));
+                        if (&m == &turn.front() && history.back().role == MessageRole::USER) {
+                            const auto it = m.find("gaia_asked_at");
+                            if (it != m.end() && it->is_string() && it->get_ref<const std::string&>().size() <= 40) {
+                                started = it->get<std::string>();
+                            }
+                        }
+                        // Later role=user messages may be synthetic tool results.
+                        const bool authored = &m == &turn.front() || history.back().role == MessageRole::ASSISTANT;
+                        replayDates.push_back(authored ? started : "");
+                    }
                 }
             } else {
                 for (const auto& m : body["context"]) {
@@ -2701,7 +2719,8 @@ private:
         try {
         std::vector<std::string> attachedFiles = documents;
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
-        std::thread([this, s, run, history = std::move(history), text, model, effort, sampling, ctxSize, visionModel, visionUnavailable, maxSteps,
+        std::thread([this, s, run, history = std::move(history), replayDates = std::move(replayDates),
+                     text, model, effort, sampling, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents = hasDocuments ? documents : std::vector<std::string>(s->docRoots.begin(), s->docRoots.end()),
                      hasDocuments, attachedFiles, heldNote,
                      reasoning, hasTurns, turnsComplete, workdir, changes]() mutable {
@@ -2930,7 +2949,7 @@ private:
                 s->agent->prepareAttachedDocuments(history, gone, lostDocuments, refreshedDocuments, s->documentReplay);
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 compactBrowserSnapshots(history);
-                s->agent->setHistory(history);
+                s->agent->setReplayedHistory(std::move(history), replayDates);
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 GaiaAgent* liveAgent = s->agent.get();
@@ -3074,7 +3093,13 @@ private:
                     if (r.contains("telemetry") && r["telemetry"].is_object()) {
                         terminal["performance"] = turnRecord(r["telemetry"]);
                     }
-                    if (r.value("status", "success") == "error") {
+                    const auto reason = r.value("stop_reason", "");
+                    if (r.value("status", "") == "incomplete" &&
+                        (reason == "blocked_edit" || reason == "reminder_not_set")) {
+                        // Keep the correction and the failed state together in the app and saved turn.
+                        terminal["failed"] = true;
+                        terminal["failure"] = terminal["answer"];
+                    } else if (r.value("status", "success") == "error") {
                         terminal["failed"] = true;
                         terminal["failure"] = r.value("error", r.value("result", "The turn failed"));
                         const json cut = r.value("reply_cut", json());
@@ -3124,7 +3149,7 @@ private:
                         queueForLearning(*s, text, cfg.modelId, eraseAtStart);
                     }
                     if (hasTurns) {
-                        // Before this turn the history was exactly what the UI sent, less what the turn
+                        // Filtering the replay preserves message positions. Subtract what this turn
                         // folded or dropped from its front; the rest is this turn.
                         const auto all = s->agent->history();
                         const size_t removed = s->agent->messagesRemovedLastTurn();

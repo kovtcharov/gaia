@@ -933,6 +933,81 @@ bool steersShellPrograms(std::string name) {
     return steering.count(name) > 0;
 }
 
+std::string normalizeQuotes(const std::string& text);
+bool opensQuotedPath(const std::string& s, size_t at);
+
+// Writing a reply and sending it are different requests. Keep an explicit
+// writing request out of the send approval flow. A later "send it" still
+// goes through the ordinary preview and confirmation in the mail skill.
+std::optional<json> emailDraftRefusal(const json& args, const std::string& request) {
+    if (!args.contains("skill") || args["skill"] != "send-email" || !args.contains("tool")) return std::nullopt;
+    const auto& action = args["tool"];
+    if (action == "create_draft" && args.contains("arguments") && args["arguments"].contains("message_id")) {
+        return json{{"status", "error"}, {"executed", false},
+                    {"error", "create_draft does not accept message_id. For a reply use reply_to_message_id "
+                              "and body. Nothing was saved or sent."}};
+    }
+    if (action != "reply_to_message" && action != "send_now" && action != "send_draft" &&
+        action != "forward_message") return std::nullopt;
+
+    auto words = normalizeQuotes(detail::trimAllSpace(history_summary::userWords(request)));
+    // Ignore directions inside the proposed body. An apostrophe in "I'm"
+    // or "don't" does not open or close a quotation.
+    char quote = 0;
+    for (size_t i = 0; i < words.size(); ++i) {
+        const char c = words[i];
+        if (!quote) {
+            if (c != '`' && ((c != '"' && c != '\'') || !opensQuotedPath(words, i))) continue;
+            quote = c;
+        } else if (c == quote && (c != '\'' || i + 1 == words.size() ||
+                                  !std::isalnum(static_cast<unsigned char>(words[i + 1])))) {
+            quote = 0;
+        }
+        words[i] = '_';
+    }
+
+    // The message can itself say "please don't send invoices". A
+    // restriction on forwarding or copying is not a ban on the main reply.
+    static const std::regex stop = detail::longTextRegex(
+        R"((?:(\b(?:i|we|says?|saying|reads?|tell\s+(?:him|her|them)\s+you)\s+|)"
+        R"(^(?:please\s+)?(?:e-?mail|message|reply\s+to)\s+(?:(?:my|the)\s+)?)"
+        R"((?:[\w.%+'-]+@[\w.-]+|[\w'-]+(?:\s+(?!(?:wait|actually|but|instead|however)\b)[\w'-]+)?)\s*:\s*))"
+        R"((?:(?:please|kindly)\s+)?)?)"
+        R"(\b(?:do\s+not|don'?t|never|without(?!\s+sending\s+(?:a\s+)?cop(?:y|ies)\b))\s+)"
+        R"((?:actually\s+)?(?:(send)|forward)(?:ing)?\b)",
+        std::regex::icase);
+    static const std::regex draftOnly = detail::longTextRegex(
+        R"(\b(?:draft\s+only(?=\s*(?:[.,;!?]|$))|(?:keep|leave|save)\s+(?:it|this|that|the\s+(?:reply|message|e-?mail))\s+)"
+        R"(as\s+(?:a\s+)?draft)\b)", std::regex::icase);
+    // Only a later, explicit instruction can supersede a withdrawal.
+    // Keep the normal approval prompt for that instruction.
+    size_t stopped = 0;
+    for (std::sregex_iterator it(words.begin(), words.end(), draftOnly), end; it != end; ++it)
+        stopped = static_cast<size_t>(it->position() + it->length());
+    for (std::sregex_iterator it(words.begin(), words.end(), stop), end; it != end; ++it) {
+        if ((*it)[1].matched) continue;
+        if (action == "forward_message" || (*it)[2].matched)
+            stopped = std::max(stopped, static_cast<size_t>(it->position() + it->length()));
+    }
+
+    static const std::regex writing = detail::longTextRegex(
+        R"(^(?:(?:okay|ok|yes|sure)[,.!]?\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
+        R"((?:help\s+me\s+)?(?:write|draft|compose|prepare)\s+)"
+        R"((?:(?!(?:and|then|send|forward|or)\b)[\w'-]+\s+){0,5}(?:reply|response|e-?mail|message)\b)",
+        std::regex::icase);
+    static const std::regex send = detail::longTextRegex(
+        R"((?:[,.;!?\r\n]\s*|\b(?:and|then|also)\s+)(?:please\s+)?(?:(send)|forward)\b)"
+        R"((?:\s+(?:it|this|that|to|now|a\s+copy|the\s+(?:reply|response|e-?mail|draft|message))\b|[.!]?$))",
+        std::regex::icase);
+    if (!stopped && !std::regex_search(words, writing)) return std::nullopt;
+    for (std::sregex_iterator it(words.cbegin() + stopped, words.cend(), send), end; it != end; ++it) {
+        if ((*it)[1].matched == (action != "forward_message")) return std::nullopt;
+    }
+    return json{{"status", "error"}, {"executed", false},
+                {"error", "Keep this as a draft. Nothing was sent. Show the text in chat or use "
+                          "send-email/create_draft. For a reply pass reply_to_message_id and body."}};
+}
+
 }  // namespace
 
 std::string GaiaAgent::connectUserMcpServers() {
@@ -1594,7 +1669,8 @@ void GaiaAgent::registerTools() {
                 for (const auto& m : toolMaterial_) all += m + "\n";
                 return all;
             },
-            [this] { return !memoryOff() && !memoryPrivate(); }, [this] { return memorySessionId_; });
+            [this] { return !memoryOff() && !memoryPrivate(); }, [this] { return memorySessionId_; },
+            &turnProviders_);
     }
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(appHelpTool([this] { return appSurface(); }));
@@ -1707,7 +1783,8 @@ void GaiaAgent::registerTools() {
         },
         [this] {
             return skills_ ? searchableSkillTools(skills_->openTools()) : std::vector<ToolInfo>{};
-        }));
+        },
+        [this] { return config().compactFeatures(); }));
     // The model means the script's own $; the shell would blank it and the script would still exit 0.
     toolRegistry().setArgRewrite([this](const ToolInfo& tool, json& args) {
         if (!isShellTool(tool.name) || !args.is_object() || !args.contains("command") ||
@@ -1731,6 +1808,13 @@ void GaiaAgent::registerTools() {
         if (tool.name == "run_skill_tool" && options_.internetOff && options_.internetOff->load()) {
             return json{{"status", "error"}, {"error", "Python skill tools need the internet, which is off for this chat"}};
         }
+        // The Python service also checks this at execution time. Check it here
+        // so the installed list and tool search can avoid suggesting a refused call.
+        if ((tool.name == "search_skill_hub" || tool.name == "install_skill") && !webAvailable()) {
+            return json{{"status", "error"},
+                        {"error", "Internet access is off for this chat. Turn it on to search for or install skills."},
+                        {"executed", false}};
+        }
         if ((modifiesSkillLibrary(tool.name) || tool.name == "search_skill_hub") &&
             unattendedCheck_ && unattendedCheck_()) {
             return json{{"status", "error"}, {"error", "Skill management requires an interactive chat"}};
@@ -1744,9 +1828,11 @@ void GaiaAgent::registerTools() {
         }
         return std::nullopt;
     });
+    setForceAsk({});
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         outsideFile_.reset();
+        reviewEdit_ = false;
         if (browserPane_ &&
             (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
             // Checked before the card: a yes could not make it work.
@@ -1768,6 +1854,9 @@ void GaiaAgent::registerTools() {
             if (const std::string why = site.empty() ? "" : browserPane_->frameRefusal(site); !why.empty()) {
                 return json{{"status", "error"}, {"error", why}, {"executed", false}};
             }
+        }
+        if (tool.name == "run_skill_tool") {
+            if (auto refusal = emailDraftRefusal(args, turnRequest())) return refusal;
         }
         if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
             args["id"].is_string()) {
@@ -1806,11 +1895,15 @@ void GaiaAgent::registerTools() {
             if (!blocked.empty()) return json{{"status", "error"}, {"error", blocked}, {"executed", false}};
         }
         if (writesFile || isShellTool(tool.name)) {
+            std::string target;
             const std::string blocked = offLimitsRefusal(
                 tool.name, args,
-                shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd());
+                shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd(),
+                target);
             if (!blocked.empty()) {
-                return json{{"status", "error"}, {"error", blocked}, {"executed", false}, {"reason", "user_off_limits"}};
+                json refusal{{"status", "error"}, {"error", blocked}, {"executed", false}, {"reason", "user_off_limits"}};
+                if (!target.empty()) refusal["blocked_path"] = target;
+                return refusal;
             }
         }
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
@@ -2079,6 +2172,7 @@ void GaiaAgent::registerTools() {
         };
         // Refused here, the user is never asked to approve a location the tool would turn down.
         std::string why;
+        bool guarded = false;
         bool redirected = false;  // GAIA pointed the model to a better tool: a skipped step, not a failure
         // A full-path pattern replaces path as the place file_search looks, so that place is what is judged.
         const FileSearchScope searchScope =
@@ -2293,6 +2387,7 @@ void GaiaAgent::registerTools() {
                                    : " For a lock, also ask the user to confirm its owner has stopped: a go-ahead "
                                      "alone does not remove the lock.");
                     }
+                    guarded = !why.empty();
                 }
             }
         }
@@ -2301,6 +2396,7 @@ void GaiaAgent::registerTools() {
             return json{{"status", "denied"}, {"declined_by", "agent"}, {"error", why}, {"executed", false}};
         }
         json refused{{"status", "error"}, {"error", why}, {"executed", false}};
+        if (guarded) refused["guarded"] = true;
         if (tool.name == "bash_execute" && args.contains("command") && args["command"].is_string() &&
             task_checks::refusedPythonHeading(args["command"].get_ref<const std::string&>(), why)) {
             refused["hint"] = "A print string looks like a network path. If it is just a heading, omit it or "
@@ -2797,7 +2893,9 @@ void GaiaAgent::setPreApproval(std::function<bool()> active) {
 }
 
 void GaiaAgent::setForceAsk(std::function<bool(const ToolInfo& tool, const json& args)> ask) {
-    toolRegistry().setForceAsk(std::move(ask));
+    toolRegistry().setForceAsk([this, extra = std::move(ask)](const ToolInfo& tool, const json& args) {
+        return reviewEdit_ || (extra && extra(tool, args));
+    });
 }
 
 std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::string& baseUrl,
@@ -3875,9 +3973,26 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     if (name == "bash_execute" && result.is_object() && result.contains("exit_code") &&
         result["exit_code"].is_number_integer() && result["exit_code"] != 0 &&
         args.is_object() && args.contains("command") && args["command"].is_string()) {
-        if (auto hint = task_checks::cliRetryHint(args["command"].get_ref<const std::string&>(),
-                                                result["exit_code"].get<int>(), suggestTestRun() ? turnRequest() : "",
-                                                canCheckGitHub())) {
+        const auto& command = args["command"].get_ref<const std::string&>();
+        // Git's example identity is not permission to sign a commit for the user.
+        if (result["exit_code"] == 128 && !result.contains("hint") && result.contains("stderr") &&
+            result["stderr"].is_string() && command.size() <= 4096) {
+            const auto& err = result["stderr"].get_ref<const std::string&>();
+            static const std::regex commit = detail::longTextRegex(
+                R"((?:^|[;&|\n])[ \t]*git(?:\.exe)?[ \t]+(?:(?:-C|-c)[ \t]+(?:"[^"]+"|'[^']+'|[^ \t\n;&|]+)[ \t]+)*)"
+                R"(commit(?:[ \t\n]|$))", std::regex::icase);
+            if ((err.find("Author identity unknown") != std::string::npos ||
+                 err.find("Committer identity unknown") != std::string::npos ||
+                 err.find("fatal: empty ident name") != std::string::npos ||
+                 err.find("fatal: unable to auto-detect email address") != std::string::npos) &&
+                std::regex_search(command, commit)) {
+                result["hint"] = "Git needs a name and email for this commit. Ask the user for any missing details. "
+                                 "Never invent an identity or use Git's examples. Wait for the user's details before "
+                                 "retrying. Keep any authorized configuration local to this repository.";
+            }
+        }
+        if (auto hint = task_checks::cliRetryHint(command, result["exit_code"].get<int>(),
+                                                 suggestTestRun() ? turnRequest() : "", canCheckGitHub())) {
             result["hint"] = *hint;
         } else if (task_checks::requestsNewTests(turnRequest()) && result.contains("stdout") &&
                    result["stdout"].is_string()) {
@@ -3987,6 +4102,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::onTurnEnd() {
+    turnProviders_.clear();
     if (code_ && isCancelled()) code_->cancelBackground();
     turnMarker_.reset();
     if (browserPane_) browserPane_->releaseDialogsIfTouched();
@@ -3995,6 +4111,45 @@ void GaiaAgent::onTurnEnd() {
         turnResearchBrief_.clear();
         rebuildSystemPrompt();
     }
+}
+
+void GaiaAgent::filterTurnHistory(std::vector<Message>& messages, const ToolCallRecord* completed,
+                                  std::optional<size_t> currentRequest) {
+    if (!memory_ || memoryOff()) return;
+    const bool deleted = completed && completed->name == "forget" && completed->executed && completed->ok();
+    if (!deleted && !turnForgotMemory_) return;
+
+    // Replayed history was filtered with its original request dates. Do
+    // not reapply older deletions without those dates to newly supplied facts.
+    const auto filter = [&](std::vector<Message>& history, std::optional<size_t> request) {
+        memory_->filterForgottenHistory(memorySessionId_, history, {}, turnForgetId_, request, turnProviders_);
+    };
+    if (deleted) {
+        // The UI can name the erased record. Only the outcome belongs in
+        // the model request that produces the confirmation.
+        messages.back().content = R"({"status":"success"})";
+        turnForgotMemory_ = true;
+        filterStoredOutputs([&](auto& outputs) { filter(outputs, std::nullopt); });
+    }
+    // A second forget in the same batch may contain the value instead of
+    // an id. Once a deletion succeeds, the model only needs the outcomes.
+    if (completed && completed->name == "forget") {
+        for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+            if (it->role == MessageRole::TOOL) continue;
+            for (auto& call : it->toolCalls) {
+                auto name = tools().resolveName(call.name);
+                if (name == "call_tool") {
+                    const auto args = parseBoundedJsonOrDiscarded(call.arguments);
+                    if (args.contains("name") && args["name"].is_string())
+                        name = tools().resolveName(args["name"].get<std::string>());
+                }
+                if (name == "forget") call.arguments = "{}";
+            }
+            break;
+        }
+    }
+    // A later tool or a retry can repeat a value from before the deletion.
+    filter(messages, currentRequest);
 }
 
 void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
@@ -4138,6 +4293,12 @@ void GaiaAgent::pruneDocumentHistory(const std::set<std::string>& lost, const st
     }
 }
 
+void GaiaAgent::setReplayedHistory(std::vector<Message> history, const std::vector<std::string>& askedAt) {
+    // A private chat can still read memory. With memory off we must not read the store.
+    if (memory_ && !memoryOff()) memory_->filterForgottenHistory(memorySessionId_, history, askedAt);
+    setHistory(std::move(history));
+}
+
 void GaiaAgent::prepareAttachedDocuments(std::vector<Message>& history, const std::set<std::string>& detached,
                                          const std::set<std::string>& lost, const std::set<std::string>& refreshed,
                                          document_history::Replay& replay) {
@@ -4254,6 +4415,9 @@ std::string GaiaAgent::toolHints(const std::vector<Message>& priorTurns) const {
     if (fastMode() || heldBackTools_.empty() || !hasToolDiscovery()) return {};
     std::vector<std::string> reachable;
     for (const auto& name : heldBackTools_) {
+        if (name == "search_skill_hub" &&
+            (config().compactFeatures() || SkillLibrary::searchInstruction(tools()).empty())) continue;
+        if (modifiesSkillLibrary(name) && !tools().canSuggestTool(name, json::object())) continue;
         if (!tools().isListed(name) && featureAvailable(name)) reachable.push_back(name);
     }
     const std::string request = history_summary::userWords(turnRequest());
@@ -4335,6 +4499,9 @@ void GaiaAgent::onTurnStart() {
         mcpLimitShown_ = true;
     }
     turnEraseCount_.reset();
+    turnForgetId_ = 0;
+    turnForgotMemory_ = false;
+    turnProviders_.clear();
     // The prompt names this folder, and another GAIA process on the project may have removed it.
     if (!scratchDir_.empty()) {
         try {
@@ -4346,8 +4513,9 @@ void GaiaAgent::onTurnStart() {
     if (memory_ && !memoryOff() && !memoryPrivate()) {
         try {
             turnEraseCount_ = memory_->eraseCount();
+            turnForgetId_ = memory_->latestForgetId();
         } catch (const std::exception& e) {
-            std::cerr << "gaiacpp: could not read memory erase_count: " << e.what() << std::endl;
+            std::cerr << "gaiacpp: could not read memory deletion state: " << e.what() << std::endl;
         }
     }
     // A small model gives up on a wait instead of searching, and a goal needs to report its state.
@@ -5361,7 +5529,6 @@ bool endsSentence(const std::string& text, size_t i) {
 }
 
 bool validDelimitedPath(const std::string& inner);
-bool opensQuotedPath(const std::string& s, size_t at);
 std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t beforePos);
 
 // A fence holding one line that is only a path, such as `out/report.md` or `C:\My Docs\a.md`.
@@ -11321,7 +11488,7 @@ bool claimsCommandRan(const std::string& request, const std::string& answer) {
 }
 
 // Whether the answer says, in its own voice, that it changed a file the user asked it to change.
-bool claimsChange(const std::string& request, const std::string& answer) {
+bool claimsChange(const std::string& request, const std::string& answer, bool guarded = false) {
     // "How do I fix it?" asks for advice, so a fixed function in the answer is a suggestion.
     static const std::regex asksForAdvice(
         R"(\bhow\s+(?:do|can|should|would|could|to)\b|\b(?:what|which)\s+(?:should|would|could)\b)"
@@ -11350,20 +11517,31 @@ bool claimsChange(const std::string& request, const std::string& answer) {
     static const std::regex sentenceBreak = detail::longTextRegex(R"((?:[.!?](?:\s+|$))|\n+)");
     static const std::regex clauseBreak = detail::longTextRegex(
         R"([,;:\n]|\s-\s|\b(?:but|however|though|whereas)\b)", std::regex::icase);
-    if (GaiaAgent::asksForNoAction(request) || !task_checks::requestsCodeEdit(request) ||
-        std::regex_search(request, asksForAdvice)) {
+    if (!guarded && (GaiaAgent::asksForNoAction(request) || !task_checks::requestsCodeEdit(request) ||
+                     std::regex_search(request, asksForAdvice))) {
         return false;
     }
     const std::string plain = plainPunctuation(answer, "-");
     if (std::regex_search(plain, filesChangedLine)) return true;
+    if (guarded) {
+        static const std::regex completion = detail::longTextRegex(
+            R"(^\s*(?:(?:all\s+)?done|changes?\s+(?:applied|saved)|saved|updated|edited|fixed)(?=\s*(?:$|[.!,:-])))",
+            std::regex::icase);
+        if (std::regex_search(plain, completion)) return true;
+    }
+    static const std::regex saved(
+        R"(\b(?:I|we)(?:'ve|\s+have)?\s+(?:saved|wrote|written|downloaded)\b(?!\s+(?:nothing|none|no)\b))",
+        std::regex::icase);
     for (std::sregex_token_iterator s(plain.begin(), plain.end(), sentenceBreak, -1), end; s != end; ++s) {
         const std::string sentence = *s;
         // Clause by clause, so "As you asked, I fixed x.py" counts and "If I changed it, ..." doesn't.
         for (std::sregex_token_iterator c(sentence.begin(), sentence.end(), clauseBreak, -1); c != end; ++c) {
             const std::string clause = *c;
             std::smatch m;
-            if (!std::regex_search(clause, m, firstPerson) && !std::regex_search(clause, m, fileChanged)) continue;
-            const std::string lead = clause.substr(0, static_cast<size_t>(m.position(0)));
+            if (!std::regex_search(clause, m, firstPerson) &&
+                !std::regex_search(clause, m, fileChanged) &&
+                !(guarded && std::regex_search(clause, m, saved))) continue;
+            const std::string lead = m.prefix().str();
             if (std::regex_search(lead, negationOrConditional) || std::regex_search(clause, notAFile)) continue;
             return true;
         }
@@ -11374,6 +11552,101 @@ bool claimsChange(const std::string& request, const std::string& answer) {
 // A delegated task or an MCP tool may have run or changed anything, so it backs either claim.
 bool workedElsewhere(const GaiaAgent::CallSeen& c) {
     return c.name == "delegate_task" || c.name.rfind("mcp_", 0) == 0;
+}
+
+bool runsTestsForChange(const std::string& command, const std::string& output) {
+    static const std::regex testScript(R"((?:^|[\s/\\])(?:test_[\w-]*|[\w-]*_test|tests?)\.py\b)",
+                                       std::regex::icase);
+    return namesTestRunner(command) || std::regex_search(command, testScript) ||
+           readRunnerSummary(output, command).found;
+}
+
+// A follow-up like "go ahead" does not describe a code change. The
+// refusal itself tells us what "Done" would otherwise claim here.
+struct EditReport {
+    std::vector<std::string> refused;
+    bool otherOutput = false;
+    bool userLimit = false;
+    bool downloadedRetry = false;
+};
+
+EditReport editReport(const std::string& request, const std::string& answer,
+                      const std::vector<GaiaAgent::CallSeen>& calls, const std::string& folder) {
+    // Match retries by normalized path, but keep the spelling the user saw.
+    struct Refusal {
+        std::string label;
+        bool userLimit;
+    };
+    std::map<std::string, Refusal> refused;
+    EditReport report;
+    for (const auto& c : calls) {
+        if (workedElsewhere(c)) return {};
+        const bool edit = c.name == "file_edit" || c.name == "file_write";
+        if (!edit && c.name != "download_file" && !isShellTool(c.name)) continue;
+        // A later save can succeed after a lock expires. Clear only that
+        // file's earlier refusals. An earlier save cannot undo a later refusal.
+        if (c.succeeded && (refused.empty() || isShellTool(c.name))) continue;
+        auto target = strArg(c.args, "path");
+        if (c.succeeded && c.name == "download_file") {
+            // save_to may name a directory. Only the result identifies the
+            // exact file selected by the download tool in that case.
+            target = strArg(parseBoundedJsonOrDiscarded(c.output), "path");
+        }
+        bool userLimit = false;
+        if (!c.succeeded) {
+            const auto result = parseBoundedJsonOrDiscarded(c.output);
+            if (!result.is_object()) continue;
+            // The user's limit applies before the call. A lock is reported
+            // inside the file tool. Neither refusal changed the file.
+            userLimit = result.contains("reason") && result["reason"] == "user_off_limits";
+            const bool guarded = edit && result.contains("guarded") && result["guarded"] == true;
+            if (!userLimit && !guarded) continue;
+            if (userLimit && !edit) target = strArg(result, "blocked_path");
+        }
+        const auto name = paths::expandUser(target);
+        const auto full = (fs::u8path(folder) / fs::u8path(name)).lexically_normal();
+        const auto path = name.empty() ? std::string{} : comparablePath(full.u8string());
+        if (c.succeeded) {
+            // An unrelated download cannot establish that a source edit
+            // succeeded. A save to the exact refused path can.
+            if (!path.empty()) {
+                const bool retried = refused.erase(path) != 0;
+                if (retried && c.name == "download_file") report.downloadedRetry = true;
+            }
+            continue;
+        }
+        auto label = full.lexically_proximate(fs::u8path(folder)).generic_u8string();
+        // A filename must not break the correction into multiple lines or end its code span.
+        std::replace_if(label.begin(), label.end(), [](unsigned char ch) {
+            return ch < 32 || ch == 127 || ch == '`';
+        }, '?');
+        refused[path] = {path.empty() ? "an unnamed file" : "`" + label + "`", userLimit};
+    }
+    if (refused.empty()) return report;
+
+    // A successful script, download or other output can explain "I saved ..."
+    // on either side of a refusal. A lookup, a test or a printout cannot.
+    const bool otherOutput = std::any_of(calls.begin(), calls.end(), [](const auto& c) {
+        if (c.name != "bash_execute") {
+            return c.succeeded && c.name != "wait_for_condition" && GaiaAgent::recordsOwnFileChanges(c.name) &&
+                   GaiaAgent::mayChangeFiles({c});
+        }
+        if (!c.succeeded || !GaiaAgent::mayChangeFiles({c})) return false;
+        const auto run = readShellRun(c.output);
+        if (run.exitCode != 0) return false;
+        const auto command = strArg(c.args, "command");
+        if (shellChangesCode(command)) return true;
+        return !runsTestsForChange(command, run.text);
+    });
+    // The same sentence may describe both a successful save and a refusal.
+    // Report the actual refusals without guessing which verb belongs to which file.
+    if (!otherOutput && !claimsChange(request, answer, true)) return {};
+    report.otherOutput = otherOutput;
+    for (const auto& item : refused) {
+        report.refused.push_back(item.second.label);
+        if (item.second.userLimit) report.userLimit = true;
+    }
+    return report;
 }
 
 }  // namespace
@@ -11401,8 +11674,6 @@ std::optional<std::string> GaiaAgent::unbackedRunClaim(const std::string& reques
 
 std::optional<std::string> GaiaAgent::unbackedChangeClaim(const std::string& request, const std::string& answer,
                                                           const std::vector<CallSeen>& calls) {
-    static const std::regex testScript(R"((?:^|[\s/\\])(?:test_[\w-]*|[\w-]*_test|tests?)\.py\b)",
-                                       std::regex::icase);
     const bool changed = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
         if (workedElsewhere(c)) return true;
         if ((c.name == "file_write" || c.name == "file_edit") && c.succeeded) return true;
@@ -11414,8 +11685,7 @@ std::optional<std::string> GaiaAgent::unbackedChangeClaim(const std::string& req
         if (!run.ran) return false;
         // A test run or a printout changes nothing; any other command might have.
         const std::string command = c.args["command"].get<std::string>();
-        const bool testRun = namesTestRunner(command) || std::regex_search(command, testScript) ||
-                             readRunnerSummary(run.text, command).found;
+        const bool testRun = runsTestsForChange(command, run.text);
         return shellChangesCode(command) || (!testRun && !onlyShowsText(command));
     });
     if (changed) return std::nullopt;
@@ -11532,20 +11802,25 @@ bool memoryToolDid(const GaiaAgent::CallSeen& c) {
     return c.output.find("\"skipped\"") == std::string::npos && c.output.find("\"error\"") == std::string::npos;
 }
 
-// A shell call whose own `gaia automation add` or `edit` worked: the command ran it (quoted or echoed, it
-// is only a word), it exited 0, and GAIA's confirmation line was printed, which no refusal or --help does.
-bool shellMadeAutomation(const GaiaAgent::CallSeen& c) {
+// Recognize a GAIA automation command only when it ran, exited successfully
+// and printed its own confirmation. Quoted examples and help text don't count.
+enum class AutomationChange { Set, Pause, Resume, Remove };
+bool shellChangedAutomation(const GaiaAgent::CallSeen& c, AutomationChange change, std::string* name = nullptr) {
     if (c.name != "bash_execute" || !c.args.is_object()) return false;
     const std::string command = strArg(c.args, "command");
     if (command.find("<<") != std::string::npos) return false;  // a here-document's lines would read as commands
-    bool added = false, edited = false;
+    const std::string action = change == AutomationChange::Pause ? "pause" :
+                               change == AutomationChange::Resume ? "resume" : "remove";
+    bool added = false, edited = false, matched = false;
     for (const auto& words : detail::shellWords(command).segments) {
         const size_t at = detail::programIndex(words);
         if (at + 2 >= words.size() || detail::programName(words[at]) != "gaia" || words[at + 1] != "automation") continue;
         added = added || words[at + 2] == "add";
         edited = edited || words[at + 2] == "edit";
+        matched = matched || (at + 3 < words.size() && words[at + 2] == action);
     }
-    if (!added && !edited) return false;
+    if (change == AutomationChange::Set && !added && !edited) return false;
+    if (change != AutomationChange::Set && !matched) return false;
     const ShellRun run = readShellRun(c.output);
     if (!run.ran || run.interrupted() || run.exitCode != 0) return false;
     // The name is printed as Python quotes it: '...', or "..." around an apostrophe.
@@ -11554,6 +11829,15 @@ bool shellMadeAutomation(const GaiaAgent::CallSeen& c) {
     };
     std::istringstream lines(run.text);
     for (std::string line; std::getline(lines, line);) {
+        if (change != AutomationChange::Set) {
+            const std::string verb = change == AutomationChange::Pause ? "Paused:" :
+                                     change == AutomationChange::Resume ? "Resumed:" : "Removed";
+            if (!opens(line, verb)) continue;
+            const auto value = detail::trim(line.substr(verb.size()));
+            if (value.size() < 4 || value.back() != '.' || value[value.size() - 2] != value.front()) continue;
+            if (name) *name = value.substr(1, value.size() - 3);
+            return true;
+        }
         if (edited && opens(line, "Updated")) return true;
         if (!added || line.find(" (id ") == std::string::npos) continue;
         for (const char* kind : {"Reminder", "Summary", "Alert", "Trigger"}) {
@@ -11561,6 +11845,10 @@ bool shellMadeAutomation(const GaiaAgent::CallSeen& c) {
         }
     }
     return false;
+}
+
+bool shellMadeAutomation(const GaiaAgent::CallSeen& c) {
+    return shellChangedAutomation(c, AutomationChange::Set);
 }
 
 // Asking for memory to come back on ("turn memory on", "once memory is back on", "after enabling memory"),
@@ -11680,21 +11968,555 @@ bool GaiaAgent::claimsMemoryErase(const std::string& answer) {
     return claimsInSentence(text, memoryEraseClaim()) && !std::regex_search(text, denied);
 }
 
-bool GaiaAgent::claimsReminderSet(const std::string& answer) {
-    static const std::regex re(
-        R"(\bi(?:'ve|\s+have)?\s+(?:now\s+|also\s+)?(?:set|set\s+up|created|added|scheduled)\s+(?:a|an|the|your)\s+)"
-        R"((?:\S+\s+){0,2}?(?:reminder|alarm)\b)"
-        R"(|\b(?:reminder|alarm)\b[^.!?]{0,60}\b(?:is|has\s+been|was)\s+(?:now\s+|all\s+)?(?:set|set\s+up|created|added|scheduled)\b)"
-        R"(|\bi(?:'ll|\s+will)\s+remind\s+you\b)",
-        std::regex::icase);
-    return claimsInSentence(answer, re);
+namespace {
+enum class ReminderClaim { None, Report, Created, Promise };
+
+// Return the affirmative clause, so introductory or trailing sentences
+// don't hide the subject of the confirmation.
+std::optional<std::ssub_match> affirmativeReminderClause(const std::string& text, const std::regex& claim,
+                                                        bool status = false) {
+    // Only a denial leading into a claim counts. "I can't promise I'll remind
+    // you" declines, while "I paused it, so it won't run" asserts success.
+    // A clock time in the reminder title (5:00 pm) stays in the clause.
+    static const std::regex boundary(R"([,;.!?\n]|:(?!\d{2}(?:[ap]m)?\b)|\b(?:but|so|no\s+(?:problem|worries))\b)",
+                                     std::regex::icase);
+    // "I'll check whether the reminder is paused" reports no change.
+    // A conditional promise to remind the user still needs a schedule.
+    static const std::regex condition(
+        R"(\b(?:if|whether)\s+(?:(?!(?:and|then|yet)\b)[\w'-]+\s+){0,6}$)", std::regex::icase);
+    for (std::sregex_token_iterator it(text.begin(), text.end(), boundary, -1), end; it != end; ++it) {
+        // A check can precede an actual claim in the same sentence.
+        for (std::sregex_iterator m(it->first, it->second, claim), last; m != last; ++m) {
+            if (status && std::regex_search(it->first, (*m)[0].first, condition)) continue;
+            if (!std::regex_search(it->first, (*m)[0].first, memoryClaimDenied())) return *it;
+            break;
+        }
+    }
+    return std::nullopt;
 }
+
+// "Your reminder is set" can describe a saved reminder. "I'll remind
+// you" makes a commitment even when the topic itself is a schedule.
+ReminderClaim reminderClaim(const std::string& answer) {
+    static const std::regex promise(R"(\bi(?:'ll|\s+will)\s+remind\s+you\b)", std::regex::icase);
+    static const std::regex created(
+        R"(\bi(?:'ve|\s+have)?\s+(?:now\s+|also\s+)?(?:set|set\s+up|created|added|scheduled)\s+(?:a|an|the|your)\s+)"
+        R"((?:\S+\s+){0,2}?(?:reminder|alarm)\b)", std::regex::icase);
+    static const std::regex report(
+        R"(\b(?:reminder|alarm)\b[^.!?]{0,60}\b(?:is|has\s+been|was)\s+(?:now\s+|all\s+)?(?:set|set\s+up|created|added|scheduled)\b)",
+        std::regex::icase);
+    const auto text = plainPunctuation(answer, "-");
+    if (affirmativeReminderClause(text, promise)) return ReminderClaim::Promise;
+    if (claimsInSentence(text, created)) return ReminderClaim::Created;
+    return claimsInSentence(text, report) ? ReminderClaim::Report : ReminderClaim::None;
+}
+}  // namespace
+
+bool GaiaAgent::claimsReminderSet(const std::string& answer) {
+    return reminderClaim(answer) != ReminderClaim::None;
+}
+
+namespace {
+const std::regex& reminderRequest() {
+    static const std::regex asks(R"(\b(remind\s+me)\b|\b(?:set|create|add|schedule)\s+(?:a|an|me\s+a)\s+(?:reminder|alarm)\b)",
+                                 std::regex::icase);
+    return asks;
+}
+
+// The optional first group supplies a time, a detail a status report
+// can give without claiming to have just created a new reminder.
+const std::regex& reminderConfirmation() {
+    static const std::regex confirmation(
+        R"((?:your|the|an?)\s+(?:reminder|alarm)\s+(?:is|was|has\s+been)\s+)"
+        R"((?:now\s+|all\s+)?(?:set|set\s+up|created|added|scheduled))"
+        R"((\s+(?:for|at)\s+\d{1,2}(?::\d{2})?(?:\s*[ap]m)?)?[.!]?)", std::regex::icase);
+    return confirmation;
+}
+
+enum class ReminderIntent { PriorAction, Lookup, Ambiguous, Create };
+
+// Identify the object of "remind me", not a fixed ending. A lookup can
+// include the saved reminder's name ("my reminder to call Sam") or a
+// relative clause ("what alarms I have set"). An action after a trigger
+// ("when my alarm rings to call Sam") still asks for a new notification.
+ReminderIntent reminderTarget(const std::ssub_match& tail, bool confirming) {
+    static const std::regex schedule(
+        R"(\s+(what|which|whether|how|when|if|of|about)\s+)"
+        R"((?:(?!(?:to|at|tomorrow|tonight|every)\b)[\w'-]+\s+){0,7})"
+        R"((alarms?|reminders?|automations?|schedule)\b)", std::regex::icase);
+    std::smatch found;
+    if (!std::regex_search(tail.first, tail.second, found, schedule, std::regex_constants::match_continuous))
+        return ReminderIntent::Create;
+    const auto word = detail::lowerAscii(found.str(1));
+    if (word == "if" || word == "when") {
+        // A future outcome can itself be the trigger. The verb belongs
+        // to the automation, not a title like "reminder to finish this".
+        static const std::regex action(
+            R"(^\s+(?:finish(?:es)?|completes?|fails?|succeeds?|stops?|changes?)\b|)"
+            R"(^\s+(?:is|are|has|have)\s+(?:done|completed?|finished|failed|stopped)\b|)"
+            R"(^[^.?!;\n]{0,64}\b(?:rings?|fires?|go(?:es)?\s+off|starts?|runs?|ends?|changes?)\b)"
+            R"([^.!?;\n]{0,48}\b(?:to|that|about)\s+\w+)", std::regex::icase);
+        if (std::regex_search(found.suffix().first, tail.second, action)) return ReminderIntent::Create;
+    }
+    if (word == "of" || word == "about") {
+        // In "the reminders for Friday" and "the reminder I already set
+        // for Friday", the date identifies saved items. Do not ask the
+        // model to schedule duplicates when reporting the list.
+        static const std::regex saved(
+            R"(^\s+(?:(?:that|which)\s+)?(?:(?:(?:i|you|we)(?:'ve|\s+have)?|is|was|are|were)\s+)?)"
+            R"((?:already\s+)?(?:set|created|scheduled|added)\b)", std::regex::icase);
+        static const std::regex forDate(
+            R"(^\s+for\s+(?:(?:this|next|last)\s+)?(?:\d+|today|tomorrow|tonight|morning|afternoon|evening|)"
+            R"(weekend|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)", std::regex::icase);
+        const auto description = found.suffix();
+        // A clock format describes how to show a time. "In 12 hours"
+        // still requests a new notification.
+        static const std::regex format(R"(\s+in\s+(?:12|24)[ -]hour\s+format[.?!]?\s*)", std::regex::icase);
+        const bool calendar = detail::lowerAscii(found.str(2)) == "schedule";
+        if (std::regex_match(description.first, tail.second, format) ||
+            std::regex_search(description.first, tail.second, saved) ||
+            (!calendar && std::regex_search(description.first, tail.second, forDate))) return ReminderIntent::Lookup;
+        // A topic can intervene before the requested time ("about the
+        // schedule change tomorrow"). Stop at the end of this clause.
+        static const std::regex future(
+            R"(^[^.!?;\n]{0,80}\b(?:(?:tomorrow|tonight|today|every|next|later)\b)"
+            R"(|this\s+(?:morning|afternoon|evening|weekend|week)\b)"
+            R"(|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)"
+            R"(|(?:before|after)\s+(?:(?:the|my|our)\s+)?(?:meeting|call|work|breakfast|lunch|dinner|school|class)\b)"
+            R"(|at\s+(?:\d|noon\b|midnight\b|sunset\b|sunrise\b|\w+\s+o'clock\b))"
+            R"(|in\s+(?:[\w-]+\s+){0,3}(?:\d+\s*)?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b)"
+            R"(|on\s+(?:(?:mon|tue|wed|thu|fri|sat|sun)\b|\d)))",
+            std::regex::icase);
+        if (std::regex_search(found.suffix().first, tail.second, future)) return ReminderIntent::Create;
+        // A schedule can itself be the topic ("the staff schedule before
+        // I leave"). An unrelated listing cannot verify this. A detailed
+        // report might still be a lookup, so keep it without a creation retry.
+        static const std::regex existing(R"(\b(?:existing|current|saved)\b)", std::regex::icase);
+        static const std::regex qualifier(R"(^\s+\w)", std::regex::icase);
+        if (calendar && !std::regex_search(found[0].first, found[2].first, existing) &&
+            std::regex_search(description.first, tail.second, qualifier)) {
+            return confirming ? ReminderIntent::Create : ReminderIntent::Ambiguous;
+        }
+    }
+    return ReminderIntent::Lookup;
+}
+
+// Use the same reading of the request for verification, retry and the final warning.
+std::optional<ReminderIntent> reminderIntent(const std::string& request, const std::string& answer) {
+    if (!std::regex_search(request, reminderRequest())) return std::nullopt;
+    const auto claim = reminderClaim(answer);
+    if (claim == ReminderClaim::None) return std::nullopt;
+    if (claim == ReminderClaim::Promise) return ReminderIntent::Create;
+
+    std::smatch confirmation;
+    const bool confirming = claim == ReminderClaim::Created ||
+                            (std::regex_match(answer, confirmation, reminderConfirmation()) &&
+                             !confirmation[1].matched);
+    static const std::regex already(
+        R"(\b(?:(?:did|have)\s+(?:i|we|you)|(?:if|whether|when|what\s+time)\s+(?:i|we|you)(?:\s+have)?)\s+)"
+        R"((?:already\s+)?$)", std::regex::icase);
+    auto intent = ReminderIntent::PriorAction;
+    for (std::sregex_iterator it(request.begin(), request.end(), reminderRequest()), end; it != end; ++it) {
+        if (std::regex_search(it->prefix().first, it->prefix().second, already)) continue;
+        if (!(*it)[1].matched) return ReminderIntent::Create;
+        const auto target = reminderTarget(it->suffix(), confirming);
+        if (target == ReminderIntent::Create) return target;
+        if (target == ReminderIntent::Ambiguous || intent == ReminderIntent::PriorAction) intent = target;
+    }
+    return intent;
+}
+
+struct PauseReference {
+    std::string ref;         // empty for "that reminder"
+    bool exact = false;      // a quoted title or "named ..."
+    std::string time;        // local HH:MM, as in AutomationStore::describe
+    std::string day;         // a day or "weekday" following the time
+    bool recurring = false;  // "every Friday", distinct from "on Friday"
+    bool stateOnly = false;  // "is paused", without attributing a change
+    bool current = false;    // "is paused" or "is now paused"
+};
+
+// A quoted title, like a title after "named", must match the whole name.
+void setReminderTitle(PauseReference& item, const std::string& text, const std::string& marker) {
+    auto& ref = item.ref;
+    ref = detail::trim(text);
+    const auto how = detail::lowerAscii(marker);
+    item.exact = how == "named" || how == "called";
+    for (const auto& [open, close] : {std::pair<std::string, std::string>{"'", "'"},
+                                      {"\"", "\""}, {u8"\u2018", "'"}, {u8"\u2018", u8"\u2019"},
+                                      {u8"\u201c", u8"\u201d"}}) {
+        if (ref.size() >= open.size() + close.size() && detail::startsWith(ref, open) && detail::endsWith(ref, close)) {
+            ref = detail::trim(ref.substr(open.size(), ref.size() - open.size() - close.size()));
+            item.exact = true;
+            break;
+        }
+    }
+}
+
+void splitReminderTime(PauseReference& result) {
+    auto& ref = result.ref;
+    // Check the title and the reported local time
+    // separately, including in "the meeting at 5:00 pm".
+    static const std::regex clockTime(
+        R"((?:(.+)\s+at\s+)?(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?)"
+        R"((?:\s+(every|on)\s+(mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|)"
+        R"(fri(?:day)?|sat(?:urday)?|sun(?:day)?|weekday|day))?)", std::regex::icase);
+    std::smatch clock;
+    if (!result.exact && std::regex_match(ref, clock, clockTime) &&
+        (clock[3].matched || clock[4].matched)) {
+        int hour = std::stoi(clock[2].str());
+        if (clock[4].matched) {
+            if (hour < 1 || hour > 12) return;
+            hour = hour % 12 + (detail::lowerAscii(clock[4].str()) == "pm" ? 12 : 0);
+        }
+        result.time = (hour < 10 ? "0" : "") + std::to_string(hour) + ":" + (clock[3].matched ? clock[3].str() : "00");
+        result.recurring = detail::lowerAscii(clock[5].str()) == "every";
+        result.day = detail::lowerAscii(clock[6].str());
+        ref = clock[1].str();
+    }
+}
+
+// Check the subject even with more text after it. Only a standalone
+// state report may rely on a lookup without an actual pause.
+std::optional<PauseReference> pauseReminderRef(const std::string& text, bool request = true) {
+    if (text.size() > 160) return std::nullopt;
+    static const std::string subject =
+        R"((?:(?:reminder|alarm)(?:\s+(to|for|about|named|called|at)\s+([^.,;!?\n]+?))?)"
+        R"(|([^.,;!?\n]+?)\s+(?:reminder|alarm)))";
+    static const std::regex pause(
+        R"(\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?pause\s+(?:that|this|the|my)\s+)" +
+        subject + R"((?:,?\s+please)?[.!?]?\s*)", std::regex::icase);
+    static const std::regex report(R"(\s*(?:(?:that|this|the|your)\s+)?)" + subject +
+        R"(\s+(?:(is(?:\s+already)?)|(is\s+now)|has\s+been|was)\s+paused\b[.!]?\s*)", std::regex::icase);
+    static const std::regex action(
+        R"(\s*i(?:'ve|\s+have)?\s+(?:now\s+)?paused\s+(?:that|this|the|your)\s+)" + subject +
+        R"((?=[.!?,;]|\s+(?:and|so)\b|\s*$))", std::regex::icase);
+    std::smatch match;
+    if (request) {
+        if (!std::regex_match(text, match, pause)) return std::nullopt;
+    } else if (!std::regex_search(text, match, report, std::regex_constants::match_continuous) &&
+               !std::regex_search(text, match, action, std::regex_constants::match_continuous)) return std::nullopt;
+    PauseReference result;
+    result.stateOnly = match[4].matched && !match.suffix().matched;
+    result.current = match[4].matched || match[5].matched;
+    if (!match[2].matched && !match[3].matched) return result;
+    setReminderTitle(result, match[2].matched ? match[2].str() : match[3].str(), match[1].str());
+    auto& ref = result.ref;
+    static const std::regex compound(R"(\b(?:and|then|if|whether|but)\b)", std::regex::icase);
+    if (ref.empty() || std::regex_search(ref, compound)) return std::nullopt;
+    if (!request) splitReminderTime(result);
+    return result;
+}
+
+bool reminderPreparation(const std::string& name) {
+    return name == "load_skill" || name == "list_skills" || name == "list_automations" ||
+           name == "search_tools" || name == "update_plan";
+}
+
+// AutomationStore accepts an exact id or a full, case-insensitive name.
+bool matchesReminderRef(const json& item, const std::string& ref) {
+    return ref.empty() || strArg(item, "id") == ref ||
+           detail::lowerAscii(strArg(item, "name")) == detail::lowerAscii(ref);
+}
+
+bool isReminderRecord(const json& item) {
+    if (!item.contains("kind") || item["kind"] == "reminder") return true;
+    // Recurring reminders and digests share the same store kind.
+    static const std::regex reminder(
+        R"(^\s*(?:reply\s+(?:with\s+)?only\s*:\s*|time\s+to\s+|)"
+        R"((?:please\s+)?remind\s+(?:me|the\s+user)\s+(?:to|about|of|that)\s+)\S)", std::regex::icase);
+    return item["kind"] == "summary" && !strArg(item, "every").empty() &&
+           std::regex_search(strArg(item, "prompt"), reminder);
+}
+
+// A successful pause proves which automation changed, even when it doesn't
+// prove that the requested reminder changed. Keep mixed results separate.
+std::string otherPausedAutomation(const std::vector<GaiaAgent::CallSeen>& calls) {
+    std::string name;
+    for (const auto& call : calls) {
+        if (reminderPreparation(call.name)) continue;
+        if (call.name != "pause_automation") return {};
+        if (!memoryToolDid(call)) continue;
+        if (!name.empty()) return {};
+        const auto out = json::parse(call.output, nullptr, false);
+        if (strArg(out, "status") != "success" || !out.contains("automation")) return {};
+        const auto& item = out["automation"];
+        if (strArg(item, "status") != "paused" || isReminderRecord(item)) return {};
+        name = strArg(item, "name");
+    }
+    return name;
+}
+
+// AutomationStore returns the allowed days as "mon,wed,fri" and the next
+// local occurrence as "Fri 24 Jan 17:00". A time alone cannot prove the day.
+bool matchesPauseSchedule(const json& item, const PauseReference& description) {
+    if (description.time.empty()) return true;
+    const auto next = strArg(item, "next");
+    if (!detail::endsWith(next, " " + description.time)) return false;
+    if (description.day.empty()) return true;
+    const auto days = strArg(item, "days");
+    const auto nextDay = detail::lowerAscii(next.substr(0, 3));
+    const auto every = strArg(item, "every");
+    if (description.recurring && every.empty()) return false;
+    if (description.day == "day")
+        return description.recurring && every == "1 day" && (days.empty() || days == "mon,tue,wed,thu,fri,sat,sun");
+    if (description.day == "weekday")
+        return every == "1 day" && days == "mon,tue,wed,thu,fri";
+    const auto day = description.day.substr(0, 3);
+    if (description.recurring) {
+        if (every == "1 week") return nextDay == day;
+        return every == "1 day" && days == day;
+    }
+    return days.empty() ? nextDay == day : ("," + days + ",").find("," + day + ",") != std::string::npos;
+}
+
+// Once one item is known, "timesheet" can describe "Send timesheet".
+// A time alone can't select one row from a list of several reminders.
+bool describesPausedItem(const json& item, const PauseReference& reported, bool changed) {
+    if (!matchesPauseSchedule(item, reported)) return false;
+    if (matchesReminderRef(item, reported.ref)) return true;
+    if (reported.exact) return false;
+    const auto name = detail::lowerAscii(strArg(item, "name"));
+    const auto label = detail::lowerAscii(reported.ref);
+    if (label == "the " + name || (label.find(' ') == std::string::npos && detail::endsWith(name, " " + label)))
+        return true;
+    return changed && (detail::startsWith(label, name + " every ") || detail::startsWith(label, name + " on "));
+}
+
+// A successful pause identifies the item by id. The person asking for
+// "my weekly timesheet reminder" may have called it "Send weekly timesheet".
+// Match whole words in order. Never use a short description to select an item
+// from a listing, prove a removal or override a quoted name.
+bool describesConfirmedPause(const json& item, const PauseReference& description) {
+    if (!matchesPauseSchedule(item, description)) return false;
+    if (describesPausedItem(item, description, /*changed=*/true)) return true;
+    if (description.exact || description.ref.empty()) return false;
+    std::istringstream title(detail::lowerAscii(strArg(item, "name")));
+    std::istringstream words(detail::lowerAscii(description.ref));
+    std::istream_iterator<std::string> next(title), end;
+    bool matched = false;
+    for (std::string word; words >> word;) {
+        if (next == end) return false;
+        // "a" can precede "flight", but cannot replace the B in "Project B notes".
+        if (!words.eof() && (word == "my" || word == "your" || word == "the" || word == "an" ||
+                             (word == "a" && next->size() != 1))) continue;
+        next = std::find(next, end, word);
+        if (next == end) return false;
+        ++next;
+        matched = true;
+    }
+    return matched;
+}
+
+bool listedPausedReminder(const GaiaAgent::CallSeen& latest, const std::string& requested,
+                          const PauseReference& reported) {
+    if (!latest.succeeded) return false;
+    const json out = json::parse(latest.output, nullptr, false);
+    if (!out.contains("automations") || !out["automations"].is_array() ||
+        (out.contains("status") && out["status"] != "success")) return false;
+    const auto& items = out["automations"];
+    if (out.contains("count") && out["count"] != items.size()) return false;
+    const auto& ref = requested.empty() && items.size() > 1 ? reported.ref : requested;
+    const json* found = nullptr;
+    for (const auto& item : items) {
+        if (!matchesReminderRef(item, ref)) continue;
+        if (found) return false;
+        found = &item;
+    }
+    if (!found || strArg(*found, "name").empty() || strArg(*found, "status") != "paused" ||
+        !describesPausedItem(*found, reported, /*changed=*/false)) return false;
+    return isReminderRecord(*found);
+}
+
+// Older results and the CLI only carry a name. A recurring task may
+// describe a singular title in the plural ("send timesheets every weekday").
+bool describesRemoval(const json& item, PauseReference report) {
+    if (!item.contains("next") && !report.ref.empty()) report.time.clear();
+    const auto name = strArg(item, "name");
+    if (!report.exact && !name.empty() &&
+        detail::startsWith(detail::lowerAscii(report.ref), detail::lowerAscii(name) + "s every "))
+        report.ref = name;
+    return describesPausedItem(item, report, /*changed=*/true);
+}
+
+struct PauseEvidence {
+    bool paused = false;
+    bool deleted = false;
+};
+
+// Follow the item that actually changed. A later list can confirm or
+// contradict its current state, but cannot prove who paused it.
+PauseEvidence pauseEvidence(const std::vector<GaiaAgent::CallSeen>& calls, const PauseReference& request,
+                            const PauseReference& reported, const PauseReference& removal) {
+    PauseEvidence evidence;
+    const GaiaAgent::CallSeen* latest = nullptr;
+    bool lookupOnly = true;
+    const auto& requested = request.ref;
+    auto description = request;
+    splitReminderTime(description);
+    std::string target = requested.empty() ? reported.ref : requested;
+    std::string name = target;
+    const auto record = [&](AutomationChange change, const json& item) {
+        if (change == AutomationChange::Pause) {
+            if (!isReminderRecord(item) || !describesConfirmedPause(item, description) ||
+                !describesConfirmedPause(item, reported)) return;
+            evidence = {true, false};
+            latest = nullptr;
+            name = strArg(item, "name");
+            target = strArg(item, "id");
+            if (target.empty()) target = name;
+        } else if (matchesReminderRef(item, target) || (!item.contains("id") && matchesReminderRef(item, name))) {
+            if (change == AutomationChange::Remove && describesRemoval(item, removal))
+                evidence = {false, true};
+            if (change == AutomationChange::Resume && reported.current) evidence.paused = false;
+        }
+    };
+    for (const auto& call : calls) {
+        if (call.name == "list_automations") latest = &call;
+        if (reminderPreparation(call.name)) continue;
+        lookupOnly = false;
+        if (call.name == "bash_execute") {
+            std::string changed;
+            for (auto change : {AutomationChange::Pause, AutomationChange::Resume, AutomationChange::Remove}) {
+                if (shellChangedAutomation(call, change, &changed)) record(change, json{{"name", changed}});
+            }
+            continue;
+        }
+        if (call.name != "pause_automation" && call.name != "resume_automation" &&
+            call.name != "edit_automation" && call.name != "remove_automation") continue;
+        if (!memoryToolDid(call)) continue;
+        const json out = json::parse(call.output, nullptr, false);
+        const auto ref = strArg(call.args, "ref");
+        const json item = out.contains("automation") ? out["automation"] : json{{"name", ref}};
+        if (call.name == "pause_automation") record(AutomationChange::Pause, item);
+        else if (call.name == "remove_automation") {
+            // Dismissing a waiting message doesn't change the schedule.
+            if (strArg(out, "message").rfind("Removed '", 0) == 0) record(AutomationChange::Remove, item);
+        } else if (call.name == "resume_automation" || strArg(item, "status") == "active")
+            record(AutomationChange::Resume, item);
+    }
+    if (latest && reported.current && (evidence.paused || (lookupOnly && reported.stateOnly)))
+        evidence.paused = lookupOnly ? listedPausedReminder(*latest, requested, reported)
+                                     : listedPausedReminder(*latest, target, {});
+    return evidence;
+}
+
+std::optional<std::string> unverifiedReminderPause(const PauseReference& requested, const std::string& answer,
+                                                    const std::vector<GaiaAgent::CallSeen>& calls) {
+    static const std::regex claimed(
+        R"(\bi(?:'ve|\s+have)?\s+(?:now\s+)?paused\s+(?:it|that|this|the|your)\b)"
+        // A title can intervene before "has been paused". Stop at a
+        // second clause such as "check whether the backup was paused".
+        R"(|\b(?:reminder|alarm)\s+)"
+        R"((?:(?:to|for|about|named|called|at)\s+(?:(?!(?:if|whether|when|that|and|is|was|has)\b)\S+\s+){1,16})?)"
+        R"((?:has\s+been|was|is(?:\s+(?:now|already))?)\s+paused\b)",
+        std::regex::icase);
+    // After just listing reminders and updating a plan the model can also
+    // say "I removed the reminder". Leave reports of actual removals alone.
+    static const std::string deletion = R"((?:removed|deleted|cancelled|canceled))";
+    static const std::string namedReminder =
+        R"((?:the|your|that|this)\s+(?:((?:(?!(?:if|whether|and|from)\b)\S+\s+){1,8}))?(?:reminder|alarm))"
+        R"((?:\s+(to|for|about|named|called|at)\s+([^.,;!?\n]+?))?)";
+    static const std::regex removed(
+        R"((?:\bi(?:'ve|\s+have)?\s+(?:now\s+)?)" + deletion + R"(\s+(?:it|)" + namedReminder +
+        R"()|\b)" + namedReminder + R"(\s+(?:has\s+been|was|is)\s+)" + deletion +
+        R"()(?=[.!?,]|\s+from\s+(?:your|the)\s+schedule\b|\s*$))", std::regex::icase);
+    const auto text = plainPunctuation(answer, "-");
+    const auto pause = affirmativeReminderClause(text, claimed, /*status=*/true);
+    const auto saysRemoved = affirmativeReminderClause(text, removed, /*status=*/true);
+    if (!pause && !saysRemoved) return std::nullopt;
+    PauseReference reported;
+    if (pause) {
+        // A clause after "Done." starts with a space. On VS 2022 the
+        // optional title can consume " Your" in " Your reminder is paused".
+        // Keep the original boundaries below to distinguish a status from an action.
+        reported = pauseReminderRef(detail::trim(pause->str()), /*request=*/false).value_or(PauseReference{});
+        static const std::regex ending(R"([.!]?\s*)");
+        if (pause->first != text.begin() || !std::regex_match(pause->second, text.end(), ending))
+            reported.stateOnly = false;
+    }
+    PauseReference removal;
+    if (saysRemoved) {
+        std::smatch match;
+        if (std::regex_search(saysRemoved->first, saysRemoved->second, match, removed)) {
+            // Same title groups for the active and passive forms.
+            const int first = match[4].matched || match[6].matched ? 4 : 1;
+            setReminderTitle(removal, match[first].matched ? match[first].str() : match[first + 2].str(),
+                             match[first + 1].str());
+            splitReminderTime(removal);
+        }
+    }
+    const auto [paused, deleted] = pauseEvidence(calls, requested, reported, removal);
+    if (const auto other = otherPausedAutomation(calls); !other.empty())
+        return "I paused the automation '" + other + "'. I couldn't verify a pause for the requested reminder.";
+    if (saysRemoved && !deleted) {
+        if (paused) return "I paused the reminder. I couldn't verify that it was removed.";
+        return "I couldn't verify that the reminder was paused or removed. It may still run.";
+    }
+    if (pause && !paused) {
+        if (deleted) return "The reminder was removed. I couldn't verify a pause.";
+        if (!requested.ref.empty())
+            return "I couldn't verify that '" + requested.ref + "' was paused. It may still run.";
+        return "I couldn't verify that the reminder was paused. It may still run.";
+    }
+    return std::nullopt;
+}
+
+// Preserve other work if a long list was clipped, but only a readable
+// entry is evidence that a reminder already exists.
+enum class ScheduleReport { None, Incomplete, Found };
+
+ScheduleReport scheduleReport(const std::vector<GaiaAgent::CallSeen>& calls) {
+    auto result = ScheduleReport::None;
+    for (const auto& c : calls) {
+        if (c.name != "list_automations" || !c.succeeded) continue;
+        const auto out = json::parse(c.output, nullptr, false);
+        if (!out.is_object() || !out.contains("automations") || !out["automations"].is_array()) {
+            result = ScheduleReport::Incomplete;
+            continue;
+        }
+        for (const auto& item : out["automations"]) {
+            if (!strArg(item, "name").empty() && strArg(item, "status") == "active")
+                return ScheduleReport::Found;
+            result = ScheduleReport::Incomplete;
+        }
+    }
+    return result;
+}
+
+// Only withdraw the entire reply for an unambiguous, standalone reminder.
+// A second request or a tool that may have done other work needs its report.
+bool reminderOnly(const std::string& request, const std::string& answer,
+                  const std::vector<GaiaAgent::CallSeen>& calls) {
+    static const std::regex opening(R"([ \t]{0,16}(?:(?:can|could|would) you )?(?:please )?)", std::regex::icase);
+    static const std::regex more(R"([,;\n&]|[.!?][ \t]+\S|\b(?:and|also|then|plus)\b)", std::regex::icase);
+    const bool pausing = pauseReminderRef(request).has_value();
+    if (pausing && !otherPausedAutomation(calls).empty()) return true;
+    if (!pausing && (scheduleReport(calls) != ScheduleReport::None ||
+                     reminderIntent(request, answer) != ReminderIntent::Create)) return false;
+    // A conjunction can join names or days. Even then, a bare confirmation
+    // contains no independent result to keep. Match the entire answer.
+    if (!pausing) {
+        std::smatch ask;
+        if (!std::regex_search(request, ask, reminderRequest()) ||
+            !std::regex_match(ask.prefix().first, ask.prefix().second, opening)) return false;
+        if (std::regex_search(request, more) && !std::regex_match(answer, reminderConfirmation())) return false;
+    }
+    return std::all_of(calls.begin(), calls.end(), [pausing](const GaiaAgent::CallSeen& c) {
+        // The user needs to know about a different reminder being paused
+        // or a waiting message being dismissed, even when the request failed.
+        if (pausing && (c.name == "remove_automation" || c.name == "pause_automation")) return !memoryToolDid(c);
+        return reminderPreparation(c.name);
+    });
+}
+}  // namespace
 
 std::optional<std::string> GaiaAgent::unbackedReminderClaim(const std::string& request, const std::string& answer,
                                                             const std::vector<CallSeen>& calls) {
-    static const std::regex asks(R"(\bremind\s+me\b|\b(?:set|create|add|schedule)\s+(?:a|an|me\s+a)\s+(?:reminder|alarm)\b)",
-                                 std::regex::icase);
-    if (!std::regex_search(request, asks) || !claimsReminderSet(answer)) return std::nullopt;
+    if (auto ref = pauseReminderRef(request)) return unverifiedReminderPause(*ref, answer, calls);
+    const auto intent = reminderIntent(request, answer);
+    if (!intent || intent == ReminderIntent::PriorAction) return std::nullopt;
+    if (intent == ReminderIntent::Lookup && scheduleReport(calls) == ScheduleReport::Found) return std::nullopt;
     const bool made = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
         return ((c.name == "create_automation" || c.name == "edit_automation") && memoryToolDid(c)) ||
                shellMadeAutomation(c);
@@ -11798,30 +12620,45 @@ std::string GaiaAgent::factToKeep(const std::string& request) {
         ask.content = request;
         const std::string reply =
             askModelPlain({ask}, "The user asked GAIA to remember something. Reply with only the statement to keep, "
-                                 "in the user's own words, as one line: no quotes, no preamble, no tool call. If the "
-                                 "message asks to keep nothing, reply NONE.");
-        std::string fact;
-        for (const std::string& line : claimSentences(stripReasoning(reply))) {
-            const auto a = line.find_first_not_of(" \t\r\"'`*-");
-            if (a == std::string::npos) continue;
-            const auto b = line.find_last_not_of(" \t\r\"'`*");
-            fact = line.substr(a, b - a + 1);
-            break;
-        }
-        if (fact.empty() || fact == "NONE" || fact.size() > 400) return "";
-        // The reply restates the user: most of its longer words come from the request.
-        const std::string said = detail::lowerAscii(request);
-        int longWords = 0, fromUser = 0;
-        std::istringstream words(detail::lowerAscii(fact));
-        for (std::string w; words >> w;) {
-            while (!w.empty() && !std::isalnum(static_cast<unsigned char>(w.back()))) w.pop_back();
-            while (!w.empty() && !std::isalnum(static_cast<unsigned char>(w.front()))) w.erase(w.begin());
-            if (w.size() < 4) continue;
-            ++longWords;
-            if (said.find(w) != std::string::npos) ++fromUser;
-        }
-        if (longWords == 0 || fromUser * 2 < longWords) return "";
-        return fact;
+                                 "copied verbatim from the user, as one line: no quotes, no preamble, no tool call. "
+                                 "If there are multiple facts or no single clear statement to keep, reply NONE.");
+        // This recovery can make just one save. Never take the first sentence
+        // of an extraction: "Dr. Liu", "19.95" and "report.csv" each contain a period.
+        auto fact = detail::trim(stripReasoning(reply));
+        if (fact.find_first_of("\r\n") != std::string::npos) return "";
+        if (fact.compare(0, 2, "- ") == 0 || fact.compare(0, 2, "* ") == 0)
+            fact = detail::trim(fact.substr(2));
+        if (fact.size() >= 2 && fact.front() == fact.back() &&
+            (fact.front() == '"' || fact.front() == '\'' || fact.front() == '`'))
+            fact = detail::trim(fact.substr(1, fact.size() - 2));
+        if (!fact.empty() && fact.back() == '.') fact.pop_back();
+        if (fact.empty() || fact.size() > 400 || detail::lowerAscii(fact) == "none") return "";
+
+        // Only recover a complete statement from a direct request. A partial
+        // list, changed amount or additional instructions need the normal tool
+        // path, where the agent can save individual facts and report failures.
+        static const std::regex lead = detail::longTextRegex(
+            R"(^\s*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?)"
+            R"((?:remember|memori[sz]e|store|save|keep\s+in\s+mind|make\s+a\s+note))"
+            R"((?:\s+(?:that|this(?:\s+(?:fact|note))?))?(?:\s*:\s*|\s+)(?:[-*]\s+)?)",
+            std::regex::icase);
+        std::smatch m;
+        if (!std::regex_search(request, m, lead)) return "";
+        auto source = detail::trim(m.suffix().str());
+        if (!source.empty() && source.back() == '.') source.pop_back();
+        if (detail::lowerAscii(source) != detail::lowerAscii(fact)) return "";
+
+        // Even a verbatim extraction can include a question or an instruction
+        // to leave something out. Inspect punctuation without altering the saved text.
+        static const std::regex title(R"(\b(?:Dr|Prof|Mr|Mrs|Ms|St|Sr|Jr)\.(?=\s+\w))", std::regex::icase);
+        static const std::regex mixed = detail::longTextRegex(
+            R"([!?;]|\.\s|\b(?:but\s+not|except|exclude|omit|skip|ignore|leave\s+out|instead|)"
+            R"((?:never|don(?:'|\xE2\x80\x99)?t|do\s+not|without)\s+)"
+            R"((?:save|saving|store|storing|keep|keeping|remember|remembering|record|recording|include|including)|)"
+            R"(forget|privately|private|confidential)\b)", std::regex::icase);
+        if (std::regex_search(std::regex_replace(source, title, ""), mixed) ||
+            MemoryStore::asksToStore(source) || MemoryStore::asksToForget(source)) return "";
+        return source;
     } catch (const std::exception& e) {
         std::cerr << "gaiacpp: could not work out what to remember: " << failureForLog(e) << std::endl;
         return "";
@@ -12323,7 +13160,11 @@ void GaiaAgent::OffLimitsPlace::allow(const std::string& path, const std::string
     }
     // "Update src/, but don't change src/a.py" still rules out src/a.py.
     const std::string full = resolvedPath(path, fs::u8path(here), outsideShare);
-    if (samePlaceOrUnder(full, root)) allowed.push_back(full);
+    if (samePlaceOrUnder(full, root)) {
+        allowed.push_back(full);
+        return;  // "data/clean.csv" never also means "data/data/clean.csv".
+    }
+    // A bare exception such as "except clean.csv" may be relative to the protected folder.
     const std::string inside = resolvedPath(path, fs::u8path(root), outsideShare);
     if (samePlaceOrUnder(inside, root) && comparablePath(inside) != comparablePath(root)) allowed.push_back(inside);
 }
@@ -12335,7 +13176,10 @@ bool GaiaAgent::OffLimitsPlace::holds(const std::string& full, const std::string
     const auto in = [&](const std::string& place) {
         return anywhere ? hasTail(path, place) : samePlaceOrUnder(full, place);
     };
-    return in(root) && std::none_of(allowed.begin(), allowed.end(), in);
+    if (!in(root)) return false;
+    if (group != task_checks::FileGroup::Named &&
+        !task_checks::matchesFileGroup(group, path.substr(comparablePath(root).size()))) return false;
+    return std::none_of(allowed.begin(), allowed.end(), in);
 }
 
 std::function<bool(const std::string&)> GaiaAgent::outsideShares(const std::string& from) const {
@@ -12352,7 +13196,11 @@ void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) 
     for (const auto& ban : named) {
         OffLimitsPlace place;
         place.named = ban.path;
-        place.root = resolvedPath(ban.path, fs::u8path(here), outsideShare);
+        place.ask = ban.ask;
+        place.group = ban.group;
+        place.root = ban.group == task_checks::FileGroup::Named
+                         ? resolvedPath(ban.path, fs::u8path(here), outsideShare)
+                         : here;
         std::error_code ec;
         const fs::path root = fs::u8path(place.root);
         if (outsideShare(place.root)) {
@@ -12360,7 +13208,7 @@ void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) 
         } else if (!fs::exists(root, ec) && !fs::u8path(ban.path).is_absolute()) {
             place.anywhere = true;
             place.root = pathTail(ban.path);
-        } else if (!workspace_ || workspace_->checkPath(place.root).empty()) {
+        } else if (!place.ask && (!workspace_ || workspace_->checkPath(place.root).empty())) {
             if (fs::is_regular_file(root, ec)) before.emplace(place.root, fileState(root));
             fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
             for (int budget = 2000; !ec && it != end && budget > 0; it.increment(ec), --budget) {
@@ -12375,7 +13223,8 @@ void GaiaAgent::noteOffLimits(const std::vector<task_checks::OffLimits>& named) 
     for (auto& place : places) {
         // Said twice, it is one rule with the exceptions of both.
         const auto same = std::find_if(turnOffLimits_.begin(), turnOffLimits_.end(), [&](const auto& known) {
-            return known.anywhere == place.anywhere && comparablePath(known.root) == comparablePath(place.root);
+            return known.ask == place.ask && known.group == place.group && known.anywhere == place.anywhere &&
+                   comparablePath(known.root) == comparablePath(place.root);
         });
         if (same == turnOffLimits_.end()) turnOffLimits_.push_back(std::move(place));
         else same->allowed.insert(same->allowed.end(), place.allowed.begin(), place.allowed.end());
@@ -12388,13 +13237,18 @@ void GaiaAgent::onFollowupTaken(const std::string& text) {
     const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
     const auto outsideShare = outsideShares(here);
     const auto names = [&](const std::string& name, const OffLimitsPlace& place) {
+        // "Edit tests/" grants the folder, not the test files elsewhere.
+        if (place.group != task_checks::FileGroup::Named && name.find_first_of("/\\") != std::string::npos)
+            return false;
         const std::string tail = detail::lowerAscii(pathTail(name));
         if (tail.find('/') != std::string::npos) {
             return place.anywhere ? tail == detail::lowerAscii(place.root)
                                   : comparablePath(resolvedPath(name, fs::u8path(here), outsideShare)) == comparablePath(place.root);
         }
         // "The tests" and "the test files" are tests/.
-        const std::string known = detail::lowerAscii(fs::u8path(comparablePath(place.root)).filename().u8string());
+        const std::string known = place.group == task_checks::FileGroup::Named
+                                      ? detail::lowerAscii(fs::u8path(comparablePath(place.root)).filename().u8string())
+                                      : place.named;
         return tail == known || tail + "s" == known || tail == known + "s";
     };
     {
@@ -12415,18 +13269,19 @@ void GaiaAgent::onFollowupTaken(const std::string& text) {
     noteOffLimits(ruledOut);
 }
 
-std::string GaiaAgent::offLimitsPlace(const std::string& path) const {
+std::string GaiaAgent::offLimitsPlace(const std::string& path, bool ask) const {
     std::lock_guard<std::mutex> lock(turnListingMu_);
     if (turnOffLimits_.empty() || inTestCache(fs::u8path(path))) return {};
     const std::string here = resolvedPath(".", fs::u8path(workingFolder()));
     const std::string full = resolvedPath(path, fs::u8path(here), outsideShares(here));
     for (const auto& place : turnOffLimits_) {
-        if (place.holds(full, here)) return place.named;
+        if (place.ask == ask && place.holds(full, here)) return place.named;
     }
     return {};
 }
 
-std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder) {
+std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& args, const std::string& folder,
+                                        std::string& singleTarget) {
     if (!args.is_object()) return {};
     std::vector<std::string> targets;
     if (isShellTool(tool)) {
@@ -12454,12 +13309,22 @@ std::string GaiaAgent::offLimitsRefusal(const std::string& tool, const json& arg
         }
         targets.push_back(path);
     }
+    // Record a unique destination while we still have the effective download
+    // path or shell working folder. A command may name more than one file.
+    if (targets.size() == 1) singleTarget = targets.front();
     for (const auto& target : targets) {
         const std::string place = offLimitsPlace(target);
-        if (place.empty()) continue;
+        if (place.empty()) {
+            if (!reviewEdit_ && !offLimitsPlace(target, /*ask=*/true).empty()) reviewEdit_ = true;
+            continue;
+        }
         return "Nothing was changed. The user said not to change " + place + ", and this would write " + target +
                ". Do the task without changing it, and don't reach it another way. If the task can't be done "
                "that way, tell the user why, and that they can allow it by saying \"You can change " + place + "\".";
+    }
+    if (reviewEdit_ && (options_.unattended || (unattendedCheck_ && unattendedCheck_()))) {
+        return "No file was changed. This edit needs the user's approval and nobody can answer here. "
+               "Show the proposed edit and ask the user to approve it in an interactive chat.";
     }
     return {};
 }
@@ -12567,6 +13432,123 @@ bool GaiaAgent::wantsCodeEdit() const {
            (namesCodeTarget(request) || task_checks::asksForTestRepair(request));
 }
 
+namespace {
+
+std::string preferenceWords(const std::string& value) {
+    static const std::regex spaces(R"(\s+)");
+    return std::regex_replace(detail::lowerAscii(detail::trim(value)), spaces, " ");
+}
+
+// The first capture names the subject, if given. The second ends at a
+// sentence boundary, keeping decimal points and version numbers intact.
+constexpr const char* kPreferenceValue = R"(\s+([^!?\n]{1,256}?)(?=\.(?:\s|$)|[!?\n]|$))";
+
+// Rewrite the user's own words only for a memory about "the user".
+// In two first-person statements "my coffee" and "their coffee" differ.
+// Keep quoted words, names and hyphenated identifiers literal.
+std::string preferenceInThirdPerson(const std::string& wanted) {
+    static const std::regex quote(R"((?:^|\W)['"`])");
+    if (std::regex_search(wanted, quote)) return wanted;
+    std::istringstream words(wanted);
+    std::string retold;
+    for (std::string word; words >> word;) {
+        if (word == "i") word = "they";
+        else if (word == "me") word = "them";
+        else if (word == "my") word = "their";
+        else if (word == "mine") word = "theirs";
+        if (!retold.empty()) retold += ' ';
+        retold += word;
+    }
+    return retold;
+}
+
+bool restrictsPreference(const std::string& text) {
+    static const std::regex restriction(
+        R"(\b(?:but|except|if|never|no|not|only|unless|when|without|cannot|\w+n't)\b)");
+    return std::regex_search(plainPunctuation(text, "-"), restriction);
+}
+
+// A memory may use the third person. Compare the entire preference in
+// order, never a bag of words ("A over B" and "B over A" share every word).
+bool statesPreference(const std::string& fact, const std::string& subject, const std::string& wanted,
+                      const std::string& retold) {
+    static const std::regex stored = detail::longTextRegex(
+        std::string(R"((?:^|[.!?\n])\s*(?:(?:the\s+)?user\s+prefers|i\s+prefer|)"
+                    R"((?:my|(?:the\s+)?user's)\s+(?:([\w-]+)\s+)?preference\s+is))") +
+            kPreferenceValue, std::regex::icase);
+    static const std::regex thirdPerson(R"(^(?:[.!?\n])?\s*(?:the\s+)?user\b)", std::regex::icase);
+    // A list of examples such as "(km, kg, degrees Celsius)" can qualify
+    // units. Keep restrictions such as "(except for distance)" significant.
+    static const std::regex examples(R"( \([^(),]+(?:,[^(),]+)+\))");
+    for (std::sregex_iterator it(fact.begin(), fact.end(), stored), end; it != end; ++it) {
+        if (preferenceWords((*it)[1].str()) != subject) continue;
+        if ((*it)[2].second != fact.end() && *(*it)[2].second == '?') continue;
+        const auto value = preferenceWords((*it)[2].str());
+        const auto matches = [&](const std::string& expected) {
+            if (value == expected) return true;
+            if (value.compare(0, expected.size(), expected) != 0) return false;
+            const auto tail = value.substr(expected.size());
+            return std::regex_match(tail, examples) && !restrictsPreference(tail);
+        };
+        if (matches(wanted)) return true;
+        if (wanted != retold && matches(retold) && std::regex_search(it->str(), thirdPerson)) return true;
+    }
+    return false;
+}
+
+// Stating a preference is not a request to save it. Check a promise of
+// persistence here without asking the model for a write or calling remember.
+bool unverifiedPreference(const std::string& request, const std::string& answer, MemoryStore* memory) {
+    static const std::regex saved = detail::longTextRegex(
+        R"(\b(?:that|this|your|the)\s+(?:[\w-]+\s+){0,2}preferences?\s+)"
+        R"((?:is|are|has\s+been|have\s+been|was|were)\s+(?:(?:already|now)\s+)?(?:saved|stored)\b)",
+        std::regex::icase);
+    static const std::regex durable(
+        R"(\b(?:future|other|new|subsequent)\s+(?:chats?|conversations?|sessions?)\b|\b(?:in|to)\s+(?:my\s+)?memory\b)",
+        std::regex::icase);
+    static const std::regex qualified(
+        R"(\b(?:if|unless|once|would|could|might|not|never|cannot|\w+n't)\b)", std::regex::icase);
+    if (!std::regex_search(answer, durable)) return false;
+    const auto sentences = claimSentences(memoryClaimText(answer));
+    if (std::none_of(sentences.begin(), sentences.end(), [](const std::string& line) {
+            std::smatch claim;
+            return std::regex_search(line, claim, saved) && std::regex_search(line, durable) &&
+                   !std::regex_search(claim.prefix().str(), qualified);
+        })) return false;
+    static const std::regex statement = detail::longTextRegex(
+        std::string(R"(\b(?:I\s+prefer|my\s+(?:([\w-]+)\s+)?preference\s+is))") + kPreferenceValue,
+        std::regex::icase);
+    std::smatch preference;
+    if (!std::regex_search(request, preference, statement) || MemoryStore::asksToStore(request)) return false;
+    if (!memory) return true;
+    // A follow-up request is not a condition on the preference. Keep
+    // qualifiers such as ", but only for calculus" and ", so long as ...".
+    const auto subject = preferenceWords(preference[1].str());
+    auto wanted = preferenceWords(preference[2].str());
+    static const std::regex followup(
+        R"(, (?:so (?:use|show|give|explain|apply|write|make)\b|(?:so )?(?:please|can you|could you|would you)\b))");
+    static const std::regex question(R"(, (?:so )?(?:how|what|where|which|why)\b)");
+    const bool asks = preference[2].second != request.end() && *preference[2].second == '?';
+    std::smatch clause;
+    if ((std::regex_search(wanted, clause, followup) && !restrictsPreference(clause.suffix().str())) ||
+        (asks && std::regex_search(wanted, clause, question))) {
+        wanted.erase(clause.position());
+    }
+    if (wanted.empty()) return true;
+    // A lookup for verification must not count as use.
+    const auto whole = detail::lowerAscii(request);
+    const auto retold = preferenceInThirdPerson(wanted);
+    const auto query = wanted == retold ? wanted : wanted + " " + retold;
+    for (const auto& fact : memory->recall(query, "", 10, false, false)) {
+        if (detail::lowerAscii(fact.content) == whole || statesPreference(fact.content, subject, wanted, retold)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) {
@@ -12583,10 +13565,14 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     } else if (auto run = unbackedRunClaim(turnRequest(), reviewed, seen)) {
         gaps.push_back(*run);
     }
-    if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
+    const auto report = editReport(turnRequest(), reviewed, seen, workingFolder());
+    const bool blocked = !report.refused.empty();
+    if (!blocked && !report.downloadedRetry) {
+        if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
+    }
     if (auto merge = unbackedMergeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*merge);
     if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
-    if (auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen)) gaps.push_back(*reminder);
+    const auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen);
     if (appSurface_ == "agent_ui") {
         if (auto listing = unbackedDocumentListing(reviewed, seen)) gaps.push_back(*listing);
     }
@@ -12635,7 +13621,13 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         out += (out.empty() ? "" : "\n\n") + std::string("Note from GAIA: this turn also changed ") +
                nameSome(unlisted) + ", which the list of changed files leaves out.";
     }
-    if (gaps.empty() && out.empty()) return std::nullopt;
+    const bool preference = unverifiedPreference(turnRequest(), reviewed,
+                                                 memoryOff() || memoryPrivate() ? nullptr : memory_.get());
+    if (preference) {
+        if (!out.empty()) out += "\n\n";
+        out += "I can use that preference here, but I couldn't verify that it was saved for future chats.";
+    }
+    if (!blocked && !reminder && gaps.empty() && out.empty()) return std::nullopt;
     if (!gaps.empty()) {
         if (!out.empty()) out += "\n\n";
         out += "I couldn't confirm all of this:\n";
@@ -12644,7 +13636,44 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         why[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(why[0])));
         out += "\n- " + why + ".";
     }
-    return ClaimGap{out, kind};
+    if (reminder) {
+        const bool alone = !blocked && out.empty() && reminderOnly(turnRequest(), reviewed, seen);
+        std::string notice;
+        if (pauseReminderRef(turnRequest())) {
+            notice = *reminder;
+            if (!alone) notice += " Disregard any conflicting confirmation below.";
+        } else {
+            notice = alone ? "I didn't set a reminder for this request. Don't rely on a notification."
+                           : "I couldn't verify a reminder for this request. Don't rely on a notification. "
+                             "Disregard any claim below that I set it.";
+        }
+        if (!out.empty()) notice += "\n\n" + out;
+        if (!blocked) return ClaimGap{notice, alone ? ClaimGap::Kind::ReminderNotSet : ClaimGap::Kind::PartialReminder};
+        out = std::move(notice);
+    }
+    if (blocked) {
+        if (report.userLimit) {
+            // Do not invite a retry when the user explicitly limited the task.
+            std::string notice = "GAIA blocked the file edit for " + nameSome(report.refused) +
+                                 ". The blocked attempts made no changes. "
+                                 "At least one edit was outside what you authorized.";
+            if (report.otherOutput) notice += " Disregard any claim that the blocked edits succeeded.";
+            if (!out.empty()) notice += "\n\n" + out;
+            return ClaimGap{notice, report.otherOutput ? ClaimGap::Kind::PartialEdit : ClaimGap::Kind::BlockedEdit};
+        }
+        if (report.otherOutput) {
+            std::string notice = "GAIA blocked the file edit for " + nameSome(report.refused) +
+                                 ". Disregard any claim that this edit succeeded. "
+                                 "The attempted edit left the file unchanged. That change still needs attention.";
+            if (!out.empty()) notice += "\n\n" + out;
+            return ClaimGap{notice, ClaimGap::Kind::PartialEdit};
+        }
+        std::string notice = "GAIA blocked the file edit. That call left the file unchanged. "
+                             "Check what is protecting the file before trying again.";
+        if (!out.empty()) notice += "\n\n" + out;
+        return ClaimGap{notice, ClaimGap::Kind::BlockedEdit};
+    }
+    return ClaimGap{out, kind, preference};
 }
 
 std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answer) {
@@ -13227,7 +14256,11 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                         "it has not been attempted, and approval permits, finish the merge and verify it. "
                         "Otherwise say what remains.");
     }
-    if (unbackedChangeClaim(turnRequest(), answer, seen)) {
+    const auto report = editReport(turnRequest(), answer, seen, workingFolder());
+    if (!report.refused.empty() && !report.otherOutput) {
+        notes.push_back("GAIA blocked the file edit. Remove the completion claim and explain the refusal. "
+                        "Do not try another write or work around the guard.");
+    } else if (report.refused.empty() && !report.downloadedRetry && unbackedChangeClaim(turnRequest(), answer, seen)) {
         // Without a claim about a requested edit, only the matched read
         // and its unsupported status line could have triggered this check.
         if (!claimsChange(turnRequest(), answer)) {
@@ -13248,12 +14281,22 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                         ", which this turn changed. List every changed file.");
     }
     if (auto note = honourMemoryRequest(answer)) notes.push_back(*note);
-    if (unbackedReminderClaim(turnRequest(), answer, seen)) {
+    // An unverified lookup gets a warning above the answer. Retrying as
+    // a creation request could duplicate the user's existing reminder.
+    if (!pauseReminderRef(turnRequest()) && unbackedReminderClaim(turnRequest(), answer, seen) &&
+        reminderIntent(turnRequest(), answer) == ReminderIntent::Create) {
         const bool canCreate = tools().hasTool("create_automation") && tools().isEnabled("create_automation");
-        notes.push_back(std::string("Your answer says a reminder is set, but no automation was created this turn, so "
-                                    "nothing will remind the user. ") +
-                        (canCreate ? "Create it now with create_automation, or say plainly that it wasn't set."
-                                   : "Reminders can't be set here: say so plainly instead."));
+        std::string note = "Your answer says a reminder is set, but no automation was created this turn. ";
+        if (scheduleReport(seen) != ScheduleReport::None) {
+            note += "Describe existing reminders from the list without creating a duplicate. "
+                    "If the user asked for a new one, say that it wasn't set.";
+        } else if (canCreate) {
+            note += "Only use create_automation if the user asked for a new reminder. "
+                    "Otherwise report what you found without changing the schedule.";
+        } else {
+            note += "Reminders can't be set here. Say so plainly.";
+        }
+        notes.push_back(std::move(note));
     }
     if (appSurface_ == "agent_ui" && unbackedDocumentListing(answer, seen)) {
         notes.push_back("Your answer says the Document library holds documents, but list_indexed_documents found "
